@@ -27,6 +27,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,6 +88,36 @@ public class Llama2LifecycleTest extends TestSuiteBase {
 				Assert.assertFalse("a new instance shares the released position",
 						second.getAutoregressiveModel().getPosition().isDestroyed());
 				Assert.assertEquals(before, generate(second));
+			}
+		} finally {
+			Files.deleteIfExists(checkpointFile);
+			Files.deleteIfExists(tokenizerFile);
+			Files.deleteIfExists(dir);
+		}
+	}
+
+	/**
+	 * {@link Llama2#load(String, String)} rethrows the failure to read a missing tokenizer after
+	 * releasing what it built, and the checkpoint stays readable for a later, successful load.
+	 */
+	@Test(timeout = 600000)
+	public void loadWithMissingTokenizerFails() throws IOException {
+		Path dir = Files.createTempDirectory("llama2-missing-tokenizer");
+		Path checkpointFile = dir.resolve("model.bin");
+		Path tokenizerFile = dir.resolve("tokenizer.bin");
+		try {
+			String checkpoint = writeCheckpoint(checkpointFile).toString();
+
+			try {
+				Llama2.load(checkpoint, tokenizerFile.toString());
+				Assert.fail("a missing tokenizer was accepted");
+			} catch (NoSuchFileException e) {
+				Assert.assertEquals(tokenizerFile.toString(), e.getFile());
+			}
+
+			try (Llama2 llama = Llama2.load(checkpoint, writeTokenizer(tokenizerFile).toString())) {
+				Assert.assertFalse(llama.getWeights().get(Llama2Weights.WQ).isDestroyed());
+				Assert.assertEquals(STEPS, generate(llama).size());
 			}
 		} finally {
 			Files.deleteIfExists(checkpointFile);
