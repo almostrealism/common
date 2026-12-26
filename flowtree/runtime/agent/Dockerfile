@@ -8,7 +8,8 @@
 #   mvn package -pl flowtree/runtime -am -DskipTests
 #   mvn dependency:copy-dependencies -pl flowtree/runtime -DoutputDirectory=flowtree/runtime/target/dependency
 #
-# The image provides the same development environment as rings/devtools
+# The image provides the same development environment as the project's
+# development tools image
 # plus pre-built FlowTree JARs and the worker entrypoint.
 
 # JDK_MAJOR is the single source of truth for the Java major version in this
@@ -28,7 +29,7 @@ FROM eclipse-temurin:${JDK_MAJOR}-jdk-jammy
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# ── System dependencies (matches rings/devtools) ────────────────────
+# ── System dependencies (matches the development tools image) ────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
         # Build tools
         build-essential gcc g++ make cmake \

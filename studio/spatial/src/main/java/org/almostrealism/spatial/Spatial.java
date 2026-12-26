@@ -13,7 +13,7 @@ import org.almostrealism.algebra.Vector;
  * <p>The {@code Spatial} interface provides a contract for any object that
  * can be positioned within a three-dimensional coordinate system. It serves
  * as the foundation for the spatial hierarchy used in audio/visual data
- * visualization within the Rings framework.</p>
+ * visualization.</p>
  *
  * <p>Implementations include:</p>
  * <ul>
