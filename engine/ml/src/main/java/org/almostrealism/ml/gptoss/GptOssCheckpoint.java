@@ -17,8 +17,7 @@
 package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
@@ -53,10 +52,11 @@ import java.util.function.Supplier;
  * <p>Because the members of a layer are consecutive views of one tensor, a mixture reads the
  * stacked tensor in place rather than copying it ({@link WeightGroup#stacked}).</p>
  *
- * <p>The published dictionary keeps owning its tensors and must outlive this checkpoint;
- * {@link #destroy()} releases only the decoded expert weights.</p>
+ * <p>The checkpoint is a non-owning {@link StateDictionary#restructured restructured view} of the
+ * published dictionary, which keeps owning its tensors and must outlive this checkpoint;
+ * {@link #destroy()} releases only the decoded expert weights, which this checkpoint owns.</p>
  */
-public class GptOssCheckpoint implements WeightGroup, Destroyable {
+public class GptOssCheckpoint extends StateDictionary {
 	/** The published name of a layer's experts, under {@code model.layers.<i>}. */
 	public static final String EXPERTS = "mlp.experts";
 
@@ -65,9 +65,6 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 
 	/** The configuration whose layers and experts this checkpoint holds. */
 	private final GptOssConfig config;
-
-	/** The checkpoint in the layout the model reads. */
-	private final StateDictionary weights;
 
 	/** The decoded expert weights, two per layer, which this checkpoint owns. */
 	private final List<PackedCollection> decoded;
@@ -86,8 +83,38 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 	 *                                  decoded tensors allocated so far are released first
 	 */
 	public GptOssCheckpoint(StateDictionary published, GptOssConfig config) {
+		this(published, config, new ArrayList<>());
+	}
+
+	/**
+	 * Presents the restructured view of a checkpoint, owning the decoded expert weights that
+	 * {@link #restructure} allocates into {@code decoded}.
+	 *
+	 * @param published the checkpoint as published
+	 * @param config    the configuration whose layers and experts the checkpoint holds
+	 * @param decoded   the list the decoded expert weights are allocated into
+	 */
+	private GptOssCheckpoint(StateDictionary published, GptOssConfig config, List<PackedCollection> decoded) {
+		super(restructure(published, config, decoded));
 		this.config = config;
-		this.decoded = new ArrayList<>();
+		this.decoded = decoded;
+	}
+
+	/**
+	 * Returns the published checkpoint restructured into the layout the model reads, allocating
+	 * each layer's decoded expert weights into {@code decoded}.
+	 *
+	 * @param published the checkpoint as published
+	 * @param config    the configuration whose layers and experts the checkpoint holds
+	 * @param decoded   the list the decoded expert weights are allocated into
+	 * @return the restructured view
+	 * @throws IllegalArgumentException if an expert tensor is missing or misshapen, or a member name
+	 *                                  is already published; the tensors in {@code decoded} are
+	 *                                  released first
+	 */
+	private static StateDictionary restructure(StateDictionary published, GptOssConfig config,
+											   List<PackedCollection> decoded) {
+		CollectionFeatures features = CollectionFeatures.getInstance();
 		Set<String> removed = new HashSet<>();
 		Map<String, PackedCollection> added = new HashMap<>();
 		Map<String, Supplier<Runnable>> fills = new HashMap<>();
@@ -100,16 +127,16 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 					TraversalPolicy shape = config.expertProjectionShape(projection);
 					PackedCollection weight = new PackedCollection(shape);
 					decoded.add(weight);
-					Supplier<Runnable> decode = decode(published, name, weight);
+					Supplier<Runnable> decode = decode(features, published, name, weight);
 					PackedCollection bias = published.require(name + "_bias",
-							shape(config.experts, shape.length(1)));
+							features.shape(config.experts, shape.length(1)));
 
 					for (int e = 0; e < config.experts; e++) {
 						String member = prefix + e + "." + projection;
-						added.put(member + ".weight", weight.range(shape(shape.length(1), shape.length(2)),
+						added.put(member + ".weight", weight.range(features.shape(shape.length(1), shape.length(2)),
 								e * shape.length(1) * shape.length(2)));
 						fills.put(member + ".weight", decode);
-						added.put(member + ".bias", bias.range(shape(shape.length(1)),
+						added.put(member + ".bias", bias.range(features.shape(shape.length(1)),
 								e * shape.length(1)));
 					}
 
@@ -119,9 +146,10 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 				}
 			}
 
-			this.weights = published.restructured(removed, added, fills);
+			return published.restructured(removed, added, fills);
 		} catch (RuntimeException | Error e) {
-			destroy();
+			decoded.forEach(PackedCollection::destroy);
+			decoded.clear();
 			throw e;
 		}
 	}
@@ -130,19 +158,22 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 	 * Returns the operation that decodes one MXFP4 expert projection, on the device, into the
 	 * tensor this checkpoint owns for it.
 	 *
+	 * @param features    the features the operation is built with
 	 * @param published   the checkpoint as published
 	 * @param name        the projection's name, without the {@code _blocks}/{@code _scales} suffix
 	 * @param destination the decoded tensor, of the shape the configuration expects
 	 * @return the decoding operation
 	 */
-	private Supplier<Runnable> decode(StateDictionary published, String name, PackedCollection destination) {
+	private static Supplier<Runnable> decode(CollectionFeatures features, StateDictionary published,
+											 String name, PackedCollection destination) {
 		TraversalPolicy shape = destination.getShape();
 		int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 		PackedCollection blocks = published.require(name + "_blocks",
-				shape(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
+				features.shape(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
 		PackedCollection scales = published.require(name + "_scales",
-				shape(shape.length(0), shape.length(1), groups));
-		return a("decode " + name, p(destination), new Mxfp4Tensor(blocks, scales).dequantize());
+				features.shape(shape.length(0), shape.length(1), groups));
+		return features.a("decode " + name, features.p(destination),
+				new Mxfp4Tensor(blocks, scales).dequantize());
 	}
 
 	/**
@@ -154,42 +185,12 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 	public GptOssConfig getConfig() { return config; }
 
 	/**
-	 * Returns the operations that decode every layer's MXFP4 experts on the device into the
-	 * tensors this checkpoint presents. A model built over this checkpoint, or over one of its
-	 * {@link #group groups} (whose setup decodes the experts that group holds), runs them as part
-	 * of its own setup when it is compiled.
-	 *
-	 * @return the decoding operations
+	 * Releases the decoded expert weights and this view of the published checkpoint, which is
+	 * left intact.
 	 */
 	@Override
-	public Supplier<Runnable> setup() {
-		return weights.setup();
-	}
-
-	@Override
-	public PackedCollection get(String key) { return weights.get(key); }
-
-	@Override
-	public PackedCollection require(String key) { return weights.require(key); }
-
-	@Override
-	public CollectionProducer producer(String key) { return weights.producer(key); }
-
-	@Override
-	public WeightGroup group(String name) { return weights.group(name); }
-
-	@Override
-	public List<String> members() { return weights.members(); }
-
-	@Override
-	public boolean containsKey(String key) { return weights.containsKey(key); }
-
-	@Override
-	public int size() { return weights.size(); }
-
-	/** Releases the decoded expert weights; the published checkpoint is left intact. */
-	@Override
 	public void destroy() {
+		super.destroy();
 		decoded.forEach(PackedCollection::destroy);
 		decoded.clear();
 	}
