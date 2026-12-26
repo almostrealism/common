@@ -678,7 +678,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("AudioBuffer max: " + audioBufferMax);
 
 		log("Frames written so far: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + (bufferLine.peak().evaluate().toDouble(0) > 0.0));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
 		log("Peak amplitude: " + bufferLine.peak().evaluate().toDouble(0));
 
 		// Release the note
@@ -695,7 +695,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
 		log("Duration written: " + String.format("%.3f", bufferLine.getDurationWritten()) + " seconds");
-		log("Has audio: " + (bufferLine.peak().evaluate().toDouble(0) > 0.0));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
 		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 		log("RMS amplitude: " + String.format("%.6f", bufferLine.rms().evaluate().toDouble(0)));
 		log("Zero crossings: " + Math.round(bufferLine.zeroCrossings().evaluate().toDouble(0)));
@@ -717,7 +717,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 		}
 
 		// Verify we got audio
-		if (bufferLine.peak().evaluate().toDouble(0) > 0.0) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: Synthesizer is producing audio output!");
 			log("  If you're not hearing sound through speakers, the issue is in");
 			log("  the audio output device selection or system audio routing.");
@@ -859,7 +859,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Mid-test Check ===");
 		log("Frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + (bufferLine.peak().evaluate().toDouble(0) > 0.0));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
 		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 
 		// Continue for another 500ms
@@ -869,7 +869,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Final Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + (bufferLine.peak().evaluate().toDouble(0) > 0.0));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
 		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 		log("RMS amplitude: " + String.format("%.6f", bufferLine.rms().evaluate().toDouble(0)));
 
@@ -879,7 +879,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 			log("  [" + i + "] = " + bufferLine.getSample(i));
 		}
 
-		if (bufferLine.peak().evaluate().toDouble(0) > 0.0) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: SineWaveCell produces audio through CellList + BufferedOutputScheduler!");
 			log("  This means the scheduler works fine with simple cells.");
 			log("  The issue is specific to PolyphonicSynthesizer integration.");
@@ -996,7 +996,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 
 		log("\n=== Results ===");
 		log("Total frames written: " + bufferLine.getTotalFramesWritten());
-		log("Has audio: " + (bufferLine.peak().evaluate().toDouble(0) > 0.0));
+		log("Has audio: " + (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0));
 		log("Peak amplitude: " + String.format("%.6f", bufferLine.peak().evaluate().toDouble(0)));
 
 		// Sample first 20 values
@@ -1005,7 +1005,7 @@ public class MidiSynthesizerManualTest extends TestSuiteBase implements CellFeat
 			log("  [" + i + "] = " + bufferLine.getSample(i));
 		}
 
-		if (bufferLine.peak().evaluate().toDouble(0) > 0.0) {
+		if (bufferLine.nonZeroFrames().evaluate().toDouble(0) > 0.0) {
 			log("\n[OK] SUCCESS: WaveCell works through scheduler (as expected)");
 		} else {
 			log("\n[FAIL] FAILURE: Even WaveCell fails through scheduler!");

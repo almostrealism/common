@@ -143,24 +143,24 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
-	 * Tests that the peak detects audio: zero for silent audio, positive for non-silent audio.
+	 * Tests detection of audio: silent audio has no non-zero frames, non-silent audio has some.
 	 */
 	@Test(timeout = 30000)
 	public void testHasAudio() {
 		BufferOutputLine buffer = new BufferOutputLine(100);
 
-		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertFalse(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 
 		PackedCollection zeros = new PackedCollection(10);
 		buffer.write(zeros);
-		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertFalse(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 
 		buffer.reset();
 
 		PackedCollection nonZero = new PackedCollection(10);
 		nonZero.setMem(5, 0.5);
 		buffer.write(nonZero);
-		assertTrue(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertTrue(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 	}
 
 	/**
@@ -277,7 +277,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 
 		assertEquals(0, buffer.getTotalFramesWritten());
 		assertEquals(0, buffer.getWritePosition());
-		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertFalse(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 	}
 
 	/**
@@ -314,7 +314,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 		buffer.destroy();
 
 		assertEquals(0.75, buffer.getSample(10), 1e-6);
-		assertFalse(buffer.peak().evaluate().toDouble(0) > 0.0);
+		assertFalse(buffer.nonZeroFrames().evaluate().toDouble(0) > 0.0);
 		assertEquals(0.0, buffer.peak().evaluate().toDouble(0), 0.0);
 		assertEquals(0.0, buffer.rms().evaluate().toDouble(0), 0.0);
 		assertEquals(0.0, buffer.zeroCrossings().evaluate().toDouble(0), 0.0);
@@ -488,7 +488,7 @@ public class BufferOutputLineTest extends TestSuiteBase implements AudioTestFeat
 	}
 
 	/**
-	 * After the first measurements compile the level kernels,measuring again, for any
+	 * After the first measurements compile the level kernels, measuring again, for any
 	 * number of captured frames, compiles no kernel: the line keeps no compiled operation,
 	 * and each freshly built measurement producer has the same shape, so the framework's
 	 * instruction cache serves it. A repeated measurement of unchanged audio returns the
