@@ -16,6 +16,8 @@
 
 package io.flowtree.workstream;
 
+import io.flowtree.jobs.MailboxMessage;
+import io.flowtree.jobs.MailboxProvenance;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -35,7 +37,7 @@ import static org.junit.Assert.fail;
 
 /**
  * Tests for the channel side of the mailbox: channel mailboxes held by
- * {@link MailboxRegistry}, and the {@link WorkstreamMailbox.Provenance} a
+ * {@link MailboxRegistry}, and the {@link MailboxProvenance} a
  * channel message carries into every mailbox it is delivered to.
  */
 public class ChannelMailboxTest extends TestSuiteBase {
@@ -57,7 +59,7 @@ public class ChannelMailboxTest extends TestSuiteBase {
         assertNotSame(channel, registry.mailboxFor("design"));
 
         channel.append("hello", "job:j1", "j1", null, "m1",
-                new WorkstreamMailbox.Provenance("design", "w1"));
+                new MailboxProvenance("design", "w1"));
         File expected = new File(new File(new File(directory,
                 MailboxRegistry.CHANNEL_DIRECTORY_NAME), "T01"), "design.ndjson");
         assertTrue(expected.isFile());
@@ -78,7 +80,7 @@ public class ChannelMailboxTest extends TestSuiteBase {
         Set<String> segments = new HashSet<>();
         for (String workspace : new String[] {"..", "../escape", "a/b", "a_b", "a.b", ".", ""}) {
             registry.channelMailboxFor(workspace, "design").append("x", "s", null, null, null,
-                    new WorkstreamMailbox.Provenance("design", "w1"));
+                    new MailboxProvenance("design", "w1"));
             String segment = MailboxRegistry.pathSegment(workspace);
             assertTrue(workspace + " must map to a new file", segments.add(segment));
             File file = new File(new File(channels, segment), "design.ndjson").getCanonicalFile();
@@ -104,8 +106,8 @@ public class ChannelMailboxTest extends TestSuiteBase {
     public void provenanceIsPersistedAndRendered() throws IOException {
         File file = new File(Files.createTempDirectory("channel-mailbox").toFile(), "w2.ndjson");
         WorkstreamMailbox mailbox = new WorkstreamMailbox("w2", file);
-        WorkstreamMailbox.Message sent = mailbox.append("from the channel", "job:j1", "j1", null,
-                "m1", new WorkstreamMailbox.Provenance("design", "w1"));
+        MailboxMessage sent = mailbox.append("from the channel", "job:j1", "j1", null,
+                "m1", new MailboxProvenance("design", "w1"));
         mailbox.append("direct", "job:j2", "j2", null, "m2");
 
         String json = sent.toJson();
@@ -115,7 +117,7 @@ public class ChannelMailboxTest extends TestSuiteBase {
         WorkstreamMailbox reloaded = new WorkstreamMailbox("w2", file);
         WorkstreamMailbox.Delivery delivery = reloaded.read(0, null, 0);
         assertEquals(2, delivery.messages().size());
-        assertEquals(new WorkstreamMailbox.Provenance("design", "w1"),
+        assertEquals(new MailboxProvenance("design", "w1"),
                 delivery.messages().get(0).provenance());
         assertNull(delivery.messages().get(1).provenance());
     }
@@ -127,7 +129,7 @@ public class ChannelMailboxTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void channelRetryIsDeduplicated() {
         WorkstreamMailbox mailbox = new WorkstreamMailbox("channel:T01/design", null);
-        WorkstreamMailbox.Provenance provenance = new WorkstreamMailbox.Provenance("design", "w1");
+        MailboxProvenance provenance = new MailboxProvenance("design", "w1");
         WorkstreamMailbox.Dedupe first = mailbox.appendIfNew("hi", "job:j1", "j1", null, "m1", provenance);
         WorkstreamMailbox.Dedupe again = mailbox.appendIfNew("hi", "job:j1", "j1", null, "m1", provenance);
         assertTrue(first.appended());

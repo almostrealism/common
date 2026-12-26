@@ -330,7 +330,7 @@ public class GitManagedJobSerializationTest extends TestSuiteBase {
 
 	/**
 	 * Verifies the exact boundary a {@code DockerNode} and its
-	 * {@link io.flowtree.jobs.CodingAgentJobWorker} cross: the Node encodes the
+	 * {@link io.flowtree.node.JobWorker} cross: the Node encodes the
 	 * dequeued job with {@link Job#toWire()} and the worker reconstructs it with
 	 * {@link Job#decode(String)}. A property that failed to survive this round-trip
 	 * would silently change what the containerized worker runs, so this asserts the

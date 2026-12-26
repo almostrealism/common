@@ -24,7 +24,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.GitHubProxyHandler.BodyReader.InvalidRequestBodyException;
 import io.flowtree.github.GitHubWebhookEvent;
 import io.flowtree.github.GitHubWebhookSignature;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.NotifierRegistry.BranchResolution;
 import io.flowtree.slack.SlackEventDeduplicator;

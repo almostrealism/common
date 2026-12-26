@@ -20,7 +20,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
