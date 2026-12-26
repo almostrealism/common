@@ -20,6 +20,7 @@ import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
+import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ctx.AcceleratorDataContext;
 import org.almostrealism.io.SystemUtils;
@@ -100,6 +101,16 @@ public class CudaDataContext extends AcceleratorDataContext<CudaMemoryProvider> 
 
 	@Override
 	public Precision getPrecision() { return Precision.FP32; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also claims {@link ComputeRequirement#CUDA}, the backend this context is.</p>
+	 */
+	@Override
+	public boolean supports(ComputeRequirement requirement) {
+		return requirement == ComputeRequirement.CUDA || super.supports(requirement);
+	}
 
 	/** Returns the device, starting it if necessary. */
 	public CUDevice getDevice() {
