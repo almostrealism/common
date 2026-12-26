@@ -11,3 +11,4 @@ rename.diff	engine/ml/src/main/java/org/example/sub/Mixer.java	new	EVALUATION,PA
 binary.diff	engine/ml/src/main/java/org/example/Blob.java	existing	-
 non-ascii-path.diff	engine/ml/src/main/java/org/example/Café.java	existing	MANUAL_ISOLATION
 removed-only.diff	engine/ml/src/main/java/org/example/Quiet.java	existing	-
+non-ascii-edge.diff	engine/ml/src/main/java/org/example/Accent.java	existing	MANUAL_ISOLATION

@@ -169,8 +169,9 @@ def load_rules(java_source):
     Every pattern, integer and string constant the class declares must be one this
     port knows, and every one this port uses must be declared, so a rule added,
     removed or renamed in the Java class fails here rather than being ignored.
-    Patterns compile with ``re.ASCII`` because ``\\w`` and ``\\b`` in Java match
-    ASCII only.
+    Patterns compile with ``re.ASCII`` because ``\\w`` in Java matches ASCII
+    only. The Java rules avoid ``\\b``, which Java before 19 does not keep to
+    ASCII, and write word edges as lookarounds on ``\\w`` instead.
     """
     patterns = {}
     for match in re.finditer(r"static\s+final\s+Pattern\s+(\w+)\s*=\s*Pattern\.compile\(", java_source):

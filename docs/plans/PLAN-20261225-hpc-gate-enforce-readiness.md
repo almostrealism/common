@@ -47,7 +47,10 @@ both sides. The remaining known differences are listed in `docs/ci/pr-workflows.
 
 - The review measures against the target's tip, the gate against the merge base.
 - A path holding a tab, newline, quote or backslash is still quoted by the review's listing.
-- On a JDK before 19, Java's `\b` treats non-ASCII letters as word characters.
+
+A third difference, Java's `\b` treating non-ASCII letters as word characters on a JDK before 19
+(the agent hosts run 17), was closed in review: the rules in `HpcRiskGate` now write word edges
+as `(?<!\w)`/`(?!\w)`, and the shared cases include a call next to a non-ASCII letter.
 
 ## What the gate says today
 

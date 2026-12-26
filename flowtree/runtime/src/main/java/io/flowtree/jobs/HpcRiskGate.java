@@ -43,6 +43,12 @@ import java.util.regex.Pattern;
  * isolation, a {@code Features} mixin instantiated instead of implemented, a new type or a method
  * beside an existing one of the same name, and a skip added to a test.</p>
  *
+ * <p>The CI merge gate ({@code tools/ci/hpc_review_gate.py}) reads these patterns from this source
+ * and compiles them with ASCII classes, so a pattern must mean the same in both. Word edges are
+ * therefore written as {@code (?<!\w)} and {@code (?!\w)}, never {@code \b}: before JDK 19 Java's
+ * {@code \b} treats a non-ASCII letter as a word character although {@code \w} does not, so a call
+ * next to one ({@code éProcess.isolated(x)}) would be flagged by the gate and not by the review.</p>
+ *
  * @see HpcDesignReviewRule
  */
 class HpcRiskGate {
@@ -128,7 +134,7 @@ class HpcRiskGate {
     /** Obtaining a context or memory provider, or moving data between memory providers. */
     private static final Pattern DEVICE_CHOICE = Pattern.compile(
             "\\.(?:getComputeContext|getDataContext|getKernelMemoryProvider|getNativeBufferMemoryProvider)\\s*\\("
-                    + "|\\bmoveTo\\w*Memory\\s*\\(|\\.reallocate\\s*\\(");
+                    + "|(?<!\\w)moveTo\\w*Memory\\s*\\(|\\.reallocate\\s*\\(");
 
     /** A call that evaluates a producer or evaluable, or runs a compiled operation. */
     private static final Pattern EVALUATION = Pattern.compile(
@@ -140,7 +146,7 @@ class HpcRiskGate {
 
     /** The opening of a host loop. */
     private static final Pattern LOOP = Pattern.compile(
-            "\\bfor\\s*\\(|\\bwhile\\s*\\(|\\bIntStream\\.|\\.forEach\\s*\\(");
+            "(?<!\\w)for\\s*\\(|(?<!\\w)while\\s*\\(|(?<!\\w)IntStream\\.|\\.forEach\\s*\\(");
 
     /**
      * How many earlier added lines an enclosing construct's opening (a loop, or an environment-keyed
@@ -161,27 +167,28 @@ class HpcRiskGate {
      */
     private static final Pattern ARITHMETIC = Pattern.compile(
             "[-+*/%]=|(?<![-+*/=<>!&|(,])\\s*[*/%](?![=*/])|\\s[-+]\\s|(?<=[\\w)\\]])[-+](?![-+=>])"
-                    + "|\\bMath\\.\\w+\\s*\\(");
+                    + "|(?<!\\w)Math\\.\\w+\\s*\\(");
 
     /** Manual isolation, including through a static import. */
     private static final Pattern MANUAL_ISOLATION = Pattern.compile(
-            "\\bProcess\\s*(?:\\.|::)\\s*isolated\\b|(?<![\\w.])isolated\\s*\\(|\\.isolate\\s*\\(\\s*\\)");
+            "(?<!\\w)Process\\s*(?:\\.|::)\\s*isolated(?!\\w)|(?<![\\w.])isolated\\s*\\(|\\.isolate\\s*\\(\\s*\\)");
 
     /** A {@code Features} mixin obtained as an instance. */
-    private static final Pattern FEATURES_INSTANCE = Pattern.compile("\\b\\w*Features\\s*\\.\\s*getInstance\\s*\\(");
+    private static final Pattern FEATURES_INSTANCE = Pattern.compile("(?<!\\w)\\w*Features\\s*\\.\\s*getInstance\\s*\\(");
 
     /** A test skip: an assumption, a disabling annotation, a skipping property or an environment-keyed return. */
     private static final Pattern TEST_SKIP = Pattern.compile(
-            "\\bAssume\\s*\\.|\\bAssumptions\\s*\\.|\\bassume(?:True|False|NotNull|That|NoException)\\s*\\("
-                    + "|@Disabled\\b|@Ignore\\b|\\b(?:knownIssue|highMemory|excludeProfiles|audioDeviceRequired)\\s*="
-                    + "|\\bgetenv\\s*\\(.*\\breturn\\b|\\bgetProperty\\s*\\(.*\\breturn\\b");
+            "(?<!\\w)Assume\\s*\\.|(?<!\\w)Assumptions\\s*\\.|(?<!\\w)assume(?:True|False|NotNull|That|NoException)\\s*\\("
+                    + "|@Disabled(?!\\w)|@Ignore(?!\\w)"
+                    + "|(?<!\\w)(?:knownIssue|highMemory|excludeProfiles|audioDeviceRequired)\\s*="
+                    + "|(?<!\\w)getenv\\s*\\(.*(?<!\\w)return(?!\\w)|(?<!\\w)getProperty\\s*\\(.*(?<!\\w)return(?!\\w)");
 
     /** A condition that probes the environment or a system property, opening a guard a later line may return from. */
     private static final Pattern ENVIRONMENT_GUARD = Pattern.compile(
-            "\\bif\\s*\\(.*\\b(?:getenv|getProperty)\\s*\\(");
+            "(?<!\\w)if\\s*\\(.*(?<!\\w)(?:getenv|getProperty)\\s*\\(");
 
     /** A {@code return} statement. */
-    private static final Pattern RETURN = Pattern.compile("\\breturn\\b");
+    private static final Pattern RETURN = Pattern.compile("(?<!\\w)return(?!\\w)");
 
     /** A method declaration with at least one modifier; captures the method's name. */
     private static final Pattern METHOD_DECLARATION = Pattern.compile(

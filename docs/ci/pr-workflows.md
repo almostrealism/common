@@ -187,10 +187,11 @@ before this gate, a class it left open only produced an unusual job status.
   (the hunks are joined, so a loop in one reaches an access in the next) read
   the same on both sides. Known remaining differences: the review measures
   against the target's tip, not the merge base (above), so a branch behind its
-  target can be judged on lines the review saw differently; a path holding a
+  target can be judged on lines the review saw differently; and a path holding a
   tab, newline, quote or backslash is still quoted by the review's listing and
-  so not reviewed; and on a JDK before 19 the review's `\b` treats non-ASCII
-  letters as word characters where the gate's does not.
+  so not reviewed. The rules write word edges as `(?<!\w)` and `(?!\w)`, never
+  `\b`, which before JDK 19 treats a non-ASCII letter as a word character in
+  Java and not in the gate.
 - **Rebase and merging `master`.** The ledger is keyed by branch name and blob id,
   never by commit, so a rebase or a merge of `master` that leaves a file's content
   alone keeps its verdict. A file whose content changes (a conflict resolution, or
