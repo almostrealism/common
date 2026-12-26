@@ -54,6 +54,13 @@ public class Tangent extends UnaryMathFunction {
 		this.hyperbolic = hyperbolic;
 	}
 
+	/**
+	 * Returns whether this expression is the hyperbolic tangent.
+	 *
+	 * @return {@code true} for {@code tanh}, {@code false} for {@code tan}
+	 */
+	public boolean isHyperbolic() { return hyperbolic; }
+
 	/** {@inheritDoc} Returns 30, reflecting the cost of the {@code tan()}/{@code tanh()} library call. */
 	@Override
 	public int getComputeCost() { return 30; }
