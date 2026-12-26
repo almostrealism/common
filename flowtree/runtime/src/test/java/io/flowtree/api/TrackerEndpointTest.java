@@ -16,6 +16,7 @@
 
 package io.flowtree.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import fi.iki.elonen.NanoHTTPD;
@@ -326,6 +327,30 @@ public class TrackerEndpointTest extends TestSuiteBase {
                 + "\"workstreamId\":\"" + registeredWorkstream().getWorkstreamId() + "\"}");
         assertEquals(502, resp.statusCode());
         assertFalse(MAPPER.readTree(resp.body()).get("ok").asBoolean());
+    }
+
+    /**
+     * The tracker's refusal because the workstream already holds a ready task
+     * is a conflict, not a gateway failure: it reaches the caller as 409 with
+     * the task holding the slot.
+     *
+     * @throws Exception if the request fails
+     */
+    @Test(timeout = 30000)
+    public void claimPassesTheReadySlotRefusalThrough() throws Exception {
+        endpoint.setTrackerService("http://127.0.0.1:" + tracker.getAddress().getPort(), null);
+        String id = registeredWorkstream().getWorkstreamId();
+        claimStatus.set(409);
+        claimReply.set("{\"ok\":false,\"error\":\"Workstream already has an open, ready task linked to it\","
+                + "\"workstream_id\":\"" + id + "\",\"ready_task_id\":\"task-holding\"}");
+        HttpResponse<String> resp = post("/api/tracker/claim", "{\"project\":\"P\",\"release\":\"R\","
+                + "\"workstreamId\":\"" + id + "\"}");
+        assertEquals(409, resp.statusCode());
+        JsonNode body = MAPPER.readTree(resp.body());
+        assertFalse(body.get("ok").asBoolean());
+        assertEquals("task-holding", body.path("ready_task_id").asText());
+        assertEquals(id, body.path("workstream_id").asText());
+        assertTrue(body.path("error").asText(), body.path("error").asText().contains("ready task"));
     }
 
     /** Registers a workstream with the notifier and returns it. */
