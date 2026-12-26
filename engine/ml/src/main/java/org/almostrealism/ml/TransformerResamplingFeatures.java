@@ -347,8 +347,8 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * metadata-only {@link #reshape(TraversalPolicy, TraversalPolicy) reshape blocks}.
 	 *
 	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention the chunk is
-	 * each batch entry's whole segmented sequence, one attention batch element, and every layer restricts each position to its {@link ResamplingConfig#getWindowPositions() window}; the
-	 * layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
+	 * each batch entry's whole segmented sequence, one attention batch element, and every layer
+	 * restricts each position to its {@link ResamplingConfig#getAttentionWindow(int) window}; the layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
 	 *
 	 * <p>When {@link ResamplingConfig#isChunkMidpointShift()} is set, the first half of the layers run
 	 * on the standard contiguous chunks and the second half run on chunks shifted by half the effective
@@ -429,7 +429,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * padding, the window of each position and the gate of the feed-forward. With
 	 * {@link ResamplingConfig.AttentionWindow#CHUNKED chunked} attention the window spans the chunk, so
 	 * it masks nothing; with {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention it
-	 * is {@link ResamplingConfig#getWindowPositions()}. The gate is {@code sin(pi x)} (the asset's
+	 * is the configured window. Both are {@link ResamplingConfig#getAttentionWindow(int)}. The gate is {@code sin(pi x)} (the asset's
 	 * {@value #SINE_GATE_LAYER}) for the layers {@link ResamplingConfig#isSinusoidal(int)} selects and
 	 * SiLU for every other.</p>
 	 *

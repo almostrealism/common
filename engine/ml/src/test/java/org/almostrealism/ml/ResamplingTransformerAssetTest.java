@@ -230,7 +230,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	@Test(timeout = 300000)
 	public void windowedLayersMatchHostReference() {
 		ResamplingConfig config = slidingConfig();
-		assertEquals("window positions", 3, config.getWindowPositions());
+		assertEquals("window positions", 3, config.getAttentionWindow(12));
 		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
 		String key = layerKey(PREFIX, 0);
 		int length = 12;
@@ -291,7 +291,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 				false, true, 3.0, 1, 1, 8);
 		ResamplingConfig encoder = ResamplingConfig.sliding(512, 1536, 24, 64, 16, 12,
 				true, true, 3.0, 1, 1, 0);
-		assertEquals("window in positions", 17, decoder.getWindowPositions());
+		assertEquals("window in positions", 17, decoder.getAttentionWindow(340));
 		assertEquals("feed-forward inner width", 4608, decoder.getInnerFfDim());
 		for (int i = 0; i < 12; i++) {
 			assertEquals("decoder layer " + i + " sinusoidal", i >= 5, decoder.isSinusoidal(i));

@@ -257,7 +257,7 @@ public class AudioGeneratorStableAudio3Test extends TestSuiteBase {
 				.withPaddingMask(true);
 
 		return new StableAudio3(config, null, new FixedConditioner(), autoencoder,
-				SAMPLE_RATE, MAX_SECONDS, HEADROOM).setSteps(2).setVerbose(false);
+				SAMPLE_RATE, MAX_SECONDS, HEADROOM, StableAudio3.MAX_SAMPLES).setSteps(2).setVerbose(false);
 	}
 
 	/**

@@ -154,15 +154,15 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		ResamplingConfig decoder = SAMEAutoEncoder.largeDecoderConfig();
 		assertEquals(ResamplingConfig.AttentionWindow.SLIDING, encoder.getWindow());
 		assertFalse(encoder.isChunkMidpointShift());
-		assertEquals(encoder.getSubChunkSize(), encoder.getWindowPositions());
+		assertEquals(encoder.getSubChunkSize(), encoder.getAttentionWindow(340));
 		assertEquals(12, encoder.getDepth());
 		assertEquals(12, decoder.getDepth());
 		for (int i = 0; i < 12; i++) {
 			assertFalse("encoder layer " + i, encoder.isSinusoidal(i));
 			assertEquals("decoder layer " + i, i >= 5, decoder.isSinusoidal(i));
 		}
-		assertEquals(0, SAMEAutoEncoder.smallEncoderConfig().getWindowPositions());
-		assertEquals(0, SAMEAutoEncoder.smallDecoderConfig().getWindowPositions());
+		assertEquals(33, SAMEAutoEncoder.smallEncoderConfig().getAttentionWindow(34));
+		assertEquals(33, SAMEAutoEncoder.smallDecoderConfig().getAttentionWindow(34));
 	}
 
 	/**
@@ -180,7 +180,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 		assertEquals(0, chunked.getAttentionWindow(1));
 
 		ResamplingConfig sliding = SAMEAutoEncoder.largeEncoderConfig();
-		assertEquals(17, sliding.getWindowPositions());
+		assertEquals(17, sliding.getAttentionWindow(17));
 		assertEquals(340, sliding.getAttentionLength(340));
 		assertEquals(1, sliding.getAttentionLength(1));
 		assertEquals(17, sliding.getAttentionWindow(340));

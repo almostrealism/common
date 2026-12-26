@@ -182,9 +182,10 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 		shapes.forEach((key, dims) -> values.put(key, new PackedCollection(shape(dims)).randnFill(random)));
 		StateDictionary weights = new StateDictionary(values);
 
+		Runnable[] stageRun = new Runnable[2];
+
 		try {
 			OperationProfileNode profile = new OperationProfileNode(stage);
-			Runnable[] stageRun = new Runnable[2];
 			long start = System.nanoTime();
 			profile(profile, () -> () -> {
 				Runnable[] built = build.apply(weights);
@@ -206,14 +207,13 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 					(reading.peakTracked() - baseline) / MemoryPeakSampler.MB,
 					reading.peakPhysical() / MemoryPeakSampler.MB));
 			log(rows.get(rows.size() - 1));
-			stageRun[1].run();
 		} catch (RuntimeException | OutOfMemoryError e) {
 			String failure = stage + " failed: " + e;
 			warn(failure);
 			rows.add(failure);
 			failures.add(failure);
 		} finally {
-			// TODO(review): run the stage's release here too, so a failed stage does not leak into later baselines
+			if (stageRun[1] != null) stageRun[1].run();
 			weights.destroy();
 		}
 	}

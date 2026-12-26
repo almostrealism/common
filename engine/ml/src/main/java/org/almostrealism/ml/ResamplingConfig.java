@@ -66,7 +66,7 @@ public class ResamplingConfig {
 		/**
 		 * Sliding-window attention (used by SAME-L): the whole segmented sequence is one attention
 		 * batch element, and each position attends to the positions at most
-		 * {@link ResamplingConfig#getWindowPositions()} before or after it. The chunk size is one segment,
+		 * {@link ResamplingConfig#getAttentionWindow(int)} before or after it. The chunk size is one segment,
 		 * which only aligns the input.
 		 */
 		SLIDING
@@ -264,17 +264,6 @@ public class ResamplingConfig {
 	public AttentionWindow getWindow() { return window; }
 
 	/**
-	 * The sliding window on each side in positions of the segmented sequence: the window in
-	 * segments times the segment length {@code stride + 1}, as the reference's
-	 * {@code _get_sliding_window_size} computes it.
-	 *
-	 * @return the window in positions, or zero for chunked attention
-	 */
-	public int getWindowPositions() {
-		return slidingWindow * getSubChunkSize();
-	}
-
-	/**
 	 * The length of the sequence each attention batch element covers, for a segmented sequence of the
 	 * given length: the {@link #getEffectiveChunkSize() effective chunk} for chunked attention, and the
 	 * whole segmented sequence for sliding-window attention, which does not fold it into chunks.
@@ -288,14 +277,16 @@ public class ResamplingConfig {
 
 	/**
 	 * How many positions before and after its own each position attends to, within an attention batch
-	 * element of the given length: {@link #getWindowPositions()} for sliding-window attention, and for
-	 * chunked attention a window spanning the element ({@code attentionLength - 1}), which masks nothing.
+	 * element of the given length. For sliding-window attention this is the configured window, whatever
+	 * the length: the window in segments times the segment length {@code stride + 1}, as the
+	 * reference's {@code _get_sliding_window_size} computes it. For chunked attention it is a window
+	 * spanning the element ({@code attentionLength - 1}), which masks nothing.
 	 *
 	 * @param attentionLength the attention sequence length ({@link #getAttentionLength(int)})
 	 * @return the window on each side, in positions
 	 */
 	public int getAttentionWindow(int attentionLength) {
-		return window == AttentionWindow.SLIDING ? getWindowPositions() : attentionLength - 1;
+		return window == AttentionWindow.SLIDING ? slidingWindow * getSubChunkSize() : attentionLength - 1;
 	}
 
 	/**
