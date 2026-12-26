@@ -50,8 +50,8 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 
 	/**
 	 * A forward run of a system recorded as a trainer records it: the initial state and the drive
-	 * rows are written by boundary inputs, and the trajectory, drive, final state and readout are
-	 * recorded. It also holds the adjoint built over those recordings.
+	 * rows are written by boundary inputs, and the trajectory, final state and readout are recorded.
+	 * It also holds the adjoint built over those recordings and the drive sequence.
 	 */
 	private class RecordedRun implements Destroyable {
 		/** The system. */
@@ -72,8 +72,6 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		final SimulationRunner forward;
 		/** The before-step state recording. */
 		final SimulationRunner.Recording trajectory;
-		/** The before-step drive recording. */
-		final SimulationRunner.Recording drives;
 		/** The final state. */
 		final SimulationRunner.Recording finalState;
 		/** The readout recording. */
@@ -110,7 +108,6 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 			forward.addInput(steps, a(cp(state), cp(initial)));
 			forward.addInput(1, a(cp(d), rows(shape(1, N), cp(drive), cp(step)).reshape(d.getShape())));
 			trajectory = forward.recordBeforeStep(cp(state), 1, steps);
-			drives = forward.recordBeforeStep(cp(d), 1, steps);
 			finalState = forward.record(cp(state), steps, 1);
 			output = forward.record(readout, interval, steps / interval);
 		}
@@ -132,7 +129,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		 * @param targets the targets
 		 */
 		void buildAdjoint(List<Producer<PackedCollection>> targets) {
-			adjoint = new TemporalAdjoint(system, trajectory.getBuffer(), drives.getBuffer(),
+			adjoint = new TemporalAdjoint(system, trajectory.getBuffer(), drive,
 					finalState.getBuffer(), readout, lossGradient, driveGradient, targets);
 			adjointRunner = adjoint.runner(DT, null);
 		}
@@ -269,7 +266,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	 * fast math divides by a constant by multiplying with its reciprocal, and
 	 * {@code 82 * (1 / 41)} at FP32 and {@code 98 * (1 / 49)} at FP64 are just below 2, so a row
 	 * selected by a quotient that is a whole number would be truncated to the one before it. The
-	 * injection must divide the forward time, whose quotient is not whole when it is due.
+	 * injection must select its row without a division.
 	 */
 	@Test(timeout = 300000)
 	public void injectionRowWithInexactReciprocal() {
@@ -473,7 +470,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		PackedCollection uneven = new PackedCollection(shape(3, 4));
 
 		try {
-			new TemporalAdjoint(p.population, run.trajectory.getBuffer(), run.drives.getBuffer(),
+			new TemporalAdjoint(p.population, run.trajectory.getBuffer(), run.drive,
 					run.finalState.getBuffer(), run.readout, uneven, run.driveGradient, List.of());
 			Assert.fail("The loss gradient must be rejected");
 		} catch (IllegalArgumentException expected) {
@@ -552,7 +549,7 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		class ExposedInjection extends TemporalAdjoint {
 			/** Creates the adjoint of the recorded run, without targets. */
 			ExposedInjection() {
-				super(run.system, run.trajectory.getBuffer(), run.drives.getBuffer(),
+				super(run.system, run.trajectory.getBuffer(), run.drive,
 						run.finalState.getBuffer(), run.readout, run.lossGradient,
 						run.driveGradient, new ArrayList<>());
 			}

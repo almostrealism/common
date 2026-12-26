@@ -91,13 +91,15 @@ runner has:
   *after* the system's `Lifecycle.reset()` and `Setup.setup()` (either may clear the state);
 - a boundary input at interval 1 writing row `t` of the drive sequence into `getDrive()` (an
   integer row gather, `CollectionFeatures.rows`);
-- before-step recordings of the state (the trajectory) and of the drive, at interval 1;
+- a before-step recording of the state (the trajectory) at interval 1;
 - an after-step recording of the state at interval `T`, capacity 1 (the final state `r_T`);
 - an after-step recording of the readout `h` at interval `k`: the model output, `(T/k, width)`.
 
-The backward pass reads only these recordings, never the caller's collections, so a caller may
-bind another drive and initial state for the next pass as soon as a call returns. The contents of
-the collections given to a pass must not change until its completion has fired.
+The drive is not recorded: step `t` reads the row the interval-1 input wrote, so the owned drive
+sequence already holds what every step read. The backward pass reads only the recordings and the
+model's own copies of the drive sequence and loss gradient, never the caller's collections, so a
+caller may bind another drive and initial state for the next pass as soon as a call returns. The
+contents of the collections given to a pass must not change until its completion has fired.
 
 ---
 
@@ -106,7 +108,7 @@ the collections given to a pass must not change until its completion has fired.
 Adjoint step `m` handles forward time `t = T − 1 − m` (from the adjoint runner's device counter).
 It is four kinds of operation, each a global synchronization per the step contract:
 
-1. **Restore**: row `t` of the trajectory into the state, row `t` of the drive recording into the
+1. **Restore**: row `t` of the trajectory into the state, row `t` of the drive sequence into the
    drive.
 2. **Parameter and drive VJPs**: each trained parameter's accumulator gains
    `F.delta(θ, OUT, λ)`; row `t` of the drive gradient is written by
@@ -195,8 +197,9 @@ warm-up pass (which includes compilation). The test saves the operation profile 
 The design projected the adjoint step at 2–3× the forward step; the measured ratio is 2.8–3.3 on
 FP32 and 6.4 on FP64. At this size every step is dominated by dispatch and by the recordings, not
 by arithmetic: a `Recording` write rewrites its whole `(capacity, width)` buffer (the slot update
-keeps every other row), so each of the forward's interval-1 recordings costs `O(T · n)` per step,
-and the largest single operations in the profile are those writes. The same test asserts that
+keeps every other row), so the forward's interval-1 recording costs `O(T · n)` per step, and the
+largest single operations in the profile are such writes. The figures were measured when the
+forward also recorded the drive at interval 1, a write it no longer makes. The same test asserts that
 every captured gradient is finite and not all zero.
 
 With the gain and time constant read from memory, the scalar-constructor population still reaches
@@ -210,7 +213,7 @@ against the FP64 rates.
 ## 8. Known limits
 
 - **Checkpointing is not implemented.** Memory is `T × n` for the trajectory plus `T × n_in` for
-  the drive recording and the same again for the owned drive sequence. At the connectome scale of
+  the owned drive sequence and the same again for the drive gradient. At the connectome scale of
   11,751 types and `T = 200` the trajectory is 2.35 M values.
 - **One state collection.** A system with several state vectors packs them into one.
 - **No trainable readout.** See the readout contract.

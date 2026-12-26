@@ -61,13 +61,13 @@ import java.util.stream.Stream;
  *       is given) into owned buffers, resets the forward runner and runs {@code T} steps. Boundary
  *       inputs write the initial state before step 0 (after the system's reset and setup, which
  *       may clear the state) and row {@code t} of the drive sequence before step {@code t}. The
- *       forward records, before each step, the state (the trajectory) and the drive, and after
- *       the last step the final state {@code r_T}.</li>
+ *       forward records the state before each step (the trajectory) and, after the last step, the
+ *       final state {@code r_T}.</li>
  *   <li>{@link #submitBackward} copies the loss gradient into an owned buffer, resets the adjoint
  *       runner, runs {@code T} adjoint steps, copies {@code ∂L/∂r_0} out and applies the parameter
- *       updates. The adjoint reads only what the forward recorded, never the caller's drive,
- *       initial state or gradient collections, so a caller may bind others for the next pass as
- *       soon as a call returns.</li>
+ *       updates. The adjoint reads only the forward's recordings and the model's own copies of the
+ *       drive sequence and loss gradient, never the collections given to a pass, so a caller may
+ *       bind others for the next pass as soon as a call returns.</li>
  * </ul>
  * <p>Every operation of a pass is chained on the one before it, the steps through
  * {@link SimulationRunner#submit(long, Semaphore)}, and the pass returns the completion of the
@@ -140,7 +140,10 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	/** The update slots, keyed by parameter name in the system's order. */
 	private final Map<String, ParameterUpdate<PackedCollection>> updates;
 
-	/** The drive sequence of the current pass, {@code (T, n_in)}. */
+	/**
+	 * The drive sequence of the current pass, {@code (T, n_in)}. The forward writes row {@code t}
+	 * into the system's drive before step {@code t}, and the adjoint restores the drive from it.
+	 */
 	@Owned
 	private PackedCollection driveSequence;
 
@@ -191,9 +194,6 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 
 	/** The trajectory, a before-step recording of the state. */
 	private SimulationRunner.Recording trajectory;
-
-	/** The drive recording, a before-step recording of the drive. */
-	private SimulationRunner.Recording drives;
 
 	/** The final state {@code r_T}. */
 	private SimulationRunner.Recording finalState;
@@ -315,7 +315,6 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		forward.addInput(1, a("trajectoryDrive", cp(drive),
 				rows(shape(1, driveSize), cp(driveSequence), cp(forwardStep)).reshape(drive.getShape())));
 		trajectory = forward.recordBeforeStep(cp(state), 1, steps);
-		drives = forward.recordBeforeStep(cp(drive), 1, steps);
 		finalState = forward.record(cp(state), steps, 1);
 		output = forward.record(readout, readoutInterval, readouts);
 	}
@@ -339,7 +338,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		});
 
 		TemporalAdjoint built = new TemporalAdjoint(system, trajectory.getBuffer(),
-				drives.getBuffer(), finalState.getBuffer(), readout, lossGradient,
+				driveSequence, finalState.getBuffer(), readout, lossGradient,
 				driveGradient, targets);
 
 		try {

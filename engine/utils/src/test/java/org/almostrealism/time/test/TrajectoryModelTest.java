@@ -596,7 +596,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	}
 
 	/**
-	 * The adjoint reads only what the forward recorded: overwriting the drive and initial-state
+	 * The adjoint reads only the model's own recordings and copies: overwriting the drive and initial-state
 	 * collections passed to the forward, after it returns and before the backward, does not change
 	 * the gradients.
 	 */

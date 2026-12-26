@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * Fixtures shared by the backpropagation-through-time tests: a small {@link RatePopulation} whose
@@ -101,78 +102,6 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 	}
 
 	/**
-	 * Returns the central difference {@code (L(x + ε e_i) − L(x − ε e_i)) / 2ε} of a loss with
-	 * respect to element {@code i} of a collection, restoring the element afterwards.
-	 *
-	 * @param values the collection to perturb
-	 * @param index  the element
-	 * @param loss   evaluates the loss for the current values
-	 * @return the numeric derivative
-	 */
-	protected double centralDifference(PackedCollection values, int index, DoubleSupplier loss) {
-		try (Perturbation perturbation = new Perturbation(values)) {
-			return perturbation.centralDifference(index, loss);
-		}
-	}
-
-	/**
-	 * Perturbs one element of a collection at a time through compiled assignments: the original
-	 * values are copied once, and each perturbation writes the copy plus {@code delta} at the
-	 * chosen element (a one-hot formed in the graph from a device-held index), so restoring the
-	 * original is exact.
-	 */
-	protected class Perturbation implements Destroyable {
-		/** A copy of its original contents. */
-		private final PackedCollection original;
-		/** The index of the perturbed element. */
-		private final PackedCollection index;
-		/** The perturbation. */
-		private final PackedCollection delta;
-		/** The compiled write of {@code original + delta · e_index}. */
-		private final Runnable write;
-
-		/**
-		 * @param values the collection to perturb
-		 */
-		Perturbation(PackedCollection values) {
-			int size = values.getMemLength();
-			this.original = new PackedCollection(values.getShape());
-			this.index = new PackedCollection(1);
-			this.delta = new PackedCollection(1);
-			cp(values).into(original).evaluate();
-			CollectionProducer oneHot = TrajectoryTestBase.this.equals(integers(0, size), cp(index), cp(delta), c(0.0));
-			this.write = a(cp(values), cp(original).add(oneHot.reshape(values.getShape()))).get();
-		}
-
-		/**
-		 * Returns the central difference of the loss with respect to one element and restores it.
-		 *
-		 * @param element the element
-		 * @param loss    evaluates the loss for the current values
-		 * @return the numeric derivative
-		 */
-		double centralDifference(int element, DoubleSupplier loss) {
-			double eps = differenceStep();
-			index.fill((double) element);
-			delta.fill(eps);
-			write.run();
-			double plus = loss.getAsDouble();
-			delta.fill(-eps);
-			write.run();
-			double minus = loss.getAsDouble();
-			delta.clear();
-			write.run();
-			return (plus - minus) / (2 * eps);
-		}
-
-		@Override
-		public void destroy() {
-			Try.runAll(List.of(() -> Destroyable.destroy(write), original::destroy,
-					index::destroy, delta::destroy));
-		}
-	}
-
-	/**
 	 * Compares every listed element of an analytic gradient with the central difference of the
 	 * loss with respect to the same element of the perturbed collection.
 	 *
@@ -184,10 +113,10 @@ public abstract class TrajectoryTestBase extends TestSuiteBase implements Gradie
 	 */
 	protected void assertGradients(String label, double[] analytic, PackedCollection values,
 								   int[] indices, DoubleSupplier loss) {
-		try (Perturbation perturbation = new Perturbation(values)) {
-			for (int i : indices) {
-				assertGradient(label + "[" + i + "]", analytic[i], perturbation.centralDifference(i, loss));
-			}
+		double[] numeric = centralDifferences(values,
+				i -> IntStream.of(indices).anyMatch(index -> index == i), loss, differenceStep())[0];
+		for (int i : indices) {
+			assertGradient(label + "[" + i + "]", analytic[i], numeric[i]);
 		}
 	}
 

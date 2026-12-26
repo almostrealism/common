@@ -160,6 +160,38 @@ public class ShapeRequirementTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Shape#requireBroadcastsInto(String, Object, TraversalPolicy)} returns the value when
+	 * every trailing axis of its shape has length 1 or that of the target.
+	 */
+	@Test(timeout = 30000)
+	public void requireBroadcastsIntoAcceptsBroadcastShapes() {
+		TraversalPolicy target = shape(4, 6);
+		for (TraversalPolicy accepted : new TraversalPolicy[] {
+				shape(1), shape(6), shape(1, 6), shape(4, 1), shape(4, 6)}) {
+			PackedCollection value = new PackedCollection(accepted);
+			Assert.assertSame(value, Shape.requireBroadcastsInto("Gain", value, target));
+		}
+	}
+
+	/**
+	 * {@link Shape#requireBroadcastsInto(String, Object, TraversalPolicy)} rejects a value of the
+	 * right total size on the wrong axes, one with more axes than the target, one of another
+	 * length, and a value that is not a {@link Shape}, naming the operation.
+	 */
+	@Test(timeout = 30000)
+	public void requireBroadcastsIntoRejectsOtherShapes() {
+		TraversalPolicy target = shape(6);
+		for (TraversalPolicy rejected : new TraversalPolicy[] {shape(6, 1), shape(1, 6), shape(3)}) {
+			PackedCollection value = new PackedCollection(rejected);
+			assertRejected("Gain has shape " + rejected + ", which does not broadcast into " + target,
+					() -> Shape.requireBroadcastsInto("Gain", value, target));
+		}
+
+		assertRejected("Gain cannot be performed without a TraversalPolicy",
+				() -> Shape.requireBroadcastsInto("Gain", shapeless(), target));
+	}
+
+	/**
 	 * Both {@link Shape#asShape} and {@link Shape#requireShape} reject a value
 	 * that is not a {@link Shape}, including {@code null}, naming the operation
 	 * given as the first argument.

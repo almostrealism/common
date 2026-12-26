@@ -46,7 +46,7 @@ import java.util.function.Supplier;
  * this adjoint. One step is four operations, each a global synchronization:</p>
  * <ol>
  *   <li><em>Restore.</em> Row {@code t} of the trajectory is written into the system's state and
- *       row {@code t} of the drive recording into its drive, gathered on integer row offsets
+ *       row {@code t} of the drive sequence into its drive, gathered on integer row offsets
  *       keyed on the device counter.</li>
  *   <li><em>Parameter and drive VJPs.</em> For every target {@code θ_i}, its accumulator gains
  *       {@code F.delta(θ_i, OUT, λ)}; row {@code t} of the drive gradient is written with
@@ -115,7 +115,7 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	/** The trajectory, {@code T} rows of the state; row {@code t} is {@code r_t}. */
 	private final PackedCollection trajectory;
 
-	/** The drive recording, {@code T} rows of the drive; row {@code t} is {@code u_t}. */
+	/** The drive sequence, {@code T} rows of the drive; row {@code t} is {@code u_t}. */
 	private final PackedCollection drives;
 
 	/** The recorded final state {@code r_T}. */
@@ -161,7 +161,8 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 * @param system          the system whose step is differentiated
 	 * @param trajectory      {@code T} rows of the state, row {@code t} holding {@code r_t}
 	 *                        (a before-step recording at interval 1)
-	 * @param drives          {@code T} rows of the drive, row {@code t} holding {@code u_t}
+	 * @param drives          {@code T} rows of the drive, row {@code t} holding the {@code u_t}
+	 *                        that forward step {@code t} read
 	 * @param finalState      the final state {@code r_T}
 	 * @param readout         the readout {@code h}, a function of the state alone
 	 * @param lossGradient    the gradient of the loss with respect to the readouts,
@@ -254,9 +255,6 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	 * @return the accumulators, owned by this adjoint
 	 */
 	public List<PackedCollection> getAccumulators() { return accumulators; }
-
-	/** Returns the borrowed buffer the drive gradient is written into. */
-	public PackedCollection getDriveGradient() { return driveGradient; }
 
 	/**
 	 * Returns the forward time {@code t = T − 1 − m} for the adjoint step the counter holds.
