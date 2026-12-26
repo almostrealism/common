@@ -65,7 +65,11 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
   `_require_dispatch_capable`). `controller_update_config` is never granted.
 - **No self-submission.** `workstream_submit_task` refuses a job token's submission to the
   caller's own workstream, because two agent sessions would commit to the same branch at once.
-  The collision guard also refuses a target that has a job in flight. The `queue_behind_inflight`
+  The collision guard also refuses a target that has a job in flight, and the controller's
+  `BranchSubmissionGate` refuses the same atomically for every source that submits through
+  `/api/submit`, so two submissions made close together cannot both pass; only
+  `concurrent_on_branch` waives it. A person's channel message and a completion-listener
+  wake-up queue their jobs without passing the gate. The `queue_behind_inflight`
   flag, which lifted that guard without ordering anything, has been removed and is refused
   (`submit_preflight.removed_queue_flag_refusal`). `queue_on_branch` replaces it: the controller
   queues the job behind the branch's in-flight work (`io.flowtree.api.BranchQueue`).
