@@ -100,7 +100,7 @@ public interface WeightGroup extends CollectionFeatures {
 	/**
 	 * Checks that this group holds every weight named in {@code shapes}, each stored with exactly
 	 * the shape given for it, as {@link Shape#requireShape(String, Object, TraversalPolicy)} compares
-	 * them: the same number of axes and the same length along each. Unlike
+	 * them: the same dimensions, order and rates, whatever the traversal axis. Unlike
 	 * {@link #require(String, TraversalPolicy)}, which hands the reader a view in the shape it
 	 * expects and so may ignore trailing dimensions of size one, this is the check for a reader
 	 * that computes with each tensor in the shape it is stored in. Only the shapes are examined
