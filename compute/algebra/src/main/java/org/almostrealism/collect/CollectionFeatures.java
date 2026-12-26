@@ -104,7 +104,9 @@ import java.util.stream.Stream;
  *   <li>{@link CollectionFeatures} (this interface) - {@code concat}, element indexing
  *       ({@code c(collection, index)}, {@code index}, {@code sizeOf}), {@code a} (assignment),
  *       {@code broadcast} (expanding a per-position value across a shape), the generic
- *       {@code compute} factories, and host-side utilities ({@code argmax}, {@code topK})</li>
+ *       {@code compute} factories, the position searches {@code indicesOfMax} and
+ *       {@code largestMask}, and their host-side counterparts for host-computed values
+ *       ({@code argmax}, {@code topK})</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -333,10 +335,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
 	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
-	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
-	 * row is the number of positions of the same row holding a larger value, or an equal value at an
-	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
-	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
+	 * it, found by the same search: the {@link IndexOfMaxComputation} for {@code k} positions of every
+	 * row, one pass over the row with {@code size * k} comparisons, whose positions are then marked by
+	 * comparing each of them with every position of the row (a {@code [rows, size, k]} grid). Ties
+	 * therefore go to the earlier position, and exactly {@code k} positions of every row are marked,
+	 * whatever values the row holds, including {@code NaN}.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -351,20 +354,11 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy grid = shape(rows, size, size);
-		CollectionProducer values = c(input).reshape(shape(rows, size));
-		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
-		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
-
-		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
-		CollectionProducer earlier = repeat(rows,
-				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
-				.reshape(grid);
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		TraversalPolicy grid = shape(rows, size, k);
+		CollectionProducer positions = new IndexOfMaxComputation(c(input).reshape(shape(rows, size)).traverse(1), k);
+		CollectionProducer position = integers(0, size).repeat(1, k).repeat(0, rows);
+		return equals(broadcast(grid, 2, positions), position, c(1.0), c(0.0))
+				.traverse(2).sum().reshape(inputShape);
 	}
 
 	/**
@@ -844,8 +838,18 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the index of the maximum value in the array. When the maximum occurs
-	 * more than once, the first occurrence is returned.
+	 * Returns the index of the maximum value in a host array. When the maximum occurs more than
+	 * once, the first occurrence is returned.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link AggregationFeatures#indexOfMax(Producer)}
+	 * for values that are computed on the host and never reside on the device, such as the scores
+	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
+	 * in a {@link PackedCollection} are searched with {@code indexOfMax} (or
+	 * {@link PackedCollection#argmax()}) instead: uploading a host array only to search it moves
+	 * host-computed data into device memory, which the memory policy forbids. The two searches are
+	 * the same: both hold the first element and replace it only with a strictly larger one, so they
+	 * agree on ties (the first occurrence) and on {@code NaN}, which is returned when it is the first
+	 * element and never chosen otherwise.</p>
 	 *
 	 * @param values the array to search
 	 * @return the index of the maximum value, or -1 if the array is empty
@@ -865,7 +869,15 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Returns the indices of the top-k values in descending order.
+	 * Returns the indices of the top-k values of a host array in descending order.
+	 *
+	 * <p>This is deliberately a host search, kept beside {@link #indicesOfMax(Producer, int)} for
+	 * values computed on the host that never reside on the device (the graph algorithms'
+	 * scores); see {@link #argmax(double[])} for why such values are not uploaded to be searched.
+	 * Values already in a {@link PackedCollection} use {@code indicesOfMax}. The two agree on
+	 * finite values, with ties to the lower index, but differ at the edges: this method never
+	 * chooses {@code NaN} and returns fewer than {@code k} positions when the remaining values
+	 * are negative infinity, where {@code indicesOfMax} always returns {@code k} positions.</p>
 	 *
 	 * @param values the array to search
 	 * @param k the number of top values to return

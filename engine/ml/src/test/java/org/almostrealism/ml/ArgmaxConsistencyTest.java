@@ -16,18 +16,20 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Pins the host-side argmax behavior shared by
+ * Pins the argmax behavior shared by
  * {@link org.almostrealism.collect.CollectionFeatures#argmax(double[])},
  * {@link PackedCollection#argmax()} and the greedy branch of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
- * the first such index when the maximum is tied, and {@code -1} for an empty input.
+ * the first such index when the maximum is tied, a {@code NaN} chosen only when it is the
+ * first element, and {@code -1} for an empty input.
  */
 public class ArgmaxConsistencyTest extends TestSuiteBase {
 
@@ -96,6 +98,29 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@code NaN} after the first element never displaces the current maximum, for the array
+	 * form, {@link PackedCollection#argmax()} and the greedy sampler alike, as their javadoc states.
+	 */
+	@Test(timeout = 30000)
+	public void nanAfterTheFirstIsNeverChosen() {
+		PackedCollection values = pack(1.0, Double.NaN, 3.0, Double.NaN, 2.0);
+		Assert.assertEquals(2, argmax(values.toArray()));
+		Assert.assertEquals(2, values.argmax());
+		Assert.assertEquals(2, AutoregressiveModel.sampleToken(values, SIZE, 0.0, 1.0, null));
+	}
+
+	/**
+	 * A {@code NaN} in the first position is held, because no comparison with it is true, so the
+	 * array form and {@link PackedCollection#argmax()} both return {@code 0}.
+	 */
+	@Test(timeout = 30000)
+	public void nanFirstIsHeld() {
+		PackedCollection values = pack(Double.NaN, 1.0, 3.0, 2.0, -1.0);
+		Assert.assertEquals(0, argmax(values.toArray()));
+		Assert.assertEquals(0, values.argmax());
+	}
+
+	/**
 	 * The greedy sampler considers only the first {@code vocabSize} logits.
 	 */
 	@Test(timeout = 30000)
@@ -116,5 +141,15 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 
 		int emptyVocabToken = AutoregressiveModel.sampleToken(distinct(), 0, 0.0, 1.0, null);
 		Assert.assertEquals(argmax(new double[0]), emptyVocabToken);
+	}
+
+	/**
+	 * {@link PackedCollection#argmax()} has no empty case to answer: no collection, not even a
+	 * view, can be built with zero elements, so the device search always has a position to choose.
+	 */
+	@Test(timeout = 30000)
+	public void emptyCollectionCannotExist() {
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> distinct().range(new TraversalPolicy(true, 0)));
 	}
 }

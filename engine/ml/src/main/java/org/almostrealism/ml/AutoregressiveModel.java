@@ -509,8 +509,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 	/**
 	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering.
 	 *
-	 * <p>When temperature is 0 or random is null, uses greedy argmax.
-	 * Otherwise applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
+	 * <p>When temperature is 0 or random is null, uses greedy argmax: the device position search
+	 * of {@link PackedCollection#argmax()} over the first {@code vocabSize} logits (the first of
+	 * tied maxima). A {@code vocabSize} of zero offers no token, and no zero-length view of the
+	 * logits can exist, so this method answers {@code -1} for it, as the array form
+	 * {@code argmax(double[])} answers an empty array. Otherwise applies temperature
+	 * scaling, optional nucleus filtering, and categorical sampling.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
@@ -521,11 +525,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
-		double[] values = logits.toArray(0, vocabSize);
-
 		if (temperature <= 0.0 || random == null) {
-			return Ops.o().argmax(values);
+			if (vocabSize == 0) return -1;
+			return logits.range(new TraversalPolicy(vocabSize)).argmax();
 		}
+
+		double[] values = logits.toArray(0, vocabSize);
 
 		double[] probs = new double[vocabSize];
 		double maxLogit = Double.NEGATIVE_INFINITY;
