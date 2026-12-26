@@ -66,6 +66,7 @@ import java.util.function.Supplier;
  *   <li>{@link LayerRoutingFeatures} (subtype) — accumulation, concatenation, residual,
  *       similarity, weighted-sum and other routing constructs that combine multiple sub-blocks</li>
  *   <li>{@link ActivationFeatures} (parent) — ReLU, SiLU, GELU, Softmax, Snake, etc.</li>
+ *   <li>{@link SinusoidalEncodingFeatures} — sinusoidal position tables and timestep embeddings</li>
  * </ul>
  * <p>{@code LayerFeatures} itself retains the foundational layer-construction primitives:
  * the {@code layer(...)} factories that wire forward and backward cells, shape-validation
@@ -159,7 +160,7 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures,
-		ResidualConvolutionFeatures, CouplingFlowFeatures {
+		ResidualConvolutionFeatures, CouplingFlowFeatures, SinusoidalEncodingFeatures {
 
 	/**
 	 * When {@code false} (default), composite operations (e.g., accumulation, product) are always
@@ -1080,35 +1081,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					.add(c(addend).reshape(shape(addendShape.getTotalSize())).traverse(0)
 							.repeat(repetitions).reshape(inputShape)), requirements);
 		};
-	}
-
-	/**
-	 * Returns the sinusoidal position table of the Transformer and of Whisper-style audio
-	 * encoders: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
-	 * and {@code cos(p * w_i)} in the rest, for {@code w_i = 10000^(-i / (channels / 2 - 1))}.
-	 * Each cosine is computed as the sine a quarter turn ahead, so the table is one element-wise
-	 * expression over its indices.
-	 *
-	 * @param length   the number of positions
-	 * @param channels the width of each position's embedding, even and at least four
-	 * @return the producer of the {@code [length, channels]} table
-	 * @throws IllegalArgumentException if {@code channels} is odd or smaller than four
-	 */
-	default CollectionProducer sinusoidalPositions(int length, int channels) {
-		if (channels % 2 != 0 || channels < 4) {
-			throw new IllegalArgumentException("A sinusoidal position table needs an even width of "
-					+ "at least four, not " + channels);
-		}
-
-		int half = channels / 2;
-		CollectionProducer index = integers(0, length * channels);
-		CollectionProducer position = floor(index.divide(c((double) channels)));
-		CollectionProducer channel = index.mod((double) channels);
-		CollectionProducer frequency = channel.mod((double) half)
-				.multiply(c(-Math.log(10000.0) / (half - 1))).exp();
-		CollectionProducer quarterTurns = floor(channel.divide(c((double) half)));
-		return sin(position.multiply(frequency).add(quarterTurns.multiply(c(Math.PI / 2))))
-				.reshape(shape(length, channels));
 	}
 
 	/**

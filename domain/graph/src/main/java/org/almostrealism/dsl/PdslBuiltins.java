@@ -1468,7 +1468,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 *
 	 * @param args {@code (length, channels)}
 	 * @return the producer of the {@code [length, channels]} table
-	 * @see org.almostrealism.layers.LayerFeatures#sinusoidalPositions(int, int)
+	 * @see org.almostrealism.layers.SinusoidalEncodingFeatures#sinusoidalPositions(int, int)
 	 */
 	private CollectionProducer callSinusoids(List<Object> args) {
 		if (args.size() != 2) {

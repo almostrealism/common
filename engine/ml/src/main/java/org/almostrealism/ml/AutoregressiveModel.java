@@ -188,6 +188,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	/** The single-element collection {@link #indexOfMax} writes the selected token into. */
 	private PackedCollection selected;
 
+	/** The number of logits {@link #indexOfMax} was compiled to consider. */
+	private int selectionSize;
+
 	/**
 	 * Creates a new autoregressive model with the specified components.
 	 *
@@ -530,6 +533,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @param vocabSize number of entries to consider, the same for every call on this generator
 	 * @param random    random number generator (null = greedy)
 	 * @return selected token index
+	 * @throws IllegalArgumentException if a greedy selection considers a different number of
+	 *                                  entries than the first one, for which the operation was compiled
 	 */
 	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
 		double temperature = getTemperature();
@@ -540,6 +545,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 		if (indexOfMax == null) {
 			selected = new PackedCollection(1);
 			indexOfMax = greedySelection(vocabSize);
+			selectionSize = vocabSize;
+		} else if (vocabSize != selectionSize) {
+			throw new IllegalArgumentException("Greedy selection was compiled for " + selectionSize
+					+ " entries, not " + vocabSize);
 		}
 
 		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);

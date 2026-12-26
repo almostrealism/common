@@ -662,8 +662,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Initializes the {@link #state(TraversalPolicy, Function) state} this block allocated, then
-	 * runs the setup of every child.</p>
+	 * <p>Initializes the {@link #state(TraversalPolicy, Function) state} this block allocated, and
+	 * then runs the setup of each child block in order.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {

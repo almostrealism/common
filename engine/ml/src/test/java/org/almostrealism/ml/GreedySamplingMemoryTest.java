@@ -78,4 +78,39 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 			model.getWeights().destroy();
 		}
 	}
+
+	/**
+	 * The greedy selection a generator compiles considers the number of entries of its first use,
+	 * so a later selection over a different number is refused rather than answered by an operation
+	 * compiled for another length.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void greedySelectionRefusesAnotherVocabularySize() {
+		CausalLanguageModel model = new CausalLanguageModel(7, 1, 4, 1, 0, 4, ROPE_BASE, new Random(3));
+		PackedCollection position = new PackedCollection(1);
+		PackedCollection embedBuffer = new PackedCollection(model.getInputShape());
+		PackedCollection logits = pack(0.5, 1.5, -1.0, 3.0, 0.0, -2.0, 1.0);
+
+		CompiledModel inference = null;
+		AutoregressiveModel<Integer> generator = null;
+
+		try {
+			inference = model.compile(false);
+			generator = AutoregressiveModel.of(inference, position, t -> embedBuffer, new Random(1));
+			generator.setTemperature(0.0);
+			AutoregressiveModel<Integer> greedy = generator;
+
+			Assert.assertEquals(3, greedy.sampleToken(logits, 7, null));
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> greedy.sampleToken(logits, 3, null));
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("compiled for 7 entries, not 3"));
+		} finally {
+			if (generator != null) generator.destroy();
+			if (inference != null) inference.destroy();
+			position.destroy();
+			embedBuffer.destroy();
+			logits.destroy();
+			model.getWeights().destroy();
+		}
+	}
 }
