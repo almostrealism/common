@@ -270,15 +270,6 @@ public class SimilarityLayout implements VectorFeatures, Destroyable {
 	}
 
 	/**
-	 * Releases the positions. The layout must not be read afterwards.
-	 */
-	@Override
-	public void destroy() {
-		if (coordinates != null) coordinates.destroy();
-		coordinates = null;
-	}
-
-	/**
 	 * Checks that a row belongs to a placed sample.
 	 *
 	 * @param row the row
