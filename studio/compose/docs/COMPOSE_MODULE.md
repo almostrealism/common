@@ -10,6 +10,7 @@ This module provides audio persistence, discovery, and composition tools.
 | `AudioLayerGroupLibrary` | Persist `AudioLayerGroup`s as first-class library entries, content-addressed by MD5 |
 | `AudioLayerPitch` | Single, authoritative accessor for the captured pitch of an `AudioLayer` |
 | `LibraryDestination` | Manages batched protobuf file paths (PREFIX_0.bin, PREFIX_1.bin, etc.) |
+| `PatternLayers` | Builds and follows `AudioLayer`s that carry a note pattern, the audio rendered from it and the variations made from it |
 | `PatternElementPersistence` | Lossless codec between `PatternLayer` / `PatternElement` / `PatternNote` and the `PatternLayerData` / `PatternData` / `PatternElementData` / `PatternNoteData` protobuf messages |
 | `PrototypeDiscovery` | Console app and reusable API for finding representative samples using graph algorithms |
 
@@ -239,6 +240,45 @@ that still carry it, and returns a `WaveDetails` whose `getData()` is
 `null` either way. A `WaveDetails` that will only be read for display or
 metadata can additionally call `releaseData()` to drop the raw audio and
 free that memory.
+
+## Patterns and Their Renderings as Audio Layers
+
+An `AudioLayer` can carry a note pattern: its `content` may be a `PatternData` (the same
+form `PatternElementPersistence` writes), beside inline audio, a library reference, MIDI or
+an `audio_file` path for rendered audio that is not a library entry. How a layer was made is
+recorded with the existing provenance fields rather than a separate structure:
+
+- A **pattern layer** has a `GENERATE` transform whose `parameters` are the values the
+  pattern was produced from (for example a genome). If it was made as a variation of another
+  pattern, `derived_from` names that pattern layer; a pattern made from parameters alone
+  names none. A pattern layer whose elements are not known keeps its transform and has no
+  content.
+- A **rendering layer** holds the rendered audio and has a `RENDER` transform: `derived_from`
+  names the pattern layer, `render` (`RenderSettings`) records the arrangement channels,
+  channel name, tempo, measures and the length of the audio, and `elapsed_millis` the time
+  the render took.
+
+`PatternLayers` builds both kinds of layer and indexes a group so the derivation can be
+followed:
+
+```java
+Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+        .addLayers(PatternLayers.pattern("p0", elements, genome, null))
+        .addLayers(PatternLayers.rendering("a0", "p0", "/renders/p0.wav", settings, 1234L))
+        .addLayers(PatternLayers.pattern("p1", variedElements, variedGenome, "p0"))
+        .build();
+
+PatternLayers layers = new PatternLayers(group);
+layers.roots();            // [p0]
+layers.variations("p0");   // [p1]
+layers.rendering("p0");    // a0
+PatternLayers.elements(layers.roots().get(0));
+```
+
+The index keeps `layer_id` unique, as `AudioLayerGroupPersistence.findLayer` does: when a
+corrupt group repeats an id, only the first layer with it is indexed, and a layer naming its
+own id in `derived_from` is ignored. The variations below the roots are therefore a tree,
+and a recursive walk down `variations` always ends.
 
 ## Pattern Layers
 
