@@ -109,7 +109,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * @param delaySeconds   delay before dispatch, or {@code 0} for immediate
      * @param selfNotify     when {@code true}, the job's own workstream is woken with
      *                       a follow-up job when this command completes; see
-     *                       {@code io.flowtree.jobs.CompletionListenerFanout#fanoutSelf}
+     *                       {@code io.flowtree.controller.CompletionListenerFanout#fanoutSelf}
      * @return the JSON submission response
      */
     Response handle(Workstream workstream, String command, String targetBranch, String repoUrl,

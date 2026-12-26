@@ -31,7 +31,7 @@ import java.util.concurrent.CompletableFuture;
  *
  * @author Michael Murray
  */
-class LabeledTestJob implements Job {
+public class LabeledTestJob implements Job {
 
 	/** The task identifier returned by {@link #getTaskId()}. */
 	private String taskId;
@@ -47,7 +47,7 @@ class LabeledTestJob implements Job {
 	 *
 	 * @param taskId the task identifier
 	 */
-	LabeledTestJob(String taskId) {
+	public LabeledTestJob(String taskId) {
 		this(taskId, Collections.emptyMap());
 	}
 
@@ -59,7 +59,7 @@ class LabeledTestJob implements Job {
 	 * @param taskId         the task identifier
 	 * @param requiredLabels the labels a node must carry; a {@code null} value is treated as none
 	 */
-	LabeledTestJob(String taskId, Map<String, String> requiredLabels) {
+	public LabeledTestJob(String taskId, Map<String, String> requiredLabels) {
 		this.taskId = taskId;
 		this.requiredLabels = requiredLabels == null
 				? Collections.emptyMap()

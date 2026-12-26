@@ -1,0 +1,10 @@
+diff --git a/engine/ml/src/test/java/org/example/CounterTest.java b/engine/ml/src/test/java/org/example/CounterTest.java
+index 1111111..2222222 100644
+--- a/engine/ml/src/test/java/org/example/CounterTest.java
++++ b/engine/ml/src/test/java/org/example/CounterTest.java
+@@ -4,4 +4,5 @@ public class CounterTest {
+     public void counts() {
++++attempts; Assume.assumeTrue(gpu());
+         run();
+     }
+ }
