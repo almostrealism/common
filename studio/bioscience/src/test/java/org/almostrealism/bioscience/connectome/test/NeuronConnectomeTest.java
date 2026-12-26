@@ -26,9 +26,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * {@link NeuronConnectome} on the synthetic connectome committed under
@@ -365,6 +367,49 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 			Files.delete(directory.resolve(NeuronConnectome.NEURONS_FILE));
 			Files.delete(directory.resolve(NeuronConnectome.TENSORS_FILE));
 			Files.delete(directory);
+		}
+	}
+
+	/**
+	 * The checksum of a loaded connectome is the SHA-256 of its tensors file that the conversion
+	 * script recorded in {@code SHA256SUMS}.
+	 */
+	@Test(timeout = 120000)
+	public void checksumMatchesRecordedDigest() throws IOException {
+		String recorded = Files.readAllLines(new File(synthetic(), "SHA256SUMS").toPath(), StandardCharsets.UTF_8)
+				.stream().map(line -> line.split("\\s+"))
+				.filter(fields -> fields[1].equals(NeuronConnectome.TENSORS_FILE))
+				.map(fields -> fields[0]).findFirst().orElseThrow();
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			Assert.assertEquals(recorded, connectome.getChecksum());
+		}
+	}
+
+	/**
+	 * The shuffle lookup the dataset tests share resolves the directory named
+	 * {@code <mode>-<seed>} under the shuffles' directory when it holds the connectome tensors.
+	 * The shuffles are copies of the synthetic connectome's tensors, written to a temporary
+	 * directory.
+	 */
+	@Test(timeout = 120000)
+	public void shuffleDirectoryResolvesModeAndSeed() throws IOException {
+		Path shuffles = Files.createTempDirectory("connectome-shuffles");
+		try {
+			for (String name : new String[] { "weights-0", "degree-3" }) {
+				Path directory = Files.createDirectory(shuffles.resolve(name));
+				Files.copy(new File(synthetic(), NeuronConnectome.TENSORS_FILE).toPath(),
+						directory.resolve(NeuronConnectome.TENSORS_FILE));
+			}
+
+			String property = "AR_SYNTHETIC_SHUFFLES_UNSET";
+			Assert.assertEquals(shuffles.resolve("weights-0").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "weights", 0));
+			Assert.assertEquals(shuffles.resolve("degree-3").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "degree", 3));
+		} finally {
+			try (Stream<Path> paths = Files.walk(shuffles)) {
+				paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+			}
 		}
 	}
 

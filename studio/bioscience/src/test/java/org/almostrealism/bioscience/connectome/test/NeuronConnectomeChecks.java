@@ -79,6 +79,18 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The entries of {@code connectome.json} a shuffle shares with the connectome it was written
+	 * from: its dataset, source and source checksums, edge filter and sign rule, the neuron, edge,
+	 * synapse, excitatory-edge, inhibitory-edge and inhibitory-neuron totals, and the largest
+	 * in-degree, all of which a shuffle of either mode preserves.
+	 */
+	public static final String[] SHUFFLE_PROVENANCE_KEYS = {
+			"dataset", "source", "source_sha256", "neurons_rule", "sign", "min_count",
+			"neurons", "edges", "synapses", "excitatory_edges", "inhibitory_edges",
+			"inhibitory_neurons", "max_in_degree"
+	};
+
 	/** The directory under which converted datasets live by default. */
 	public static final String DERIVED = "/Users/Shared/models-derived";
 
@@ -207,6 +219,27 @@ public abstract class NeuronConnectomeChecks extends TestSuiteBase {
 		return !manifest.has(key) ? new long[0]
 				: StreamSupport.stream(manifest.get(key).spliterator(), false)
 						.mapToLong(e -> Long.parseLong(e.asText())).toArray();
+	}
+
+	/**
+	 * Returns the directory of one shuffle of a converted connectome, named {@code <mode>-<seed>},
+	 * failing the test on every host when its tensors are absent. It only locates the shuffle;
+	 * the caller verifies that it was written from the real connectome by the given mode and seed:
+	 * a shuffle of either mode preserves the edge count and the multiset of signed entries, so its
+	 * {@link #SHUFFLE_PROVENANCE_KEYS} must equal those of the real connectome, its stored tensors
+	 * must agree with its own totals ({@link #assertTotals}), and its {@code shuffle} record must
+	 * name the mode and seed.
+	 *
+	 * @param property         the property or environment variable naming the shuffles' directory
+	 * @param defaultDirectory the shuffles' directory when it is not set
+	 * @param mode             the shuffle mode, as {@code connectome_csr.py --shuffle} names it
+	 * @param seed             the shuffle seed
+	 * @return the directory of the shuffle
+	 */
+	protected File shuffleDirectory(String property, String defaultDirectory, String mode, int seed) {
+		String name = mode + "-" + seed;
+		return new File(requireResourceIn(property, defaultDirectory,
+				name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
 	}
 
 	/**

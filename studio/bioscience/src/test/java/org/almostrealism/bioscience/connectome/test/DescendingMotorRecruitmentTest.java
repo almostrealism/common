@@ -17,7 +17,6 @@
 package org.almostrealism.bioscience.connectome.test;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
 import org.almostrealism.collect.CollectionProducer;
@@ -251,25 +250,25 @@ public class DescendingMotorRecruitmentTest extends NeuronConnectomeChecks {
 
 	/**
 	 * Returns the directories of the first weight shuffles, failing the test when one is absent or
-	 * was not written from MaleCNS by the weight shuffle with its seed.
+	 * was not written from MaleCNS by the weight shuffle with its seed: its
+	 * {@link #SHUFFLE_PROVENANCE_KEYS} must equal those of the real MaleCNS conversion, and its
+	 * stored tensors must agree with its own totals.
 	 *
 	 * @param count the number of shuffles, seeds 0 to {@code count - 1}
 	 * @return the directories
-	 * @throws IOException if a shuffle's metadata cannot be read
+	 * @throws IOException if a shuffle's metadata or tensors cannot be read
 	 */
 	private File[] shuffles(int count) throws IOException {
-		// Near-copy of ConnectomeShuffleDatasetTest shuffle(mode, seed); tracker follow-up
-		// "Share the shuffle-directory lookup between connectome dataset tests"
 		JsonNode real = json(maleCns(), METADATA_FILE);
 		File[] directories = new File[count];
 		for (int seed = 0; seed < count; seed++) {
 			String name = "weights-" + seed;
-			directories[seed] = new File(requireResourceIn(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY,
-					name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
+			directories[seed] = shuffleDirectory(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, "weights", seed);
 			JsonNode metadata = json(directories[seed], METADATA_FILE);
-			for (String key : new String[] { "dataset", "source_sha256", "min_count", "neurons", "edges", "synapses" }) {
+			for (String key : SHUFFLE_PROVENANCE_KEYS) {
 				Assert.assertEquals(name + " " + key, real.get(key), metadata.get(key));
 			}
+			assertTotals(directories[seed]);
 			Assert.assertTrue(name + " records no shuffle", metadata.has("shuffle"));
 			Assert.assertEquals(name, "weights", metadata.get("shuffle").get("mode").asText());
 			Assert.assertEquals(name, seed, metadata.get("shuffle").get("seed").asInt());

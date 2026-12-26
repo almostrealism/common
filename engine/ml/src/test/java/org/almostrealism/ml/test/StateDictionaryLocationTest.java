@@ -29,8 +29,15 @@ import org.junit.Test;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -184,6 +191,83 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 				valuesOf(located, "first"), 0.0);
 		Assert.assertArrayEquals(valuesOf(parsed, "second"),
 				valuesOf(located, "second"), 0.0);
+	}
+
+	/**
+	 * A dictionary loaded from one library knows that file and its SHA-256 digest, which is the
+	 * digest of the file's bytes as {@code sha256sum} prints it; a dictionary built from a map of
+	 * weights was loaded from no file and has no checksum.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsTheDigestOfTheSourceFile() throws IOException, NoSuchAlgorithmException {
+		File dir = library(Precision.FP64);
+		File file = new File(dir, "weights.pb");
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of(file.getAbsoluteFile()),
+				weights.getSourceFiles().stream().map(File::getAbsoluteFile).toList());
+
+		String expected = HexFormat.of().formatHex(
+				MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file.toPath())));
+		Assert.assertEquals(expected, weights.getChecksum());
+
+		StateDictionary inMemory = new StateDictionary(new HashMap<>(Map.of("first", first())));
+		Assert.assertTrue(inMemory.getSourceFiles().isEmpty());
+		try {
+			inMemory.getChecksum();
+			Assert.fail("A dictionary loaded from no file gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			log("rejected=" + expectedFailure.getMessage());
+		}
+	}
+
+	/**
+	 * A dictionary loaded from several libraries lists each library it read, but not a file it
+	 * could not read, and has no single file to give a checksum of.
+	 */
+	@Test(timeout = 60000)
+	public void checksumRequiresExactlyOneSourceFile() throws IOException {
+		File dir = library(Precision.FP64);
+		File extra = new File(dir, "extra.pb");
+		extra.deleteOnExit();
+		try (FileOutputStream out = new FileOutputStream(extra)) {
+			Collections.CollectionLibraryData.newBuilder()
+					.addCollections(entry("third", first(), Precision.FP64))
+					.build().writeTo(out);
+		}
+
+		File broken = new File(dir, "broken.pb");
+		broken.deleteOnExit();
+		Files.write(broken.toPath(), new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF });
+
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of("extra.pb", "weights.pb"),
+				weights.getSourceFiles().stream().map(File::getName).sorted().toList());
+		Assert.assertArrayEquals(valuesOf(first()), valuesOf(weights, "third"), 0.0);
+		try {
+			weights.getChecksum();
+			Assert.fail("A dictionary loaded from two files gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			Assert.assertTrue(expectedFailure.getMessage(), expectedFailure.getMessage().endsWith(" 2"));
+		}
+	}
+
+	/**
+	 * The digest is kept once computed, so a dictionary still gives the identity of the file it
+	 * loaded after that file is gone; asked for the first time when the file is gone, it fails
+	 * rather than giving no identity. A {@link StateDictionary#group} view was loaded from no file.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsKeptAndRequiresAReadableFile() throws IOException {
+		File dir = library(Precision.FP64);
+		StateDictionary asked = new StateDictionary(dir.getAbsolutePath());
+		StateDictionary unasked = new StateDictionary(dir.getAbsolutePath());
+		String checksum = asked.getChecksum();
+		Assert.assertEquals(64, checksum.length());
+		Assert.assertTrue(asked.group("first").getSourceFiles().isEmpty());
+
+		Files.delete(new File(dir, "weights.pb").toPath());
+		Assert.assertEquals(checksum, asked.getChecksum());
+		Assert.assertThrows(UncheckedIOException.class, unasked::getChecksum);
 	}
 
 	/**

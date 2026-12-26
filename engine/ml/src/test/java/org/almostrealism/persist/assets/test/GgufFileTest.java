@@ -18,6 +18,7 @@ package org.almostrealism.persist.assets.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.persist.assets.GgufFile;
@@ -114,6 +115,20 @@ public class GgufFileTest extends TestSuiteBase {
 		} finally {
 			StateDictionary.enableMaterializeWeights = previous;
 		}
+	}
+
+	/** The GGUF file is the only source of its weights, even beside another file, and its digest identifies them. */
+	@Test(timeout = 60000)
+	public void recordsTheSourceFile() throws IOException {
+		Path directory = model().writeDirectory("model.gguf");
+		Path sidecar = Files.writeString(directory.resolve("config.json"), "{}");
+		sidecar.toFile().deleteOnExit();
+		File file = directory.resolve("model.gguf").toFile();
+		StateDictionary weights = new StateDictionary(directory.toString());
+		Assert.assertEquals(List.of(file.getAbsoluteFile()),
+				weights.getSourceFiles().stream().map(File::getAbsoluteFile).toList());
+		Assert.assertEquals(SystemUtils.digest(SystemUtils.SHA_256, file), weights.getChecksum());
+		weights.destroy();
 	}
 
 	/** The descriptors carry each tensor's type, dimensions, offset and size, in file order. */

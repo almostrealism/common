@@ -22,6 +22,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.Asset;
 import org.almostrealism.persist.assets.AssetGroup;
@@ -47,6 +48,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -132,6 +134,15 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * read them, so they are released with the dictionary in {@link #destroy()}.
 	 */
 	private final List<BlockQuantizedTensor> replacedQuantized = new ArrayList<>();
+
+	/**
+	 * The files the weights were loaded from: the GGUF file, the safetensors files, or the
+	 * protobuf libraries that were read. Empty for a dictionary built from a map of weights.
+	 */
+	private List<File> sourceFiles = List.of();
+
+	/** The SHA-256 digest of the single source file, computed on first request. */
+	private String checksum;
 
 	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
 	private GgufMetadata metadata;
@@ -266,6 +277,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		} else if (gguf.size() == 1) {
 			log("Located " + locateGguf(gguf.get(0)) + " weight tensors in " + gguf.get(0).getName());
 			logLoaded(1, "GGUF");
+			sourceFiles = List.copyOf(gguf);
 			return;
 		}
 
@@ -280,26 +292,64 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				log("Located " + locateSafetensors(file, shards) + " weight tensors in " + file.getName());
 			}
 			logLoaded(safetensors.size(), "safetensors");
+			sourceFiles = List.copyOf(safetensors);
 			return;
 		}
 
-		int total = available.stream()
+		List<File> read = available.stream()
 				.filter(f -> !f.getName().startsWith("."))
-				.mapToInt(weightFile -> {
+				.filter(weightFile -> {
 			try {
 				int loaded = enableMaterializeWeights ?
 						readWeights(weightFile) : locateWeights(weightFile);
 
 				log("Loaded " + loaded + " weight tensors from " +
 						weightFile.getName());
-				return 1;
+				return true;
 			} catch (Exception e) {
 				warn("Error reading weights from file " + weightFile.getName() + ": " + e.getMessage());
-				return 0;
+				return false;
 			}
-		}).sum();
+		}).collect(Collectors.toList());
 
-		logLoaded(total, "protobuf");
+		logLoaded(read.size(), "protobuf");
+		sourceFiles = List.copyOf(read);
+	}
+
+	/**
+	 * Returns the files the weights of this dictionary were loaded from: its GGUF file, its
+	 * safetensors files, or the protobuf libraries that were read. A dictionary built from a map of
+	 * weights, and a {@link #group} or {@link #overlay} view, was loaded from no file.
+	 *
+	 * @return the source files, possibly none
+	 */
+	public List<File> getSourceFiles() { return sourceFiles; }
+
+	/**
+	 * Returns the SHA-256 digest, in hexadecimal as {@code sha256sum} prints it, of the one file
+	 * the weights of this dictionary were loaded from, which identifies those weights in anything
+	 * derived from them. The digest is computed on the first request and kept, so a caller that
+	 * must identify the file as it was loaded asks for it straight after loading.
+	 *
+	 * @return the digest of the source file
+	 * @throws IllegalStateException if the weights were not loaded from exactly one file
+	 * @throws UncheckedIOException  if the file cannot be read
+	 */
+	public String getChecksum() {
+		if (checksum == null) {
+			if (sourceFiles.size() != 1) {
+				throw new IllegalStateException("A checksum identifies weights loaded from one file, but these were loaded from "
+						+ sourceFiles.size());
+			}
+
+			File file = sourceFiles.get(0);
+			checksum = SystemUtils.digest(SystemUtils.SHA_256, file);
+			if (checksum == null) {
+				throw new UncheckedIOException(new IOException("Unable to read " + file + " to compute its digest"));
+			}
+		}
+
+		return checksum;
 	}
 
 	/**
