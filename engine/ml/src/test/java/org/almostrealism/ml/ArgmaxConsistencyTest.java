@@ -28,7 +28,8 @@ import org.junit.Test;
  * {@link PackedCollection#argmax()} and the greedy branch of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
- * the first such index when the maximum is tied, and {@code -1} for an empty input.
+ * the first such index when the maximum is tied, a {@code NaN} chosen only when it is the
+ * first element, and {@code -1} for an empty input.
  */
 public class ArgmaxConsistencyTest extends TestSuiteBase {
 
@@ -94,6 +95,29 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 				.reshape(shape(2, 3)).traverse(1);
 		Assert.assertEquals(1, rows.get(0).argmax());
 		Assert.assertEquals(2, rows.get(1).argmax());
+	}
+
+	/**
+	 * A {@code NaN} after the first element never displaces the current maximum, for the array
+	 * form, {@link PackedCollection#argmax()} and the greedy sampler alike, as their javadoc states.
+	 */
+	@Test(timeout = 30000)
+	public void nanAfterTheFirstIsNeverChosen() {
+		double[] values = { 1.0, Double.NaN, 3.0, Double.NaN, 2.0 };
+		Assert.assertEquals(2, argmax(values));
+		Assert.assertEquals(2, pack(values).argmax());
+		Assert.assertEquals(2, AutoregressiveModel.sampleToken(pack(values), SIZE, 0.0, 1.0, null));
+	}
+
+	/**
+	 * A {@code NaN} in the first position is held, because no comparison with it is true, so the
+	 * array form and {@link PackedCollection#argmax()} both return {@code 0}.
+	 */
+	@Test(timeout = 30000)
+	public void nanFirstIsHeld() {
+		double[] values = { Double.NaN, 1.0, 3.0, 2.0, -1.0 };
+		Assert.assertEquals(0, argmax(values));
+		Assert.assertEquals(0, pack(values).argmax());
 	}
 
 	/**

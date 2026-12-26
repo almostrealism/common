@@ -19,7 +19,7 @@ package io.flowtree.tracker;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;

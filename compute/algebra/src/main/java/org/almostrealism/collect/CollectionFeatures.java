@@ -34,6 +34,7 @@ import org.almostrealism.collect.computations.CollectionRowGatherComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
+import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.collect.computations.IndexOfPositionComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.ReshapeProducer;
@@ -300,23 +301,17 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * Returns the positions of the {@code k} largest values of a vector, largest first, as a
 	 * {@code [k]} collection.
 	 *
-	 * <p>The selection is made by rank rather than by repeated searches, so its expression does
-	 * not grow with {@code k}. The rank of position {@code i} is the number of positions that
-	 * beat it: those holding a larger value, and those holding an equal value at an earlier
-	 * position, so every position has a distinct rank and ties go to the earlier position. Slot
-	 * {@code s} of the result is the one position whose rank is {@code s}. The comparisons form
-	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
-	 * hundred candidates).</p>
+	 * <p>Position {@code i} ranks above position {@code j} when it holds a larger value, or an
+	 * equal value and {@code i < j}: equal values are chosen in position order, so ties go to the
+	 * earlier position. Slot {@code s} of the result holds the position of rank {@code s}.</p>
 	 *
-	 * <p>For {@code k = 1} this method <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}:
-	 * it returns the {@code indexOfMax} computation of the vector, not a rank grid that happens to
-	 * select the same position. Asking for the single largest position therefore yields one
-	 * computation, one kernel program and one gradient rule, whichever of the two methods asks
-	 * for it. The rank grid is built only when more than one position is requested. An input that
-	 * its traversal already makes one group (a vector, or any shape traversed at axis 0, such as a
-	 * {@code (2, 3)} matrix with {@code traverse(0)}) is searched as it is, exactly as
-	 * {@code indexOfMax} searches it, and the result is its position in the flattened order; only
-	 * an input traversed into several groups is first reshaped to one vector of its total size.</p>
+	 * <p>Every {@code k} is the same computation: the {@link IndexOfMaxComputation} of the vector
+	 * searching for {@code k} positions, one pass over the vector that keeps the {@code k} best
+	 * positions seen so far ({@code size * k} comparisons, no intermediate storage). For
+	 * {@code k = 1} this method therefore <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}
+	 * of the vector: the same computation class, signature, kernel program and gradient rule. An
+	 * input of any shape traversed as one group is searched as it is, just as {@code indexOfMax}
+	 * searches it; an input traversed at a later axis is read as one vector by reshaping it.</p>
 	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
@@ -329,23 +324,8 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		if (k == 1) {
-			return indexOfMax(shape(input).getSize() == size ? input : reshape(shape(size), input));
-		}
-
-		CollectionProducer positions = integers(0, size).traverse(0);
-		CollectionProducer other = repeat(size, reshape(shape(size), input)).traverse(0);
-		CollectionProducer own = other.transpose();
-		CollectionProducer otherPosition = repeat(size, positions).traverse(0);
-		CollectionProducer ownPosition = otherPosition.transpose();
-		CollectionProducer earlier = greaterThan(ownPosition, otherPosition, c(1.0), c(0.0));
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(1).sum().reshape(shape(size));
-
-		CollectionProducer slot = repeat(size, integers(0, k).traverse(0)).traverse(0).transpose();
-		CollectionProducer chosen = equals(repeat(k, rank), slot, repeat(k, positions), c(0.0));
-		return chosen.traverse(1).sum().reshape(shape(k));
+		boolean singleGroup = shape(input).getTraversalAxis() == 0;
+		return new IndexOfMaxComputation(singleGroup ? input : reshape(shape(size), input), k);
 	}
 
 	/**
@@ -354,11 +334,12 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
-	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
-	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
-	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
-	 * exactly {@code k} positions of every row are marked. The comparisons form a
-	 * {@code [rows, size, size]} grid.</p>
+	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
+	 * it, found by the same search: the {@link IndexOfMaxComputation} for {@code k} positions of every
+	 * row, one pass over the row with {@code size * k} comparisons, whose positions are then marked by
+	 * comparing each of them with every position of the row (a {@code [rows, size, k]} grid). Ties
+	 * therefore go to the earlier position, and exactly {@code k} positions of every row are marked,
+	 * whatever values the row holds, including {@code NaN}.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -373,20 +354,11 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy grid = shape(rows, size, size);
-		CollectionProducer values = c(input).reshape(shape(rows, size));
-		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
-		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
-
-		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
-		CollectionProducer earlier = repeat(rows,
-				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
-				.reshape(grid);
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		TraversalPolicy grid = shape(rows, size, k);
+		CollectionProducer positions = new IndexOfMaxComputation(c(input).reshape(shape(rows, size)).traverse(1), k);
+		CollectionProducer position = integers(0, size).repeat(1, k).repeat(0, rows);
+		return equals(broadcast(grid, 2, positions), position, c(1.0), c(0.0))
+				.traverse(2).sum().reshape(inputShape);
 	}
 
 	/**
@@ -874,8 +846,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
 	 * in a {@link PackedCollection} are searched with {@code indexOfMax} (or
 	 * {@link PackedCollection#argmax()}) instead: uploading a host array only to search it moves
-	 * host-computed data into device memory, which the memory policy forbids. The two agree on
-	 * finite values and ties; this method never chooses {@code NaN}.</p>
+	 * host-computed data into device memory, which the memory policy forbids. The two searches are
+	 * the same: both hold the first element and replace it only with a strictly larger one, so they
+	 * agree on ties (the first occurrence) and on {@code NaN}, which is returned when it is the first
+	 * element and never chosen otherwise.</p>
 	 *
 	 * @param values the array to search
 	 * @return the index of the maximum value, or -1 if the array is empty

@@ -753,8 +753,8 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 
 	/**
 	 * A numeric constant without a dedicated constant type is rendered through the language's
-	 * literal formatting: floating-point values follow the precision, which replaces
-	 * non-finite values that have no literal of their own, and integral values that do not
+	 * literal formatting: floating-point values follow the precision, which renders a
+	 * non-finite value as the IEEE-754 division that yields it, and integral values that do not
 	 * fit a {@code long} are refused rather than truncated.
 	 */
 	@Test(timeout = 30000)
@@ -767,11 +767,11 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 
 		Assert.assertEquals("1.5", Constant.of(1.5f).getExpression(fp64));
 		Assert.assertEquals("1.5f", Constant.of(1.5f).getExpression(fp32));
-		Assert.assertEquals("0.0", Constant.of(Float.NaN).getExpression(fp64));
-		Assert.assertEquals("0.0f", Constant.of(Float.NaN).getExpression(fp32));
-		Assert.assertEquals(String.valueOf(Double.MAX_VALUE),
+		Assert.assertEquals("(0.0 / 0.0)", Constant.of(Float.NaN).getExpression(fp64));
+		Assert.assertEquals("(0.0f / 0.0f)", Constant.of(Float.NaN).getExpression(fp32));
+		Assert.assertEquals("(1.0 / 0.0)",
 				Constant.of(Float.POSITIVE_INFINITY).getExpression(fp64));
-		Assert.assertEquals(-Float.MAX_VALUE + "f",
+		Assert.assertEquals("(-1.0f / 0.0f)",
 				Constant.of(Float.NEGATIVE_INFINITY).getExpression(fp32));
 		Assert.assertEquals("0.25", Constant.of(new BigDecimal("0.25")).getExpression(fp64));
 		Assert.assertEquals("1.5", new ConstantValue<>(Double.class, 1.5).getExpression(fp64));

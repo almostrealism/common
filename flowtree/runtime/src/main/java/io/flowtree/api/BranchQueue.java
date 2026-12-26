@@ -28,7 +28,7 @@ import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.QueuedJob;
 import io.flowtree.controller.QueuedJob.State;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;

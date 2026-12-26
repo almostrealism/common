@@ -18,7 +18,6 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.flowtree.github.ReviewThread;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;

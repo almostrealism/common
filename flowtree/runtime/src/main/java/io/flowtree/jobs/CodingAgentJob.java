@@ -590,7 +590,7 @@ public class CodingAgentJob extends GitManagedJob {
      * <p>{@code false} unless granted, because the grant covers the guardrails
      * the session itself runs under. The controller decides per job, from the
      * workstream's own policy
-     * ({@link io.flowtree.workstream.Workstream#permitsAgentPermissionBypass(String)}),
+     * (its {@code permitsAgentPermissionBypass} setting, received as this flag),
      * so no branch-naming convention is built into the platform.</p>
      *
      * @return {@code true} when the grant is in effect for this job
