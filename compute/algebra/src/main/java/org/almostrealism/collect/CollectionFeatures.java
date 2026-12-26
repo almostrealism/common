@@ -377,10 +377,8 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * row's size, and ties go to the earlier position. A row is a run of the input's last axis.
 	 *
 	 * <p>This is the step of {@link #largestMask(Producer, Producer)}, which is how a selection by
-	 * rank is requested. The comparisons form a {@code [rows, size, size]} grid that is reduced as it is computed rather
-	 * than stored: its positions are repeats of an arithmetic sequence, which the optimizer keeps
-	 * inline, and every comparison of positions also depends on the values, so no part of the
-	 * grid is a constant that would be evaluated into a buffer of its own.</p>
+	 * rank is requested. The comparisons form a {@code [rows, size, size]} grid, which is summed
+	 * over its last axis to give the ranks.</p>
 	 *
 	 * @param input the values to rank, whose last axis holds each row
 	 * @return the producer of the ranks, in the shape of {@code input}
@@ -398,9 +396,9 @@ public interface CollectionFeatures extends GradientFeatures {
 		CollectionProducer otherPosition = repeat(rows * size, integers(0, size).traverse(0)).reshape(grid);
 		CollectionProducer ownPosition = repeat(rows, repeat(size, integers(0, size).traverse(1))
 				.reshape(shape(size, size)).traverse(0)).reshape(grid);
-		CollectionProducer earlierEqual = lessThan(otherPosition, ownPosition,
-				equals(other, own, c(1.0), c(0.0)), c(0.0));
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0)).add(earlierEqual);
+		CollectionProducer earlier = lessThan(otherPosition, ownPosition, c(1.0), c(0.0));
+		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
+				.add(equals(other, own, earlier, c(0.0)));
 		return beats.traverse(2).sum().reshape(inputShape);
 	}
 

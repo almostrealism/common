@@ -24,6 +24,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
 
@@ -175,6 +176,23 @@ public class CollectionComparisonComputation extends TransitiveDeltaExpressionCo
 	@Override
 	protected boolean isTransitiveArgumentIndex(int index) {
 		return index > 2;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A comparison only chooses between two of its inputs by comparing two others, so when every
+	 * input is a constant that is trivial to inline everywhere (an arithmetic sequence, a uniform
+	 * fill, or a projection of either), so is the comparison: a large grid comparing the positions
+	 * of a sequence with each other stays an expression of the index instead of becoming a buffer
+	 * the size of the grid. A comparison that reads any input worth storing is judged by the
+	 * general rule.</p>
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		return super.isMaterializableConstant() && getInputs().stream().skip(1)
+				.anyMatch(in -> !(in instanceof CollectionProducer)
+						|| ((CollectionProducer) in).isMaterializableConstant());
 	}
 
 	/**

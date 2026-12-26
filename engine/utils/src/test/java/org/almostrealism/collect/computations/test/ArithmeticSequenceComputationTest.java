@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
@@ -494,6 +495,27 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 		PackedCollectionRepeat repeated = new PackedCollectionRepeat(repeat, table.traverse(0));
 		Assert.assertTrue(repeated.isConstant());
 		Assert.assertTrue(repeated.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * A comparison answers as its inputs: a large grid comparing the positions of a sequence with
+	 * each other is as cheap to inline as the positions and is not isolated for its size, while a
+	 * comparison that reads a table worth storing (the sine of a sequence) still is.
+	 */
+	@Test(timeout = 30000)
+	public void comparisonOfPositionsIsNotIsolationTarget() {
+		int size = 256;
+		CollectionProducer other = repeat(size, integers(0, size).traverse(0)).reshape(shape(size, size));
+		CollectionProducer own = repeat(size, integers(0, size).traverse(1)).reshape(shape(size, size));
+		CollectionProducer earlier = lessThan(other, own, c(1.0), c(0.0));
+		CollectionProducer sines = lessThan(sin(other), own, c(1.0), c(0.0));
+
+		Assert.assertTrue(size * size > TraversableExpressionComputation.isolationConstantSizeThreshold);
+		Assert.assertTrue(earlier.isConstant());
+		Assert.assertFalse(earlier.isMaterializableConstant());
+		Assert.assertFalse(((Process<?, ?>) earlier).isIsolationTarget(ProcessContext.base()));
+		Assert.assertTrue(sines.isMaterializableConstant());
+		Assert.assertTrue(((Process<?, ?>) sines).isIsolationTarget(ProcessContext.base()));
 	}
 
 	/**

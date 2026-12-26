@@ -175,7 +175,8 @@ public interface CollectionProducer extends
 	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
 	 * that value is never cheaper to read than the value itself. A bare arithmetic sequence opts
 	 * out as well, so that its integer values are never rounded by a buffer's precision, and a
-	 * projection or reshape of any of these answers as its input does. A producer that is
+	 * projection or reshape of any of these answers as its input does, as does a comparison all of
+	 * whose inputs are such constants. A producer that is
 	 * {@link Algebraic#isZero(Object) zero} (for example a repeat of a zeros) is never
 	 * materializable, because isolating it would isolate the zeros it is built on.</p>
 	 *
