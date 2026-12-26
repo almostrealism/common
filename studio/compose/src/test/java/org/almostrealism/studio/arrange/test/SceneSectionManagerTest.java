@@ -33,6 +33,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 /**
@@ -233,7 +234,7 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 	/**
 	 * After {@link SceneSectionManager#destroy()}, a section added to the same manager reports,
 	 * and is resized from, its own genes: the destroyed sections' factories must not linger at
-	 * the indices the new sections take.
+	 * the indices the new sections take, nor their setup operations beside the new ones.
 	 */
 	@Test(timeout = 120000)
 	public void sectionsAddedAfterDestroyUseTheirOwnGenes() {
@@ -244,8 +245,12 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 
 		manager.destroy();
 		Assert.assertTrue("destroy removes every section", manager.getSections().isEmpty());
+		OperationList setup = (OperationList) manager.setup();
+		Assert.assertTrue("destroy removes every section's setup", setup.isEmpty());
 
 		manager.addSection(0, 2);
+		Assert.assertEquals("only the new section is set up", 1, setup.size());
+		Supplier<Runnable> addedSetup = setup.get(0);
 		List<Chromosome<PackedCollection>> genes = manager.getGenes(0);
 		for (int g = 0; g < genes.size(); g++) {
 			Assert.assertNotSame("genes " + g + " belong to the new section, not a destroyed one",
@@ -254,6 +259,8 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 
 		manager.resizeSection(0, 6);
 		Assert.assertEquals(List.of(6), lengths(manager));
+		Assert.assertEquals("a resize replaces the section's setup", 1, setup.size());
+		Assert.assertNotSame("the replaced section's setup is gone", addedSetup, setup.get(0));
 		for (int g = 0; g < genes.size(); g++) {
 			Assert.assertSame("the resize keeps the new section's genes " + g,
 					genes.get(g), manager.getGenes(0).get(g));
