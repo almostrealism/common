@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -488,15 +489,9 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramT
 	/**
 	 * Returns the central finite differences of a scalar function with respect to every element of
 	 * {@code values}, for each of several perturbation steps: element {@code [s][i]} of the result is
-	 * {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}. For each element
-	 * the function is evaluated at the steps in order, the positive perturbation of a step before its
-	 * negative one.
-	 *
-	 * <p>Each perturbed copy is written on the device by an assignment from a snapshot of the
-	 * unperturbed values plus a one-hot step whose position is a device-side counter, so the
-	 * perturbation never computes a value on the host and every kernel is compiled once. The
-	 * original values are restored, and the snapshot and compiled perturbations released, before
-	 * returning, including when {@code f} throws or a perturbation fails to compile.</p>
+	 * {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}. The perturbation
+	 * is performed, and the values restored, as by
+	 * {@link #centralDifferences(PackedCollection, IntPredicate, DoubleSupplier, double...)}.
 	 *
 	 * @param values the collection to perturb, which {@code f} must read
 	 * @param f      evaluates the function at the current contents of {@code values}
@@ -504,6 +499,31 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramT
 	 * @return the numeric derivatives for each step, each in memory order
 	 */
 	default double[][] centralDifferences(PackedCollection values, DoubleSupplier f, double... steps) {
+		return centralDifferences(values, i -> true, f, steps);
+	}
+
+	/**
+	 * Returns the central finite differences of a scalar function with respect to the selected
+	 * elements of {@code values}, for each of several perturbation steps: element {@code [s][i]} of
+	 * the result is {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}
+	 * when element {@code i} is selected and {@code NaN} when it is not. For each selected element,
+	 * in memory order, the function is evaluated at the steps in order, the positive perturbation of
+	 * a step before its negative one; it is not evaluated for the others.
+	 *
+	 * <p>Each perturbed copy is written on the device by an assignment from a snapshot of the
+	 * unperturbed values plus a one-hot step whose position is a device-side counter, so the
+	 * perturbation never computes a value on the host and every kernel is compiled once. The
+	 * original values are restored, and the snapshot and compiled perturbations released, before
+	 * returning, including when {@code f} throws or a perturbation fails to compile.</p>
+	 *
+	 * @param values   the collection to perturb, which {@code f} must read
+	 * @param selected whether to differentiate by the element at a position in memory order
+	 * @param f        evaluates the function at the current contents of {@code values}
+	 * @param steps    the perturbation steps
+	 * @return the numeric derivatives for each step, each in memory order
+	 */
+	default double[][] centralDifferences(PackedCollection values, IntPredicate selected,
+										  DoubleSupplier f, double... steps) {
 		int n = values.getMemLength();
 		TraversalPolicy flat = shape(n);
 		PackedCollection original = new PackedCollection(flat);
@@ -528,7 +548,13 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramT
 
 			double[][] result = new double[steps.length][n];
 			for (int i = 0; i < n; i++) {
+				boolean evaluate = selected.test(i);
 				for (int s = 0; s < steps.length; s++) {
+					if (!evaluate) {
+						result[s][i] = Double.NaN;
+						continue;
+					}
+
 					plus[s].run();
 					double up = f.getAsDouble();
 					minus[s].run();

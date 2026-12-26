@@ -21,6 +21,7 @@ import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.ProducerComputationBase;
 import io.almostrealism.code.ScopeLifecycle;
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.IndexSet;
 import io.almostrealism.collect.Shape;
@@ -264,14 +265,25 @@ public abstract class CollectionProducerComputationBase
 	/**
 	 * Computes the delta of this computation, as {@link CollectionProducer#delta(Producer,
 	 * ReduceAxis, Producer)} describes. The cases determined by identity alone are left to
-	 * that implementation; every other case is the {@link #deltaDependent dependent delta},
-	 * which is where the extension points of a computation's derivative begin. This method
-	 * is not overridden.
+	 * that implementation. A reduced delta is linear in its weight, so one with a weight that
+	 * is {@link Algebraic#isZero(Object) algebraically zero} is zero, and no input is
+	 * differentiated to find that out: the output-reduced delta of a step function ends at the
+	 * step, whatever its input is computed from. The exception is the output-reduced delta with
+	 * respect to a target whose shape carries an ordering: a computation may form it over the
+	 * stored members of the target rather than in its logical shape (see {@link ReduceAxis}), so
+	 * only the derivative of that computation knows the shape of the zeros. Every other case is
+	 * the {@link #deltaDependent dependent delta}, which is where the extension points of a
+	 * computation's derivative begin. This method is not overridden.
 	 */
 	@Override
 	public CollectionProducer delta(Producer<?> target, ReduceAxis axis, Producer<PackedCollection> weight) {
 		if (cannotMatch(target) || refersTo(target)) {
 			return CollectionProducerComputation.super.delta(target, axis, weight);
+		}
+
+		if (axis != ReduceAxis.NONE && weight != null && Algebraic.isZero(weight)
+				&& (axis == ReduceAxis.IN || shape(target).getOrder() == null)) {
+			return zeros(axis.resultShape(getShape(), shape(target)));
 		}
 
 		return deltaDependent(target, axis, weight);

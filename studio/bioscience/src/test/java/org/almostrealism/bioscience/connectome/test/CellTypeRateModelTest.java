@@ -100,11 +100,11 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 			 RatePopulation population = population(connectome)) {
 			Random random = new Random(10);
 			int n = population.getCount();
-			a(cp(population.getRates()), rand(shape(n), random).multiply(R_MAX)).get().run();
-			a(cp(population.getInput()), rand(shape(n), random).subtract(0.5)).get().run();
+			a(cp(population.getState()), rand(shape(n), random).multiply(R_MAX)).get().run();
+			a(cp(population.getDrive()), rand(shape(n), random).subtract(0.5)).get().run();
 
 			SimulationRunner runner = new SimulationRunner(population, DT);
-			SimulationRunner.Recording recording = runner.record(cp(population.getRates()), interval, steps / interval);
+			SimulationRunner.Recording recording = runner.record(cp(population.getState()), interval, steps / interval);
 			runner.run(steps);
 
 			double[] samples = recording.getBuffer().toArray();
@@ -272,7 +272,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 		try (CellTypeConnectome connectome = loadConnectome();
 			 RatePopulation population = population(connectome)) {
 			Random random = new Random(1000);
-			a(cp(population.getRates()), rand(shape(population.getCount()), random).multiply(R_MAX)).get().run();
+			a(cp(population.getState()), rand(shape(population.getCount()), random).multiply(R_MAX)).get().run();
 
 			SimulationRunner runner = new SimulationRunner(population, DT);
 			runner.run(warmup);
@@ -282,7 +282,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 			runner.destroy();
 
 			log("backend=" + backend() + " types=" + population.getCount() + " perStepMicros=" + micros);
-			assertTrue(Double.isFinite(population.getRates().toDouble(0)));
+			assertTrue(Double.isFinite(population.getState().toDouble(0)));
 		}
 	}
 }

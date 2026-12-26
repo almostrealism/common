@@ -26,7 +26,6 @@ import org.almostrealism.Ops;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.RandomProducer;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CollectionReceptor;
@@ -755,10 +754,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		return new DefaultBlock(inputShape, inputShape,
 				Cell.of((in, next) -> {
 					OperationList ops = new OperationList(name);
-					ops.add(into(name,
-							new CollectionSlotUpdateComputation(cacheShape, 1, rows * rowSize, rowSize, rowSize,
-									cache, c(in).reshape(shape(rowSize)), row),
-							cache, false));
+					ops.add(into(name, withRow(cache, row, c(in).reshape(shape(rowSize))), cache, false));
 					ops.add(next.push(in));
 					return ops;
 				}),

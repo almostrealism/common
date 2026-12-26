@@ -16,11 +16,14 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionExtremumComputation;
 import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -44,7 +47,7 @@ import java.util.function.UnaryOperator;
  *       chain rule passes on to every operand through the computation's element-wise
  *       partial derivatives.</li>
  *   <li>Element-wise functions of one operand (negation, the exponential, the logarithm, the
- *       trigonometric and hyperbolic functions, powers), mean-centering and standardization
+ *       trigonometric and hyperbolic functions, powers, extrema with a bound), mean-centering and standardization
  *       written as the formula it is, whose reduced deltas are also checked to form no
  *       computation larger than the function: no Jacobian.</li>
  * </ul>
@@ -410,6 +413,168 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 		assertElementwise(this::tanh, values, x -> 1.0 - Math.tanh(x) * Math.tanh(x));
 		assertElementwise(x -> x.pow(3.0), values, x -> 3.0 * x * x);
 		assertElementwise(CollectionProducer::sqrt, positive, x -> 0.5 / Math.sqrt(x));
+	}
+
+	/**
+	 * The rectifier {@code max(x, 0)} scales the weight (or the tangent) by its step, one where
+	 * the input is positive and zero elsewhere, without forming the diagonal Jacobian of the
+	 * function. A rate population's adjoint step differentiates through it, so a Jacobian here
+	 * would be the size of the square of the population.
+	 */
+	@Test(timeout = 60000)
+	public void rectifier() {
+		assertElementwise(this::rectify, new PackedCollection(shape(WIDE)).randnFill(),
+				x -> x > 0 ? 1.0 : 0.0);
+	}
+
+	/**
+	 * The element-wise maximum and minimum with a bound, on either side, and the clamp built from
+	 * both, scale the weight (or the tangent) by one where the target is selected and zero
+	 * elsewhere, without forming a Jacobian.
+	 */
+	@Test(timeout = 120000)
+	public void elementwiseExtrema() {
+		PackedCollection values = new PackedCollection(shape(WIDE)).randnFill();
+		assertElementwise(x -> max(x, c(0.25)), values, x -> x > 0.25 ? 1.0 : 0.0);
+		assertElementwise(x -> max(c(0.25), x), values, x -> x > 0.25 ? 1.0 : 0.0);
+		assertElementwise(x -> min(x, c(0.25)), values, x -> x < 0.25 ? 1.0 : 0.0);
+		assertElementwise(x -> min(c(0.25), x), values, x -> x < 0.25 ? 1.0 : 0.0);
+		assertElementwise(x -> bound(x, -0.5, 0.5), values, x -> Math.abs(x) < 0.5 ? 1.0 : 0.0);
+	}
+
+	/**
+	 * The absolute value scales by the sign of the target, the remainder of dividing by a constant
+	 * passes the weight through, and the floor has a derivative of zero, without forming a
+	 * Jacobian. The remainder is doubled so that its delta is not the weight itself.
+	 */
+	@Test(timeout = 60000)
+	public void absoluteValueRemainderAndFloor() {
+		PackedCollection values = new PackedCollection(shape(WIDE)).randnFill();
+		assertElementwise(this::abs, values, x -> x > 0 ? 1.0 : -1.0);
+		assertElementwise(x -> mod(x, c(0.75)).multiply(2.0), values, x -> 2.0);
+		assertElementwise(this::floor, values, x -> 0.0);
+	}
+
+	/**
+	 * The delta of the floor of a composite is algebraically zero on every axis, so a consumer
+	 * recognizes it and the derivative graph of the composite is not built only to be multiplied
+	 * by zero.
+	 */
+	@Test(timeout = 60000)
+	public void floorOfCompositeHasZeroDelta() {
+		CollectionProducer x = cp(new PackedCollection(shape(SIZE)).randnFill());
+		PackedCollection weights = new PackedCollection(shape(SIZE, SIZE)).randnFill();
+		PackedCollection vector = new PackedCollection(shape(SIZE)).randnFill();
+		CollectionProducer composite = tanh(matmul(cp(weights), exp(x)).reshape(shape(SIZE)).add(x));
+
+		CollectionProducer jacobian = floor(composite).delta(x);
+		Assert.assertTrue(Algebraic.isZero(jacobian));
+		Assert.assertEquals(shape(SIZE, SIZE), shape(jacobian));
+
+		for (ReduceAxis axis : new ReduceAxis[] {ReduceAxis.OUT, ReduceAxis.IN}) {
+			CollectionProducer reduced = floor(composite).delta(x, axis, cp(vector));
+			Assert.assertTrue(axis + " delta must be zero", Algebraic.isZero(reduced));
+			Assert.assertEquals(shape(SIZE), shape(reduced));
+		}
+	}
+
+	/**
+	 * The remainder {@code 5 mod x} of dividing by the target has the derivative {@code -q}, the
+	 * negated whole quotient, away from the values of {@code x} at which {@code q} jumps.
+	 */
+	@Test(timeout = 60000)
+	public void remainderByDependentDivisor() {
+		PackedCollection divisors = PackedCollection.of(0.7, 1.1, 1.9, 2.2, 3.0, 4.5);
+		assertElementwise(x -> mod(c(5.0), x), divisors, x -> -Math.floor(5.0 / x));
+	}
+
+	/**
+	 * The floating-point remainder truncates its quotient, so the whole quotient of {@code -5}
+	 * divided by a positive {@code x} is {@code -floor(5 / x)} and the derivative of
+	 * {@code -5 mod x} with respect to {@code x} is {@code floor(5 / x)}. A derivative built from
+	 * {@code floor(a / b)} would be one larger at every one of these divisors.
+	 */
+	@Test(timeout = 60000)
+	public void remainderOfNegativeDividendByDependentDivisor() {
+		PackedCollection divisors = PackedCollection.of(0.7, 1.1, 1.9, 2.2, 3.0, 4.5);
+		assertElementwise(x -> mod(c(-5.0), x), divisors, x -> Math.floor(5.0 / x));
+	}
+
+	/**
+	 * {@code max(sin(x), cos(x))} depends on the target through both operands, so each output
+	 * takes the derivative of the operand it selects.
+	 */
+	@Test(timeout = 60000)
+	public void maximumOfDependentOperands() {
+		assertElementwise(x -> max(sin(x), cos(x)), new PackedCollection(shape(WIDE)).randnFill(),
+				x -> Math.sin(x) > Math.cos(x) ? Math.cos(x) : -Math.sin(x));
+	}
+
+	/**
+	 * {@code rectify(x)} is the {@code max(x, 0)} computation itself: both are a
+	 * {@link CollectionExtremumComputation} with the same signature, the key their compiled kernel
+	 * is identified by. The shape of the result is that of {@code x}, whatever its traversal axis.
+	 */
+	@Test(timeout = 60000)
+	public void rectifierIsTheMaximumWithZero() {
+		PackedCollection values = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		CollectionProducer each = cp(values).traverseEach();
+		Assert.assertTrue(rectify(each).getClass().getSimpleName(),
+				rectify(each) instanceof CollectionExtremumComputation);
+		Assert.assertTrue(max(each, c(0.0)).getClass().getSimpleName(),
+				max(each, c(0.0)) instanceof CollectionExtremumComputation);
+		Assert.assertNotEquals(Signature.of(max(each, c(0.0))), Signature.of(min(each, c(0.0))));
+
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer x = cp(values).traverse(axis);
+			CollectionProducer rectified = rectify(x);
+			CollectionProducer maximum = max(x, c(0.0));
+			Assert.assertSame("axis " + axis, maximum.getClass(), rectified.getClass());
+			Assert.assertNotNull("axis " + axis, Signature.of(maximum));
+			Assert.assertEquals("axis " + axis, Signature.of(maximum), Signature.of(rectified));
+			Assert.assertEquals("axis " + axis, shape(x), shape(rectified));
+		}
+	}
+
+	/**
+	 * The operand order of a maximum with zero does not matter: {@code max(0, x)} has the signature
+	 * of {@code rectify(x)}, whether the zero is a constant or a collection of zeros, and the same
+	 * derivative, which is zero where {@code x} is zero.
+	 */
+	@Test(timeout = 60000)
+	public void maximumWithZeroIgnoresOperandOrder() {
+		PackedCollection values = PackedCollection.of(-1.5, 0.0, 2.5, 0.0, 0.25);
+		CollectionProducer x = cp(values);
+		Assert.assertEquals(Signature.of(rectify(x)), Signature.of(max(c(0.0), x)));
+		Assert.assertEquals(Signature.of(max(x, zeros(shape(x)))), Signature.of(max(zeros(shape(x)), x)));
+
+		assertElementwise(v -> max(c(0.0), v), values, v -> v > 0 ? 1.0 : 0.0);
+		assertElementwise(v -> max(zeros(shape(v)), v), values, v -> v > 0 ? 1.0 : 0.0);
+		assertElementwise(this::rectify, values, v -> v > 0 ? 1.0 : 0.0);
+	}
+
+	/**
+	 * A single value broadcast by a product or a quotient collects the contribution of every
+	 * output: {@code s · x} has the output-reduced delta {@code Σ g x} with respect to {@code s},
+	 * and {@code x / s} has {@code -Σ g x / s²}, each in the shape of {@code s}.
+	 */
+	@Test(timeout = 60000)
+	public void broadcastScalarTarget() {
+		PackedCollection input = new PackedCollection(shape(SIZE)).randnFill();
+		PackedCollection gradient = new PackedCollection(shape(SIZE)).randnFill();
+		PackedCollection scalar = PackedCollection.of(1.75);
+		double[] x = input.toArray();
+		double[] g = gradient.toArray();
+		double gx = 0;
+		for (int i = 0; i < SIZE; i++) gx += g[i] * x[i];
+
+		CollectionProducer s = cp(scalar);
+		CollectionProducer product = s.multiply(cp(input)).delta(s, ReduceAxis.OUT, cp(gradient));
+		CollectionProducer quotient = cp(input).divide(s).delta(s, ReduceAxis.OUT, cp(gradient));
+		Assert.assertEquals(1, shape(product).getTotalSize());
+		Assert.assertEquals(1, shape(quotient).getTotalSize());
+		assertMatches("product", new double[] { gx }, evaluate(product));
+		assertMatches("quotient", new double[] { -gx / (1.75 * 1.75) }, evaluate(quotient));
 	}
 
 	/**

@@ -131,6 +131,33 @@ public interface Shape<T> extends Traversable<T>, IndexSet, Describable {
 	}
 
 	/**
+	 * Requires that a value's shape {@link ShapeRelations#broadcastsInto(ShapeRelations) broadcasts
+	 * into} {@code target}, returning the value so the validated input can be used inline. This is
+	 * the check for an operand combined element-wise with a collection of shape {@code target}: a
+	 * value of shape {@code (1)} and one of shape {@code target} both pass, while a value with the
+	 * right total size but other axes (which would broadcast to a larger result) is rejected here
+	 * rather than when the computation is created.
+	 *
+	 * @param operation the name of the operation, used in the error message
+	 * @param value     the input that must broadcast into {@code target}
+	 * @param target    the shape {@code value} is combined into
+	 * @param <T>       the declared type of {@code value}
+	 * @return {@code value}
+	 * @throws IllegalArgumentException if {@code value} is not a {@link Shape}, or its shape does not
+	 *                                  broadcast into {@code target}
+	 * @see #requireShape(String, Object, TraversalPolicy)
+	 */
+	static <T> T requireBroadcastsInto(String operation, T value, TraversalPolicy target) {
+		TraversalPolicy actual = requireShape(operation, value);
+		if (!actual.broadcastsInto(target)) {
+			throw new IllegalArgumentException(operation + " has shape " + actual
+					+ ", which does not broadcast into " + target);
+		}
+
+		return value;
+	}
+
+	/**
 	 * Reshapes this object to the specified dimensions. The total number of elements
 	 * must remain the same. A dimension value of -1 indicates that dimension should
 	 * be inferred from the total size and other dimensions.

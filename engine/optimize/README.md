@@ -231,7 +231,7 @@ and throws `CancellationException` with the interrupt flag restored.
 
 ```java
 public class ModelOptimizer {
-    public ModelOptimizer(CompiledModel model, Supplier<Dataset<?>> dataset);
+    public ModelOptimizer(TrainableModel model, Supplier<Dataset<?>> dataset);
 
     public void setLossFunction(LossProvider loss);
     public void setLogFrequency(int frequency);

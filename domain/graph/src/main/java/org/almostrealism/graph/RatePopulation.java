@@ -16,7 +16,9 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -24,8 +26,13 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
-import org.almostrealism.time.Temporal;
+import org.almostrealism.time.DifferentiableTemporal;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -34,14 +41,37 @@ import java.util.function.Supplier;
  *
  * <p>The rates {@code r} follow</p>
  * <pre>
- *   tau * dr/dt = -r + f(g * s (.) (W r) + input)
+ *   tau (.) dr/dt = -r + f(g (.) s (.) (W r) + b + input)
  * </pre>
  * <p>where {@code W} is the {@code [n, n]} coupling matrix (row = target unit, column = source
  * unit, so the input to unit {@code i} is row {@code i} of {@code W} times the rates), {@code s}
  * an optional per-row scale of {@code n} values, {@code (.)} the element-wise product, {@code g}
- * a global gain and {@code input} an external drive the caller (or a boundary input of the
- * simulation loop owner) writes. Applying the row scale after the product is the same as
- * {@code diag(s) W r}, costs {@code n} multiplications per step, and never copies {@code W}.</p>
+ * the gain (one value for every unit, or one per unit), {@code b} a per-unit bias, {@code tau}
+ * the time constant (one value, or one per unit) and {@code input} an external drive the caller
+ * (or a boundary input of the simulation loop owner) writes. Applying the row scale after the
+ * product is the same as {@code diag(s) W r}, costs {@code n} multiplications per step, and never
+ * copies {@code W}.</p>
+ *
+ * <h2>Parameters</h2>
+ * <p>The gain, bias and time constant are collections read from device memory, so a trainer can
+ * update them in place whichever constructor built the population. A one-value gain or time
+ * constant is broadcast to every unit by the product or quotient that reads it, so the gradient
+ * with respect to it is the sum over units and has the collection's shape {@code (1)}. The decay
+ * {@code d = exp(-dt / tau)} is formed in the graph, so its gradient with respect to {@code tau}
+ * follows from the written formula.</p>
+ *
+ * <p>{@link #getParameters()} returns, in this order, {@code "weights"}, {@code "gain"} and
+ * {@code "bias"}. The time constant is deliberately not a parameter: a trainer may apply any
+ * update to a parameter, and nothing obliges an update to keep {@code tau} positive. Every element
+ * of the time constant must stay positive while a compiled step reads it; {@code tau < 0} gives
+ * {@code d > 1}, which breaks the bound on the rates, and {@code tau = 0} makes the decay's
+ * gradient not finite. This is a documented precondition on a borrowed collection, not a checked
+ * one. The row scale is not a parameter either.</p>
+ *
+ * <p>A trainable time constant is log-parameterized: a population built by
+ * {@link #withLogTimeConstant} holds {@code rho = log(tau)}, forms {@code tau = exp(rho)} in the
+ * graph, and adds {@code "logTimeConstant"} as a fourth parameter. {@code tau} is then positive for
+ * every finite {@code rho}, so no update can break the precondition above.</p>
  *
  * <h2>Activation</h2>
  * <p>The default activation is a saturating rectifier,
@@ -51,34 +81,37 @@ import java.util.function.Supplier;
  *
  * <h2>Integration</h2>
  * <p>One step is exponential Euler with the input to {@code f} held for the step: with
- * {@code decay = exp(-dt / tau)},</p>
+ * {@code d = exp(-dt / tau)},</p>
  * <pre>
- *   r' = decay * r + (1 - decay) * f(...)
+ *   r' = d (.) r + (1 - d) (.) f(...)
  * </pre>
- * <p>{@code r'} is a convex combination of {@code r} and a value of {@code f}, so with a bounded
- * activation and initial rates in {@code [0, rMax]} the rates stay in {@code [0, rMax]} for any
- * step size and any {@code W}. Boundedness is a property of the update, not of a well-chosen
- * gain; whether the rates settle rather than move within the bounds still depends on
- * {@code g * W}.</p>
+ * <p>{@code r'} is a convex combination of {@code r} and a value of {@code f} whenever
+ * {@code tau > 0}, so with a bounded activation and initial rates in {@code [0, rMax]} the rates
+ * stay in {@code [0, rMax]} for any step size and any {@code W}. Boundedness is a property of the
+ * update, not of a well-chosen gain; whether the rates settle rather than move within the bounds
+ * still depends on {@code g W}.</p>
  *
  * <h2>The step</h2>
- * <p>{@link #tick()} is one {@link OperationList} of two operations, following the step contract
- * of the simulation loop owner {@code SimulationRunner}: the update reads every unit's rate
- * through {@code W r}, so it writes a next-state collection, and a later operation copies that
- * back over the rates. The population owns no loop; a {@code SimulationRunner} steps it.</p>
+ * <p>The population is a {@link DifferentiableTemporal}: {@link #getState()} is the rates,
+ * {@link #getDrive()} the input and {@link #nextState()} the update above. {@link #tick()} is one
+ * {@link OperationList} of two operations, following the step contract of the simulation loop
+ * owner {@code SimulationRunner}: the update reads every unit's rate through {@code W r}, so it
+ * assigns {@link #nextState()} to a next-state collection, and a later operation copies that back
+ * over the rates. The population owns no loop; a {@code SimulationRunner} steps it.</p>
  *
  * <h2>Lifecycle</h2>
  * <p>The population owns its rates, next-state and input collections, declared {@link Owned},
  * and {@link #destroy()} releases them. It borrows the weight matrix and the row scale; the
  * caller manages their lifetime and must keep them alive while a compiled step that reads them
- * is in use.</p>
+ * is in use. The scalar constructor allocates its own gain, bias and time constant and releases
+ * them too; the collection constructor borrows them under the same rule as the weights.</p>
  *
  * <p>It is a stateful system rather than a single-signal graph element, so it is neither a
  * {@link org.almostrealism.graph.Cell} nor a block.</p>
  *
  * @author Michael Murray
  */
-public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
+public class RatePopulation implements DifferentiableTemporal, LayerFeatures, Destroyable {
 
 	/** The number of units. */
 	private final int count;
@@ -89,11 +122,23 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	/** The per-row scale of {@code count} values, borrowed, or {@code null} for none. */
 	private final Producer<PackedCollection> rowScale;
 
-	/** The global gain applied to the coupling input. */
-	private final double gain;
+	/** The gain, one value or one per unit. */
+	private final PackedCollection gain;
 
-	/** The per-step decay factor {@code exp(-dt / tau)}. */
-	private final double decay;
+	/** The bias, one value per unit. */
+	private final PackedCollection bias;
+
+	/** The time constant, one value or one per unit. */
+	private final PackedCollection timeConstant;
+
+	/** Whether {@link #timeConstant} holds {@code log(tau)} rather than {@code tau}. */
+	private final boolean logTimeConstant;
+
+	/** Whether {@link #gain}, {@link #bias} and {@link #timeConstant} are owned by this population. */
+	private final boolean ownsParameters;
+
+	/** The time step. */
+	private final double dt;
 
 	/** The maximum rate, the upper bound of the activation. */
 	private final double rMax;
@@ -110,9 +155,14 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	@Owned
 	private PackedCollection input;
 
+	/** The trainable parameters by name, in a fixed order. */
+	private final Map<String, PackedCollection> parameters;
+
 	/**
-	 * Creates a population. Its activation is the saturating rectifier
-	 * {@code f(x) = rMax * tanh(max(x, 0) / rMax)} unless a subclass overrides
+	 * Creates a population with one gain and one time constant for every unit and no bias. The
+	 * gain, a zero bias and the time constant are allocated as collections owned by the
+	 * population, so the step reads them as it reads borrowed ones. Its activation is the
+	 * saturating rectifier {@code f(x) = rMax * tanh(max(x, 0) / rMax)} unless a subclass overrides
 	 * {@link #activate(CollectionProducer)}.
 	 *
 	 * @param weights  the coupling matrix, {@code [n, n]}, row = target, column = source
@@ -127,28 +177,130 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	 */
 	public RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
 						  double gain, double dt, double tau, double rMax) {
-		TraversalPolicy shape = weights.getShape();
-		if (shape.getDimensions() != 2 || shape.length(0) != shape.length(1)) {
-			throw new IllegalArgumentException("weights must be a square matrix, not " + shape);
-		} else if (!(dt > 0.0) || !(tau > 0.0)) {
-			throw new IllegalArgumentException("dt and tau must be positive");
-		} else if (!(rMax > 0.0)) {
-			throw new IllegalArgumentException("rMax must be positive");
-		}
+		this(weights, rowScale, PackedCollection.of(gain), new PackedCollection(weights.getShape().length(0)),
+				PackedCollection.of(tau), false, true, tau, dt, rMax);
+	}
 
+	/**
+	 * Creates a population whose gain, bias and time constant are borrowed collections, read from
+	 * device memory by every step. The caller manages their lifetime, as for the weights, and
+	 * must keep every element of the time constant positive while a compiled step reads it.
+	 *
+	 * @param weights      the coupling matrix, {@code [n, n]}, row = target, column = source
+	 * @param rowScale     a producer of the per-row scale, {@code n} values, or {@code null}
+	 * @param gain         the gain, of shape {@code (1)} or {@code (n)}
+	 * @param bias         the bias, of shape {@code (n)}
+	 * @param timeConstant the rate time constant, of shape {@code (1)} or {@code (n)}, every
+	 *                     element positive
+	 * @param dt           the time step
+	 * @param rMax         the maximum rate, the upper bound of the activation
+	 * @throws IllegalArgumentException if {@code weights} is not square, a collection is null, the
+	 *                                  gain or time constant does not broadcast into {@code (n)},
+	 *                                  the bias is not of shape {@code (n)}, or {@code dt} or
+	 *                                  {@code rMax} is not positive
+	 */
+	public RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
+						  PackedCollection gain, PackedCollection bias, PackedCollection timeConstant,
+						  double dt, double rMax) {
+		this(weights, rowScale, gain, bias, timeConstant, false, false, Double.NaN, dt, rMax);
+	}
+
+	/**
+	 * Creates a population whose time constant is trainable: like the collection constructor, but
+	 * {@code logTimeConstant} holds {@code rho = log(tau)}, the step forms {@code tau = exp(rho)},
+	 * and {@link #getParameters()} adds {@code "logTimeConstant"} after the bias.
+	 *
+	 * @param weights         the coupling matrix, {@code [n, n]}, row = target, column = source
+	 * @param rowScale        a producer of the per-row scale, {@code n} values, or {@code null}
+	 * @param gain            the gain, 1 or {@code n} values
+	 * @param bias            the bias, {@code n} values
+	 * @param logTimeConstant the logarithm of the rate time constant, 1 or {@code n} values
+	 * @param dt              the time step
+	 * @param rMax            the maximum rate, the upper bound of the activation
+	 * @return the population, which borrows every collection it is given
+	 * @throws IllegalArgumentException as for the collection constructor
+	 */
+	public static RatePopulation withLogTimeConstant(PackedCollection weights, Producer<PackedCollection> rowScale,
+													 PackedCollection gain, PackedCollection bias,
+													 PackedCollection logTimeConstant, double dt, double rMax) {
+		return new RatePopulation(weights, rowScale, gain, bias, logTimeConstant, true, false,
+				Double.NaN, dt, rMax);
+	}
+
+	/**
+	 * Shared constructor. When {@code ownsParameters} is set the gain, bias and time constant were
+	 * allocated by the scalar constructor, the last from {@code scalarTau}; they are
+	 * released here if an argument is rejected, and by {@link #destroy()} otherwise.
+	 *
+	 * @param weights        the coupling matrix
+	 * @param rowScale       the per-row scale, or {@code null}
+	 * @param gain           the gain, 1 or {@code n} values
+	 * @param bias           the bias, {@code n} values
+	 * @param timeConstant   the time constant, or its logarithm, 1 or {@code n} values
+	 * @param logarithmic    whether {@code timeConstant} holds {@code log(tau)}
+	 * @param ownsParameters whether the gain, bias and time constant belong to this population
+	 * @param scalarTau      the scalar constructor's time constant, or {@code NaN}
+	 * @param dt             the time step
+	 * @param rMax           the maximum rate
+	 */
+	private RatePopulation(PackedCollection weights, Producer<PackedCollection> rowScale,
+						   PackedCollection gain, PackedCollection bias, PackedCollection timeConstant,
+						   boolean logarithmic, boolean ownsParameters, double scalarTau,
+						   double dt, double rMax) {
+		TraversalPolicy shape = weights.getShape();
 		this.count = shape.length(0);
-		if (rowScale != null && shape(rowScale).getTotalSizeLong() != count) {
-			throw new IllegalArgumentException("rowScale must hold one value per unit (" + count + ")");
+
+		try {
+			if (shape.getDimensions() != 2 || shape.length(0) != shape.length(1)) {
+				throw new IllegalArgumentException("weights must be a square matrix, not " + shape);
+			} else if (gain == null || bias == null || timeConstant == null) {
+				throw new IllegalArgumentException("gain, bias and timeConstant must not be null");
+			} else if (!(dt > 0.0) || (ownsParameters && !(scalarTau > 0.0))) {
+				throw new IllegalArgumentException("dt and tau must be positive");
+			} else if (!(rMax > 0.0)) {
+				throw new IllegalArgumentException("rMax must be positive");
+			} else if (rowScale != null && shape(rowScale).getTotalSizeLong() != count) {
+				throw new IllegalArgumentException("rowScale must hold one value per unit (" + count + ")");
+			}
+
+			Shape.requireBroadcastsInto("gain", gain, shape(count));
+			Shape.requireBroadcastsInto("timeConstant", timeConstant, shape(count));
+			Shape.requireShape("bias", bias, shape(count));
+		} catch (IllegalArgumentException e) {
+			if (ownsParameters) {
+				throw Try.runAfterFailure(e, gain::destroy, bias::destroy, timeConstant::destroy);
+			}
+
+			throw e;
 		}
 
 		this.weights = weights;
 		this.rowScale = rowScale;
 		this.gain = gain;
-		this.decay = Math.exp(-dt / tau);
+		this.bias = bias;
+		this.timeConstant = timeConstant;
+		this.logTimeConstant = logarithmic;
+		this.ownsParameters = ownsParameters;
+		this.dt = dt;
 		this.rMax = rMax;
 		this.rates = new PackedCollection(shape(count));
 		this.next = new PackedCollection(shape(count));
 		this.input = new PackedCollection(shape(count));
+		this.parameters = buildParameters();
+	}
+
+	/**
+	 * Builds the unmodifiable, insertion-ordered parameter map.
+	 *
+	 * @return the parameters by name
+	 */
+	private Map<String, PackedCollection> buildParameters() {
+		Map<String, PackedCollection> map = new LinkedHashMap<>();
+		map.put("weights", weights);
+		map.put("gain", gain);
+		map.put("bias", bias);
+		if (logTimeConstant) map.put("logTimeConstant", timeConstant);
+		return Collections.unmodifiableMap(map);
 	}
 
 	/**
@@ -176,17 +328,41 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	}
 
 	/**
-	 * Returns one step of the dynamics: the exponential-Euler update into the next-state buffer,
+	 * Returns the per-step decay {@code exp(-dt / tau)}, formed in the graph. It has one value for
+	 * each value of the time constant, so a time constant shared by every unit gives one decay,
+	 * which the products of {@link #nextState()} broadcast.
+	 *
+	 * @return a producer of the decay factors, in the shape of the time constant
+	 */
+	public CollectionProducer decay() {
+		CollectionProducer tau = logTimeConstant ? exp(cp(timeConstant)) : cp(timeConstant);
+		return exp(c(-dt).divide(tau));
+	}
+
+	/**
+	 * Returns the exponential-Euler update of the rates,
+	 * {@code d (.) r + (1 - d) (.) f(g (.) s (.) (W r) + b + input)}.
+	 *
+	 * @return a producer of the next rates, {@code [count]}
+	 */
+	@Override
+	public CollectionProducer nextState() {
+		CollectionProducer target = activate(couplingInput().multiply(cp(gain))
+				.add(cp(bias)).add(cp(input)));
+		CollectionProducer d = decay();
+		return d.multiply(cp(rates)).add(c(1.0).subtract(d).multiply(target));
+	}
+
+	/**
+	 * Returns one step of the dynamics: {@link #nextState()} assigned into the next-state buffer,
 	 * then the copy back over the rates.
 	 *
 	 * @return the two operations of one step
 	 */
 	@Override
 	public Supplier<Runnable> tick() {
-		CollectionProducer target = activate(couplingInput().multiply(gain).add(cp(input)));
-
 		OperationList tick = new OperationList("Rate Population Step");
-		tick.add(a("rateUpdate", cp(next), cp(rates).multiply(decay).add(target.multiply(1.0 - decay))));
+		tick.add(a("rateUpdate", cp(next), nextState()));
 		tick.add(a("rateCopyBack", cp(rates), cp(next)));
 		return tick;
 	}
@@ -194,14 +370,22 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	/** Returns the number of units. */
 	public int getCount() { return count; }
 
-	/** Returns the per-step decay factor {@code exp(-dt / tau)}. */
-	public double getDecay() { return decay; }
-
 	/** Returns the maximum rate, the upper bound of the activation. */
 	public double getMaxRate() { return rMax; }
 
-	/** Returns the global gain. */
-	public double getGain() { return gain; }
+	/** Returns the gain collection, 1 or {@code count} values. */
+	public PackedCollection getGain() { return gain; }
+
+	/**
+	 * Returns the time-constant collection, 1 or {@code count} values. It holds {@code log(tau)}
+	 * when {@link #isLogTimeConstant()}.
+	 *
+	 * @return the time-constant collection
+	 */
+	public PackedCollection getTimeConstant() { return timeConstant; }
+
+	/** Returns whether the time constant is held as its logarithm and is a trainable parameter. */
+	public boolean isLogTimeConstant() { return logTimeConstant; }
 
 	/** Returns the borrowed coupling matrix. */
 	public PackedCollection getWeights() { return weights; }
@@ -210,16 +394,46 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	 * Returns the rate of each unit, {@code [count]}. The caller may write an initial state into
 	 * it before a simulation starts.
 	 *
-	 * @return the rates
+	 * @return the rates, the state of the step
 	 */
-	public PackedCollection getRates() { return rates; }
+	@Override
+	public PackedCollection getState() { return rates; }
 
 	/**
 	 * Returns the external drive of each unit, {@code [count]}, initially zero. It is read by
 	 * every step, so writing it (directly before a run, or through a boundary input) changes the
 	 * drive from the next step on.
 	 *
-	 * @return the input collection
+	 * @return the input collection, the drive of the step
 	 */
-	public PackedCollection getInput() { return input; }
+	@Override
+	public PackedCollection getDrive() { return input; }
+
+	/**
+	 * Returns {@code "weights"}, {@code "gain"} and {@code "bias"}, in that order, followed by
+	 * {@code "logTimeConstant"} for a population built by {@link #withLogTimeConstant}.
+	 *
+	 * @return the trainable parameters by name
+	 */
+	@Override
+	public Map<String, PackedCollection> getParameters() { return parameters; }
+
+	/**
+	 * Releases the gain, bias and time constant when the scalar constructor allocated them and
+	 * then, through the overridden {@code destroy()}, the {@link Owned} rates, next-state and
+	 * input collections. Borrowed collections are not released, and every release is attempted
+	 * even when an earlier one fails.
+	 */
+	@Override
+	public void destroy() {
+		List<Runnable> releases = new ArrayList<>();
+		if (ownsParameters) {
+			releases.add(gain::destroy);
+			releases.add(bias::destroy);
+			releases.add(timeConstant::destroy);
+		}
+
+		releases.add(() -> Destroyable.super.destroy());
+		Try.runAll(releases);
+	}
 }

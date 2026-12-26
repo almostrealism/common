@@ -325,9 +325,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		for (int j = 0; j < index; j++) {
 			if (isFrozen(j)) continue;
-
-			MemoryRegionList weight = MemoryRegionList.providers(Process.asProcess(weights[j]));
-			if (!weight.isComplete() || weight.isEmpty() || reads.overlaps(weight)) return true;
+			if (reads.mayTouch(MemoryRegionList.providers(Process.asProcess(weights[j])))) return true;
 		}
 
 		return false;
@@ -338,9 +336,10 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * producer provides is either {@link MemoryData#isReadOnly() read-only}, as a weight mapped
 	 * from a checkpoint is, and so can never be updated, or memory its {@link ParameterUpdate}
 	 * is not {@link ParameterUpdate#isAppliedTo(MemoryData) applied to}, as the weights a
-	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} are. A
-	 * weight whose memory cannot be found by walking its producer with
-	 * {@link MemoryRegionList#providers(Process)} is trainable.
+	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} and every
+	 * weight of a {@link ParameterUpdate#disabled() disabled} update are. A weight whose memory
+	 * cannot be found by walking its producer with {@link MemoryRegionList#providers(Process)}
+	 * is trainable.
 	 *
 	 * @param index the position of the weight in {@link #weights}
 	 * @return whether no gradient is formed for the weight and it is never updated
@@ -349,8 +348,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
 		ParameterUpdate<PackedCollection> update = updates[index];
 		return regions.isComplete() && !regions.isEmpty() &&
-				regions.getRegions().stream().allMatch(region ->
-						region.isReadOnly() || (update != null && !update.isAppliedTo(region)));
+				regions.getRegions().stream().allMatch(region -> ParameterUpdate.isFrozen(update, region));
 	}
 
 	/**
