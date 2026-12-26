@@ -76,8 +76,18 @@ public class BatchedSignalChainFactory extends BatchedEnvelopeCurveFactory imple
 	/**
 	 * Batched linear resample for one source layer. Maps each flat output index to
 	 * {@code (noteIdx, sampleIdx)} and gathers from the note's source row with linear
-	 * interpolation, using the per-note {@code ratios}. A single note is resampled by a factory
-	 * for one note ({@code n == 1}), so every resample, batched or not, is this one computation.
+	 * interpolation, using the per-note {@code ratios}. A single note of a batch is resampled by a
+	 * factory for one note ({@code n == 1}).
+	 *
+	 * <p>The result for a row equals that of {@link org.almostrealism.time.computations.Interpolate},
+	 * which resamples a note rendered on its own. That computation cannot stand in for this one:
+	 * it reads one rate for all positions, and one series per position when it is given several,
+	 * where every one of these rows needs its own of both. Addressing the rows as one long series
+	 * instead would add the row's offset to the fractional position, which in single precision
+	 * leaves too few bits for the fraction.</p>
+	 *
+	 * <p>Each source row must be long enough to hold the frame after the last position read; the
+	 * reads are not bounded here, and one past the row's end returns the next row's audio.</p>
 	 *
 	 * @param source          flattened source audio, shape {@code [n, sourceLength]}
 	 * @param ratios          per-note pitch ratios, shape {@code [n]}
@@ -206,21 +216,20 @@ public class BatchedSignalChainFactory extends BatchedEnvelopeCurveFactory imple
 
 	/**
 	 * Offset-aware sum of dense rows: places each row of {@code rows2D} into a
-	 * {@code [windowWidth]} output at the row's destination offset, summing overlaps, so it can
-	 * be fused directly onto an upstream chain and compiled as a single kernel. This is the
+	 * {@code [windowWidth]} output at the row's destination offset, summing overlaps. This is the
 	 * batched form of the per-note ranged accumulate {@code PatternFeatures.sumToDestination}
 	 * performs. The note count and row length are the two axes of {@code rows2D}.
 	 *
-	 * <p>It is a gather-and-reduce producer, unlike the accumulating
-	 * {@link org.almostrealism.algebra.MatrixFeatures#scatterAdd} operation, which adds the
-	 * entries of a sparse matrix into a destination with atomic writes in its own kernel and so
-	 * cannot be fused onto the chain that computes the rows.</p>
+	 * <p>It produces a new window from rows that are themselves computed, placed at offsets known
+	 * only when it is evaluated. The accumulating
+	 * {@link org.almostrealism.algebra.MatrixFeatures#scatterAdd} operation does neither: it adds
+	 * into an existing destination, at targets listed by the ordering of a sparse matrix.</p>
 	 *
 	 * <p>For output frame {@code f} and note {@code n}, the contribution is
 	 * {@code rows[n, f - destOffsets[n]]} when {@code 0 <= f - destOffsets[n] < rowLength}, and
 	 * {@code 0} otherwise. A row whose placement runs past {@code windowWidth} is truncated.
 	 * The note and frame of each intermediate element come from
-	 * {@link #indices(TraversalPolicy, int)} over the {@code [noteCount, windowWidth]} grid, so the
+	 * {@link #gridIndex(TraversalPolicy, int)} over the {@code [noteCount, windowWidth]} grid, so the
 	 * split is exact for any {@code windowWidth}.</p>
 	 *
 	 * @param rows2D      per-note rows, shape {@code [noteCount, rowLength]}
@@ -237,8 +246,8 @@ public class BatchedSignalChainFactory extends BatchedEnvelopeCurveFactory imple
 
 		// Intermediate elements laid out [noteCount, windowWidth]; the final reduction sums the note axis.
 		TraversalPolicy grid = shape(noteCount, windowWidth);
-		CollectionProducer noteIdx = indices(grid, 0).reshape(shape(total));
-		CollectionProducer f = indices(grid, 1).reshape(shape(total));
+		CollectionProducer noteIdx = gridIndex(grid, 0).reshape(shape(total));
+		CollectionProducer f = gridIndex(grid, 1).reshape(shape(total));
 
 		// Per-row destination offset, gathered by note index.
 		CollectionProducer destOff = c(shape(total), cp(destOffsets), noteIdx);

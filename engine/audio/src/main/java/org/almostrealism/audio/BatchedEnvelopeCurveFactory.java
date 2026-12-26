@@ -78,12 +78,12 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 	/**
 	 * Returns the note each flat output sample belongs to: element {@code i} of the
 	 * {@code [n * targetLength]} result is the row of sample {@code i} in the
-	 * {@code [n, targetLength]} batch (see {@link #indices(TraversalPolicy, int)}).
+	 * {@code [n, targetLength]} batch (see {@link #gridIndex(TraversalPolicy, int)}).
 	 *
 	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
 	 */
 	public CollectionProducer noteIndex() {
-		return indices(shape(n, targetLength), 0).reshape(shape(n * targetLength));
+		return gridIndex(shape(n, targetLength), 0).reshape(shape(n * targetLength));
 	}
 
 	/**
@@ -93,7 +93,7 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
 	 */
 	public CollectionProducer frameIndex() {
-		return indices(shape(n, targetLength), 1).reshape(shape(n * targetLength));
+		return gridIndex(shape(n, targetLength), 1).reshape(shape(n * targetLength));
 	}
 
 	/**

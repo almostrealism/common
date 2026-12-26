@@ -30,7 +30,7 @@ import org.junit.Test;
  * Tests for {@link ArithmeticSequenceComputation} covering value correctness,
  * constructor variants, {@code multiply()}, {@code signature()}, and the
  * instruction-cache isolation regression (different constants must not share
- * a compiled kernel), and the per-axis {@code indices} built from it.
+ * a compiled kernel), and the per-axis {@code gridIndex} built from it.
  *
  * @author Michael Murray
  */
@@ -437,7 +437,7 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@code indices(shape(rows, columns), axis)} gives every element its row (axis 0) or its
+	 * {@code gridIndex(shape(rows, columns), axis)} gives every element its row (axis 0) or its
 	 * column (axis 1). The row length 237 is one for which {@code floor(k * 237 / 237.0)} is not
 	 * exact on every backend, so the first element of each row is checked explicitly.
 	 */
@@ -446,8 +446,8 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 		int rows = 4;
 		int columns = 237;
 
-		PackedCollection rowIndex = indices(shape(rows, columns), 0).evaluate();
-		PackedCollection columnIndex = indices(shape(rows, columns), 1).evaluate();
+		PackedCollection rowIndex = gridIndex(shape(rows, columns), 0).evaluate();
+		PackedCollection columnIndex = gridIndex(shape(rows, columns), 1).evaluate();
 		assertEquals(rows * columns, rowIndex.getMemLength());
 		assertEquals(rows * columns, columnIndex.getMemLength());
 
@@ -465,7 +465,7 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void indicesAlongTheMiddleAxis() {
-		PackedCollection result = indices(shape(2, 3, 4), 1).evaluate();
+		PackedCollection result = gridIndex(shape(2, 3, 4), 1).evaluate();
 		assertEquals(24, result.getMemLength());
 
 		for (int i = 0; i < 2; i++) {
@@ -480,7 +480,7 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	/** For a one-dimensional shape the only axis has nothing to repeat over, so the result is the sequence itself. */
 	@Test(timeout = 30000)
 	public void indicesOfAOneDimensionalShape() {
-		PackedCollection result = indices(shape(7), 0).evaluate();
+		PackedCollection result = gridIndex(shape(7), 0).evaluate();
 		assertEquals(7, result.getMemLength());
 
 		for (int i = 0; i < 7; i++) {
@@ -492,10 +492,10 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void indicesRefusesANegativeAxis() {
 		try {
-			indices(shape(2, 3), -1);
+			gridIndex(shape(2, 3), -1);
 			Assert.fail("axis -1 must be refused");
 		} catch (IllegalArgumentException expected) {
-			Assert.assertTrue(expected.getMessage().contains("Axis -1"));
+			Assert.assertTrue(expected.getMessage().contains("axis -1"));
 		}
 	}
 
@@ -503,10 +503,10 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void indicesRefusesAnAxisOutsideTheShape() {
 		try {
-			indices(shape(2, 3), 2);
+			gridIndex(shape(2, 3), 2);
 			Assert.fail("axis 2 of a two-dimensional shape must be refused");
 		} catch (IllegalArgumentException expected) {
-			Assert.assertTrue(expected.getMessage().contains("Axis 2"));
+			Assert.assertTrue(expected.getMessage().contains("axis 2"));
 		}
 	}
 

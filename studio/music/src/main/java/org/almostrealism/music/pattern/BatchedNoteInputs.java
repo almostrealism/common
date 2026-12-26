@@ -433,10 +433,9 @@ public class BatchedNoteInputs {
 	 * ratio. This avoids the per-note interpolation that {@code getChannelData(rate)}
 	 * runs, which dominates cost when pre-resampling here. The effective ratio folds in
 	 * any sample-rate conversion, matching the production
-	 * {@code getChannelData(channel, rate, sampleRate)} path. (The kernel's linear
-	 * resample matches production for ratio &gt;= 1 and diverges slightly for pitch-down;
-	 * see ResampleEquivalenceTest.) With {@code target == null} the pitch ratio is unity,
-	 * so only the sample-rate fold remains — the percussion case.</p>
+	 * {@code getChannelData(channel, rate, sampleRate)} path. The kernel's linear
+	 * resample gives the same result as that path for every ratio. With
+	 * {@code target == null} the pitch ratio is unity, so only the sample-rate fold remains — the percussion case.</p>
 	 *
 	 * @param start          the layer's audio entry point (a {@link PatternNoteAudioChoice}
 	 *                       directly, or a {@link PatternNoteLayer}'s delegate)

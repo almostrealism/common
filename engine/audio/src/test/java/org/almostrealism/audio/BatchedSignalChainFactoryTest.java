@@ -118,7 +118,7 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase implements Temp
 		int targetLength = 237;
 		int sourceLength = targetLength + 2;
 
-		PackedCollection source = indices(shape(notes, sourceLength), 0).add(c(1.0)).evaluate()
+		PackedCollection source = gridIndex(shape(notes, sourceLength), 0).add(c(1.0)).evaluate()
 				.reshape(shape(notes, sourceLength));
 		PackedCollection ratios = pack(1.0, 1.0, 1.0, 1.0);
 

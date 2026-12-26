@@ -330,7 +330,8 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	 * boundary of the generator, so the peak limiting is evaluated here: audio whose peak
 	 * exceeds 1.0 is scaled to a peak of 0.95 with {@link #scaleToPeak(Producer, double, double)},
 	 * leaving a small amount of headroom, and quieter audio is left unchanged. The result is
-	 * evaluated into a new buffer rather than over the samples it reads.
+	 * evaluated into a new buffer rather than over the samples it reads, and that buffer is
+	 * released once the file is written.
 	 *
 	 * @param seed Random seed
 	 * @param outputPath Path for the output WAV file
@@ -338,11 +339,14 @@ public class AudioDiffusionGenerator implements AudioDiffusionPipeline, ConsoleF
 	 */
 	public void generateAndSave(long seed, Path outputPath) throws IOException {
 		WaveData audio = generate(seed);
-		WaveData limited = new WaveData(
-				scaleToPeak(cp(audio.getData()), 1.0, 0.95).evaluate(), audio.getSampleRate());
-		if (verbose) log("Normalized audio (applied peak limiting if needed)");
+		try (WaveData limited = new WaveData(
+				scaleToPeak(cp(audio.getData()), 1.0, 0.95).evaluate(), audio.getSampleRate())) {
+			if (verbose) log("Normalized audio (applied peak limiting if needed)");
+			if (!limited.save(outputPath.toFile())) {
+				throw new IOException("Unable to save audio to " + outputPath);
+			}
+		}
 
-		limited.save(outputPath.toFile());
 		log("Saved audio to: " + outputPath);
 	}
 

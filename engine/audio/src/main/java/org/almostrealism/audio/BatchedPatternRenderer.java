@@ -814,7 +814,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *   <li><b>Volume envelope</b> — element-wise multiply by the flattened
 	 *       {@code volumeEnvelopes} → {@code [N, targetLength]}</li>
 	 *   <li><b>Accumulate-reduce</b> — permute to {@code [targetLength, N]}
-	 *       then {@code traverse(1).sum()} reduces to {@code [targetLength]}</li>
+	 *       then {@code sum(1)} reduces to {@code [targetLength]}</li>
 	 * </ol>
 	 *
 	 * <p>The returned producer is uncompiled; call {@code .get()} to compile
@@ -911,13 +911,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	}
 
 	/**
-	 * Fully fused production form of {@link #buildBatchedSssChainPlaced}: generates
-	 * the per-layer, filter-cutoff, and volume envelope curves <em>inside</em> the
-	 * kernel from per-note ADSR scalar tensors (so no envelope curve is
-	 * materialized per note), then runs the three-layer SSS chain and the
-	 * offset-aware scatter placement as a single compiled dispatch. This is the
-	 * entry point the production gather targets: it consumes only cheap per-note
-	 * scalars, pitch ratios, source buffers, and offsets.
+	 * Form of {@link #buildBatchedSssChainPlaced} that takes per-note ADSR scalar tensors in
+	 * place of envelope curves: it generates the per-layer, filter-cutoff, and volume envelopes
+	 * from those scalars, runs the three-layer SSS chain, and places each note's output in the
+	 * window. This is the same window {@link #sssDispatch} computes, expressed as one producer
+	 * over the caller's own collections; {@link #sssDispatch}, which reads the inputs bound to
+	 * this renderer, is the form the pattern renderer runs.
 	 *
 	 * <p>The filter-cutoff curve is the volume-envelope ADSR shape scaled to
 	 * {@link MultiOrderFilterEnvelopeProcessor#filterPeak} Hz, matching the
