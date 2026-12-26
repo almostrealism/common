@@ -37,8 +37,8 @@ import org.almostrealism.collect.PackedCollection;
  * Producer)} for learned frequencies and {@link DiffusionTransformerFeatures#expoFourierFeatures(
  * Producer, int, double, double)} for a fixed ladder. The projection step is therefore the only
  * conditioner-specific math. The normalization is the only host-side arithmetic and operates purely
- * on the scalar method argument at the pipeline boundary; all tensor computation is expressed as a {@link CollectionProducer} graph
- * that the framework compiles to native code.</p>
+ * on the scalar method argument at the pipeline boundary; all tensor computation is expressed as
+ * a {@link CollectionProducer} graph that the framework compiles to native code.</p>
  *
  * <h2>Dual routing</h2>
  * <p>The single embedding is intended to feed two consumers: a cross-attention conditioning token and
@@ -121,9 +121,10 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 	}
 
 	/**
-	 * Creates a number conditioner whose Fourier features use the deterministic geometric
-	 * frequency ladder of {@link #expoFourierFrequencies} rather than
-	 * learned frequencies; the checkpoint then carries only the projection.
+	 * Creates a number conditioner whose Fourier features are the
+	 * {@link #expoFourierFeatures(Producer, int, double, double) deterministic features} over a
+	 * geometric frequency ladder rather than learned frequencies; the checkpoint then carries only
+	 * the projection.
 	 *
 	 * @param minVal     lower bound of the input range
 	 * @param maxVal     upper bound of the input range; must be greater than {@code minVal}

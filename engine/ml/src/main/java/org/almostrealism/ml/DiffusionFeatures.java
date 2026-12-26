@@ -232,7 +232,10 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * The geometric frequency ladder every fixed Fourier feature projection uses: {@code outFeatures / 2}
 	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly. It is
+	 * {@code [outFeatures / 2, 1]} matrix, the shape of a frequency matrix of {@link #fourierFeatures},
+	 * so the ladder can seed a learned matrix. The features of a fixed ladder are not built by passing
+	 * it to {@link #fourierFeatures}: they are the sinusoidal table the deterministic Fourier features
+	 * of the diffusion transformer build, one kernel for one request. It is
 	 * {@code minFreq} times the {@link #sinusoidalFrequencies(Producer, int, double, double) sinusoidal
 	 * ladder} with a frequency shift of one whose ratio of first to last frequency is
 	 * {@code minFreq / maxFreq}, so a ladder of a single frequency is {@code minFreq}.

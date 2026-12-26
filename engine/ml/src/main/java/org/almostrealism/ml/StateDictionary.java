@@ -139,9 +139,9 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * The names of the weights a model built from this dictionary has read through
 	 * {@link #require(String)}, {@link #require(String, TraversalPolicy)} or {@link #producer(String)},
 	 * or accounted for with {@link #markRead(String)}, so that {@link #unreadKeys()} can report a
-	 * checkpoint tensor no part of the model uses. A {@link #group} shares the set of the dictionary it was drawn from
-	 * and records its reads under their full names, so a read through a group is a read of the
-	 * dictionary the group belongs to.
+	 * checkpoint tensor no part of the model uses. A {@link #group} shares the set of the dictionary
+	 * it was drawn from and records its reads under their full names, so a read through a group is a
+	 * read of the dictionary the group belongs to.
 	 */
 	private final Set<String> readKeys;
 
@@ -750,6 +750,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * <p>An overlay holds the base's tensor instances as they are when it is taken, so a group of
 	 * the overlay, and {@link WeightGroup#stacked} of that group, reads each replacement in its
 	 * member's place and every other member's tensor from the base.</p>
+	 *
+	 * <p>The overlay is the dictionary a model is built from, so it keeps its own record of the
+	 * weights read through it, and {@link #requireAllRead(String)} is asked of the overlay: a read
+	 * through the overlay is not a read of the base or of {@code replacements}, and a read of either
+	 * of those is not a read of the overlay. A {@link #group} of the overlay shares the overlay's
+	 * record, as a group of any dictionary does.</p>
 	 *
 	 * @param replacements the tensors to use in place of this dictionary's, by the same names
 	 * @return the overlaid dictionary

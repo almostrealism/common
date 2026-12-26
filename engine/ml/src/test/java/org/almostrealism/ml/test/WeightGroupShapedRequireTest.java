@@ -213,6 +213,39 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * An {@link StateDictionary#overlay(StateDictionary) overlay} keeps its own record of the weights
+	 * read through it: reading a replaced weight and an inherited one through the overlay, or through
+	 * a group of it, is a read of the overlay alone, so the overlay is the dictionary whose
+	 * {@link StateDictionary#requireAllRead(String)} a model built from it answers, and the base and the
+	 * replacements still report every weight as unread.
+	 */
+	@Test(timeout = 60000)
+	public void overlayRecordsItsOwnReads() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		weights.put("conv.bias", integers(0, 4).evaluate());
+		Map<String, PackedCollection> replaced = new HashMap<>();
+		replaced.put("conv.weight", integers(12, 24).reshape(shape(4, 3)).evaluate());
+
+		try (StateDictionary base = new StateDictionary(weights);
+			 StateDictionary replacements = new StateDictionary(replaced)) {
+			StateDictionary overlay = base.overlay(replacements);
+			Assert.assertEquals(Set.of("conv.weight", "conv.bias"), overlay.unreadKeys());
+
+			PackedCollection weight = overlay.require("conv.weight", shape(4, 3));
+			Assert.assertEquals(12.0, weight.toDouble(0), 0.0);
+			Assert.assertEquals(Set.of("conv.bias"), overlay.unreadKeys());
+
+			overlay.group("conv").require("bias", shape(4));
+			overlay.requireAllRead("the overlaid model");
+
+			Assert.assertEquals(Set.of("conv.weight", "conv.bias"), base.unreadKeys());
+			Assert.assertEquals(Set.of("conv.weight"), replacements.unreadKeys());
+			Assert.assertThrows(IllegalStateException.class, () -> base.requireAllRead("the base model"));
+		}
+	}
+
 	/** A weight the dictionary does not hold is refused even when a shape is expected. */
 	@Test(timeout = 60000)
 	public void missingWeightIsRefused() {

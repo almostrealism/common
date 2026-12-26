@@ -600,8 +600,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@link Block#branch() branch} of the block producing the context:
 	 * {@code [batch, contextSeqLen, contextDim] -> [batch, heads, contextSeqLen, inner / heads]}.
 	 * It is the {@code projected_heads} layer of {@link #SEQUENCE_ATTENTION_ASSET}, with which the
-	 * asset's own attentions project their queries, keys and values. The projection is a layer of the graph, so a backward pass through whatever reads the branch
-	 * reaches its weights.
+	 * asset's own attentions project their queries, keys and values. The projection is a layer of
+	 * the graph, so a backward pass through whatever reads the branch reaches its weights.
 	 *
 	 * @param context the block producing the context, {@code [batch, contextSeqLen, contextDim]}
 	 * @param heads   the number of attention heads, dividing {@code inner}
