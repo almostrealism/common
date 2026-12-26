@@ -238,6 +238,27 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 	}
 
 	/**
+	 * Differential attention accepts only a batch of one. Standard sequence attention now accepts
+	 * larger batches, so the guard lives on the differential path alone; this pins that a batch of
+	 * two is still refused there instead of being built with the single-batch layout.
+	 */
+	@Test(timeout = 120000)
+	public void differentialRejectsBatchesLargerThanOne() {
+		Weights w = new Weights();
+
+		try {
+			differentialSequenceAttention(2, SEQ_LEN, DIM, HEADS,
+					w.toQkv5, w.toOut,
+					w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
+					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+					NormalizationType.LAYER, null);
+			Assert.fail("differential attention should reject a batch of two");
+		} catch (UnsupportedOperationException expected) {
+			assertTrue(expected.getMessage().contains("Batches of more than 1"));
+		}
+	}
+
+	/**
 	 * Verifies the differential lambda re-parameterization
 	 * {@code lambda = exp(lambdaQ1 . lambdaK1) - exp(lambdaQ2 . lambdaK2) + lambdaInit} against a
 	 * hand-computed reference, independent of the attention computation.
@@ -364,15 +385,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		 * @return the derived standard {@code to_qkv} weight
 		 */
 		private PackedCollection standardQkv(int qSection, int kSection, int vSection) {
+			int sectionSize = DIM * DIM;
 			PackedCollection qkv = new PackedCollection(shape(3 * DIM, DIM));
-			qkv.fill(pos -> {
-				int row = pos[0];
-				int col = pos[1];
-				int section = row / DIM;
-				int within = row % DIM;
-				int srcSection = section == 0 ? qSection : section == 1 ? kSection : vSection;
-				return toQkv5.valueAt(srcSection * DIM + within, col);
-			});
+			qkv.setFrom(0, toQkv5, qSection * sectionSize, sectionSize);
+			qkv.setFrom(sectionSize, toQkv5, kSection * sectionSize, sectionSize);
+			qkv.setFrom(2 * sectionSize, toQkv5, vSection * sectionSize, sectionSize);
 			return qkv;
 		}
 	}

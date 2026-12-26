@@ -120,6 +120,8 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 		private final long nativeCompilations;
 		/** The total native compilation time in nanoseconds. */
 		private final long nativeCompileNanos;
+		/** The source of each native compilation, in order. */
+		private final List<String> sources;
 
 		/**
 		 * Creates a set of events.
@@ -131,9 +133,10 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 		 * @param copiesBack            the number of aggregate slices copied back
 		 * @param nativeCompilations    the number of native compilations
 		 * @param nativeCompileNanos    the total native compilation time
+		 * @param sources               the source of each native compilation
 		 */
 		Events(List<Kernel> kernels, long dispatches, long aggregatingDispatches, long copiesIn,
-			   long copiesBack, long nativeCompilations, long nativeCompileNanos) {
+			   long copiesBack, long nativeCompilations, long nativeCompileNanos, List<String> sources) {
 			this.kernels = kernels;
 			this.dispatches = dispatches;
 			this.aggregatingDispatches = aggregatingDispatches;
@@ -141,6 +144,7 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 			this.copiesBack = copiesBack;
 			this.nativeCompilations = nativeCompilations;
 			this.nativeCompileNanos = nativeCompileNanos;
+			this.sources = sources;
 		}
 
 		/** Returns the kernels obtained, in order. */
@@ -163,6 +167,9 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 
 		/** Returns the total native compilation time in nanoseconds. */
 		public long getNativeCompileNanos() { return nativeCompileNanos; }
+
+		/** Returns the generated source of each native compilation, in order. */
+		public List<String> getSources() { return sources; }
 	}
 
 	/** The kernels obtained since the last drain. */
@@ -179,6 +186,8 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 	private long nativeCompilations;
 	/** The native compilation time since the last drain. */
 	private long nativeCompileNanos;
+	/** The sources compiled since the last drain. */
+	private List<String> sources = new ArrayList<>();
 
 	/** The binding listener that was installed before this recorder, restored by {@link #uninstall()}. */
 	private KernelBindingListener previousBinding;
@@ -206,8 +215,9 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 	 */
 	public synchronized Events drain() {
 		Events events = new Events(kernels, dispatches, aggregatingDispatches, copiesIn, copiesBack,
-				nativeCompilations, nativeCompileNanos);
+				nativeCompilations, nativeCompileNanos, sources);
 		kernels = new ArrayList<>();
+		sources = new ArrayList<>();
 		dispatches = 0;
 		aggregatingDispatches = 0;
 		copiesIn = 0;
@@ -248,5 +258,6 @@ public class KernelBindingRecorder implements KernelBindingListener, Compilation
 											   String code, long nanos) {
 		nativeCompilations++;
 		nativeCompileNanos += nanos;
+		sources.add(code);
 	}
 }
