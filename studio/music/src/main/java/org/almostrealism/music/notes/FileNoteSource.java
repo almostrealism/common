@@ -65,8 +65,22 @@ public class FileNoteSource implements NoteAudioSource {
 	 * @param root       the root key position
 	 */
 	public FileNoteSource(String sourceFile, KeyPosition<?> root) {
+		this(sourceFile, root, null);
+	}
+
+	/**
+	 * Creates a {@code FileNoteSource} for the given file, root key position and
+	 * tuning, as a source added to a scene's category is made: every source of a
+	 * category plays in the scene's tuning.
+	 *
+	 * @param sourceFile path to the audio file
+	 * @param root       the root key position
+	 * @param tuning     the keyboard tuning, or {@code null} for none yet
+	 */
+	public FileNoteSource(String sourceFile, KeyPosition<?> root, KeyboardTuning tuning) {
 		this.source = sourceFile;
 		this.root = root;
+		this.tuning = tuning;
 	}
 
 	@Override
