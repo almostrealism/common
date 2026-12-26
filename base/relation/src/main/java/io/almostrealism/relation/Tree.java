@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
@@ -154,11 +155,15 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	/**
 	 * Counts the total number of nodes in this tree, including this node.
 	 *
+	 * <p>Nodes are counted {@link #sumByPosition(ToIntFunction, int) by position}: a node reachable
+	 * along several paths is counted once for each, at a cost that is linear in the number of node
+	 * objects. The count saturates at {@link Integer#MAX_VALUE}.</p>
+	 *
 	 * @return the total node count
 	 */
 	@Override
 	default int countNodes() {
-		return 1 + getChildren().stream().mapToInt(Tree::countNodes).sum();
+		return sumByPosition(node -> 1, Integer.MAX_VALUE);
 	}
 
 	/**
@@ -217,8 +222,10 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 *
 	 * <p>Nodes are visited by position: a node reachable along several paths contributes its
 	 * weight once for each, so the result is a sum over the node slots of the tree, not over
-	 * its distinct node objects. The traversal ends as soon as the sum exceeds {@code cap}, so
-	 * a large or heavily shared tree costs no more than reaching that sum. The sum saturates at
+	 * its distinct node objects. Each node object is nevertheless weighed once: the sum of a
+	 * sub-tree is remembered for the duration of the call and added again for every other path
+	 * that reaches it, so the cost is linear in the size of the graph. The traversal ends as
+	 * soon as the sum exceeds {@code cap}. The sum saturates at
 	 * {@link Integer#MAX_VALUE}, so a weight of {@link Integer#MAX_VALUE} (meaning "unbounded")
 	 * can never wrap around to a small value.</p>
 	 *
@@ -227,17 +234,37 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * @return the sum if it is at most {@code cap}, otherwise a value greater than {@code cap}
 	 */
 	default int sumByPosition(ToIntFunction<? super T> weight, int cap) {
+		return sumByPosition(weight, cap, new IdentityHashMap<>());
+	}
+
+	/**
+	 * Performs {@link #sumByPosition(ToIntFunction, int)} for this node, given the sums of the
+	 * sub-trees already completed. Only a sum that stayed within its cap is complete; one that
+	 * exceeded it ends the whole traversal, so it is never needed again.
+	 *
+	 * @param weight    the non-negative weight of each node
+	 * @param cap       the sum past which the traversal stops
+	 * @param completed the sum of each sub-tree already traversed, by identity; updated in place
+	 * @return the sum if it is at most {@code cap}, otherwise a value greater than {@code cap}
+	 */
+	private int sumByPosition(ToIntFunction<? super T> weight, int cap, Map<Tree<?>, Integer> completed) {
+		Integer known = completed.get(this);
+		if (known != null) return known;
+
 		int sum = weight.applyAsInt((T) this);
 		if (sum > cap) return sum;
 
 		Collection<T> children = getChildren();
-		if (children == null) return sum;
 
-		for (T child : children) {
-			sum = (int) Math.min(Integer.MAX_VALUE, (long) sum + child.sumByPosition(weight, cap - sum));
-			if (sum > cap) return sum;
+		if (children != null) {
+			for (T child : children) {
+				sum = (int) Math.min(Integer.MAX_VALUE, (long) sum +
+						((Tree<T>) child).sumByPosition(weight, cap - sum, completed));
+				if (sum > cap) return sum;
+			}
 		}
 
+		completed.put(this, sum);
 		return sum;
 	}
 
@@ -271,22 +298,40 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * <p>The depth is the count of this node plus the largest depth among the children
 	 * that pass the filter, or zero when none does. Optimization asks for the depth
 	 * below the children of every node it visits, so the children are walked directly
-	 * rather than through a stream pipeline built for each node of the walk.</p>
+	 * rather than through a stream pipeline built for each node of the walk. The depth of a
+	 * node object is found once per call, however many paths lead to it.</p>
 	 *
 	 * @param count function to compute the count contribution of each node
 	 * @param filter predicate to determine which nodes to include
 	 * @return the computed depth metric
 	 */
 	default int countDepth(ToIntFunction<Parent<T>> count, Predicate<T> filter) {
+		return countDepth(count, filter, new IdentityHashMap<>());
+	}
+
+	/**
+	 * Performs {@link #countDepth(ToIntFunction, Predicate)} for this node, given the depths
+	 * already found.
+	 *
+	 * @param count     function to compute the count contribution of each node
+	 * @param filter    predicate to determine which nodes to include
+	 * @param completed the depth of each node already visited, by identity; updated in place
+	 * @return the computed depth metric
+	 */
+	private int countDepth(ToIntFunction<Parent<T>> count, Predicate<T> filter, Map<Tree<?>, Integer> completed) {
+		Integer known = completed.get(this);
+		if (known != null) return known;
+
 		int depth = count.applyAsInt(this);
 
 		int deepest = 0;
 		for (T child : getChildren()) {
 			if (filter.test(child)) {
-				deepest = Math.max(deepest, child.countDepth(count, filter));
+				deepest = Math.max(deepest, ((Tree<T>) child).countDepth(count, filter, completed));
 			}
 		}
 
+		completed.put(this, depth + deepest);
 		return depth + deepest;
 	}
 }

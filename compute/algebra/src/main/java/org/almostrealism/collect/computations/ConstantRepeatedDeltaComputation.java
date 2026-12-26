@@ -311,7 +311,7 @@ public class ConstantRepeatedDeltaComputation extends ConstantRepeatedProducerCo
 		String signature = super.signature();
 		if (signature == null) return null;
 
-		String sourceSignature = source.signature();
+		String sourceSignature = Signature.of(source);
 		String targetSignature = Signature.of(target);
 		if (sourceSignature == null || targetSignature == null) return null;
 

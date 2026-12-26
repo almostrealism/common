@@ -235,14 +235,48 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 * Folds the expansion width of a process over the width accumulated by the positions that
 	 * enclose it, by product or by maximum according to {@link #enableProductExpansionWidth}.
 	 *
+	 * <p>The product is the {@link #saturatedProduct(long, long) saturated product}.</p>
+	 *
 	 * @param inherited the width accumulated by the enclosing positions
 	 * @param width     the expansion width of the process
 	 * @return the accumulated width, always &ge; 1
 	 */
 	private static long accumulateExpansionWidth(long inherited, long width) {
-		long outer = Math.max(1L, inherited);
-		long own = Math.max(1L, width);
-		return enableProductExpansionWidth ? Math.multiplyExact(outer, own) : Math.max(outer, own);
+		if (!enableProductExpansionWidth) {
+			return Math.max(Math.max(1L, inherited), Math.max(1L, width));
+		}
+
+		return saturatedProduct(inherited, width);
+	}
+
+	/**
+	 * Returns the given serial work of the process at this position multiplied by the
+	 * {@link #getInheritedExpansionWidth() width of the positions enclosing it}, which amplify
+	 * each term of that work, saturating at {@link Long#MAX_VALUE} as the widths themselves do.
+	 *
+	 * @param work the serial work of the process at this position
+	 * @return the amplified work, in {@code [1, Long.MAX_VALUE]}
+	 */
+	public long amplifiedByInheritedWidth(long work) {
+		return saturatedProduct(work, inheritedExpansionWidth);
+	}
+
+	/**
+	 * Multiplies two widths (or a width and the work it amplifies), each taken as at least one,
+	 * saturating at {@link Long#MAX_VALUE}. A deep graph of stacked reductions (several
+	 * transformer layers composed into one graph, for example) compounds widths past the range
+	 * of a {@code long}; such a width is larger than any threshold it is compared with, and every
+	 * product formed from it must stay at that bound rather than wrap to a negative value that a
+	 * comparison would read as small.
+	 *
+	 * @param a the first factor
+	 * @param b the second factor
+	 * @return the product, in {@code [1, Long.MAX_VALUE]}
+	 */
+	private static long saturatedProduct(long a, long b) {
+		long x = Math.max(1L, a);
+		long y = Math.max(1L, b);
+		return x > Long.MAX_VALUE / y ? Long.MAX_VALUE : x * y;
 	}
 
 	/**

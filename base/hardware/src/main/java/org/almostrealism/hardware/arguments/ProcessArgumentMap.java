@@ -30,12 +30,16 @@ import org.almostrealism.hardware.instructions.ProcessTreePositionKey;
 import org.almostrealism.hardware.mem.MemoryDataDestinationProducer;
 import org.almostrealism.hardware.mem.RootDelegateProviderSupplier;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * {@link ProcessArgumentEvaluator} that maps {@link ArrayVariable} arguments to {@link Process} tree positions with substitution support.
@@ -226,7 +230,7 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 		this.substitutions = new HashMap<>();
 		this.directSubstitutions = new HashMap<>();
 
-		addChildren(new ProcessTreePositionKey(), process);
+		addPositions(process);
 	}
 
 	/** Returns the ordered list of argument variables for this map. */
@@ -251,23 +255,42 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 	}
 
 	/**
-	 * Recursively traverses the process tree rooted at {@code process}, recording the
-	 * argument variable matching each subtree position.
+	 * Traverses the process tree rooted at {@code process}, recording the position of the node
+	 * matching each argument variable.
 	 *
-	 * @param key Position key representing the current node in the tree
-	 * @param process The process node to process
+	 * <p>A node that is a child of several others is at several positions, exponentially many when
+	 * that is repeated at every level of the tree. One is enough to find the node again, so each
+	 * node is visited once, at the last of its positions in a parent-first traversal: the tree is
+	 * walked in exactly the reverse of that order, and the first position found is kept. The walk
+	 * keeps its own stack, so the depth of the tree is not limited by that of the call stack.</p>
+	 *
+	 * @param process The root of the process tree
 	 */
-	protected void addChildren(ProcessTreePositionKey key, Process<?, ?> process) {
-		ArrayVariable<?> argument = getArgumentForProcess(process);
+	private void addPositions(Process<?, ?> process) {
+		Set<Process<?, ?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<TreeNode> pending = new ArrayDeque<>();
 
-		if (argument != null) {
-			argumentsByPosition.put(key, argument);
-			positionsForArguments.put(argument, key);
+		visited.add(process);
+		pending.push(new TreeNode(null, 0, process));
+
+		while (!pending.isEmpty()) {
+			TreeNode node = pending.peek();
+
+			if (node.hasNextChild()) {
+				TreeNode child = node.nextChild();
+				if (visited.add(child.getProcess())) pending.push(child);
+				continue;
+			}
+
+			pending.pop();
+			ArrayVariable<?> argument = getArgumentForProcess(node.getProcess());
+
+			if (argument != null) {
+				ProcessTreePositionKey key = node.position();
+				argumentsByPosition.put(key, argument);
+				positionsForArguments.putIfAbsent(argument, key);
+			}
 		}
-
-		List<Process<?, ?>> children = children(process);
-		IntStream.range(0, children.size()).forEach(i ->
-				addChildren(key.append(i), children.get(i)));
 	}
 
 	/**
@@ -340,13 +363,35 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 	}
 
 	/**
-	 * Traverses the given process tree and registers each {@link Producer} as a substitution
-	 * at its corresponding tree position.
+	 * Registers the {@link Producer}s of the given process tree as substitutions at the positions
+	 * the arguments of this map occupy. Each position is followed from the root, so only the nodes
+	 * that lead to an argument are visited. The tree may have no {@link Producer} at a position,
+	 * which leaves it without a substitution for {@link #verifySubstitutions(String)} to report.
 	 *
-	 * @param process Root of the process tree to traverse
+	 * @param process Root of the process tree supplying the substitutions
 	 */
 	public void putSubstitutions(Process<?, ?> process) {
-		addProducers(new ProcessTreePositionKey(), process);
+		putSubstitution(new ProcessTreePositionKey(), process);
+		positionsForArguments.values().forEach(key -> putSubstitution(key, process));
+	}
+
+	/**
+	 * Registers the {@link Producer} at one position of a process tree, if there is one, as the
+	 * substitution for that position.
+	 *
+	 * @param key     Position to register
+	 * @param process Root of the process tree supplying the substitution
+	 */
+	private void putSubstitution(ProcessTreePositionKey key, Process<?, ?> process) {
+		Process<?, ?> node = process;
+
+		for (int index : key.getPosition()) {
+			List<Process<?, ?>> children = children(node);
+			if (index >= children.size()) return;
+			node = children.get(index);
+		}
+
+		if (node instanceof Producer) put(key, (Producer) node);
 	}
 
 	/**
@@ -382,22 +427,6 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 					"Instruction cache collision reusing " + description + ": no substitution for " + missing +
 					"; the reusing computation does not share the compiled scope's structure");
 		}
-	}
-
-	/**
-	 * Recursively registers producers from a process tree as substitutions.
-	 *
-	 * @param key Current position in the tree
-	 * @param process Current process node
-	 */
-	protected void addProducers(ProcessTreePositionKey key, Process<?, ?> process) {
-		if (process instanceof Producer) {
-			put(key, (Producer) process);
-		}
-
-		List<Process<?, ?>> children = children(process);
-		IntStream.range(0, children.size()).forEach(i ->
-				addProducers(key.append(i), children.get(i)));
 	}
 
 	@Override
@@ -486,5 +515,58 @@ public class ProcessArgumentMap implements ProcessArgumentEvaluator {
 
 		if (process == null || argumentProducer == null) return false;
 		return process.equals(argumentProducer);
+	}
+
+	/** A node of the process tree that is being traversed, along with the way it was reached. */
+	private class TreeNode {
+		/** The node this one was reached from, or null for the root. */
+		private final TreeNode parent;
+		/** The index of this node among the children of its parent. */
+		private final int index;
+		/** The process at this node. */
+		private final Process<?, ?> process;
+		/** The children of the process, or null until this node is first asked for one. */
+		private List<Process<?, ?>> children;
+		/** The number of children, counted from the first, that are still to be visited. */
+		private int remaining;
+
+		/**
+		 * Creates a node none of whose children have been visited.
+		 *
+		 * @param parent  The node this one was reached from, or null for the root
+		 * @param index   The index of this node among the children of its parent
+		 * @param process The process at this node
+		 */
+		private TreeNode(TreeNode parent, int index, Process<?, ?> process) {
+			this.parent = parent;
+			this.index = index;
+			this.process = process;
+		}
+
+		/** Returns the process at this node. */
+		private Process<?, ?> getProcess() { return process; }
+
+		/** Returns whether {@link #nextChild()} has a child to return. */
+		private boolean hasNextChild() {
+			if (children == null) {
+				children = children(process);
+				remaining = children.size();
+			}
+
+			return remaining > 0;
+		}
+
+		/** Returns the last of the children that have not been returned before. */
+		private TreeNode nextChild() {
+			remaining--;
+			return new TreeNode(this, remaining, children.get(remaining));
+		}
+
+		/** Returns the position of this node, as the indices that lead to it from the root. */
+		private ProcessTreePositionKey position() {
+			Deque<Integer> indices = new ArrayDeque<>();
+			for (TreeNode node = this; node.parent != null; node = node.parent) indices.push(node.index);
+			return new ProcessTreePositionKey(indices.stream().mapToInt(Integer::intValue).toArray());
+		}
 	}
 }

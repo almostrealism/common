@@ -230,6 +230,63 @@ public class ExpansionWidthTests extends TestSuiteBase implements MatrixFeatures
 	}
 
 	/**
+	 * Under product semantics, nesting wide reductions compounds their widths past the range of a
+	 * {@code long} (four nested weighted sums over 2^16 elements reach 2^64); the accumulated width
+	 * saturates at {@link Long#MAX_VALUE} instead of failing with an arithmetic overflow, as it did
+	 * when a deep graph of several transformer layers was optimized.
+	 */
+	@Test(timeout = 15000)
+	public void productSemanticsSaturatesInsteadOfOverflowing() {
+		boolean prior = ParallelProcessContext.enableProductExpansionWidth;
+		ParallelProcessContext.enableProductExpansionWidth = true;
+		try {
+			int size = 1 << 16;
+			CollectionProducer product = matmul(cp(new PackedCollection(shape(2, size))),
+					cp(new PackedCollection(shape(size))));
+			assertEquals((long) size, ((WeightedSumComputation) product).getExpansionWidth());
+
+			ParallelProcessContext context = ParallelProcessContext.of(ProcessContext.base());
+			long expected = 1;
+			for (int depth = 0; depth < 5; depth++) {
+				context = ParallelProcessContext.of(context, (ParallelProcess) product);
+				expected = depth < 3 ? expected * size : Long.MAX_VALUE;
+				assertEquals("width at depth " + depth, expected, context.getExpansionWidth());
+			}
+		} finally {
+			ParallelProcessContext.enableProductExpansionWidth = prior;
+		}
+	}
+
+	/**
+	 * The work a saturated inherited width amplifies saturates as well: multiplied out it would
+	 * wrap to a negative value, which the fusion rule would read as less work than any limit.
+	 */
+	@Test(timeout = 15000)
+	public void amplifiedWorkSaturatesWithTheInheritedWidth() {
+		boolean prior = ParallelProcessContext.enableProductExpansionWidth;
+		ParallelProcessContext.enableProductExpansionWidth = true;
+		try {
+			int size = 1 << 16;
+			CollectionProducer product = matmul(cp(new PackedCollection(shape(2, size))),
+					cp(new PackedCollection(shape(size))));
+
+			ParallelProcessContext context = ParallelProcessContext.of(ProcessContext.base());
+			context = ParallelProcessContext.of(context, (ParallelProcess) product);
+			assertEquals(1L, context.getInheritedExpansionWidth());
+			assertEquals(7L, context.amplifiedByInheritedWidth(7));
+
+			for (int depth = 1; depth < 5; depth++) {
+				context = ParallelProcessContext.of(context, (ParallelProcess) product);
+			}
+
+			assertEquals(Long.MAX_VALUE, context.getInheritedExpansionWidth());
+			assertEquals(Long.MAX_VALUE, context.amplifiedByInheritedWidth(size));
+		} finally {
+			ParallelProcessContext.enableProductExpansionWidth = prior;
+		}
+	}
+
+	/**
 	 * A looped weighted sum unrolls both its outer and inner sums when inlined, so its width is
 	 * the product of the two counts ({@code outerCount * innerCount}), larger than the outer count
 	 * the base aggregation would report.

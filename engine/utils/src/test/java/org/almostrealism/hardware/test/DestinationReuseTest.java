@@ -27,6 +27,7 @@ import io.almostrealism.concurrent.Submittable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerComputation;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.DestinationSlot;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
@@ -54,7 +55,7 @@ import java.util.concurrent.TimeUnit;
  * kernel arguments that are themselves dispatches (an explicitly isolated subtree, for
  * example) — were formerly allocated fresh on every invocation, since the removal of the
  * {@code ThreadLocal} destination provider left no reuse mechanism that was safe under
- * asynchronous argument evaluation. {@link ProcessDetailsFactory.DestinationSlot} restores
+ * asynchronous argument evaluation. {@link DestinationSlot} restores
  * reuse gated on each invocation's completion chain instead of thread identity: a slot's
  * buffer is checked out per invocation and returned when the completion adopted by
  * {@code AcceleratedOperation.apply} fires, and an overlapping invocation that finds the
@@ -386,7 +387,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 	 */
 	@Test(timeout = 120000)
 	public void destinationSlotContract() {
-		ProcessDetailsFactory.DestinationSlot slot = new ProcessDetailsFactory.DestinationSlot();
+		DestinationSlot slot = new DestinationSlot();
 
 		MemoryData first = slot.acquire(SIZE, s -> new PackedCollection(shape(s)));
 		Assert.assertNotNull(first);

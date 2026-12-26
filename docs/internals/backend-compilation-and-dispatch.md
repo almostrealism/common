@@ -310,7 +310,8 @@ the base implementation with:
 - **Thread pool** — Fixed-size executor for async compilation and execution
   - Size: `KernelPreferences.getEvaluationParallelism()` (defaults to CPU core count)
   - All threads in "ComputeContext" ThreadGroup
-  - Identified via `isExecutorThread()` for backend-specific behavior
+  - Identified via `isExecutorThread()` for backend-specific behavior; a thread started by one of
+    them joins the group but is not part of the pool, and may block
 
 - **Compilation timing** — Optional recording via `CompilationTimingListener`:
   ```java

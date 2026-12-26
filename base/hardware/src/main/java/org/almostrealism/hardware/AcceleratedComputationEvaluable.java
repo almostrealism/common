@@ -26,6 +26,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.instructions.ComputableInstructionSetManager;
+import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.hardware.instructions.ScopeInstructionsManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
@@ -425,6 +426,13 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		}
 	}
 
+	/** {@inheritDoc} The kernel is compiled first if it has not been ({@link #confirmLoad()}). */
+	@Override
+	synchronized InstructionSetManager<?> retainForEvaluation() {
+		confirmLoad();
+		return super.retainForEvaluation();
+	}
+
 	/**
 	 * Evaluates this computation synchronously with the specified arguments.
 	 *
@@ -491,12 +499,24 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		confirmLoad();
 
 		AcceleratedProcessDetails process = dispatch(dependsOn);
-		if (outputMonitoring) {
-			process.getSemaphore().onComplete(() ->
-					validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
-		}
-
+		monitorOutput(process);
 		return process.getSemaphore();
+	}
+
+	/**
+	 * With {@code AR_HARDWARE_OUTPUT_MONITORING} enabled, {@link #validate validates} the output of
+	 * an invocation of this kernel once it completes; otherwise does nothing. Every path that issues
+	 * this kernel without delivering its result through {@link #validate} itself (a submission, or
+	 * an {@link EvaluationPass} sharing the result among its readers) calls this, so no dispatch
+	 * escapes the monitoring that evaluating the kernel would perform.
+	 *
+	 * @param process the invocation, already issued
+	 */
+	void monitorOutput(AcceleratedProcessDetails process) {
+		if (!outputMonitoring) return;
+
+		process.getSemaphore().onComplete(() ->
+				validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
 	}
 
 	/**

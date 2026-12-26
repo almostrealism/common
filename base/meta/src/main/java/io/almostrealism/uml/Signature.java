@@ -158,6 +158,20 @@ import java.util.HexFormat;
 public interface Signature {
 
 	/**
+	 * The signatures derived by the traversal in progress on each thread. A composite signature is
+	 * derived from the signatures of what the object is built from, and an object that several
+	 * others are built from would otherwise have its signature derived once for every path that
+	 * leads to it. Every signature obtained through {@link #of(Object)} is part of this traversal;
+	 * a composite that obtains several of them does so
+	 * {@link TraversalMemo#during(java.util.function.Supplier) during} one traversal.
+	 *
+	 * <p>Nothing is remembered once the outermost request returns, so a signature always describes
+	 * the object as it is when it is requested, even when something it depends on has been
+	 * modified since the last request (see {@link TraversalMemo}).</p>
+	 */
+	TraversalMemo<Signature, String> signatureTraversal = new TraversalMemo<>();
+
+	/**
 	 * Returns a unique string signature representing this object's identity.
 	 *
 	 * <p>The signature should uniquely identify this object's state, configuration, or
@@ -188,7 +202,8 @@ public interface Signature {
 	 * <p>This utility method provides a safe way to get a signature from an object
 	 * that may or may not implement {@link Signature}:</p>
 	 * <ul>
-	 *   <li>If {@code sig} implements {@link Signature}, returns {@code sig.signature()}</li>
+	 *   <li>If {@code sig} implements {@link Signature}, returns {@code sig.signature()}, which is
+	 *       requested once per object during any one {@link #signatureTraversal traversal}</li>
 	 *   <li>Otherwise, returns {@code null}</li>
 	 * </ul>
 	 *
@@ -201,7 +216,8 @@ public interface Signature {
 	 */
 	static <T> String of(T sig) {
 		if (sig instanceof Signature) {
-			return ((Signature) sig).signature();
+			Signature signature = (Signature) sig;
+			return signatureTraversal.visit(signature, signature::signature);
 		}
 
 		return null;

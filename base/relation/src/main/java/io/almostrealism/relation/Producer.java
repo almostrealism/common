@@ -18,9 +18,12 @@ package io.almostrealism.relation;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.uml.TraversalMemo;
 
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -79,6 +82,13 @@ import java.util.stream.Stream;
  * @author Michael Murray
  */
 public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computable, Node, Destroyable {
+	/**
+	 * For each target being searched for on a thread, whether each producer already searched
+	 * {@link #containsMatch(Producer) contains} it. Producers and targets are distinguished by
+	 * identity, and nothing is remembered once the outermost search returns.
+	 */
+	TraversalMemo<Producer<?>, Map<Producer<?>, Boolean>> matchSearches = new TraversalMemo<>();
+
 	/**
 	 * Creates and returns an {@link Evaluable} that can execute this computation.
 	 *
@@ -206,11 +216,34 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * present for matching is not searched, so a target reachable only through such an input
 	 * is not found.
 	 *
+	 * <p>A producer that is reached along several paths is searched for a target once during any
+	 * one {@link #matchSearches search}, however many producers it is an input of.</p>
+	 *
 	 * @param target the producer to search for
 	 * @return {@code true} if the target is found
 	 */
 	default boolean containsMatch(Producer<?> target) {
-		return refersTo(target) || matchableInputs().anyMatch(in -> in.containsMatch(target));
+		return refersTo(target) || matchSearches.during(() ->
+				matchableInputs().anyMatch(in -> ((Producer<?>) in).isMatchedInSearch(target)));
+	}
+
+	/**
+	 * Returns whether this producer {@link #containsMatch(Producer) contains} the target,
+	 * searching it only if the {@link #matchSearches search in progress} has not already.
+	 *
+	 * @param target the producer to search for
+	 * @return {@code true} if the target is found
+	 */
+	private boolean isMatchedInSearch(Producer<?> target) {
+		Map<Producer<?>, Boolean> searched = matchSearches.visit(target, IdentityHashMap::new);
+		Boolean matched = searched.get(this);
+
+		if (matched == null) {
+			matched = containsMatch(target);
+			searched.put(this, matched);
+		}
+
+		return matched;
 	}
 
 	/**
@@ -250,10 +283,10 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * @return the matching inputs, which is empty when this producer has no matchable inputs
 	 */
 	default List<Producer<T>> matchingInputs(Producer<?> target) {
-		return matchableInputs()
-				.filter(in -> in.containsMatch(target))
+		return matchSearches.during(() -> matchableInputs()
+				.filter(in -> ((Producer<?>) in).isMatchedInSearch(target))
 				.map(in -> (Producer<T>) in)
-				.collect(Collectors.toList());
+				.collect(Collectors.toList()));
 	}
 
 	/**

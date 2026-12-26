@@ -30,6 +30,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Validates how {@link Assignment#get()} routes a value that is a
  * {@link HardwareEvaluable} wrapping a kernel into a
@@ -277,6 +280,81 @@ public class AssignmentDestinationRoutingTest extends TestSuiteBase {
 			outer.setShortCircuit(shortCircuit);
 			Assert.assertSame(kernel, inner.getDestinationOperation());
 			Assert.assertNull(outer.getDestinationOperation());
+		}
+	}
+
+	/**
+	 * Verifies the identity defaults of {@link Evaluable#getDestinationOperation()},
+	 * {@link Evaluable#viewDestination(Object)} and {@link Evaluable#viewResult(Object)}: an
+	 * evaluable that is not a wrapper writes into the destination itself, and neither the
+	 * destination nor the result is re-viewed.
+	 */
+	@Test(timeout = 60000)
+	public void evaluableViewsDefaultToIdentity() {
+		try (PackedCollection result = new PackedCollection(4)) {
+			Evaluable<PackedCollection> kernel = args -> result;
+			Object other = new Object();
+
+			Assert.assertSame(kernel, kernel.getDestinationOperation());
+			Assert.assertSame(result, kernel.viewDestination(result));
+			Assert.assertSame(other, kernel.viewDestination(other));
+			Assert.assertNull(kernel.viewDestination(null));
+			Assert.assertSame(result, kernel.viewResult(result));
+		}
+	}
+
+	/**
+	 * Verifies that {@link HardwareEvaluable#viewDestination(Object)} applies the destination
+	 * processor of the outer wrapper before that of the inner one, as
+	 * {@link HardwareEvaluable#withDestination(org.almostrealism.hardware.MemoryBank)} hands the
+	 * destination down, and that {@link HardwareEvaluable#viewResult(Object)} applies the result
+	 * processor of the inner wrapper before that of the outer one, as a result is delivered back up.
+	 * A destination that is not a memory bank passes the processors by, and a short-circuit does
+	 * not change either view.
+	 */
+	@Test(timeout = 60000)
+	public void viewsComposeThroughNestedWrappers() {
+		try (PackedCollection result = new PackedCollection(shape(2, 3))) {
+			Evaluable<PackedCollection> kernel = args -> result;
+			List<String> applied = new ArrayList<>();
+
+			HardwareEvaluable<PackedCollection> inner = new HardwareEvaluable<>(() -> kernel, null, null, true);
+			HardwareEvaluable<PackedCollection> outer = new HardwareEvaluable<>(() -> inner, null, null, true);
+
+			inner.setDestinationProcessor(d -> {
+				applied.add("innerDestination");
+				return ((PackedCollection) d).reshape(shape(6));
+			});
+			outer.setDestinationProcessor(d -> {
+				applied.add("outerDestination");
+				return ((PackedCollection) d).reshape(shape(3, 2));
+			});
+			inner.setResultProcessor(r -> {
+				applied.add("innerResult");
+				return r.reshape(shape(1, 6));
+			});
+			outer.setResultProcessor(r -> {
+				applied.add("outerResult");
+				return r.reshape(shape(6, 1));
+			});
+
+			PackedCollection destination = (PackedCollection) outer.viewDestination(result);
+			Assert.assertEquals(List.of("outerDestination", "innerDestination"), applied);
+			Assert.assertEquals(shape(6), destination.getShape());
+
+			applied.clear();
+			PackedCollection viewed = outer.viewResult(result);
+			Assert.assertEquals(List.of("innerResult", "outerResult"), applied);
+			Assert.assertEquals(shape(6, 1), viewed.getShape());
+
+			applied.clear();
+			Object other = new Object();
+			Assert.assertSame(other, outer.viewDestination(other));
+			Assert.assertTrue(applied.isEmpty());
+
+			outer.setShortCircuit(args -> result);
+			Assert.assertEquals(shape(6), ((PackedCollection) outer.viewDestination(result)).getShape());
+			Assert.assertEquals(shape(6, 1), outer.viewResult(result).getShape());
 		}
 	}
 

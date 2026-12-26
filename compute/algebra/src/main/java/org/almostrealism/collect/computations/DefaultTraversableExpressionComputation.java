@@ -131,7 +131,6 @@ public class DefaultTraversableExpressionComputation
 		super(name, shape, validateArgs(args));
 		this.expression = expression;
 		this.generateSignature = generateSignature;
-		setMetadata(getMetadata().withSignature(signature()));
 	}
 
 	/**

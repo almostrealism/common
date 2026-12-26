@@ -682,18 +682,14 @@ public abstract class CollectionProducerComputationBase
 	}
 
 	/**
-	 * Prepares the scope for kernel compilation by setting up input management
-	 * and configuring argument ordering hints.
-	 * 
-	 * <p>This method ensures that dependent lifecycles are properly prepared
-	 * and sets a sort hint to prioritize the result argument in generated kernels.</p>
-	 * 
+	 * Prepares the {@link #getDependentLifecycles() dependent lifecycles} along with this
+	 * computation.
+	 *
 	 * @param manager The scope input manager for handling argument preparation
 	 * @param context The kernel structure context providing compilation information
 	 */
 	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		super.prepareScope(manager, context);
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
 		if (dependentLifecycles != null) ScopeLifecycle.prepareScope(dependentLifecycles.stream(), manager, context);
 	}
 
