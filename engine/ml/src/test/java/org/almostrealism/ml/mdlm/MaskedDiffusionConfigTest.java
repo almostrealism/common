@@ -108,7 +108,7 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 5 * 60000)
 	public void syntheticSafetensorsCheckpointLoads() throws IOException {
-		StateDictionary created = tiny.createWeights(0.1, new Random(3));
+		StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3));
 		Path dir = Files.createTempDirectory("mdlm-checkpoint");
 		dir.toFile().deleteOnExit();
 		Path file = dir.resolve("model.safetensors");
@@ -129,12 +129,36 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Created weights hold the rotary frequencies of the requested base and ones for every LayerNorm
+	 * scale, and draw the rest: no other weight is constant.
+	 */
+	@Test(timeout = 60000)
+	public void createdWeightsFollowTheirRole() {
+		try (StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3))) {
+			tiny.requireWeights(created);
+			for (String key : tiny.getWeightShapes().keySet()) {
+				double[] values = created.get(key).toArray();
+				if (key.equals(MaskedDiffusionConfig.INV_FREQ_KEY)) {
+					for (int i = 0; i < values.length; i++) {
+						double expected = Math.pow(MaskedDiffusionConfig.ROPE_BASE, -2.0 * i / tiny.headSize);
+						Assert.assertEquals(key, expected, values[i], 1e-5);
+					}
+				} else {
+					boolean ones = Arrays.stream(values).allMatch(v -> v == 1.0);
+					Assert.assertEquals(key, key.contains("norm"), ones);
+					Assert.assertEquals(key, ones, Arrays.stream(values).distinct().count() == 1);
+				}
+			}
+		}
+	}
+
+	/**
 	 * A checkpoint missing any one tensor, or holding a tensor of the wrong shape, is rejected when
 	 * the model is created, with a message naming the tensor.
 	 */
 	@Test(timeout = 60000)
 	public void rejectsIncompatibleCheckpoint() {
-		StateDictionary created = tiny.createWeights(0.1, new Random(3));
+		StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3));
 		try {
 			for (String key : tiny.getWeightShapes().keySet()) {
 				Map<String, PackedCollection> missing = new HashMap<>(created.getAllWeights());

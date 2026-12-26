@@ -98,8 +98,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		args.put("half", outFeatures / 2);
 		args.put("frequencies", learnedWeights);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FOURIER_FEATURES_ASSET), "fourier_features",
+		return new PdslLoader().buildLayer(FOURIER_FEATURES_ASSET, "fourier_features",
 				shape(batchSize, inFeatures), args);
 	}
 
@@ -215,8 +214,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		args.put("w_out", weight2);
 		args.put("b_out", bias2);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(TIMESTEP_EMBEDDING_ASSET), "timestep_embedding",
+		return new PdslLoader().buildLayer(TIMESTEP_EMBEDDING_ASSET, "timestep_embedding",
 				shape(batchSize, 1), args);
 	}
 

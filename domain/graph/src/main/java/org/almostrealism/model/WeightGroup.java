@@ -16,6 +16,7 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
@@ -24,6 +25,7 @@ import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * A set of named weight tensors organized by a dotted naming hierarchy, such as the weights of a
@@ -58,6 +60,61 @@ public interface WeightGroup extends CollectionFeatures {
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
 	 */
 	PackedCollection require(String key);
+
+	/**
+	 * Returns the weight with the given name viewed in the shape a reader expects of it, failing
+	 * when this group holds none or holds it in another shape. Trailing dimensions of size one are
+	 * not compared: a checkpoint may store a 1x1 convolution kernel as {@code [out, in, 1]} where the
+	 * reader computes with the matrix {@code [out, in]}, and the view gives the reader the shape it
+	 * computes with. Any other difference is rejected, including a tensor of the same size in
+	 * another layout (a transposed matrix, say), whose values a view would silently misread.
+	 *
+	 * @param key      the weight's name within this group
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or holds it
+	 *                                  in a shape that differs from {@code expected} other than by
+	 *                                  trailing dimensions of size one; the message names the key
+	 *                                  and both shapes
+	 */
+	default PackedCollection require(String key, TraversalPolicy expected) {
+		PackedCollection weight = require(key);
+		if (weight.getShape().trim().equalsIgnoreAxis(expected.trim())) {
+			weight = weight.range(expected);
+		}
+
+		return Shape.requireShape("Weight " + key, weight, expected);
+	}
+
+	/**
+	 * Returns the shape of the weight with the given name, whichever form the group holds it in.
+	 * Asking for a shape does not use the weight's values, so a group that records which of its
+	 * weights were read does not count it as a read.
+	 *
+	 * @param key the weight's name within this group
+	 * @return the weight's shape
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
+	 */
+	TraversalPolicy shapeOf(String key);
+
+	/**
+	 * Checks that this group holds every weight named in {@code shapes}, each stored with exactly
+	 * the shape given for it, as {@link Shape#requireShape(String, Object, TraversalPolicy)} compares
+	 * them: the same dimensions, order and rates, whatever the traversal axis. Unlike
+	 * {@link #require(String, TraversalPolicy)}, which hands the reader a view in the shape it
+	 * expects and so may ignore trailing dimensions of size one, this is the check for a reader
+	 * that computes with each tensor in the shape it is stored in. Only the shapes are examined
+	 * ({@link #shapeOf(String)}), so a weight held in another form than a collection is checked like
+	 * any other, and a check is not a read of the weight. Weights of this group that
+	 * {@code shapes} does not name are ignored.
+	 *
+	 * @param shapes the expected shape of each weight, by name
+	 * @throws IllegalArgumentException if a weight is missing, naming it, or has another shape,
+	 *                                  naming it and both shapes
+	 */
+	default void requireShapes(Map<String, TraversalPolicy> shapes) {
+		shapes.forEach((key, expected) -> Shape.requireShape("Weight " + key, shapeOf(key), expected));
+	}
 
 	/**
 	 * Returns the values of the weight with the given name as a {@link CollectionProducer}, the

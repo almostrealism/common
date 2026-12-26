@@ -159,6 +159,16 @@ public class ShapeRequirementTests extends TestSuiteBase {
 				() -> Shape.requireShape("Cache", shapeless(), shape(4, 6)));
 	}
 
+	/** A {@link TraversalPolicy} is its own shape, so it can be required to match another. */
+	@Test(timeout = 30000)
+	public void requireShapeAcceptsPolicy() {
+		TraversalPolicy policy = shape(4, 6);
+		Assert.assertSame(policy, Shape.requireShape("Test", policy));
+		Assert.assertSame(policy, Shape.requireShape("Test", policy, shape(4, 6).traverse(1)));
+		assertRejected("Cache must have shape " + shape(4, 8) + ", got " + shape(4, 6),
+				() -> Shape.requireShape("Cache", policy, shape(4, 8)));
+	}
+
 	/**
 	 * Both {@link Shape#asShape} and {@link Shape#requireShape} reject a value
 	 * that is not a {@link Shape}, including {@code null}, naming the operation

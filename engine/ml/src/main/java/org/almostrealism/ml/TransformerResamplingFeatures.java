@@ -439,8 +439,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
 		args.put("every_position", everyPositionValid(numChunks, effChunk));
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(RESAMPLING_TRANSFORMER_ASSET), RESAMPLING_TRANSFORMER_LAYER,
+		return new PdslLoader().buildLayer(RESAMPLING_TRANSFORMER_ASSET, RESAMPLING_TRANSFORMER_LAYER,
 				shape(numChunks, effChunk, config.getDim()), args);
 	}
 

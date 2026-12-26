@@ -111,8 +111,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @return Assembled residual block
 	 */
 	protected Block buildResidualBlock(int batchSize, int channels, int seqLength, String prefix) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(RESIDUAL_ASSET), "oobleck_residual_block",
+		return new PdslLoader().buildLayer(RESIDUAL_ASSET, "oobleck_residual_block",
 				shape(batchSize, channels, seqLength), residualBlockArguments(channels, prefix));
 	}
 
@@ -207,7 +206,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	protected Block buildInputProjection(TraversalPolicy inputShape, int outChannels, String prefix) {
 		Map<String, Object> args = new HashMap<>();
 		putConvolution(args, "conv", prefix, outChannels, inputShape.length(1), PROJECTION_KERNEL);
-		return buildCodecLayer("oobleck_input_projection", inputShape, args);
+		return new PdslLoader().buildLayer(CODEC_ASSET, "oobleck_input_projection", inputShape, args);
 	}
 
 	/**
@@ -230,7 +229,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 		putSnake(args, "snake", prefix + ".layers.3");
 		putConvolution(args, "down", prefix + ".layers.4", outChannels, channels, stride);
 		args.put("stride", stride);
-		return buildCodecLayer("oobleck_encoder_block", inputShape, args);
+		return new PdslLoader().buildLayer(CODEC_ASSET, "oobleck_encoder_block", inputShape, args);
 	}
 
 	/**
@@ -249,7 +248,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 		Map<String, Object> args = new HashMap<>();
 		putSnake(args, "snake", snakePrefix);
 		putConvolution(args, "conv", convPrefix, outChannels, inputShape.length(1), ENCODER_OUTPUT_KERNEL);
-		return buildCodecLayer("oobleck_encoder_output", inputShape, args);
+		return new PdslLoader().buildLayer(CODEC_ASSET, "oobleck_encoder_output", inputShape, args);
 	}
 
 	/**
@@ -275,7 +274,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 				stateDict.get(upPrefix + ".weight_v"), channels, outChannels, stride));
 		args.put("up_bias", stateDict.get(upPrefix + ".bias"));
 		args.put("stride", stride);
-		return buildCodecLayer("oobleck_decoder_block", inputShape, args);
+		return new PdslLoader().buildLayer(CODEC_ASSET, "oobleck_decoder_block", inputShape, args);
 	}
 
 	/**
@@ -294,23 +293,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 		Map<String, Object> args = new HashMap<>();
 		putSnake(args, "snake", snakePrefix);
 		args.put("conv_weight", weightNormalized(convPrefix, outChannels, inputShape.length(1), PROJECTION_KERNEL));
-		return buildCodecLayer("oobleck_decoder_output", inputShape, args);
-	}
-
-	/**
-	 * Builds a layer of {@value #CODEC_ASSET}. That asset imports {@value #RESIDUAL_ASSET}, so
-	 * parsing it alone resolves the residual unit into the same program and the stages can call it
-	 * by name. {@link PdslLoader#parseResource} caches each parsed asset, so building every stage
-	 * this way parses each asset only once.
-	 *
-	 * @param layer      the layer name
-	 * @param inputShape the layer's input shape
-	 * @param args       the layer's argument bindings
-	 * @return the layer
-	 */
-	private Block buildCodecLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(CODEC_ASSET, "oobleck_decoder_output", inputShape, args);
 	}
 
 	/**

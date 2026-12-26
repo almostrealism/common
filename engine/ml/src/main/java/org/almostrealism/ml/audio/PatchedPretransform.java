@@ -150,8 +150,6 @@ public class PatchedPretransform implements LayerFeatures {
 		args.put("patch_size", patchSize);
 		args.put(sequenceKey, sequenceLen);
 
-		// TODO(review): re-parses the asset per call; share a cached parsed Program (see PdslLoader caching follow-up)
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(PATCH_TRANSFORM_ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(PATCH_TRANSFORM_ASSET, layer, inputShape, args);
 	}
 }

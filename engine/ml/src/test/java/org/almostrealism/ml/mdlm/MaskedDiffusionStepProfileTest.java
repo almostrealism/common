@@ -63,7 +63,7 @@ public class MaskedDiffusionStepProfileTest extends TestSuiteBase {
 
 		try {
 			long start = System.nanoTime();
-			model = new MaskedDiffusionLanguageModel(config, config.createWeights(0.02, new Random(5)));
+			model = new MaskedDiffusionLanguageModel(config, config.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.02, new Random(5)));
 			long built = System.nanoTime();
 			log("weightsAndLayersMs=" + (built - start) / 1_000_000 + " parameters=" + config.getParameterCount()
 					+ " trackedMb=" + memory.settle().tracked() / MB);

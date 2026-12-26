@@ -25,7 +25,6 @@ import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.audio.DiffusionModel;
 import org.almostrealism.ml.audio.DiffusionTransformerFeatures;
-import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
@@ -184,10 +183,11 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 
 		Map<String, Object> embedding = sizes();
 		embedding.put("vocab_embed", weights.get(MaskedDiffusionConfig.EMBEDDING_KEY));
-		add(buildLayer("mdlm_embedding", config.getInputShape(), embedding));
+		PdslLoader loader = new PdslLoader();
+		add(loader.buildLayer(ASSET, "mdlm_embedding", config.getInputShape(), embedding));
 
 		for (int i = 0; i < config.layerCount; i++) {
-			add(buildLayer("mdlm_block", streamShape, blockArguments(i)));
+			add(loader.buildLayer(ASSET, "mdlm_block", streamShape, blockArguments(i)));
 		}
 
 		String adaLN = MaskedDiffusionConfig.OUTPUT_PREFIX + "adaLN_modulation";
@@ -200,7 +200,7 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		output.put("scale", residualScale(modulation(adaLN, components, 1)));
 		output.put("linear", weights.get(MaskedDiffusionConfig.OUTPUT_PREFIX + "linear.weight"));
 		output.put("linear_bias", weights.get(MaskedDiffusionConfig.OUTPUT_PREFIX + "linear.bias"));
-		add(buildLayer("mdlm_output", streamShape, output));
+		add(loader.buildLayer(ASSET, "mdlm_output", streamShape, output));
 	}
 
 	/**
@@ -249,19 +249,6 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		args.put("seq_len", config.seqLen);
 		args.put("dim", config.dim);
 		return args;
-	}
-
-	/**
-	 * Builds a layer of {@link #ASSET}.
-	 *
-	 * @param layer      the layer name
-	 * @param inputShape the input shape the layer is built for
-	 * @param args       the layer's arguments
-	 * @return the layer
-	 */
-	private Block buildLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ASSET), layer, inputShape, args);
 	}
 
 	/**

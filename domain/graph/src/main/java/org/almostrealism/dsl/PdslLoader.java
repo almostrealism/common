@@ -81,6 +81,20 @@ public class PdslLoader {
 	private static final Map<String, PdslNode.Program> RESOURCE_CACHE = new ConcurrentHashMap<>();
 
 	/**
+	 * Programs resolved by {@link #mergeResources} from one or more root resources and everything they
+	 * import, keyed by the canonical paths of the roots in the order given. A merge is a pure
+	 * function of the cached programs it reads, so each set of roots is merged at most once per JVM,
+	 * whether it is requested through {@link #parseResource(String)} or
+	 * {@link #parseResources(String...)}, and a model building one layer of an asset per block
+	 * shares one merged program. Unlike {@link #RESOURCE_CACHE}, which holds each resource's own
+	 * program with its imports unresolved (the form a merge reads), this holds resolved programs; a
+	 * resource that imports nothing is already resolved, so both hold the same instance for it.
+	 * A traced load neither reads nor populates this cache, for the reason it bypasses
+	 * {@link #RESOURCE_CACHE}.
+	 */
+	private static final Map<String, PdslNode.Program> MERGED_CACHE = new ConcurrentHashMap<>();
+
+	/**
 	 * Hook applied to every freshly-constructed {@link PdslInterpreter}. Domain modules
 	 * supply registration code here (for example
 	 * {@code AudioDspPrimitives::registerWith}) so that the interpreter is configured
@@ -102,8 +116,8 @@ public class PdslLoader {
 	/**
 	 * Resources already parsed during one traced run, keyed by canonical resource path. A traced load
 	 * bypasses the shared {@link #RESOURCE_CACHE} so every stage is recorded, but a single run must
-	 * still record each resource exactly once: {@link #parseResource(String)} parses the root to
-	 * inspect its imports and {@link #mergeResources} parses it again, which would otherwise record the
+	 * still record each resource exactly once: {@link #mergeResources} parses a single root to
+	 * inspect its imports and parses it again while merging, which would otherwise record the
 	 * root document, its tokens and its parse tree twice and inflate {@code documentCount}. This per-run
 	 * map returns the first parse of a resource for every later request in the same run, so the trace
 	 * holds one document per resource and the built program's nodes are the ones the trace recorded.
@@ -238,6 +252,28 @@ public class PdslLoader {
 	}
 
 	/**
+	 * Build a {@link Block} from a named layer definition of a classpath .pdsl resource, applying
+	 * compute requirements to every layer the definition constructs. The resource is parsed, with
+	 * its imports, by {@link #parseResource(String)}, which parses each resource once per JVM, so a
+	 * model building one layer of an asset per block reads the asset once. This is the way a model
+	 * or a features mixin builds a layer of its asset: it names the asset rather than wrapping the
+	 * parse and the build in a helper of its own.
+	 *
+	 * @param classpathResource absolute classpath path to the .pdsl resource
+	 * @param layerName         the name of the layer to build
+	 * @param inputShape        the input tensor shape
+	 * @param args              parameter bindings (name to value)
+	 * @param requirements      compute requirements applied to every constructed layer
+	 * @return the constructed Block
+	 * @throws IllegalStateException if the resource, or one it imports, is not found or cannot be read
+	 */
+	public Block buildLayer(String classpathResource, String layerName,
+							TraversalPolicy inputShape, Map<String, Object> args,
+							ComputeRequirement... requirements) {
+		return buildLayer(parseResource(classpathResource), layerName, inputShape, args, requirements);
+	}
+
+	/**
 	 * Build a {@link Model} from a named model definition.
 	 *
 	 * @param program    the parsed PDSL program
@@ -309,8 +345,8 @@ public class PdslLoader {
 	 * definitions together with those of every asset it imports, and every asset those import,
 	 * so a caller building a layer from this asset need only name it. A resource reached by more
 	 * than one import path (a diamond) is merged once; an import cycle and a name defined by two
-	 * distinct resources are both rejected with a {@link PdslParseException}. A resource that
-	 * imports nothing is returned exactly as it is cached, so repeated loads share one instance.</p>
+	 * distinct resources are both rejected with a {@link PdslParseException}. This is
+	 * {@link #parseResources} of one resource, so repeated loads share one instance.</p>
 	 *
 	 * @param classpathResource absolute classpath path to the .pdsl resource
 	 * @return the parsed program, with imported definitions merged in
@@ -319,11 +355,7 @@ public class PdslLoader {
 	 *                               distinct resources for the same kind of definition
 	 */
 	public PdslNode.Program parseResource(String classpathResource) {
-		PdslNode.Program parsed = parseSingleResource(classpathResource);
-		if (parsed.getImports().isEmpty()) {
-			return parsed;
-		}
-		return mergeResources(classpathResource);
+		return parseResources(classpathResource);
 	}
 
 	/**
@@ -333,6 +365,8 @@ public class PdslLoader {
 	 * into one program. Each resource is parsed on its own (so a parse error reports its line
 	 * within that resource) together with everything it imports, and the definitions are
 	 * gathered in the order given, imported dependencies before the resource that imports them.
+	 * The program is memoized in {@link #MERGED_CACHE}, except during a traced load, so naming the
+	 * same resources again returns the same instance.
 	 *
 	 * @param classpathResources absolute classpath paths of the .pdsl resources
 	 * @return the program holding every definition of every resource and its imports
@@ -342,7 +376,15 @@ public class PdslLoader {
 	 *                               leave all but one of the definitions silently unreachable
 	 */
 	public PdslNode.Program parseResources(String... classpathResources) {
-		return mergeResources(classpathResources);
+		if (trace != null) {
+			return mergeResources(classpathResources);
+		}
+
+		List<String> roots = new ArrayList<>();
+		for (String resource : classpathResources) {
+			roots.add(normalizeResource(resource));
+		}
+		return MERGED_CACHE.computeIfAbsent(String.join("\n", roots), key -> mergeResources(classpathResources));
 	}
 
 	/**
@@ -421,13 +463,21 @@ public class PdslLoader {
 	 * merged once (so a diamond of imports pulls a shared dependency in a single time); a
 	 * resource reached while it is still being resolved is an import cycle; and a name defined
 	 * by two distinct resources for the same kind of definition is a collision. Definitions are
-	 * gathered depth-first, imports before importer, in the order the roots are given.
+	 * gathered depth-first, imports before importer, in the order the roots are given. A single root
+	 * that imports nothing is already resolved, so its own program is returned as it is.
+	 *
+	 * <p>This always resolves; {@link #parseResources} is where the result is memoized.</p>
 	 *
 	 * @param roots absolute classpath paths of the resources to resolve
-	 * @return the merged program built from copies of the cached definitions
+	 * @return the resolved program
 	 * @throws PdslParseException if an import cycle or a duplicate definition name is detected
 	 */
 	private PdslNode.Program mergeResources(String... roots) {
+		if (roots.length == 1) {
+			PdslNode.Program parsed = parseSingleResource(roots[0]);
+			if (parsed.getImports().isEmpty()) return parsed;
+		}
+
 		List<PdslNode.Definition> definitions = new ArrayList<>();
 		Map<String, String> definedBy = new HashMap<>();
 		Set<String> merged = new HashSet<>();

@@ -422,8 +422,7 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 		arguments.put("pool_mask", poolMask);
 
 		TraversalPolicy inputShape = shape(BATCH, length, Clap2Config.PATCH_SIZE + 1);
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ASSET), "clap2_audio_tower", inputShape, arguments);
+		return new PdslLoader().buildLayer(ASSET, "clap2_audio_tower", inputShape, arguments);
 	}
 
 	/**

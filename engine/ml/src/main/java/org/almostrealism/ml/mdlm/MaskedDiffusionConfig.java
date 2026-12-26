@@ -17,17 +17,10 @@
 package org.almostrealism.ml.mdlm;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.RotationFeatures;
-import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerConfig;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Random;
 
 /**
  * The architecture of a {@link MaskedDiffusionLanguageModel}: the bidirectional diffusion
@@ -45,10 +38,14 @@ import java.util.Random;
  * model, but it is kept separate so a configuration of a tokenizer that does define a mask token
  * can name it.</p>
  *
+ * <p>The reference initializes its adaLN and output projections to zero, which makes every output
+ * of an untrained model identical; {@link #createWeights} draws them, so that random weights
+ * exercise every stage.</p>
+ *
  * @see MaskedDiffusionLanguageModel
  * @see MaskedDiffusionSamplingStrategy
  */
-public class MaskedDiffusionConfig extends TransformerConfig implements RotationFeatures {
+public class MaskedDiffusionConfig extends TransformerConfig {
 	/** Width of the sinusoidal noise-level features the conditioning embedder reads. */
 	public static final int FREQUENCY_EMBEDDING_SIZE = 256;
 
@@ -213,6 +210,7 @@ public class MaskedDiffusionConfig extends TransformerConfig implements Rotation
 	 *
 	 * @return the weight shapes, by key
 	 */
+	@Override
 	public Map<String, TraversalPolicy> getWeightShapes() {
 		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
 		shapes.put(EMBEDDING_KEY, new TraversalPolicy(vocabSize, dim));
@@ -220,7 +218,7 @@ public class MaskedDiffusionConfig extends TransformerConfig implements Rotation
 		shapes.put(SIGMA_MAP_PREFIX + "0.bias", new TraversalPolicy(condDim));
 		shapes.put(SIGMA_MAP_PREFIX + "2.weight", new TraversalPolicy(condDim, condDim));
 		shapes.put(SIGMA_MAP_PREFIX + "2.bias", new TraversalPolicy(condDim));
-		shapes.put(INV_FREQ_KEY, new TraversalPolicy(headSize / 2));
+		shapes.put(getInvFreqKey(), getInvFreqShape());
 
 		for (int i = 0; i < layerCount; i++) {
 			shapes.put(blockKey(i, "norm1.weight"), new TraversalPolicy(dim));
@@ -246,51 +244,24 @@ public class MaskedDiffusionConfig extends TransformerConfig implements Rotation
 	}
 
 	/**
-	 * Checks that {@code weights} holds every weight of this configuration under its published key
-	 * with the shape {@link #getWeightShapes()} gives. Entries the configuration does not declare
-	 * are ignored.
+	 * Returns whether {@code key} names a LayerNorm scale: either norm of a block, or the final norm.
 	 *
-	 * @param weights the weights to check
-	 * @throws IllegalArgumentException if {@code weights} is null, or if a weight is missing or has
-	 *                                  the wrong shape
+	 * @param key a weight key
+	 * @return true for a LayerNorm scale
 	 */
-	public void requireWeights(StateDictionary weights) {
-		if (weights == null) {
-			throw new IllegalArgumentException("weights must not be null");
-		}
-
-		weights.requireShapes(getWeightShapes());
+	@Override
+	protected boolean isScaleWeight(String key) {
+		return key.endsWith("norm1.weight") || key.endsWith("norm2.weight") || key.endsWith("norm_final.weight");
 	}
 
 	/**
-	 * Creates weights of this configuration for a model that has not been trained: every LayerNorm
-	 * scale is one, the rotary inverse frequencies are those of {@link #ROPE_BASE}, and every other
-	 * weight is drawn, in key order, from a normal distribution with mean zero and standard
-	 * deviation {@code std}. The reference initializes its adaLN and output projections to zero,
-	 * which makes every output identical; random values exercise every stage instead.
+	 * Returns {@link #INV_FREQ_KEY}.
 	 *
-	 * @param std    standard deviation of the drawn weights
-	 * @param random the source of the drawn weights
-	 * @return the weights, under their published keys
+	 * @return the key of the rotary inverse frequencies
 	 */
-	public StateDictionary createWeights(double std, Random random) {
-		StateDictionary weights = new StateDictionary(new HashMap<>());
-
-		getWeightShapes().forEach((key, shape) -> {
-			PackedCollection weight = new PackedCollection(shape);
-
-			if (key.endsWith("norm1.weight") || key.endsWith("norm2.weight") || key.endsWith("norm_final.weight")) {
-				weight.fill(1.0);
-			} else {
-				CollectionProducer values = INV_FREQ_KEY.equals(key) ? computeInvFreq(headSize, ROPE_BASE)
-						: randn(shape, 0.0, std, random);
-				Destroyable.runOnce(a(cp(weight.each()), values.each()).get());
-			}
-
-			weights.put(key, weight);
-		});
-
-		return weights;
+	@Override
+	protected String getInvFreqKey() {
+		return INV_FREQ_KEY;
 	}
 
 	/**

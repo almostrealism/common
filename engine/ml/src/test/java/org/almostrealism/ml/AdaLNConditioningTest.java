@@ -417,7 +417,7 @@ public class AdaLNConditioningTest extends TestSuiteBase implements TransformerB
 
 	/**
 	 * A {@link ConditioningMode#PREPEND} load of a {@link StateDictionary} that contains per-layer
-	 * {@code to_scale_shift_gate} entries must not be rejected by {@code validateWeights()}: those
+	 * {@code to_scale_shift_gate} entries must not be rejected by {@link StateDictionary#requireAllRead}: those
 	 * weights are irrelevant when adaLN is disabled and are marked expected-unused, so the forward pass
 	 * builds and runs and the output keeps the input shape.
 	 */
@@ -503,7 +503,7 @@ public class AdaLNConditioningTest extends TestSuiteBase implements TransformerB
 	 * Builds the complete set of weights a {@link DiffusionTransformer} consumes for the synthetic
 	 * configuration above (no cross-attention, with global conditioning), optionally including the
 	 * per-layer {@code to_scale_shift_gate} adaLN parameter. The shapes exactly match the
-	 * {@code createWeight} calls in {@code DiffusionTransformer} so that {@code validateWeights()} sees no
+	 * {@code createWeight} calls in {@code DiffusionTransformer} so that {@link StateDictionary#requireAllRead} sees no
 	 * extraneous keys (other than the optional adaLN weights, which exercise the expected-unused handling).
 	 *
 	 * @param includeScaleShiftGate whether to include the per-layer {@code to_scale_shift_gate}

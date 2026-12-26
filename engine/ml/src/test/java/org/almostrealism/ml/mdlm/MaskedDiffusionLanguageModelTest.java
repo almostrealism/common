@@ -154,7 +154,7 @@ public class MaskedDiffusionLanguageModelTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void rejectsConditioningTensors() {
 		MaskedDiffusionLanguageModel model = new MaskedDiffusionLanguageModel(config,
-				config.createWeights(0.1, new Random(SEED)));
+				config.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(SEED)));
 		PackedCollection tokens = tokens(9);
 		PackedCollection t = new PackedCollection(config.getNoiseLevelShape());
 		try {
@@ -175,7 +175,7 @@ public class MaskedDiffusionLanguageModelTest extends TestSuiteBase {
 
 		MaskedDiffusionConfig timed = new MaskedDiffusionConfig(VOCAB, MASK, SEQ_LEN, DIM, HEADS, DEPTH, COND, 1, true);
 		try {
-			new MaskedDiffusionLanguageModel(timed, timed.createWeights(0.1, new Random(SEED)));
+			new MaskedDiffusionLanguageModel(timed, timed.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(SEED)));
 			Assert.fail("a time-conditioned configuration must be rejected until it is supported");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertNotNull(expected.getMessage());

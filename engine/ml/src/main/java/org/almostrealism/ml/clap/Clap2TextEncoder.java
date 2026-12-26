@@ -329,8 +329,7 @@ public class Clap2TextEncoder implements AttentionFeatures, Destroyable {
 		arguments.put("padding_mask", everyPositionValid(BATCH, length));
 		arguments.put("key_mask", cp(promptMask));
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ASSET), "clap2_text_tower",
+		return new PdslLoader().buildLayer(ASSET, "clap2_text_tower",
 				shape(BATCH, length), arguments);
 	}
 

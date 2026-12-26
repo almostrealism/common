@@ -160,8 +160,7 @@ public class Qwen3MoeSequenceModel extends Model implements TransformerBlockFeat
 			args.put("norm", decoder.require("model.norm.weight"));
 			args.put("output", decoder.require("lm_head.weight"));
 			args.put("epsilon", config.epsilon);
-			PdslLoader loader = new PdslLoader();
-			add(loader.buildLayer(loader.parseResource(SEQUENCE_TRANSFORMER_ASSET), "sequence_decoder_head",
+			add(new PdslLoader().buildLayer(SEQUENCE_TRANSFORMER_ASSET, "sequence_decoder_head",
 					getOutputShape(), args));
 		}
 	}

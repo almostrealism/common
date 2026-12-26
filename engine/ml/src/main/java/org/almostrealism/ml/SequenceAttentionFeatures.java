@@ -251,8 +251,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		String layer = "sequence_attention" + queryKeyNormalization(qNormWeight, qkNorm)
 				+ (logitSoftcap > 0.0 ? "_softcapped" : "") + (causal ? "_causal" : "");
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), layer,
+		return new PdslLoader().buildLayer(SEQUENCE_ATTENTION_ASSET, layer,
 				shape(batchSize, seqLen, dim), args);
 	}
 

@@ -103,9 +103,8 @@ public class StableAudio3Conditioner implements AudioAttentionConditioner, CodeF
 		args.put("padding", padding);
 		args.put("duration_token", durationToken);
 
-		PdslLoader loader = new PdslLoader();
 		Model model = new Model(shape(BATCH, length));
-		model.add(loader.buildLayer(loader.parseResource(CONDITIONER_ASSET),
+		model.add(new PdslLoader().buildLayer(CONDITIONER_ASSET,
 				"stable_audio3_conditioner", shape(BATCH, length), args));
 		this.compiled = model.compile(false);
 	}
