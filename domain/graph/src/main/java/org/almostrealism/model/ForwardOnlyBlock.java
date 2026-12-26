@@ -31,7 +31,7 @@ import java.util.function.Supplier;
  * pipeline but should not participate in backpropagation (e.g., frozen inference layers).</p>
  *
  * <p>The adapter takes the place of the block it wraps, so it owns that block:
- * {@link #destroy()} releases it.</p>
+ * {@link #setup()} runs its setup and {@link #destroy()} releases it.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -50,10 +50,15 @@ public class ForwardOnlyBlock implements Block {
 		this.block = block;
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Returns the setup of the wrapped block. Nothing else in a model holds it, so its
+	 * weights are initialized only if this adapter passes its setup on.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return new OperationList();
+		return block.setup();
 	}
 
 	/** {@inheritDoc} */

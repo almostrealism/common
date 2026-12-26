@@ -69,9 +69,9 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 
 	/**
 	 * A model compiled to return the gradient with respect to its input also allocates the
-	 * collection that gradient is delivered to. Destroying the compiled model releases both that
-	 * collection and the output, and restores the receptors the cells of the source model had
-	 * before the compile. Destroying it again changes nothing.
+	 * collection that gradient is delivered to. The compile leaves the cells of the source model
+	 * with the receptors they had before it, and destroying the compiled model releases both that
+	 * collection and the output. Destroying it again changes nothing.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void destroyReleasesInputGradientAndRestoresReceptors() {
@@ -89,8 +89,8 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 			PackedCollection output = compiled.forward(input);
 			PackedCollection gradient = compiled.backward(ones);
 			Assert.assertEquals(SIZE, gradient.getShape().getTotalSize());
-			Assert.assertNotSame(forwardReceptor, forward.getReceptor());
-			Assert.assertNotSame(backwardReceptor, backward.getReceptor());
+			Assert.assertSame(forwardReceptor, forward.getReceptor());
+			Assert.assertSame(backwardReceptor, backward.getReceptor());
 
 			for (int i = 0; i < 2; i++) {
 				compiled.destroy();
@@ -105,48 +105,58 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 	}
 
 	/**
-	 * A later compile of the same model chains its output receptor after the one an earlier
-	 * compile installed, so the later compiled model still writes the earlier output. Destroying
-	 * the earlier compiled model therefore leaves its output alive and the chained receptor in
-	 * place, and destroying the later one releases the later output.
+	 * Every compile of a model owns the output it allocates: a forward pass of a later compile
+	 * leaves the output of an earlier one unchanged, the source model keeps its own receptor, and
+	 * destroying each compiled model releases its own output and not that of the other.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void destroyLeavesOutputALaterCompileStillWrites() {
+	public void everyCompileOwnsItsOutput() {
 		Model model = new Model(shape(SIZE));
 		model.add(dense(weight()));
-
-		CompiledModel earlier = model.compile(false);
-		CompiledModel later = model.compile(false);
 		Cell<PackedCollection> forward = model.lastBlock().getForward();
-		Receptor<PackedCollection> chained = forward.getReceptor();
+		Receptor<PackedCollection> original = forward.getReceptor();
 
-		earlier.destroy();
-		Assert.assertFalse("an output that is still written was released", earlier.getOutput().isDestroyed());
-		Assert.assertSame(chained, forward.getReceptor());
+		CompiledModel earlier = model.compile(true);
+		CompiledModel later = model.compile(true);
+		Assert.assertSame(original, forward.getReceptor());
 
-		later.destroy();
-		Assert.assertTrue("the later output was not released", later.getOutput().isDestroyed());
-		Assert.assertNotSame(chained, forward.getReceptor());
+		try (PackedCollection input = sin(integers(0, SIZE)).evaluate();
+			 PackedCollection zeros = new PackedCollection(shape(SIZE))) {
+			zeros.clear();
+			PackedCollection earlierOutput = earlier.forward(zeros);
+			PackedCollection laterOutput = later.forward(input);
+			Assert.assertNotEquals(0.0, laterOutput.toDouble(0), 0.0);
+			Assert.assertArrayEquals("a later compile wrote the earlier output",
+					new double[SIZE], earlierOutput.toArray(), 0.0);
 
-		earlier.getOutput().destroy();
-		model.destroy();
+			double[] expected = laterOutput.toArray();
+			earlier.destroy();
+			Assert.assertTrue("the earlier output was not released", earlierOutput.isDestroyed());
+			Assert.assertFalse("the later output was released", laterOutput.isDestroyed());
+			Assert.assertArrayEquals(expected, laterOutput.toArray(), 0.0);
+
+			later.destroy();
+			Assert.assertTrue("the later output was not released", laterOutput.isDestroyed());
+		} finally {
+			model.destroy();
+		}
 	}
 
 	/**
-	 * The receptor of a later compile's input gradient is chained in the same way, so a backward
-	 * pass of the later model writes both gradients, the earlier one is left alive by destroying
-	 * the earlier model, and destroying the later one restores the receptor it replaced.
+	 * The input gradient is owned in the same way: a backward pass of a later compile leaves the
+	 * gradient of an earlier one unchanged, and destroying each releases its own.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void destroyLeavesGradientALaterCompileStillWrites() {
+	public void everyCompileOwnsItsInputGradient() {
 		Model model = new Model(shape(SIZE));
 		model.add(dense(weight()));
 
-		CompiledModel earlier = model.compile(true, true);
 		Cell<PackedCollection> backward = model.firstBlock().getBackward();
-		Receptor<PackedCollection> replaced = backward.getReceptor();
+		Receptor<PackedCollection> original = backward.getReceptor();
+
+		CompiledModel earlier = model.compile(true, true);
 		CompiledModel later = model.compile(true, true);
-		Receptor<PackedCollection> chained = backward.getReceptor();
+		Assert.assertSame(original, backward.getReceptor());
 
 		try (PackedCollection input = sin(integers(0, SIZE)).evaluate();
 			 PackedCollection ones = new PackedCollection(shape(SIZE)).fill(1.0);
@@ -159,18 +169,18 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 			later.forward(input);
 			PackedCollection laterGradient = later.backward(ones);
 			Assert.assertNotEquals(0.0, laterGradient.toDouble(0), 0.0);
-			Assert.assertArrayEquals(laterGradient.toArray(), earlierGradient.toArray(), 0.0);
+			Assert.assertArrayEquals("a later compile wrote the earlier gradient",
+					new double[SIZE], earlierGradient.toArray(), 0.0);
 
+			double[] expected = laterGradient.toArray();
 			earlier.destroy();
-			Assert.assertFalse("a gradient that is still written was released", earlierGradient.isDestroyed());
-			Assert.assertSame(chained, backward.getReceptor());
+			Assert.assertTrue("the earlier gradient was not released", earlierGradient.isDestroyed());
+			Assert.assertFalse("the later gradient was released", laterGradient.isDestroyed());
+			Assert.assertArrayEquals(expected, laterGradient.toArray(), 0.0);
 
 			later.destroy();
 			Assert.assertTrue("the later gradient was not released", laterGradient.isDestroyed());
-			Assert.assertSame(replaced, backward.getReceptor());
-
-			earlierGradient.destroy();
-			earlier.getOutput().destroy();
+			Assert.assertSame(original, backward.getReceptor());
 		} finally {
 			model.destroy();
 		}

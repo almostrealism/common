@@ -17,6 +17,7 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.dsl.PdslLoader;
@@ -25,6 +26,7 @@ import org.almostrealism.model.SequentialBlock;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.BiConsumer;
 
 /**
  * Shared base for the two halves of the Oobleck (Stable Audio Open) autoencoder,
@@ -48,6 +50,11 @@ import java.util.Map;
  * five stages, {@code <half>.layers.6} and {@code <half>.layers.7}). Every layer is built for the
  * output shape of the one before it, so the lengths a half's strides produce are those the asset's
  * convolutions compute, with no second formula for them here.</p>
+ *
+ * <p>Every stage is a block that owns the effective weights of its convolutions: its setup computes
+ * them from the {@code g} and {@code v} parameters, so the {@link StateDictionary} must be alive
+ * when the stage is compiled, and destroying the stage releases them. The stored parameters remain
+ * the dictionary's.</p>
  *
  * @see OobleckEncoder
  * @see OobleckDecoder
@@ -111,30 +118,29 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @return Assembled residual block
 	 */
 	protected Block buildResidualBlock(int batchSize, int channels, int seqLength, String prefix) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(RESIDUAL_ASSET), "oobleck_residual_block",
-				shape(batchSize, channels, seqLength), residualBlockArguments(channels, prefix));
+		return buildLayer(RESIDUAL_ASSET, "oobleck_residual_block", shape(batchSize, channels, seqLength),
+				(block, args) -> putResidualUnit(block, args, "", channels, prefix));
 	}
 
 	/**
 	 * Binds the arguments the {@code oobleck_residual_block} layer of {@value #RESIDUAL_ASSET}
 	 * takes: the per-channel Snake parameters of each activation and the effective (weight-
-	 * normalized) weight and bias of each convolution. Weight normalization is resolved here, at
-	 * bind time, rather than in the asset: each convolution's stored {@code weight_g} and
-	 * {@code weight_v} parameters combine into the one weight {@code conv1d} uses, exactly as any
-	 * other stored weight is reshaped or sliced before it is bound.
+	 * normalized) weight and bias of each convolution. Weight normalization is resolved here
+	 * rather than in the asset: each convolution's stored {@code weight_g} and {@code weight_v}
+	 * parameters combine into the one weight {@code conv1d} uses.
 	 *
+	 * @param block    the block that owns the effective weights
+	 * @param args     the bindings to add to
+	 * @param name     the prefix of every parameter name
 	 * @param channels Number of channels (the convolutions map channels to channels)
 	 * @param prefix   Weight key prefix within {@link #stateDict}
-	 * @return the argument bindings for the {@code oobleck_residual_block} layer
 	 */
-	protected Map<String, Object> residualBlockArguments(int channels, String prefix) {
-		Map<String, Object> args = new HashMap<>();
-		putSnake(args, "snake0", prefix + ".layers.0");
-		putConvolution(args, "conv1", prefix + ".layers.1", channels, channels, CONV1_KERNEL);
-		putSnake(args, "snake2", prefix + ".layers.2");
-		putConvolution(args, "conv3", prefix + ".layers.3", channels, channels, CONV3_KERNEL);
-		return args;
+	private void putResidualUnit(SequentialBlock block, Map<String, Object> args, String name,
+								 int channels, String prefix) {
+		putSnake(args, name + "snake0", prefix + ".layers.0");
+		putConvolution(block, args, name + "conv1", prefix + ".layers.1", channels, channels, CONV1_KERNEL);
+		putSnake(args, name + "snake2", prefix + ".layers.2");
+		putConvolution(block, args, name + "conv3", prefix + ".layers.3", channels, channels, CONV3_KERNEL);
 	}
 
 	/**
@@ -205,9 +211,8 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @return the input projection
 	 */
 	protected Block buildInputProjection(TraversalPolicy inputShape, int outChannels, String prefix) {
-		Map<String, Object> args = new HashMap<>();
-		putConvolution(args, "conv", prefix, outChannels, inputShape.length(1), PROJECTION_KERNEL);
-		return buildCodecLayer("oobleck_input_projection", inputShape, args);
+		return buildLayer(CODEC_ASSET, "oobleck_input_projection", inputShape, (block, args) ->
+				putConvolution(block, args, "conv", prefix, outChannels, inputShape.length(1), PROJECTION_KERNEL));
 	}
 
 	/**
@@ -226,11 +231,12 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildEncoderBlock(TraversalPolicy inputShape, int outChannels, int stride, String prefix) {
 		int channels = inputShape.length(1);
-		Map<String, Object> args = residualUnitArguments(channels, prefix, 0);
-		putSnake(args, "snake", prefix + ".layers.3");
-		putConvolution(args, "down", prefix + ".layers.4", outChannels, channels, stride);
-		args.put("stride", stride);
-		return buildCodecLayer("oobleck_encoder_block", inputShape, args);
+		return buildLayer(CODEC_ASSET, "oobleck_encoder_block", inputShape, (block, args) -> {
+			putResidualUnits(block, args, channels, prefix, 0);
+			putSnake(args, "snake", prefix + ".layers.3");
+			putConvolution(block, args, "down", prefix + ".layers.4", outChannels, channels, stride);
+			args.put("stride", stride);
+		});
 	}
 
 	/**
@@ -246,10 +252,10 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildEncoderOutput(TraversalPolicy inputShape, int outChannels,
 									   String snakePrefix, String convPrefix) {
-		Map<String, Object> args = new HashMap<>();
-		putSnake(args, "snake", snakePrefix);
-		putConvolution(args, "conv", convPrefix, outChannels, inputShape.length(1), ENCODER_OUTPUT_KERNEL);
-		return buildCodecLayer("oobleck_encoder_output", inputShape, args);
+		return buildLayer(CODEC_ASSET, "oobleck_encoder_output", inputShape, (block, args) -> {
+			putSnake(args, "snake", snakePrefix);
+			putConvolution(block, args, "conv", convPrefix, outChannels, inputShape.length(1), ENCODER_OUTPUT_KERNEL);
+		});
 	}
 
 	/**
@@ -268,14 +274,14 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildDecoderBlock(TraversalPolicy inputShape, int outChannels, int stride, String prefix) {
 		int channels = inputShape.length(1);
-		Map<String, Object> args = residualUnitArguments(outChannels, prefix, 2);
-		putSnake(args, "snake", prefix + ".layers.0");
-		String upPrefix = prefix + ".layers.1";
-		args.put("up_weight", computeWeightNormWeightsTransposed(stateDict.get(upPrefix + ".weight_g"),
-				stateDict.get(upPrefix + ".weight_v"), channels, outChannels, stride));
-		args.put("up_bias", stateDict.get(upPrefix + ".bias"));
-		args.put("stride", stride);
-		return buildCodecLayer("oobleck_decoder_block", inputShape, args);
+		return buildLayer(CODEC_ASSET, "oobleck_decoder_block", inputShape, (block, args) -> {
+			putSnake(args, "snake", prefix + ".layers.0");
+			String upPrefix = prefix + ".layers.1";
+			args.put("up_weight", weightNormalized(block, upPrefix, shape(channels, outChannels, stride)));
+			args.put("up_bias", stateDict.get(upPrefix + ".bias"));
+			args.put("stride", stride);
+			putResidualUnits(block, args, outChannels, prefix, 2);
+		});
 	}
 
 	/**
@@ -291,45 +297,54 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildDecoderOutput(TraversalPolicy inputShape, int outChannels,
 									   String snakePrefix, String convPrefix) {
-		Map<String, Object> args = new HashMap<>();
-		putSnake(args, "snake", snakePrefix);
-		args.put("conv_weight", weightNormalized(convPrefix, outChannels, inputShape.length(1), PROJECTION_KERNEL));
-		return buildCodecLayer("oobleck_decoder_output", inputShape, args);
+		return buildLayer(CODEC_ASSET, "oobleck_decoder_output", inputShape, (block, args) -> {
+			putSnake(args, "snake", snakePrefix);
+			args.put("conv_weight", weightNormalized(block, convPrefix,
+					shape(outChannels, inputShape.length(1), PROJECTION_KERNEL)));
+		});
 	}
 
 	/**
-	 * Builds a layer of {@value #CODEC_ASSET}. That asset imports {@value #RESIDUAL_ASSET}, so
-	 * parsing it alone resolves the residual unit into the same program and the stages can call it
-	 * by name. {@link PdslLoader#parseResource} caches each parsed asset, so building every stage
-	 * this way parses each asset only once.
+	 * Builds a layer of a PDSL asset inside a block that owns the effective weights bound to it.
+	 * {@value #CODEC_ASSET} imports {@value #RESIDUAL_ASSET}, so parsing it alone resolves the
+	 * residual unit into the same program and the stages can call it by name.
+	 * {@link PdslLoader#parseResource} caches each parsed asset, so building every stage this way
+	 * parses each asset only once.
 	 *
+	 * @param asset      classpath location of the asset
 	 * @param layer      the layer name
 	 * @param inputShape the layer's input shape
-	 * @param args       the layer's argument bindings
-	 * @return the layer
+	 * @param bindings   adds the layer's argument bindings to a map, allocating the weights it
+	 *                   computes as state of the block it is given
+	 * @return the block holding the layer
 	 */
-	private Block buildCodecLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET), layer, inputShape, args);
+	private Block buildLayer(String asset, String layer, TraversalPolicy inputShape,
+							 BiConsumer<SequentialBlock, Map<String, Object>> bindings) {
+		return Destroyable.initialize(new SequentialBlock(inputShape), block -> {
+			Map<String, Object> args = new HashMap<>();
+			bindings.accept(block, args);
+
+			PdslLoader loader = new PdslLoader();
+			block.add(loader.buildLayer(loader.parseResource(asset), layer, inputShape, args));
+		});
 	}
 
 	/**
 	 * Binds the three residual units of a stage, each under the parameter names of
-	 * {@link #residualBlockArguments} prefixed with {@code unit0_}, {@code unit1_} or {@code unit2_}.
+	 * {@link #putResidualUnit} prefixed with {@code unit0_}, {@code unit1_} or {@code unit2_}.
 	 *
+	 * @param block       the block that owns the effective weights
+	 * @param args        the bindings to add to
 	 * @param channels    the residual units' width
 	 * @param stagePrefix weight key prefix of the stage
 	 * @param firstLayer  index, within the stage, of the first residual unit's checkpoint layer
-	 * @return the argument bindings of the three residual units
 	 */
-	private Map<String, Object> residualUnitArguments(int channels, String stagePrefix, int firstLayer) {
-		Map<String, Object> args = new HashMap<>();
+	private void putResidualUnits(SequentialBlock block, Map<String, Object> args,
+								  int channels, String stagePrefix, int firstLayer) {
 		for (int unit = 0; unit < RESIDUAL_UNITS; unit++) {
-			String unitName = "unit" + unit + "_";
-			residualBlockArguments(channels, stagePrefix + ".layers." + (firstLayer + unit))
-					.forEach((name, value) -> args.put(unitName + name, value));
+			putResidualUnit(block, args, "unit" + unit + "_", channels,
+					stagePrefix + ".layers." + (firstLayer + unit));
 		}
-		return args;
 	}
 
 	/**
@@ -349,6 +364,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * Binds a weight-normalized convolution's effective weight and its bias as
 	 * {@code <name>_weight} and {@code <name>_bias}.
 	 *
+	 * @param block       the block that owns the effective weight
 	 * @param args        the bindings to add to
 	 * @param name        the parameter name prefix
 	 * @param prefix      weight key prefix of the convolution
@@ -356,25 +372,25 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param inChannels  the convolution's input channels
 	 * @param kernel      the convolution's kernel size
 	 */
-	private void putConvolution(Map<String, Object> args, String name, String prefix,
+	private void putConvolution(SequentialBlock block, Map<String, Object> args, String name, String prefix,
 								int outChannels, int inChannels, int kernel) {
-		args.put(name + "_weight", weightNormalized(prefix, outChannels, inChannels, kernel));
+		args.put(name + "_weight", weightNormalized(block, prefix, shape(outChannels, inChannels, kernel)));
 		args.put(name + "_bias", stateDict.get(prefix + ".bias"));
 	}
 
 	/**
-	 * Resolves a weight-normalized convolution's stored {@code weight_g} and {@code weight_v}
-	 * parameters into its effective {@code [outChannels, inChannels, kernel]} weight.
+	 * Allocates a weight-normalized convolution's effective weight as state of {@code block}, whose
+	 * setup computes it from the stored {@code weight_g} and {@code weight_v} parameters.
 	 *
+	 * @param block       the block that owns the effective weight
 	 * @param prefix      weight key prefix of the convolution
-	 * @param outChannels the convolution's output channels
-	 * @param inChannels  the convolution's input channels
-	 * @param kernel      the convolution's kernel size
-	 * @return the effective weight
+	 * @param filterShape the shape of the weight, led by the axis {@code weight_g} scales: the output
+	 *                    channels of a convolution, the input channels of a transposed one
+	 * @return the effective weight, computed when the block's setup runs
 	 */
-	private PackedCollection weightNormalized(String prefix, int outChannels, int inChannels, int kernel) {
-		return computeWeightNormWeights(stateDict.get(prefix + ".weight_g"), stateDict.get(prefix + ".weight_v"),
-				outChannels, inChannels, kernel);
+	private PackedCollection weightNormalized(SequentialBlock block, String prefix, TraversalPolicy filterShape) {
+		return block.state(filterShape, weight -> weightNorm(stateDict.get(prefix + ".weight_g"),
+				stateDict.get(prefix + ".weight_v"), weight));
 	}
 
 	/** Builds one down- or up-sampling stage: {@link #buildEncoderBlock} or {@link #buildDecoderBlock}. */

@@ -64,7 +64,8 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 	 * a {@code [1, signalSize]} slice of the input; all channel outputs are concatenated
 	 * back to {@code [channels, signalSize]}.</p>
 	 *
-	 * <p>The returned block owns the channel blocks and destroys them when it is destroyed.</p>
+	 * <p>The returned block owns the channel blocks: its setup runs theirs, and they are
+	 * destroyed when it is destroyed.</p>
 	 *
 	 * @param channelBlocks one block per channel, in channel order
 	 * @param channels      number of channels
@@ -107,6 +108,11 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 				(BiFunction<Producer<PackedCollection>, Receptor<PackedCollection>,
 						Supplier<Runnable>>) (in, next) -> new OperationList("per-channel-backward"));
 		return new DefaultBlock(multiShape, multiShape, forward, backward) {
+			@Override
+			public Supplier<Runnable> setup() {
+				return channelBlocks.stream().map(Block::setup).collect(OperationList.collector());
+			}
+
 			@Override
 			public void destroy() {
 				super.destroy();

@@ -144,32 +144,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final MemorySharingRegime retainedMemory;
 
 	/**
-	 * The last forward cell of the source model, whose receptor
-	 * {@link #compile(Model, boolean, boolean, OperationProfile)} set to deliver the
-	 * {@link #getOutput() output}; {@code null} for a model that was not compiled from a
-	 * {@link Model}, and after {@link #destroy()}.
-	 */
-	private Cell<PackedCollection> outputCell;
-
-	/** The receptor the compile installed on {@link #outputCell}. */
-	private Receptor<PackedCollection> outputReceptor;
-
-	/** The receptor {@link #outputCell} had before the compile, restored by {@link #destroy()}. */
-	private Receptor<PackedCollection> previousOutputReceptor;
-
-	/**
-	 * The first backward cell of the source model, whose receptor the compile set to deliver the
-	 * gradient with respect to the input; {@code null} when that gradient is not returned.
-	 */
-	private Cell<PackedCollection> gradientCell;
-
-	/** The receptor the compile installed on {@link #gradientCell}. */
-	private Receptor<PackedCollection> gradientReceptor;
-
-	/** The receptor {@link #gradientCell} had before the compile, restored by {@link #destroy()}. */
-	private Receptor<PackedCollection> previousGradientReceptor;
-
-	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
 	 *
@@ -368,12 +342,10 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * released too, and the buffers it shared are left without memory, to be replaced by their
 	 * owners when they are needed again.</p>
 	 *
-	 * <p>The receptors the compile attached to the source model to deliver the
-	 * {@link #getOutput() output} and the gradient with respect to the input are detached, and
-	 * those two collections, which the compile allocated, are released, so a result still needed
-	 * afterwards is copied out before this call. When a later compile of the same model chained its
-	 * own receptors after these, they still write into the collections, which are then left
-	 * alive. The source model may be destroyed before or after this one.</p>
+	 * <p>The {@link #getOutput() output} and the gradient with respect to the input, which the
+	 * compile allocated for this model alone, are released, so a result still needed afterwards
+	 * is copied out before this call. The source model may be destroyed before or after this
+	 * one.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -381,59 +353,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(backward);
 		Destroyable.destroy(memorySharing);
 		Destroyable.destroy(retainedMemory);
-
-		if (detach(outputCell, outputReceptor, previousOutputReceptor)) output.destroy();
-		if (detach(gradientCell, gradientReceptor, previousGradientReceptor)) inputGradient.destroy();
-
-		outputCell = null;
-		gradientCell = null;
-	}
-
-	/**
-	 * Restores the receptor a cell of the source model had before the compile, unless a later
-	 * compile has attached another one since. A cell left with no receptor, because the source
-	 * model was destroyed first, has nothing to restore.
-	 *
-	 * @param cell      the cell, or {@code null} when the compile attached nothing
-	 * @param installed the receptor the compile installed on it
-	 * @param previous  the receptor it had before the compile
-	 * @return {@code true} if nothing writes through {@code installed} any longer, so that the
-	 *         collection it delivers to can be released
-	 */
-	private static boolean detach(Cell<PackedCollection> cell, Receptor<PackedCollection> installed,
-								  Receptor<PackedCollection> previous) {
-		if (cell == null) return false;
-
-		Receptor<PackedCollection> current = cell.getReceptor();
-		if (current != installed) return current == null;
-
-		cell.setReceptor(previous);
-		return true;
-	}
-
-	/**
-	 * Records the receptors the compile installed on the source model's cells, together with the
-	 * ones they replaced, so that {@link #destroy()} can restore them.
-	 *
-	 * @param lastForward              the last forward cell of the source model
-	 * @param previousForwardReceptor  the receptor it had before the compile
-	 * @param firstBackward            the first backward cell, or {@code null} when the gradient
-	 *                                 with respect to the input is not returned
-	 * @param previousBackwardReceptor the receptor the first backward cell had before the compile
-	 */
-	private void attachedTo(Cell<PackedCollection> lastForward,
-							Receptor<PackedCollection> previousForwardReceptor,
-							Cell<PackedCollection> firstBackward,
-							Receptor<PackedCollection> previousBackwardReceptor) {
-		this.outputCell = lastForward;
-		this.outputReceptor = lastForward.getReceptor();
-		this.previousOutputReceptor = previousForwardReceptor;
-
-		if (firstBackward != null) {
-			this.gradientCell = firstBackward;
-			this.gradientReceptor = firstBackward.getReceptor();
-			this.previousGradientReceptor = previousBackwardReceptor;
-		}
+		Destroyable.destroy(output);
+		Destroyable.destroy(inputGradient);
 	}
 
 	/**
@@ -471,10 +392,12 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * activations a backward pass reads, for example) while it is in use. While the returned
 	 * model is in use, the model it was compiled from cannot be compiled again: a later push of a
 	 * layer whose output is shared throws. The returned model owns the regime; a compile that
-	 * throws releases it before the exception propagates, and also restores the receptors this
-	 * compile attached to the last forward cell and, when the input gradient is returned, to the
-	 * first backward cell, releasing the output buffers they wrote into, so the model can be
-	 * compiled again without running the failed compile's receivers.</p>
+	 * throws releases it, and the output buffers it allocated, before the exception propagates.</p>
+	 *
+	 * <p>The receptors that deliver the output and the input gradient are attached to the last
+	 * forward cell and the first backward cell only while the passes are built. However the compile
+	 * ends, those cells are left with the receptors they had before it, so no other compile of the
+	 * same model writes into the collections of this one.</p>
 	 *
 	 * <p>A compile without backpropagation turns off the input tracking of the model's layers,
 	 * releasing their input buffers. A compile with backpropagation turns it on again (unless
@@ -581,21 +504,17 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
 					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
 
-			compiled.attachedTo(lastForward, existingReceptor, firstBackward, existingBackwardReceptor);
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {
 			if (memorySharing != null) memorySharing.destroy();
 			if (retainedMemory != null) retainedMemory.destroy();
-			lastForward.setReceptor(existingReceptor);
-			output.destroy();
-
-			if (returnGradient) {
-				firstBackward.setReceptor(existingBackwardReceptor);
-				gradOut.destroy();
-			}
-
+			Destroyable.destroy(output);
+			Destroyable.destroy(gradOut);
 			throw e;
+		} finally {
+			lastForward.setReceptor(existingReceptor);
+			if (returnGradient) firstBackward.setReceptor(existingBackwardReceptor);
 		}
 	}
 

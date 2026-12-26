@@ -328,13 +328,6 @@ public static AutoregressiveModel<Integer> of(CompiledModel model,
 
     PackedCollection temperature = new PackedCollection(1);
 
-    Evaluable<PackedCollection> indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
-
-    // Greedy selection reads the argmax back from the device; kept a factory-local lambda
-    // so that device read stays at the `of` pipeline boundary, not in the sample override.
-    ToIntFunction<PackedCollection> greedy =
-            logits -> (int) indexOfMax.evaluate(logits).toDouble(0);
-
     return new AutoregressiveModel<>(position, temperature) {
         @Override
         protected void load(Integer t) {
@@ -348,15 +341,11 @@ public static AutoregressiveModel<Integer> of(CompiledModel model,
 
         @Override
         protected Integer sample(PackedCollection logits) {
-            if (getTemperature() == 0.0) {
-                return greedy.applyAsInt(logits);
-            }
-
-            return sampleToken(logits, vocabSize, getTemperature(), getTopP(), random);
+            return sampleToken(logits, vocabSize, random);
         }
 
         @Override
-        public void destroy() { /* releases indexOfMax, in and temperature */ }
+        public void destroy() { /* releases in and temperature, after super.destroy() */ }
     };
 }
 ```
@@ -367,14 +356,14 @@ tempered, softmaxed and (when `topP < 1.0`) nucleus-filtered exactly once, with 
 generator's configured temperature and top-p, so both generators sample identically
 from the same logits under the same temperature, top-p and seed. The three-argument
 factory delegates to a four-argument overload that accepts a caller-supplied
-`Random`, so sampling can be made reproducible. Because the anonymous subclass
-overrides `sample`, it reads `getTemperature()` and `getTopP()` through `this` — no
-self-reference holder is needed; the top-p threshold is host-only state and never
+`Random`, so sampling can be made reproducible. The inherited
+`sampleToken(logits, vocabSize, random)` reads the generator's own temperature and
+top-p; the top-p threshold is host-only state and never
 enters the computation graph. Earlier the factory tempered and softmaxed on the device and
 then called `sampleToken(logits, vocabSize, 1.0, 1.0, random)`, which re-softmaxed
 the already-softmaxed distribution — a double transform that made the two generators
 sample differently for the same logits and temperature. Greedy decoding
-(temperature `0`) is unchanged: it still reduces on the device via `indexOfMax`.
+(temperature `0`) reduces on the device via `indexOfMax` in every generator.
 
 Note the use of `setFrom` for the token-embedding copy — the recent
 `setmem-policy-phases` work retired the `setMem(int, double[], int, int)` bulk-host-array
@@ -547,21 +536,24 @@ different program for every distinct token — the cost every step would otherwi
 
 ### Temperature Sampling
 
-The `sample` override inside `of()`
-handles both greedy and sampling modes. `temperature` is a host-writable single-element
+The instance method `sampleToken(logits, vocabSize, random)` of `AutoregressiveModel`
+handles both greedy and sampling modes, for every generator that selects single tokens.
+`temperature` is a host-writable single-element
 collection updated by `setTemperature`, read back through `getTemperature()`:
 
 ```java
-// Greedy path
-if (getTemperature() == 0.0) {
-    return greedy.applyAsInt(logits);   // (int) indexOfMax.evaluate(logits).toDouble(0)
+// AutoregressiveModel.sampleToken(logits, vocabSize, random)
+// Sampling path — temper, softmax and (when topP < 1.0) nucleus-filter once
+if (temperature > 0.0 && random != null) {
+    return sampleToken(logits, vocabSize, temperature, getTopP(), random);
 }
 
-// Sampling path — temper, softmax and (when topP < 1.0) nucleus-filter once
-return sampleToken(logits, vocabSize, getTemperature(), getTopP(), random);
+// Greedy path — indexOfMax is compiled by the first greedy selection and then reused,
+// as is the single-element collection it writes into
+return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
 ```
 
-`sampleToken` is the static, host-side sampling
+The static form of `sampleToken` it delegates to is the host-side sampling
 helper. It reads the logits once with `toArray(0, vocabSize)` — a single
 sanctioned device-to-host transfer at the step boundary — and operates on the
 resulting host array, applying temperature scaling, a stable softmax, optional

@@ -36,7 +36,6 @@ import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.ToIntFunction;
 
 /**
  * Manages autoregressive token generation for language models, parameterized
@@ -103,7 +102,7 @@ import java.util.function.ToIntFunction;
  * }</pre>
  *
  * <h2>Lifecycle</h2>
- * <p>{@link #destroy()} releases the compiled position operations this class creates. The
+ * <p>{@link #destroy()} releases the position and selection operations this class compiles. The
  * position, temperature and generation steps passed to the constructor are not released,
  * because they may be shared with other parts of the computation graph. A generator that
  * allocates resources of its own, such as its input buffers or a compiled model, is a subclass
@@ -179,6 +178,15 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/** The model output produced by the most recent forward pass; used to sample the next token. */
 	private PackedCollection cachedOutput;
+
+	/**
+	 * Finds the position of the largest logit; compiled by the first greedy
+	 * {@link #sampleToken(PackedCollection, int, Random)} and reused for every later one.
+	 */
+	private Evaluable<PackedCollection> indexOfMax;
+
+	/** The single-element collection {@link #indexOfMax} writes the selected token into. */
+	private PackedCollection selected;
 
 	/**
 	 * Creates a new autoregressive model with the specified components.
@@ -264,9 +272,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Releases the compiled position operations this class creates; both releases are attempted
-	 * even when the first fails. The position, temperature and generation steps passed to the
-	 * constructor are not released. A subclass that allocates resources of its own overrides
+	 * Releases the compiled position and greedy selection operations this class creates; every
+	 * release is attempted even when one fails. The position, temperature and generation steps
+	 * passed to the constructor are not released. A subclass that allocates resources of its own overrides
 	 * this method to release them, releasing its compiled operations before the memory they
 	 * read and calling this method. The generator cannot be used afterwards; a repeated call is
 	 * harmless.
@@ -275,7 +283,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
-				() -> Destroyable.destroy(advancePosition)));
+				() -> Destroyable.destroy(advancePosition),
+				() -> Destroyable.destroy(indexOfMax),
+				() -> Destroyable.destroy(selected)));
 	}
 
 	/**
@@ -507,6 +517,36 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
+	 * Samples a token at this generator's {@link #getTemperature() temperature} and
+	 * {@link #getTopP() top-p} threshold.
+	 *
+	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
+	 * the largest logit on the device and reads back only its position. The operation is compiled
+	 * by the first greedy selection and, with the collection it writes into, reused for every later
+	 * one until {@link #destroy()}. Any other selection draws with
+	 * {@link #sampleToken(PackedCollection, int, double, double, Random)}.</p>
+	 *
+	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
+	 * @param vocabSize number of entries to consider, the same for every call on this generator
+	 * @param random    random number generator (null = greedy)
+	 * @return selected token index
+	 */
+	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
+		double temperature = getTemperature();
+		if (temperature > 0.0 && random != null) {
+			return sampleToken(logits, vocabSize, temperature, getTopP(), random);
+		}
+
+		if (indexOfMax == null) {
+			selected = new PackedCollection(1);
+			indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+		}
+
+		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
+		return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
+	}
+
+	/**
 	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering.
 	 *
 	 * <p>When temperature is 0 or random is null, uses greedy argmax.
@@ -663,17 +703,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * {@link #of(CompiledModel, PackedCollection, IntFunction)} form delegates here with a fresh,
 	 * unseeded {@link Random}.
 	 *
-	 * <p>Sampling matches {@link SlidingWindowAutoregressiveModel}: the raw model output is routed
-	 * through {@link #sampleToken(PackedCollection, int, double, double, Random)} once, with the
-	 * configured {@link #getTemperature() temperature} and {@link #getTopP() top-p}, so the two
-	 * generators sample identically from the same logits under the same temperature, top-p and
-	 * seed. The greedy case (temperature {@code 0}) instead selects the argmax on the device via
-	 * {@code indexOfMax}, avoiding a full {@code vocabSize} read-back per step.</p>
+	 * <p>Sampling matches {@link SlidingWindowAutoregressiveModel}: both route the raw model output
+	 * through {@link #sampleToken(PackedCollection, int, Random)}, so the two generators sample
+	 * identically from the same logits under the same temperature, top-p and seed.</p>
 	 *
-	 * <p>The returned model owns the input buffer, temperature, the greedy argmax operation and
-	 * the single-element collection that operation writes the selected token into, which is
-	 * reused for every step rather than allocated per token, so {@link #destroy()} releases
-	 * them; {@code model}, {@code position} and the
+	 * <p>The returned model owns the input buffer and temperature created here, so
+	 * {@link #destroy()} releases them; {@code model}, {@code position} and the
 	 * embeddings returned by {@code tokenEmbed} remain the caller's.</p>
 	 *
 	 * @param model      the compiled transformer model
@@ -689,14 +724,6 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		PackedCollection temperature = new PackedCollection(1);
 
-		Evaluable<PackedCollection> indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
-		PackedCollection selected = new PackedCollection(1);
-		Evaluable<PackedCollection> selectInto = indexOfMax.into(selected);
-
-		// Greedy selection reads the argmax back from the device; kept a factory-local lambda so
-		// that device read stays at the `of` pipeline boundary rather than in the sample override.
-		ToIntFunction<PackedCollection> greedy = logits -> (int) selectInto.evaluate(logits).toDouble(0);
-
 		return new AutoregressiveModel<>(position, temperature) {
 			@Override
 			protected void load(Integer t) {
@@ -710,19 +737,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			protected Integer sample(PackedCollection logits) {
-				if (getTemperature() == 0.0) {
-					return greedy.applyAsInt(logits);
-				}
-
-				return sampleToken(logits, vocabSize, getTemperature(), getTopP(), random);
+				return sampleToken(logits, vocabSize, random);
 			}
 
 			@Override
 			public void destroy() {
 				Try.runAll(List.<Runnable>of(
 						super::destroy,
-						() -> Destroyable.destroy(indexOfMax),
-						selected::destroy,
 						in::destroy,
 						temperature::destroy));
 			}

@@ -636,6 +636,33 @@ public class DelayNetworkBehaviorTest extends TestSuiteBase
 		}
 	}
 
+	/**
+	 * The setup of the block {@link MultiChannelDspFeatures#perChannelBlock} returns runs the setup
+	 * of every channel block, so state each channel initializes in its own setup is initialized.
+	 */
+	@Test(timeout = 120000)
+	public void perChannelBlockRunsChannelSetup() {
+		int signalSize = 4;
+		List<PackedCollection> states = new ArrayList<>();
+		List<Block> blocks = new ArrayList<>();
+		for (int ch = 0; ch < 3; ch++) {
+			double value = ch + 1.5;
+			SequentialBlock body = new SequentialBlock(shape(1, signalSize));
+			states.add(body.state(shape(signalSize), s -> a(cp(s), cp(s).add(value))));
+			blocks.add(body);
+		}
+
+		Block block = perChannelBlock(blocks, blocks.size(), signalSize);
+		block.setup().get().run();
+		for (int ch = 0; ch < states.size(); ch++) {
+			for (double value : states.get(ch).toArray()) {
+				Assert.assertEquals("channel " + ch, ch + 1.5, value, 0.0);
+			}
+		}
+
+		block.destroy();
+	}
+
 	// =====================================================================
 	// Test 00b — per-channel dispatch with SequentialBlock channel bodies
 	// =====================================================================

@@ -106,7 +106,8 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
  * a step computes is compiled when the model is built, with the token IDs as an argument, so
  * generation compiles nothing per token. The validity mask and the top-k limit are applied on
- * the device, and the logits are read back to the host once per token, where it is sampled.</p>
+ * the device. A greedy token is selected there too, and only its ID is read back; at a positive
+ * temperature the logits are read back once per token, which is then drawn on the host.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
@@ -592,7 +593,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			end[0] = config.eosId;
 
 			int event = decoded++;
-			double temperature = getTemperature();
 			int[] row = new int[config.maxTokenSeq];
 			int eventTypeId = -1;
 			TokenLoader<StepLimits> logitsFilter =
@@ -608,7 +608,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 
 				int[] validIds = validTokenIds(step, eventTypeId);
 				logitsFilter.accept(new StepLimits(validIds[0], validIds[validIds.length - 1], topK));
-				int token = sampleToken(permittedLogits, config.vocabSize, temperature, getTopP(), random);
+				int token = sampleToken(permittedLogits, config.vocabSize, random);
 
 				if (!containsToken(validIds, token)) {
 					warn("Sampled token " + token + " at step " + step +

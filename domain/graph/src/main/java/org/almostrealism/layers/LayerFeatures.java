@@ -466,7 +466,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param forward      the forward-pass cell
 	 * @param backward     the backward-pass gradient propagation strategy
 	 * @param weights      the learnable parameter collections
-	 * @param setup       the setup operation to run before the first forward pass
+	 * @param setup        the setup operation to run before the first forward pass
 	 * @param requirements optional compute requirements
 	 * @return the fully initialised {@link CellularLayer}
 	 */

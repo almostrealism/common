@@ -174,6 +174,23 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
+	 * A {@link ForwardOnlyBlock} runs the setup of the block it wraps, which nothing else would
+	 * run, so state that is initialized by setup is initialized behind the adapter too.
+	 */
+	@Test(timeout = 60000)
+	public void forwardOnlyBlockRunsWrappedSetup() {
+		SequentialBlock wrapped = new SequentialBlock(shape(SIZE));
+		PackedCollection weight = wrapped.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		block.add(new ForwardOnlyBlock(wrapped));
+
+		block.setup().get().run();
+		for (double value : weight.toArray()) Assert.assertEquals(2.5, value, 0.0);
+
+		block.destroy();
+	}
+
+	/**
 	 * A layer built over weights it was given borrows them, whichever factory builds it: they stay
 	 * alive when it is destroyed, directly or as the body of a residual branch.
 	 */
@@ -239,6 +256,31 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		composed.destroy();
 		branch.destroy();
 		Assert.assertEquals(Set.of(), blocksSince(baseline));
+	}
+
+	/**
+	 * A weight-normalized convolution computes its filters during setup and owns them, so
+	 * destroying it leaves no allocation behind and does not touch the parameters it was given.
+	 */
+	@Test(timeout = 60000)
+	public void weightNormalizedConvolutionReleasesItsFilters() {
+		PackedCollection g = filled(SIZE, 1, 1);
+		PackedCollection v = filled(SIZE, SIZE, 3);
+		PackedCollection bias = filled(SIZE);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		List<Block> convolutions = List.of(
+				wnConv1d(1, SIZE, SIZE, 8, 3, 1, 1, g, v, bias),
+				wnConvTranspose1d(1, SIZE, SIZE, 8, 3, 1, 1, g, v, bias));
+		Assert.assertFalse(blocksSince(baseline).isEmpty());
+
+		convolutions.forEach(Block::destroy);
+		Assert.assertEquals(Set.of(), blocksSince(baseline));
+
+		for (PackedCollection supplied : List.of(g, v, bias)) {
+			Assert.assertFalse(supplied.isDestroyed());
+			supplied.destroy();
+		}
 	}
 
 	/**
