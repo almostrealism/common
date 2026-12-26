@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -23,7 +24,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Tests for {@link WaveFeatures#meanPooledEmbedding()}, the vector the audio library indexes for
+ * Tests for {@link WaveFeatures#meanPooledEmbedding(int)}, the vector the audio library indexes for
  * nearest-neighbour search and prototype discovery.
  */
 public class WaveFeaturesTest extends TestSuiteBase {
@@ -105,5 +106,56 @@ public class WaveFeaturesTest extends TestSuiteBase {
 			}
 			assertEquals(expected / frames, pooled[b], 1e-6);
 		}
+	}
+
+	/**
+	 * Pooling the leading frames gives their mean alone, whatever the later frames hold, for any
+	 * number of them.
+	 */
+	@Test(timeout = 120000)
+	public void meanPooledEmbeddingOfLeadingFrames() {
+		int frames = 20;
+		int bins = 6;
+		PackedCollection data = new PackedCollection(frames, bins).randnFill();
+		double[] values = data.toArray();
+		WaveFeatures features = new WaveFeatures("m", 10.0, 1, bins, frames, data);
+
+		for (int sounding : new int[] { 1, 2, 7, 19, 20, 40 }) {
+			int pooled = Math.min(sounding, frames);
+			double[] embedding = features.meanPooledEmbedding(sounding).toArray();
+			assertEquals(bins, embedding.length);
+
+			for (int b = 0; b < bins; b++) {
+				double expected = 0;
+				for (int f = 0; f < pooled; f++) expected += values[f * bins + b];
+				assertEquals(expected / pooled, embedding[b], 1e-6);
+			}
+		}
+	}
+
+	/**
+	 * The embedding of a sample shorter than the clip its features were computed over leaves out
+	 * the padding, and that of a sample of unknown length does not.
+	 */
+	@Test(timeout = 60000)
+	public void embeddingOfAShortSampleLeavesOutPadding() {
+		PackedCollection data = pack(1.0, 2.0,
+				3.0, 4.0,
+				50.0, 60.0,
+				50.0, 60.0).reshape(4, 2);
+		WaveDetails details = new WaveDetails("a", 100);
+		details.putFeatures(new WaveFeatures("m", 10.0, 1, 2, 4, data));
+
+		assertEquals(26.0, details.meanPooledEmbedding("m").toDouble(0), 1e-9);
+		assertEquals(0.0, details.getDuration(), 0.0);
+		Assert.assertEquals("every frame counts when the length is not known", 4, details.getValidFeatureFrameCount());
+
+		// Fifteen samples at 100 Hz reach into the second of ten feature frames per second
+		details.setFrameCount(15);
+		assertEquals(0.15, details.getDuration(), 1e-12);
+		Assert.assertEquals(2, WaveFeatures.soundingFrames(details, "m"));
+		Assert.assertEquals(2, details.getValidFeatureFrameCount());
+		assertEquals(2.0, details.meanPooledEmbedding("m").toDouble(0), 1e-9);
+		assertEquals(3.0, details.meanPooledEmbedding().toDouble(1), 1e-9);
 	}
 }

@@ -77,6 +77,34 @@ public class MixdownRoutingStateTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A routing that passed its check is adopted with its outcome in one step; one that
+	 * failed is never adopted, and nothing changes or is heard.
+	 */
+	@Test(timeout = 60000)
+	public void onlyAPassedRoutingIsAdopted() {
+		MixdownRoutingState state = new MixdownRoutingState();
+		MixdownRouting custom = MixdownRouting.of("99", "anything");
+		state.setSource(custom);
+		List<MixdownRoutingResolution> heard = new ArrayList<>();
+		state.addListener(heard::add);
+
+		MixdownRoutingResolution failed = resolve(MixdownRouting.of("98", "other"));
+		Assert.assertTrue(failed.isFallback());
+		Assert.assertFalse("a failed routing must not be adopted", state.adopt(failed));
+		Assert.assertFalse(state.adopt(null));
+		Assert.assertEquals(custom, state.getSource());
+		Assert.assertNull(state.getStatus());
+		Assert.assertTrue(heard.isEmpty());
+
+		MixdownRoutingResolution passed = resolve(MixdownRouting.bundledDefault());
+		Assert.assertFalse(passed.isFallback());
+		Assert.assertTrue(state.adopt(passed));
+		Assert.assertTrue(state.getSource().isDefault());
+		Assert.assertSame(passed, state.getStatus());
+		Assert.assertEquals(List.of(passed), heard);
+	}
+
+	/**
 	 * A resolution of the previous routing, recorded after the source changed, is ignored:
 	 * the status stays unresolved and listeners hear nothing.
 	 */

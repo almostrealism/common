@@ -20,6 +20,8 @@ import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.audio.similarity.NeighborVector;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -63,6 +65,10 @@ import java.util.function.Predicate;
  * save on one thread and record writes on another are serialized at this
  * level as well as inside the {@link ProtobufDiskStore}.</p>
  *
+ * <p>The nearest-neighbor index holds each record's pooled embedding together
+ * with its length (see {@link NeighborVector}), because the similarity it is
+ * searched for depends on both.</p>
+ *
  * <p>The nearest-neighbor index is saved only on {@link #flush()} and
  * {@link #close()}, while records also become durable through the disk
  * store's automatic batch flushes. After an interrupted run, the index on disk
@@ -80,6 +86,15 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Default target size per batch file in bytes. */
 	public static final int DEFAULT_TARGET_BATCH_SIZE =
 			ProtobufDiskStore.DEFAULT_TARGET_BATCH_SIZE;
+
+	/**
+	 * Suffix added to the model recorded beside the nearest-neighbor index, naming
+	 * how the indexed vectors are built from that model's features (see
+	 * {@link NeighborVector}). An index recorded without it holds vectors that
+	 * cannot be compared with this version's, in either direction, so this version
+	 * discards such an index and an earlier version discards this one's.
+	 */
+	private static final String VECTOR_LAYOUT = "+sounding-frames-and-length";
 
 	/** Name of the sidecar file recording the model the store was last validated against. */
 	private static final String VALIDATED_MODEL_FILE_NAME = "complete.model";
@@ -150,6 +165,7 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	public ProtobufWaveDetailsStore(File rootDir) {
 		this.rootDir = rootDir;
 		this.diskStore = new ProtobufDiskStore<>(rootDir, Audio.WaveDetailData.parser());
+		discardOtherLayouts();
 	}
 
 	/**
@@ -163,6 +179,24 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		this.rootDir = rootDir;
 		this.diskStore = new ProtobufDiskStore<>(
 				rootDir, Audio.WaveDetailData.parser(), maxMemoryBytes, targetBatchSize);
+		discardOtherLayouts();
+	}
+
+	/**
+	 * Discards a nearest-neighbor index whose vectors were not built the way
+	 * {@link NeighborVector} builds them, together with the prototype index that
+	 * was discovered from their similarities. The nearest-neighbor index is rebuilt
+	 * from the stored features when its model is next declared (see
+	 * {@link #setEmbeddingModel(String)}); the prototypes are discovered again when
+	 * they are next needed.
+	 */
+	private void discardOtherLayouts() {
+		String recorded = diskStore.getIndexModel();
+		if (recorded != null && recorded.endsWith(VECTOR_LAYOUT)) return;
+
+		boolean indexed = diskStore.indexedEmbeddingCount() > 0;
+		diskStore.setIndexModel((recorded == null ? "" : recorded) + VECTOR_LAYOUT);
+		if (indexed && getPrototypeIndex() != null) setPrototypeIndex(null);
 	}
 
 	/**
@@ -208,7 +242,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The embedding is pooled from the active model's features
 			setEmbeddingModel(details.getActiveModelIdentifier());
 			clearValidatedModel();
-			diskStore.put(identifier, data, embeddingVector);
+			try (PackedCollection vector = storedVector(embeddingVector, WaveFeatures.soundingFrames(details, null))) {
+				diskStore.put(identifier, data, vector);
+			}
 		}
 	}
 
@@ -234,15 +270,45 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		return diskStore.size();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The query has no length, so records are ranked, and scored, by the cosine
+	 * of the pooled embeddings alone.</p>
+	 */
 	@Override
 	public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) {
-		// Only identifiers and scores are reported, so no record is loaded
-		List<HnswIndex.IdScore> results = diskStore.searchIdentifiers(queryVector, topK);
-		List<NeighborResult> neighbors = new ArrayList<>(results.size());
-		for (HnswIndex.IdScore result : results) {
-			neighbors.add(new NeighborResult(result.id, result.score));
+		try (PackedCollection vector = NeighborVector.of(queryVector, 0)) {
+			return search(vector, topK, NeighborVector.CONTENT_SCALE);
 		}
-		return neighbors;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Records are ranked by the average of the cosine of the pooled embeddings
+	 * and the ratio of the lengths (see {@link NeighborVector}).</p>
+	 */
+	@Override
+	public List<NeighborResult> searchNeighbors(WaveDetails query, String modelId, int topK) {
+		try (PackedCollection vector = NeighborVector.of(query, modelId)) {
+			return vector == null ? List.of() : search(vector, topK, 1.0f);
+		}
+	}
+
+	/**
+	 * Searches the nearest-neighbor index with a vector built by {@link NeighborVector}.
+	 * Only identifiers and scores are reported, so no record is loaded.
+	 *
+	 * @param vector the query vector, which stays owned by the caller
+	 * @param topK   maximum number of results
+	 * @param scale  factor applied to each reported score
+	 * @return results ordered by descending score
+	 */
+	private List<NeighborResult> search(PackedCollection vector, int topK, float scale) {
+		return diskStore.searchIdentifiers(vector, topK).stream()
+				.map(result -> new NeighborResult(result.id, result.score * scale))
+				.toList();
 	}
 
 	@Override
@@ -262,8 +328,38 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	@Override
 	public void insertEmbedding(String identifier, PackedCollection embeddingVector) {
 		synchronized (writeLock) {
-			diskStore.insertEmbedding(identifier, embeddingVector);
+			WaveDetails details = get(identifier);
+			int frames = details == null ? 0 : WaveFeatures.soundingFrames(details, null);
+			if (details != null) details.releaseAllData();
+			insertEmbedding(identifier, embeddingVector, frames);
 		}
+	}
+
+	/**
+	 * Indexes a record's pooled embedding with its length, without rewriting the
+	 * record. Must be called holding {@link #writeLock}.
+	 *
+	 * @param identifier the content identifier
+	 * @param embedding  the pooled embedding, which stays owned by the caller
+	 * @param frames     the length in feature frames, or {@code 0} if it is not known
+	 */
+	private void insertEmbedding(String identifier, PackedCollection embedding, int frames) {
+		try (PackedCollection vector = storedVector(embedding, frames)) {
+			diskStore.insertEmbedding(identifier, vector);
+		}
+	}
+
+	/**
+	 * Builds the vector the index holds for a record. A record whose length is not known
+	 * counts as the shortest there is, so that the embedding is the same share of every
+	 * stored vector and the scores of a search by embedding alone stay comparable.
+	 *
+	 * @param embedding the pooled embedding, which stays owned by the caller
+	 * @param frames    the length in feature frames, or {@code 0} if it is not known
+	 * @return the vector, owned by the caller
+	 */
+	private static PackedCollection storedVector(PackedCollection embedding, int frames) {
+		return NeighborVector.of(embedding, Math.max(1, frames));
 	}
 
 	/**
@@ -278,8 +374,8 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	@Override
 	public void setEmbeddingModel(String modelIdentifier) {
 		synchronized (writeLock) {
-			boolean reset = diskStore.setIndexModel(modelIdentifier);
 			if (modelIdentifier == null) return;
+			boolean reset = diskStore.setIndexModel(modelIdentifier + VECTOR_LAYOUT);
 
 			if (reset || !modelIdentifier.equals(reconciledModel)) {
 				indexMissingEmbeddings(modelIdentifier);
@@ -310,9 +406,12 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			WaveDetails details = get(identifier);
 			if (details == null || details.getFeatures(modelIdentifier) == null) continue;
 
-			details.setActiveModelIdentifier(modelIdentifier);
-			PackedCollection embedding = details.meanPooledEmbedding();
-			if (embedding != null) diskStore.insertEmbedding(identifier, embedding);
+			try (PackedCollection vector = NeighborVector.of(details, modelIdentifier)) {
+				if (vector != null) diskStore.insertEmbedding(identifier, vector);
+			} finally {
+				// The record is this method's own copy, so a large store is not held in memory
+				details.releaseAllData();
+			}
 		}
 	}
 

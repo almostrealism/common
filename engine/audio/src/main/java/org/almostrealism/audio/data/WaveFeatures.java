@@ -113,6 +113,46 @@ public class WaveFeatures implements Destroyable {
 	}
 
 	/**
+	 * Returns the features of a sample that were produced by a model, or for a
+	 * {@code null} model those of its active model, falling back to its features
+	 * with no recorded model.
+	 *
+	 * @param details         the sample
+	 * @param modelIdentifier the model, or {@code null}
+	 * @return the features, or {@code null} when the sample has none
+	 */
+	public static WaveFeatures of(WaveDetails details, String modelIdentifier) {
+		if (modelIdentifier != null) return details.getFeatures(modelIdentifier);
+		if (details.view() != null) return details.view();
+		if (details.getFeatureData() == null) return null;
+
+		return new WaveFeatures(null, details.getFeatureSampleRate(), details.getFeatureChannelCount(),
+				details.getFeatureBinCount(), details.getFeatureFrameCount(),
+				details.getFeatureData(), details.getSimilarities());
+	}
+
+	/**
+	 * Returns the number of feature frames a sample sounds for, leaving out the
+	 * padding that follows a sample shorter than the clip its features were
+	 * computed over. When the sample's length is not known, every feature frame
+	 * is counted.
+	 *
+	 * @param details         the sample
+	 * @param modelIdentifier the model whose feature frames are counted, or
+	 *                        {@code null} for the active model
+	 * @return the number of sounding frames, or {@code 0} when the sample has no
+	 *         features for the model
+	 */
+	public static int soundingFrames(WaveDetails details, String modelIdentifier) {
+		WaveFeatures features = of(details, modelIdentifier);
+		if (features == null) return 0;
+
+		double duration = details.getDuration();
+		if (duration <= 0.0 || features.featureSampleRate <= 0) return features.featureFrameCount;
+		return Math.min(features.featureFrameCount, (int) Math.ceil(duration * features.featureSampleRate));
+	}
+
+	/**
 	 * Returns the identifier of the model that produced these features.
 	 *
 	 * @return the model identifier
@@ -192,6 +232,29 @@ public class WaveFeatures implements Destroyable {
 	 *         {@code [frames, bins]} feature data to pool
 	 */
 	public PackedCollection meanPooledEmbedding() {
+		return meanPooledEmbedding(0);
+	}
+
+	/**
+	 * Computes a mean-pooled embedding vector from the leading frames of this
+	 * feature set, leaving out the frames after them.
+	 *
+	 * <p>Features computed over a fixed-length clip hold the same rows for every
+	 * sample shorter than the clip, from the end of the sample onward: the features
+	 * of silence. A mean over all of them mostly describes that silence, so vectors
+	 * of short samples barely differ. Passing the number of frames the sample
+	 * sounds for leaves the padding out of the mean.</p>
+	 *
+	 * <p>The number of frames is an argument of the computation rather than part of
+	 * it, so samples of every length are pooled by the same compiled program.</p>
+	 *
+	 * @param sounding the number of leading frames to pool; every frame is pooled
+	 *                 when this is not positive or is at least the frame count
+	 * @return the {@code [bins]} mean, or {@code null} when there is no
+	 *         {@code [frames, bins]} feature data to pool
+	 * @see WaveDetails#meanPooledEmbedding(String)
+	 */
+	public PackedCollection meanPooledEmbedding(int sounding) {
 		if (featureData == null || featureData.getShape().getDimensions() < 2) return null;
 
 		int frames = featureData.getShape().length(0);
@@ -204,10 +267,24 @@ public class WaveFeatures implements Destroyable {
 
 		CollectionProducer rows = Ops.o().cp(
 				featureData.range(Ops.o().shape(available, bins)));
-		return rows.transpose().sum(1)
-				.multiply(1.0 / frames)
-				.reshape(Ops.o().shape(bins))
-				.evaluate();
+
+		if (sounding <= 0 || sounding >= available) {
+			return rows.transpose().sum(1)
+					.multiply(1.0 / frames)
+					.reshape(Ops.o().shape(bins))
+					.evaluate();
+		}
+
+		try (PackedCollection count = Ops.o().pack((double) sounding)) {
+			CollectionProducer limit = Ops.o().cp(count).repeat(available)
+					.reshape(Ops.o().shape(available));
+			CollectionProducer included = Ops.o().bound(
+					limit.subtract(Ops.o().integers(0, available)), 0.0, 1.0)
+					.divide(limit);
+			return Ops.o().matmul(included.reshape(Ops.o().shape(1, available)), rows)
+					.reshape(Ops.o().shape(bins))
+					.evaluate();
+		}
 	}
 
 	/**

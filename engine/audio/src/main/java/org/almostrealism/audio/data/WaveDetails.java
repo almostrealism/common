@@ -582,7 +582,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @return the resolved feature set, or {@code null} for the legacy slot
 	 */
-	private WaveFeatures view() {
+	WaveFeatures view() {
 		if (activeModelIdentifier != null) {
 			return featureSets.get(activeModelIdentifier);
 		}
@@ -735,17 +735,16 @@ public class WaveDetails implements CodeFeatures, Node {
 		}
 	}
 
+	/** Returns the length of this sample in seconds, or {@code 0.0} when its frame count or sample rate is not known. */
+	public double getDuration() { return frameCount > 0 && sampleRate > 0 ? (double) frameCount / sampleRate : 0.0; }
+
 	/**
-	 * Returns the number of feature frames that correspond to actual audio content,
-	 * clamped by the audio duration.
+	 * Returns the number of the active model's feature frames that correspond to actual audio content.
 	 *
 	 * @return the valid feature frame count (at most getFeatureFrameCount())
+	 * @see WaveFeatures#soundingFrames(WaveDetails, String)
 	 */
-	public int getValidFeatureFrameCount() {
-		double duration = (double) getFrameCount() / (double) getSampleRate();
-		int limit = (int) Math.ceil(duration * getFeatureSampleRate());
-		return Math.min(getFeatureFrameCount(), limit);
-	}
+	public int getValidFeatureFrameCount() { return WaveFeatures.soundingFrames(this, null); }
 
 	/**
 	 * Returns the audio data as a WaveData instance.
@@ -1020,9 +1019,19 @@ public class WaveDetails implements CodeFeatures, Node {
 	}
 
 	/**
+	 * Drops the features the given models produced, and their similarities.
+	 *
+	 * @param modelIdentifiers the models whose features to drop
+	 */
+	public void removeFeatures(Set<String> modelIdentifiers) {
+		featureSets.keySet().removeAll(modelIdentifiers);
+	}
+
+	/**
 	 * Computes a mean-pooled embedding vector from the active model's feature
-	 * data, averaging across feature frames. Returns {@code null} when there is
-	 * no feature data to pool.
+	 * data, averaging across the {@linkplain WaveFeatures#soundingFrames(WaveDetails, String)
+	 * feature frames this sample sounds for}. Returns {@code null} when there is no
+	 * feature data to pool.
 	 *
 	 * <p>This reads this item's own feature data, so it is a method of
 	 * {@link WaveDetails} rather than of a caller that would otherwise reach in
@@ -1032,12 +1041,7 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @return the mean-pooled embedding vector, or {@code null}
 	 */
 	public PackedCollection meanPooledEmbedding() {
-		WaveFeatures f = view();
-		if (f != null) return f.meanPooledEmbedding();
-		if (featureData == null) return null;
-
-		return new WaveFeatures(null, featureSampleRate, featureChannelCount,
-				featureBinCount, featureFrameCount, featureData, similarities).meanPooledEmbedding();
+		return meanPooledEmbedding((String) null);
 	}
 
 	/**
@@ -1054,10 +1058,8 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @see WaveFeatures#meanPooledEmbedding()
 	 */
 	public PackedCollection meanPooledEmbedding(String modelIdentifier) {
-		if (modelIdentifier == null) return meanPooledEmbedding();
-
-		WaveFeatures features = getFeatures(modelIdentifier);
-		return features == null ? null : features.meanPooledEmbedding();
+		WaveFeatures features = WaveFeatures.of(this, modelIdentifier);
+		return features == null ? null : features.meanPooledEmbedding(WaveFeatures.soundingFrames(this, modelIdentifier));
 	}
 
 	/**

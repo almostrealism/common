@@ -155,6 +155,34 @@ public interface WaveDetailsStore extends Closeable {
 	List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK);
 
 	/**
+	 * Search for the records most likely to score highest against the given
+	 * record.
+	 *
+	 * <p>The similarity of two records depends on how well their lengths match as
+	 * well as on their features, and a pooled embedding holds no length. A store
+	 * that indexes the length of its records should override this to rank by both.
+	 * The default ranks by the pooled embedding alone.</p>
+	 *
+	 * @param query   the record to search around
+	 * @param modelId the model whose features are compared, or {@code null} for
+	 *                the record's active model
+	 * @param topK    maximum number of results
+	 * @return results ordered by descending similarity, or empty if no vectors are
+	 *         indexed or the record has no features for the model
+	 * @see org.almostrealism.audio.similarity.SimilaritySearch#nearest
+	 */
+	default List<NeighborResult> searchNeighbors(WaveDetails query, String modelId, int topK) {
+		PackedCollection embedding = query.meanPooledEmbedding(modelId);
+		if (embedding == null) return List.of();
+
+		try {
+			return searchNeighbors(embedding, topK);
+		} finally {
+			embedding.destroy();
+		}
+	}
+
+	/**
 	 * Check whether the nearest-neighbor index has an embedding for the
 	 * given identifier. Implementations that do not maintain a vector
 	 * index should return {@code false}.

@@ -479,4 +479,37 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		}
 		return 2 * Math.hypot(re, im) / length;
 	}
+
+	/**
+	 * {@link WaveData#atRate(int, int)} converts each channel as {@link WaveData#mono(int, int)}
+	 * converts mono audio and keeps at most the requested frames.
+	 */
+	@Test(timeout = 60000)
+	public void atRateKeepsChannels() {
+		int frames = 600;
+		PackedCollection samples = new PackedCollection(2, frames).randnFill();
+		WaveData stereo = new WaveData(samples, 48000);
+
+		for (int rate : new int[] { 16000, 96000 }) {
+			WaveData converted = stereo.atRate(rate, 150);
+			Assert.assertEquals(rate, converted.getSampleRate());
+			Assert.assertEquals(2, converted.getChannelCount());
+			Assert.assertEquals(150, converted.getFrameCount());
+
+			for (int c = 0; c < 2; c++) {
+				double[] channel = mono(stereo.getChannelData(c), 48000).mono(rate, 150)
+						.getChannelData(0).toArray(0, 150);
+				Assert.assertArrayEquals(channel, converted.getChannelData(c).toArray(0, 150), 1e-6);
+			}
+		}
+
+		Assert.assertFalse("the source is left alone", samples.isDestroyed());
+	}
+
+	/** Audio already at the requested rate is returned itself, whatever its length. */
+	@Test(timeout = 60000)
+	public void atRateReturnsAudioAlreadyAtTheRate() {
+		WaveData audio = mono(ramp0to3(), 44100);
+		Assert.assertSame(audio, audio.atRate(44100, 2));
+	}
 }

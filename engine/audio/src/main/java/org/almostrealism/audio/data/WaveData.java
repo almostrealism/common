@@ -716,13 +716,50 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
+	 * Returns at most the first {@code maxFrames} frames of this audio at the given sample rate,
+	 * keeping its channels. Each channel is converted as {@link #mono(int, int)} converts mono
+	 * audio, so content a lower rate cannot represent is attenuated rather than folded into the
+	 * band below it.
+	 *
+	 * <p>Audio already at the given rate is returned itself, however long it is; any other result
+	 * is a new {@link WaveData} the caller owns, so a caller releases the result only when it is
+	 * not this audio.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to return when the rate differs
+	 * @return this audio at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
+	 */
+	public WaveData atRate(int sampleRate, int maxFrames) {
+		if (sampleRate == getSampleRate()) return this;
+		if (getChannelCount() == 1) return mono(sampleRate, maxFrames);
+
+		List<WaveData> converted = new ArrayList<>();
+		try {
+			for (int c = 0; c < getChannelCount(); c++) {
+				converted.add(new WaveData(getChannelData(c), getSampleRate()).mono(sampleRate, maxFrames));
+			}
+
+			int frames = converted.get(0).getFrameCount();
+			PackedCollection result = new PackedCollection(converted.size(), frames);
+			for (int c = 0; c < converted.size(); c++) {
+				result.setFrom(c * frames, converted.get(c).getData(), 0, frames);
+			}
+			return new WaveData(result, sampleRate);
+		} finally {
+			converted.forEach(WaveData::destroy);
+		}
+	}
+
+	/**
 	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
 	 * with fewer channels than {@code channels} has its last channel duplicated (so a
 	 * mono source fills every channel), a source with more is truncated to
 	 * {@code channels}, and each channel is truncated or zero-padded to {@code frames}.
 	 *
 	 * <p>This reshapes the audio to a target channel count and clip length without
-	 * resampling; callers needing a different sample rate must resample first.</p>
+	 * resampling; callers needing a different sample rate must resample first (see
+	 * {@link #atRate(int, int)}).</p>
 	 *
 	 * @param channels the target channel count
 	 * @param frames   the target frame count
@@ -1031,11 +1068,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 				double l = leftFrames[i];
 				double r = rightFrames[i];
 
-				try {
-					wav.writeFrames(new double[][]{{l}, {r}}, 1);
-				} catch (IOException e) {
-					Console.root().warn(e.getMessage());
-				}
+				wav.writeFrames(new double[][]{{l}, {r}}, 1);
 			}
 
 			return true;
