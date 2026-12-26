@@ -20,6 +20,8 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.function.DoubleConsumer;
 
@@ -80,14 +82,14 @@ public class DiffusionSampler implements ConsoleFeatures {
 	/** Whether to log per-step progress and NaN diagnostics. */
 	private boolean verbose = true;
 
-	/** Classifier-free guidance applied to every model prediction; null when disabled. */
-	private ClassifierFreeGuidance guidance;
+	/** Guidance applied to every model prediction; null when disabled. */
+	private DiffusionGuidance guidance;
 
-	/** Cross-attention conditioning for the unconditional prediction used by guidance. */
-	private PackedCollection negativeCrossAttnCond;
+	/** Cross-attention conditioning that stands for its absence in guided predictions. */
+	private PackedCollection nullCrossAttnCond;
 
-	/** Global conditioning for the unconditional prediction used by guidance. */
-	private PackedCollection negativeGlobalCond;
+	/** Global conditioning that stands for its absence in guided predictions. */
+	private PackedCollection nullGlobalCond;
 
 	/**
 	 * Creates a diffusion sampler.
@@ -140,26 +142,39 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Enables classifier-free guidance. Every sampling step then runs the model twice, once
-	 * with the conditioning passed to {@link #sample} or {@link #sampleFrom} and once with the
-	 * negative conditioning given here, and combines the two predictions with the guidance.
+	 * Enables guidance. Every sampling step then runs the model once for each conditioning the
+	 * guidance {@link DiffusionGuidance#getConditionings() declares}, replacing the conditioning
+	 * passed to {@link #sample} or {@link #sampleFrom} with the null conditioning given here where
+	 * the declaration says so, and combines the predictions with the guidance.
+	 * {@link ClassifierFreeGuidance} makes two passes (its null conditioning is the negative
+	 * prompt) and {@link DualClassifierFreeGuidance} four.
 	 *
-	 * <p>The negative conditioning is whatever the conditioner produces for the negative (or
-	 * empty) prompt; it is not a zero tensor. Either negative input may be null when the model
-	 * does not take that input.</p>
+	 * <p>Each null conditioning is whatever the model was trained to see when that condition is
+	 * absent (the encoding of a negative, empty or placeholder prompt); it is not a zero tensor.
+	 * Either may be null when the model does not take that input.</p>
 	 *
-	 * @param guidance the guidance to apply, or null to disable guidance
-	 * @param negativeCrossAttnCond cross-attention conditioning for the unconditional prediction
-	 * @param negativeGlobalCond global conditioning for the unconditional prediction
+	 * @param guidance          the guidance to apply, or null to disable guidance
+	 * @param nullCrossAttnCond the cross-attention conditioning that stands for its absence
+	 * @param nullGlobalCond    the global conditioning that stands for its absence
 	 * @return This sampler for chaining
 	 */
-	public DiffusionSampler setGuidance(ClassifierFreeGuidance guidance,
-										PackedCollection negativeCrossAttnCond,
-										PackedCollection negativeGlobalCond) {
+	public DiffusionSampler setGuidance(DiffusionGuidance guidance,
+										PackedCollection nullCrossAttnCond,
+										PackedCollection nullGlobalCond) {
 		this.guidance = guidance;
-		this.negativeCrossAttnCond = negativeCrossAttnCond;
-		this.negativeGlobalCond = negativeGlobalCond;
+		this.nullCrossAttnCond = nullCrossAttnCond;
+		this.nullGlobalCond = nullGlobalCond;
 		return this;
+	}
+
+	/**
+	 * Whether every prediction is a guided combination of several model predictions, which the
+	 * sampler allocates and releases, rather than the model's own output buffer.
+	 *
+	 * @return whether guidance is enabled and changes the prediction
+	 */
+	private boolean isGuided() {
+		return guidance != null && guidance.isActive();
 	}
 
 	/**
@@ -319,7 +334,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 
 		PackedCollection tTensor = new PackedCollection(new TraversalPolicy(latentShape.length(0), 1));
 		int totalSteps = numInferenceSteps - startStep;
-		boolean guided = guidance != null && guidance.isActive();
+		boolean guided = isGuided();
 
 		PackedCollection currentNoise = null;
 		PackedCollection currentModelOutput = null;
@@ -381,11 +396,12 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs the model for one step, applying classifier-free guidance when it is enabled.
+	 * Runs the model for one step, applying guidance when it is enabled.
 	 *
-	 * <p>The model may hand back the same output buffer on every call, so the conditional
-	 * prediction is copied before the unconditional pass overwrites it. The guided prediction is
-	 * evaluated here because the sampling step consumes it as data.</p>
+	 * <p>Under guidance the model runs once per declared conditioning. The model may hand back
+	 * the same output buffer on every call, so every prediction but the last is copied before the
+	 * next pass overwrites it. The guided prediction is evaluated here because the sampling step
+	 * consumes it as data.</p>
 	 *
 	 * @param x the current noisy latent
 	 * @param tTensor the timestep tensor supplied to the model
@@ -396,17 +412,29 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 */
 	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, double t,
 									 PackedCollection crossAttnCond, PackedCollection globalCond) {
-		PackedCollection output = model.forward(x, tTensor, crossAttnCond, globalCond);
-		if (guidance == null || !guidance.isActive()) {
-			return output;
+		if (!isGuided()) {
+			return model.forward(x, tTensor, crossAttnCond, globalCond);
 		}
 
-		PackedCollection conditional = output.clone();
+		List<DiffusionGuidance.Conditioning> conditionings = guidance.getConditionings();
+		List<PackedCollection> copies = new ArrayList<>();
 		try {
-			PackedCollection unconditional = model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
-			return guidance.guide(x, t, conditional, unconditional).evaluate();
+			List<PackedCollection> predictions = new ArrayList<>();
+			for (int i = 0; i < conditionings.size(); i++) {
+				DiffusionGuidance.Conditioning c = conditionings.get(i);
+				PackedCollection output = model.forward(x, tTensor,
+						c.crossAttn(crossAttnCond, nullCrossAttnCond), c.global(globalCond, nullGlobalCond));
+				if (i < conditionings.size() - 1) {
+					output = output.clone();
+					copies.add(output);
+				}
+
+				predictions.add(output);
+			}
+
+			return guidance.combine(x, t, predictions).evaluate();
 		} finally {
-			conditional.destroy();
+			copies.forEach(PackedCollection::destroy);
 		}
 	}
 

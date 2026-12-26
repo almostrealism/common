@@ -199,7 +199,7 @@ public class CrossAttentionSublayerAssetTest extends TestSuiteBase implements Tr
 
 		Block sublayer;
 		if (asset) {
-			sublayer = crossAttentionResidualSublayer(blockShape, normType,
+			sublayer = crossAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
 					w.crossPreNormWeight, preNormBias, crossAttention);
 		} else {
 			// The exact Java composition the migration replaced.

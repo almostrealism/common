@@ -409,17 +409,33 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * Creates a fully specified group-normalization layer with explicit size and epsilon.
 	 *
 	 * <p>Normalizes the input over groups, applies learnable scale ({@code weights}) and
-	 * shift ({@code biases}) parameters, and outputs the same shape as the input.</p>
+	 * shift ({@code biases}) parameters, and outputs the same shape as the input. Every run of
+	 * {@code size} consecutive values is split into {@code groups} groups of consecutive values,
+	 * and each group is shifted to zero mean and divided by its standard deviation.</p>
+	 *
+	 * <p>A parameter holds either one value per feature of a run ({@code size} values) or one
+	 * value per span of consecutive features: with {@code n} values, value {@code c} applies to
+	 * features {@code c * size / n} up to {@code (c + 1) * size / n}. The second form is the
+	 * per-channel affine of a channel-first {@code [batch, channels, ...]} layout, where a run is
+	 * one batch entry ({@code size = channels * positions}) and every channel spans its
+	 * positions: PyTorch's {@code GroupNorm}. Each such span lies within one group, so {@code n} is a
+	 * multiple of {@code groups}. The weights and biases describe the same spans, so they hold equally
+	 * many values: a bias of another length than its weight is a mismatched parameter.</p>
 	 *
 	 * @param shape        the input and output shape
-	 * @param size         the total number of normalization parameters
+	 * @param size         the number of consecutive values that form one normalized run
 	 * @param groups       the number of normalization groups
-	 * @param weights      the normalization scale parameters (may be null for no scaling)
-	 * @param biases       the normalization shift parameters (may be null for no bias)
+	 * @param weights      the normalization scale parameters, {@code size} values or one per span
+	 *                     (may be null for no scaling)
+	 * @param biases       the normalization shift parameters, {@code size} values or one per span
+	 *                     (may be null for no bias)
 	 * @param eps          small constant added to variance for numerical stability
 	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
 	 * @param requirements optional compute requirements
 	 * @return the constructed norm {@link CellularLayer}
+	 * @throws IllegalArgumentException if a parameter holds neither {@code size} values nor one per
+	 *                                  equal span within the groups, the weights and biases differ in
+	 *                                  size, or the groups divide neither {@code size} nor the input
 	 */
 	default CellularLayer norm(TraversalPolicy shape,
 							   int size, int groups,
@@ -427,9 +443,22 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 							   PackedCollection biases,
 							   double eps, boolean init,
 							   ComputeRequirement... requirements) {
-		if ((weights != null && shape(weights).getTotalSize() != size) ||
-				(biases != null && shape(biases).getTotalSize() != size)) {
-			throw new IllegalArgumentException();
+		for (PackedCollection parameter : new PackedCollection[] { weights, biases }) {
+			if (parameter == null) continue;
+
+			int values = shape(parameter).getTotalSize();
+			boolean spans = values > 0 && size % values == 0 && values % groups == 0;
+			if (values != size && !spans) {
+				throw new IllegalArgumentException("Normalization parameters " + parameter.getShape()
+						+ " cover neither every feature nor equal spans of the " + groups
+						+ " groups of a run of " + size);
+			}
+		}
+
+		if (weights != null && biases != null
+				&& shape(weights).getTotalSize() != shape(biases).getTotalSize()) {
+			throw new IllegalArgumentException("Normalization weights " + weights.getShape()
+					+ " and biases " + biases.getShape() + " differ in size");
 		}
 
 		if (size % groups != 0) {
@@ -802,13 +831,26 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * {@code r}), which is why each normalization repeats its parameters across the runs explicitly,
 	 * as the dense layer does with its bias.
 	 *
+	 * <p>A parameter of fewer values than {@code size}, which must divide it, applies each value to
+	 * a span of {@code size / values} consecutive features: the per-channel parameter of a
+	 * channel-first layout, each channel spanning its positions.</p>
+	 *
 	 * @param view      the {@code (runs, size)} view the parameter applies to
-	 * @param parameter the per-feature parameter, {@code size} values
+	 * @param parameter the per-feature parameter, {@code size} values, or the per-span parameter,
+	 *                  a divisor of {@code size} values
 	 * @return the parameter, repeated for every run, in the shape of {@code view}
 	 */
 	private CollectionProducer perFeature(CollectionProducer view, PackedCollection parameter) {
 		TraversalPolicy viewShape = shape(view);
-		return repeat(viewShape.length(0), cp(parameter)).reshape(viewShape);
+		int runs = viewShape.length(0);
+		int features = viewShape.length(1);
+		int values = parameter.getShape().getTotalSize();
+		if (values == features) {
+			return repeat(runs, cp(parameter)).reshape(viewShape);
+		}
+
+		return cp(parameter).reshape(values).repeat(runs).traverse(2)
+				.repeat(features / values).reshape(viewShape);
 	}
 
 	/**

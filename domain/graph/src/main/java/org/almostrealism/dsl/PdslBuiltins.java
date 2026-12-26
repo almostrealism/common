@@ -49,7 +49,7 @@ import java.util.function.Supplier;
 /**
  * The PDSL language's BUILT-IN FUNCTION LIBRARY: the standard, domain-agnostic
  * layer constructors every PDSL program can call without registering a primitive
- * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, dynamic_tanh, softmax, log_softmax,
+ * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, group_norm, dynamic_tanh, softmax, log_softmax,
  * embedding, the activations including snake, the trigonometric cos and sin, slice, lerp,
  * reshape, permute, identity, scale, modulate, blend, concat_input, prepend, repeat, repeat_each,
  * sum_channels, capture, cache_write,
@@ -107,6 +107,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "conv_transpose1d": return callConvTranspose1d(args);
 			case "rmsnorm": return callRmsnorm(args);
 			case "layernorm": return callLayernorm(args);
+			case "group_norm": return callGroupNorm(args);
 			case "dynamic_tanh": return callDynamicTanh(args);
 			case "softmax": return callSoftmax(args);
 			case "log_softmax": return callLogSoftmax(args);
@@ -126,7 +127,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "permute": return callPermute(args);
 			case "identity": return callIdentity(args);
 			case "scale": return callScale(args);
-			case "add": return callAdd(args);
+			case "add": return callAdd(args, consumedBranchOperands);
 			case "modulate": return callModulate(args);
 			case "blend": return callBlend(args);
 			case "concat_input": return callConcatInput(args);
@@ -917,6 +918,44 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
+	 * Builds a channel-first GroupNorm layer factory, PyTorch's {@code GroupNorm}: the channels of a
+	 * {@code [batch, channels, ...]} input are split into {@code groups} groups, each group is
+	 * normalized over its channels and positions, and each channel is then scaled and shifted by its
+	 * own weight and bias. This is the group normalization of {@code norm} with one batch entry as
+	 * the normalized run and each parameter value spanning the positions of its channel.
+	 *
+	 * @param args {@code (groups, weights, biases, epsilon)}; the weights and biases hold one value
+	 *             per channel and either may be {@code null} for none
+	 * @return a factory that creates the normalization for a {@code [batch, channels, ...]} input,
+	 *         rejecting one with no axis after the channels, groups that do not divide the channels
+	 *         and a parameter that does not hold one value per channel
+	 * @see org.almostrealism.layers.NormalizationLayerFeatures#norm(TraversalPolicy, int, int,
+	 *      PackedCollection, PackedCollection, double, boolean, io.almostrealism.compute.ComputeRequirement...)
+	 */
+	private Function<TraversalPolicy, CellularLayer> callGroupNorm(List<Object> args) {
+		if (args.size() != 4) {
+			throw new PdslParseException(
+					"group_norm() expects 4 arguments (groups, weights, biases, epsilon), got " + args.size());
+		}
+		int groups = toInt(args.get(0));
+		PackedCollection weights = (PackedCollection) args.get(1);
+		PackedCollection biases = (PackedCollection) args.get(2);
+		double epsilon = toDouble(args.get(3));
+		return shape -> {
+			int channels = shape.getDimensions() < 3 ? 0 : shape.length(1);
+			boolean perChannel = Arrays.asList(weights, biases).stream()
+					.allMatch(p -> p == null || p.getShape().getTotalSize() == channels);
+			if (channels == 0 || groups < 1 || channels % groups != 0 || !perChannel) {
+				throw new IllegalArgumentException("group_norm() of " + groups + " groups needs a [batch, channels, ...]"
+						+ " input whose channels the groups divide, with one parameter per channel, not " + shape);
+			}
+
+			int size = Math.toIntExact(shape.getTotalSizeLong() / shape.length(0));
+			return norm(shape, size, groups, weights, biases, epsilon, false);
+		};
+	}
+
+	/**
 	 * Builds a DynamicTanh (DyT) normalization layer factory: every input element becomes
 	 * {@code weight * tanh(alpha * x) + bias}, the weights and biases applying to every run of
 	 * {@code n} consecutive features, where {@code n} is their length. DyT stands in for a statistical
@@ -1490,16 +1529,47 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 	/**
 	 * Builds a layer factory that adds a tensor to its input, repeated across the input's leading
-	 * axes: the tensor's shape must be the input's trailing axes.
+	 * axes: the tensor's shape must be the input's trailing axes. With an axis,
+	 * {@code add(offsets, axis)}, the offsets instead hold one value per batch entry and position
+	 * along {@code axis}, {@code [batch, length(axis)]}, each added to every element at that
+	 * position across the other non-batch axes: the shift-only counterpart of
+	 * {@code modulate(factors, offsets, axis)}, as {@code scale(factors, axis)} is its scale-only one.
 	 *
-	 * @param args {@code (addend)}: a collection or a producer
+	 * <p>Offsets given as a tensor enter the sum as a constant. Offsets given as a branch are the
+	 * sum's second operand, so a backward pass carries their gradient into the branch, as for
+	 * {@link #callScaledDotProduct}; a branch feeds one operand.</p>
+	 *
+	 * @param args {@code (addend)}: a collection or a producer; or {@code (offsets, axis)}, the
+	 *             offsets a collection, a producer or a branch
+	 * @param consumedBranchOperands the branches already consumed as an operand in this build; a
+	 *                               branch of offsets is added to it, and reuse of one is rejected
 	 * @return a factory that creates the addition for an input whose trailing axes are the
-	 *         addend's shape
+	 *         addend's shape, or which has the axis
 	 * @see org.almostrealism.layers.LayerFeatures#addBroadcast
+	 * @see org.almostrealism.layers.LayerFeatures#modulate(TraversalPolicy, int, Producer, Producer,
+	 *      io.almostrealism.compute.ComputeRequirement...)
 	 */
-	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args) {
+	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args, Set<Block> consumedBranchOperands) {
+		if (args.size() == 2 && args.get(1) instanceof Number) {
+			int axis = toInt(args.get(1));
+			if (args.get(0) instanceof Block) {
+				Block branch = (Block) args.get(0);
+				if (!consumedBranchOperands.add(branch)) {
+					throw new PdslParseException("add() offsets are a branch already consumed by another operand");
+				}
+				return inputShape -> {
+					PdslAxisValues.requireShape("add() offsets", branch.getOutputShape(), axis, inputShape);
+					return compose("addAlongAxis", inputShape, branch, inputShape,
+							(input, offsets) -> c(input).add(broadcast(inputShape, axis, offsets)));
+				};
+			}
+			PdslAxisValues offsets = axisValues("add() offsets", args.get(0), axis);
+			return inputShape -> modulate(inputShape, axis, null, offsets.forInput(inputShape));
+		}
+
 		if (args.size() != 1) {
-			throw new PdslParseException("add() expects one tensor, got " + args.size() + " arguments");
+			throw new PdslParseException("add() expects one tensor, or offsets and an axis, got "
+					+ args.size() + " arguments");
 		}
 
 		Function<TraversalPolicy, CellularLayer> factory =

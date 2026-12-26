@@ -145,7 +145,7 @@ public class SelfAttentionSublayerAssetTest extends TestSuiteBase implements Tra
 		PackedCollection modShift = new PackedCollection(shape(BATCH, DIM));
 		PackedCollection gate = new PackedCollection(shape(BATCH, DIM));
 
-		Block sublayer = selfAttentionResidualSublayer(blockShape, NormalizationType.LAYER,
+		Block sublayer = selfAttentionResidualSublayer(blockShape, NormalizationType.LAYER, NormalizationType.LAYER.defaultEpsilon(),
 				w.preNormWeight, w.preNormBias, cp(modScale), cp(modShift), cp(gate), w.attention());
 
 		PackedCollection out = run(sublayer, input);
@@ -191,7 +191,7 @@ public class SelfAttentionSublayerAssetTest extends TestSuiteBase implements Tra
 										PackedCollection modScale, PackedCollection modShift,
 										PackedCollection gate) {
 		try {
-			selfAttentionResidualSublayer(blockShape, NormalizationType.LAYER,
+			selfAttentionResidualSublayer(blockShape, NormalizationType.LAYER, NormalizationType.LAYER.defaultEpsilon(),
 					w.preNormWeight, w.preNormBias,
 					modScale == null ? null : cp(modScale),
 					modShift == null ? null : cp(modShift),
@@ -246,7 +246,7 @@ public class SelfAttentionSublayerAssetTest extends TestSuiteBase implements Tra
 		PackedCollection reference = run(residual(sub), input);
 
 		// Migrated asset, with the same weights and conditioning.
-		Block asset = selfAttentionResidualSublayer(blockShape, normType,
+		Block asset = selfAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
 				w.preNormWeight, preNormBias,
 				modulated ? cp(modScale) : null,
 				modulated ? cp(modShift) : null,

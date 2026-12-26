@@ -21,6 +21,8 @@ import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.List;
+
 /**
  * Classifier-free guidance for a rectified-flow denoiser, with optional adaptive projected
  * guidance (APG).
@@ -49,9 +51,9 @@ import org.almostrealism.collect.PackedCollection;
  * projection normalises by the length of the conditional estimate, so it is undefined for an
  * all-zero conditional estimate, a case that does not arise for a noisy latent.</p>
  *
- * @see DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)
+ * @see DiffusionSampler#setGuidance(DiffusionGuidance, PackedCollection, PackedCollection)
  */
-public class ClassifierFreeGuidance implements CodeFeatures {
+public class ClassifierFreeGuidance implements DiffusionGuidance, CodeFeatures {
 
 	/** Guidance scale; one disables guidance. */
 	private final double scale;
@@ -104,19 +106,33 @@ public class ClassifierFreeGuidance implements CodeFeatures {
 	 *
 	 * @return true unless the scale is exactly one
 	 */
+	@Override
 	public boolean isActive() { return scale != 1.0; }
+
+	/**
+	 * Declares the conditional pass followed by the unconditional pass, in which both
+	 * conditioning inputs take their negative values.
+	 *
+	 * @return {@link Conditioning#BOTH} then {@link Conditioning#NEITHER}
+	 */
+	@Override
+	public List<Conditioning> getConditionings() {
+		return List.of(Conditioning.BOTH, Conditioning.NEITHER);
+	}
 
 	/**
 	 * Builds the guided model output from the conditional and unconditional predictions.
 	 *
-	 * @param x             the noisy latent the predictions were made for
-	 * @param sigma         the noise level of {@code x}
-	 * @param conditional   the model output under the intended conditioning
-	 * @param unconditional the model output under the negative conditioning
+	 * @param x           the noisy latent the predictions were made for
+	 * @param sigma       the noise level of {@code x}
+	 * @param predictions the model output under the intended conditioning and then the model
+	 *                    output under the negative conditioning
 	 * @return a producer for the guided model output, in the same space as the inputs
 	 */
-	public CollectionProducer guide(PackedCollection x, double sigma,
-									PackedCollection conditional, PackedCollection unconditional) {
+	@Override
+	public CollectionProducer combine(PackedCollection x, double sigma, List<PackedCollection> predictions) {
+		PackedCollection conditional = predictions.get(0);
+		PackedCollection unconditional = predictions.get(1);
 		TraversalPolicy shape = conditional.getShape();
 		int batch = shape.length(0);
 		int width = shape.getTotalSize() / batch;

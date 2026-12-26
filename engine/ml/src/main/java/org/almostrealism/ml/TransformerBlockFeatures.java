@@ -140,6 +140,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape     the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType       the normalization family of the pre-normalization
+	 * @param epsilon        the epsilon the pre-normalization adds to its statistic, normally
+	 *                       {@link NormalizationType#defaultEpsilon() the family's default}
 	 * @param preNormWeight  the pre-normalization scale weights
 	 * @param preNormBias    the pre-normalization shift weights, or {@code null} for none
 	 * @param modScale       the adaLN multiplicative modulation {@code 1 + scale}, shape
@@ -154,6 +156,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                                  producers are not either all supplied or all {@code null}
 	 */
 	default Block selfAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
+												double epsilon,
 												PackedCollection preNormWeight, PackedCollection preNormBias,
 												Producer<PackedCollection> modScale,
 												Producer<PackedCollection> modShift,
@@ -168,7 +171,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		Map<String, Object> args = new HashMap<>();
 		args.put("pre_norm_weight", preNormWeight);
 		args.put("pre_norm_bias", preNormBias);
-		args.put("epsilon", normType.defaultEpsilon());
+		args.put("epsilon", epsilon);
 		args.put("attention", attention);
 		if (modulated) {
 			args.put("batch", blockShape.length(0));
@@ -201,6 +204,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape    the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType      the normalization family of the pre-normalization
+	 * @param epsilon       the epsilon the pre-normalization adds to its statistic, normally
+	 *                      {@link NormalizationType#defaultEpsilon() the family's default}
 	 * @param ffnNormWeight the pre-normalization scale weights
 	 * @param ffnNormBias   the pre-normalization shift weights, or {@code null} for none
 	 * @param modScale      the adaLN multiplicative modulation {@code 1 + scale}, shape
@@ -216,6 +221,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *                                  producers are not either all supplied or all {@code null}
 	 */
 	default Block feedForwardResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
+											  double epsilon,
 											  PackedCollection ffnNormWeight, PackedCollection ffnNormBias,
 											  Producer<PackedCollection> modScale,
 											  Producer<PackedCollection> modShift,
@@ -230,7 +236,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		Map<String, Object> args = new HashMap<>();
 		args.put("pre_norm_weight", ffnNormWeight);
 		args.put("pre_norm_bias", ffnNormBias);
-		args.put("epsilon", normType.defaultEpsilon());
+		args.put("epsilon", epsilon);
 		args.put("feed_forward", feedForward);
 		if (modulated) {
 			args.put("batch", blockShape.length(0));
@@ -261,6 +267,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 *
 	 * @param blockShape            the sub-layer input and output shape {@code [batch, seqLen, dim]}
 	 * @param normType              the normalization family of the pre-normalization
+	 * @param epsilon               the epsilon the pre-normalization adds to its statistic, normally
+	 *                              {@link NormalizationType#defaultEpsilon() the family's default}
 	 * @param crossAttPreNormWeight the pre-normalization scale weights
 	 * @param crossAttPreNormBias   the pre-normalization shift weights, or {@code null} for none
 	 * @param crossAttention        the cross-attention sub-block, mapping {@code blockShape} to
@@ -268,13 +276,14 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 * @return the residual cross-attention sub-layer block
 	 */
 	default Block crossAttentionResidualSublayer(TraversalPolicy blockShape, NormalizationType normType,
+												 double epsilon,
 												 PackedCollection crossAttPreNormWeight,
 												 PackedCollection crossAttPreNormBias,
 												 Block crossAttention) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("pre_norm_weight", crossAttPreNormWeight);
 		args.put("pre_norm_bias", crossAttPreNormBias);
-		args.put("epsilon", normType.defaultEpsilon());
+		args.put("epsilon", epsilon);
 		args.put("cross_attention", crossAttention);
 
 		String layer = CROSS_ATTENTION_SUBLAYER_LAYER
@@ -847,8 +856,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 				selfQNormWeight, selfQNormBias,
 				selfKNormWeight, selfKNormBias,
 				invFreq, diffLambda, projectionFactory, normType, paddingMask, causal);
-		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, preNormWeight, preNormBias,
-				scaleSelf, shiftSelf, gateSelf, selfAttentionBlock);
+		Block selfAttentionSublayer = selfAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
+				preNormWeight, preNormBias, scaleSelf, shiftSelf, gateSelf, selfAttentionBlock);
 
 		// Python: x = x + cross_attn(cross_attend_norm(x)), never modulated
 		Block crossAttentionSublayer = null;
@@ -863,7 +872,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 					crossQNormWeight, crossQNormBias,
 					crossKNormWeight, crossKNormBias,
 					context, attentionScores, projectionFactory, normType);
-			crossAttentionSublayer = crossAttentionResidualSublayer(blockShape, normType,
+			crossAttentionSublayer = crossAttentionResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
 					crossAttPreNormWeight, crossAttPreNormBias, crossAttention);
 		}
 
@@ -873,8 +882,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 
 		// Python: x = x + sigmoid(1 - gate_ff) * ff((1 + scale_ff) * ff_norm(x) + shift_ff)
 		Block feedForward = gluFeedForward(blockShape, w1, w1Bias, w2, w2Bias, silu(), projectionFactory);
-		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, ffnNormWeight, ffnNormBias,
-				scaleFf, shiftFf, gateFf, feedForward);
+		Block feedForwardSublayer = feedForwardResidualSublayer(blockShape, normType, normType.defaultEpsilon(),
+				ffnNormWeight, ffnNormBias, scaleFf, shiftFf, gateFf, feedForward);
 
 		return transformerBlockStack(blockShape, selfAttentionSublayer, crossAttentionSublayer,
 				localConditioning, feedForwardSublayer);

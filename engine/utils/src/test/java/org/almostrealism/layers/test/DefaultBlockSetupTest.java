@@ -21,11 +21,14 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -35,7 +38,8 @@ import java.util.function.Supplier;
  * forward entry cell's own {@code setup()} is never collected by the model or the compiler. So a
  * templated block (one built through the cell-free constructor) that overrides
  * {@link DefaultBlock#forwardSetup()} must have that hook reached through the block-level
- * {@code setup()}, otherwise its initialization is silently skipped.
+ * {@code setup()}, otherwise its initialization is silently skipped. The same path runs the
+ * operations a {@link SequentialBlock} was given for its own setup.
  */
 public class DefaultBlockSetupTest extends TestSuiteBase implements ModelTestFeatures {
 	/** The input and output size of the blocks under test. */
@@ -72,6 +76,26 @@ public class DefaultBlockSetupTest extends TestSuiteBase implements ModelTestFea
 
 		block.setup().get().run();
 		Assert.assertEquals(1, setups.get());
+	}
+
+	/**
+	 * An operation given to {@link SequentialBlock#addSetup} runs when the model is set up, not when
+	 * it is added, and before the setup of the block's children even if it was added after them.
+	 */
+	@Test(timeout = 60000)
+	public void sequentialSetupRunsAddedOperationsBeforeChildren() {
+		List<String> order = new ArrayList<>();
+		SequentialBlock block = new SequentialBlock(shape(SIZE));
+		block.add(new DefaultBlock(shape(SIZE), shape(SIZE), null, null,
+				() -> () -> order.add("child")));
+		block.addSetup(() -> () -> order.add("added"));
+
+		Model model = new Model(shape(SIZE));
+		model.add(block);
+		Assert.assertEquals(List.of(), order);
+
+		model.setup().get().run();
+		Assert.assertEquals(List.of("added", "child"), order);
 	}
 
 	/**

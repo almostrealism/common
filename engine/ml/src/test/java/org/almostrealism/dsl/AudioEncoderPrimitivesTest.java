@@ -414,7 +414,7 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 	 * @param x the argument
 	 * @return erf(x)
 	 */
-	private static double erf(double x) {
+	public static double erf(double x) {
 		double term = x;
 		double sum = x;
 		for (int n = 1; n < 200 && Math.abs(term) > 1e-17; n++) {
