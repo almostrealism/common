@@ -94,6 +94,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	/** Nearest items scored at first per child the node may list. */
 	private static final int CANDIDATES_PER_CHILD = 5;
 
+	/** Number of children a node lists when no child limit is given. */
+	public static final int DEFAULT_CHILD_LIMIT = 20;
+
 	/**
 	 * Largest difference between two similarity scores for records of the
 	 * same name to be taken as the same sound.
@@ -166,6 +169,18 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private List<WaveDetailsNode> children;
 
 	/**
+	 * Returns how many of the nearest items by mean-pooled embedding a node
+	 * scores at first when computing its children: at least {@value #MIN_CANDIDATES},
+	 * and {@value #CANDIDATES_PER_CHILD} per child it may list.
+	 *
+	 * @param childLimit maximum number of children the node may list
+	 * @return the number of nearest items scored
+	 */
+	public static int candidateCount(int childLimit) {
+		return Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+	}
+
+	/**
 	 * Creates a node for the audio file at the given path.
 	 * <p>
 	 * The {@link WaveDetails} are retrieved from the library synchronously.
@@ -176,19 +191,19 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * @param key     the path of the audio file
 	 */
 	public WaveDetailsNode(AudioLibrary library, String key) {
-		this(library, library.getDetailsForFileAwait(key, false), key, 20, Collections.emptySet());
+		this(library, library.getDetailsForFileAwait(key, false), key, DEFAULT_CHILD_LIMIT, Collections.emptySet());
 	}
 
 	/**
 	 * Creates a node for the given audio sample details with default settings.
 	 * <p>
-	 * Uses a child limit of 20 and no exclusions.
+	 * Uses a child limit of {@value #DEFAULT_CHILD_LIMIT} and no exclusions.
 	 *
 	 * @param library the audio library containing similar samples
 	 * @param details the audio sample metadata for this node
 	 */
 	public WaveDetailsNode(AudioLibrary library, WaveDetails details) {
-		this(library, details, 20);
+		this(library, details, DEFAULT_CHILD_LIMIT);
 	}
 
 	/**
@@ -321,7 +336,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		Map<String, Double> similarities = new HashMap<>();
 		Set<String> considered = new HashSet<>(excluded);
 		PathResolver paths = new PathResolver();
-		int candidates = Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+		int candidates = candidateCount(childLimit);
 
 		List<WaveDetailsNode> nodes;
 		Map<String, Double> scored;
@@ -448,8 +463,8 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 			File file = library.indexedFileFor(identifier);
 			if (file == null || listable.test(file)) return file;
 
-			return library.getContentGroups().filesFor(identifier).stream()
-					.filter(listable).findFirst().orElse(null);
+			List<File> listed = library.getContentGroups().filesFor(identifier, listable);
+			return listed.isEmpty() ? null : listed.get(0);
 		}
 	}
 

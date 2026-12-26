@@ -18,6 +18,7 @@ package org.almostrealism.audio.data;
 
 import java.io.File;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * A read-only view of which files share content, answered from an index of content
@@ -55,4 +56,17 @@ public interface ContentGroups {
 	 * @return the files, empty if none
 	 */
 	List<File> filesFor(String identifier);
+
+	/**
+	 * Returns the existing files recorded for the identifier that a caller accepts, in
+	 * the order of {@link #filesFor(String)}: the first is the file a lookup of the
+	 * identifier resolves to when only the accepted files are considered.
+	 *
+	 * @param identifier the content identifier
+	 * @param included   which files the caller accepts
+	 * @return the accepted files, empty if none
+	 */
+	default List<File> filesFor(String identifier, Predicate<File> included) {
+		return filesFor(identifier).stream().filter(included).toList();
+	}
 }
