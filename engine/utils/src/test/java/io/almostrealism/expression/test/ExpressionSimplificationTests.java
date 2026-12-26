@@ -1349,6 +1349,79 @@ public class ExpressionSimplificationTests extends TestSuiteBase implements Expr
 	}
 
 	/**
+	 * Tests that an index separated into a position and assembled again is the index itself, for
+	 * any number of axes, and that the lower axes alone are its remainder.
+	 */
+	@Test(timeout = 30000)
+	public void positionAndIndexCancel() {
+		for (KernelIndex k : new KernelIndex[] { kernel(), kernel().withLimit(24) }) {
+			Assert.assertEquals(k, shape(8, 3).index(shape(8, 3).position(k)));
+			Assert.assertEquals(k, shape(4, 2, 3).index(shape(4, 2, 3).position(k)));
+
+			Expression<?> row = k.imod(6).divide(3).multiply(3);
+			Assert.assertEquals(k.imod(6), Sum.of(row, k.imod(3)));
+			Assert.assertEquals(k.imod(6), Sum.of(k.imod(3), row));
+		}
+	}
+
+	/**
+	 * Tests that adjacent places of an index are joined wherever they are among the terms of a
+	 * wider sum: a sum of every place of the index, given as one flat sum, is the index, and the
+	 * other terms of a sum are kept beside the joined places.
+	 */
+	@Test(timeout = 30000)
+	public void placesAreJoinedAmongOtherTerms() {
+		KernelIndex k = kernel();
+		Expression<?> upper = k.divide(6).multiply(6);
+		Expression<?> middle = k.imod(6).divide(3).multiply(3);
+		Expression<?> lower = k.imod(3);
+
+		Assert.assertEquals(k, Sum.of(upper, middle, lower));
+		Assert.assertEquals(k, Sum.of(lower, upper, middle));
+		Assert.assertEquals(k.add(5), Sum.of(upper, new IntegerConstant(5), middle, lower));
+
+		Expression<?> other = k.divide(2);
+		Expression<?> sum = Sum.of(middle, other, lower);
+		Assert.assertEquals(Sum.of(k.imod(6), other), sum);
+
+		for (int i = 0; i < 24; i++) {
+			Assert.assertEquals(i % 6 + i / 2, sum.value(new IndexValues().put(k, i)).longValue());
+		}
+	}
+
+	/**
+	 * Tests that a quotient and a remainder of one value are added as they are when they do not
+	 * hold adjacent places of it, or when it may be negative, where the quotient truncates and
+	 * the remainder does not.
+	 */
+	@Test(timeout = 30000)
+	public void separatePlacesAreNotJoined() {
+		KernelIndex k = kernel();
+		Expression<?> negative = k.add(-5);
+
+		Expression<?>[] sums = {
+				Sum.of(k.divide(3).multiply(3), k.imod(4)),
+				Sum.of(k.divide(3).multiply(4), k.imod(4)),
+				Sum.of(k.imod(7).divide(3).multiply(3), k.imod(3)),
+				Sum.of(negative.divide(3).multiply(3), negative.imod(3))
+		};
+
+		for (int i = 0; i < 24; i++) {
+			long[] expected = {
+					i / 3 * 3 + i % 4,
+					i / 3 * 4 + i % 4,
+					i % 7 / 3 * 3 + i % 3,
+					(i - 5) / 3 * 3 + Math.floorMod(i - 5, 3)
+			};
+
+			for (int s = 0; s < sums.length; s++) {
+				Assert.assertEquals("sum " + s + " at " + i, expected[s],
+						sums[s].value(new IndexValues().put(k, i)).longValue());
+			}
+		}
+	}
+
+	/**
 	 * Tests that a mask compared against the constant it masks reduces to the mask itself,
 	 * that a comparison against any other constant does not, and that only an equality between
 	 * the kernel index itself and a constant is recognized as selecting a single index.

@@ -175,7 +175,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	public void conformMonoFillsEveryChannelAndZeroPads() {
 		WaveData mono = waveData(1, 4, 1.0, 2.0, 3.0, 4.0);
 
-		PackedCollection conformed = mono.conform(2, 8);
+		PackedCollection conformed = mono.conform(2, 8).evaluate();
 
 		Assert.assertEquals(2, conformed.getShape().getDimensions());
 		Assert.assertEquals(2, conformed.getShape().length(0));
@@ -196,11 +196,28 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	public void conformTruncatesLongerSource() {
 		WaveData mono = waveData(1, 8, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = mono.conform(1, 4);
+		PackedCollection conformed = mono.conform(1, 4).evaluate();
 
 		Assert.assertEquals(4, conformed.getShape().length(1));
 		Assert.assertEquals(1.0, conformed.toDouble(0), 1e-9);
 		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
+	}
+
+	/**
+	 * Tests that conforming a source already of the requested size into a collection the caller
+	 * owns copies it: releasing or overwriting the conformed samples leaves the source as it was.
+	 */
+	@Test(timeout = 30000)
+	public void conformCopiesSourceOfTheSameSize() {
+		WaveData mono = waveData(1, 4, 1.0, 2.0, 3.0, 4.0);
+
+		PackedCollection conformed = mono.conform(1, 4).into(new PackedCollection(1, 4)).evaluate();
+		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
+
+		conformed.clear();
+		Assert.assertEquals(1.0, mono.getData().toDouble(0), 1e-9);
+		conformed.destroy();
+		Assert.assertEquals(4.0, mono.getData().toDouble(3), 1e-9);
 	}
 
 	/**
@@ -211,7 +228,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(2, 4);
+		PackedCollection conformed = stereo.conform(2, 4).evaluate();
 
 		Assert.assertEquals(1.0, conformed.toDouble(0), 1e-9);
 		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
@@ -228,7 +245,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(1, 4);
+		PackedCollection conformed = stereo.conform(1, 4).evaluate();
 
 		Assert.assertEquals(1, conformed.getShape().length(0));
 		Assert.assertEquals(4, conformed.getShape().length(1));
@@ -247,7 +264,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(3, 4);
+		PackedCollection conformed = stereo.conform(3, 4).evaluate();
 
 		Assert.assertEquals(3, conformed.getShape().length(0));
 		Assert.assertEquals(4, conformed.getShape().length(1));

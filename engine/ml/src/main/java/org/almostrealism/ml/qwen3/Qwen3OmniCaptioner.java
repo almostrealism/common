@@ -24,6 +24,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Input;
 import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.ml.NextTokenDataset;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -39,6 +40,7 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -144,6 +146,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/** The most tokens an answer may have, which the caches were sized for with the longest clip. */
 	private final int maxTokens;
+
+	/** The compiled {@link #tokenEmbeddings token embeddings}, by sequence length. */
+	private final Map<Integer, CompiledModel> tokenEmbeddings = new HashMap<>();
 
 	/** The encodings of the clips of the prompt being answered, each {@code [positions, dim]}, in order. */
 	private final List<PackedCollection> encodings;
@@ -622,10 +627,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/**
 	 * Returns the decoder's input for a sequence of tokens, as the decoder is fed it at generation:
 	 * each token's row of {@code model.embed_tokens.weight}, except that the audio placeholders take
-	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. As at
-	 * generation, a token selects its row by offset and the row is copied on the device, so no token
-	 * value is written from the host; positions after the tokens hold the embedding of token 0, which
-	 * a causal decoder never lets an earlier position see.
+	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. The
+	 * rows are gathered on the device by one kernel, compiled once for each length, that reads the
+	 * token ids of the sequence's {@link #window window}; positions after the tokens hold the
+	 * embedding of token 0, which a causal decoder never lets an earlier position see.
 	 *
 	 * @param tokens    the token ids, at most {@code length}
 	 * @param encodings the clips' encodings, {@code [rows, dim]} each, as many rows in all as there are
@@ -666,10 +671,12 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			position = start + clipRows;
 		}
 
-		PackedCollection table = getDecoderWeights().require("model.embed_tokens.weight");
 		PackedCollection embedded = new PackedCollection(shape(1, length, dim));
-		for (int p = 0; p < length; p++) {
-			embedded.setFrom(dim * p, table, dim * (p < tokens.length ? tokens[p] : 0), dim);
+		try (NextTokenDataset window = window(tokens, length)) {
+			embedded.setFrom(0, tokenEmbeddings(length).forward(window.iterator().next().getInput()));
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, embedded::destroy);
+			throw e;
 		}
 
 		for (int clip = 0; clip < encodings.size(); clip++) {
@@ -678,6 +685,21 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		}
 
 		return embedded;
+	}
+
+	/**
+	 * Returns the one training window of a sequence of tokens padded with token 0 to the given
+	 * number of positions. Its input is the token at each position, and its target the token that
+	 * follows each position, 0 from the last token on.
+	 *
+	 * @param tokens the token ids, at most {@code length}
+	 * @param length the number of positions of the window
+	 * @return a dataset holding that window alone, owned by the caller
+	 * @throws IllegalArgumentException if a token is not in the vocabulary
+	 */
+	protected NextTokenDataset window(int[] tokens, int length) {
+		return new NextTokenDataset(Arrays.copyOf(tokens, length + 1), decoder.vocabSize, length, length, 1)
+				.withTokenTargets();
 	}
 
 	/**
@@ -803,9 +825,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	private CompiledModel features(int samples) {
 		TraversalPolicy input = shape(samples);
 		TraversalPolicy output = shape(audio.features(Input.value(input, 0)));
-		Model features = new Model(input);
-		features.add(layer("whisperFeatures", input, output, audio::features));
-		return features.compile(false);
+		return new Model(input).add(layer("whisperFeatures", input, output, audio::features)).compile(false);
 	}
 
 	/**
@@ -820,6 +840,19 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		args.put("key_mask", audio.keyMask(frames));
 		return new PdslLoader().buildModel(encoderProgram, ENCODER_MODEL,
 				audio.inputShape(frames), tower, args).compile(false);
+	}
+
+	/**
+	 * Returns the decoder's token embedding compiled for a sequence of the given length, one gather
+	 * of the rows of {@code model.embed_tokens.weight}, compiling it on the first use of the length.
+	 *
+	 * @param length the number of positions
+	 * @return the compiled embedding, from the token ids {@code [length]} to {@code [length, dim]}
+	 */
+	private CompiledModel tokenEmbeddings(int length) {
+		return tokenEmbeddings.computeIfAbsent(length, n -> new Model(shape(n))
+				.add(embedding(shape(n), getDecoderWeights().require("model.embed_tokens.weight")))
+				.compile(false));
 	}
 
 	/**
@@ -848,10 +881,12 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Releases the compiled decoder and the checkpoint.
+	 * Releases the compiled decoder, the compiled token embeddings and the checkpoint.
 	 */
 	@Override
 	public void destroy() {
-		Try.runAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
+		Try.runAll(List.<Runnable>of(super::destroy,
+				() -> Destroyable.destroy(tokenEmbeddings.values()), tokenEmbeddings::clear,
+				checkpoint::destroy));
 	}
 }

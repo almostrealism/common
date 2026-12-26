@@ -595,6 +595,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			operands.add(c);
 		}
 
+		List<Expression<?>> joined = joinPlaces(operands);
+		if (joined != null) return create(joined.toArray(new Expression[0]));
+
 		if (operands.size() > 1 && operands.size() < maxDistinctDetectionWidth && operands.stream().distinct().count() == 1) {
 			return (Expression) Product.of(operands.get(0), new IntegerConstant(operands.size()));
 		}
@@ -780,6 +783,43 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
+	 * Joins the first two terms of a sum that hold adjacent {@link Places places} of one
+	 * non-negative integer, wherever they are among the terms and in either order:
+	 * {@code (x / n) * n + x % n} is {@code x}, and {@code ((x % m) / n) * n + x % n} is
+	 * {@code x % m} when {@code n} divides {@code m}. An index that is separated into a position
+	 * and assembled again takes this form, as one term per axis; creating the sum of the result
+	 * joins the remaining places in turn.
+	 *
+	 * @param terms the terms of the sum
+	 * @return the terms with the two joined into one, or {@code null} if no two of them are
+	 *         adjacent places of the same integer
+	 */
+	protected static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
+		if (terms.size() < 2) return null;
+
+		Places[] places = terms.stream().map(Places::of).toArray(Places[]::new);
+
+		for (int i = 0; i < places.length; i++) {
+			if (places[i] == null) continue;
+
+			for (int j = i + 1; j < places.length; j++) {
+				if (places[j] == null) continue;
+
+				Places joined = places[i].join(places[j]);
+				if (joined == null) joined = places[j].join(places[i]);
+				if (joined == null) continue;
+
+				List<Expression<?>> result = new ArrayList<>(terms);
+				result.set(i, joined.result());
+				result.remove(j);
+				return result;
+			}
+		}
+
+		return null;
+	}
+
+	/**
 	 * Returns {@code true} if the two expressions are arithmetic opposites
 	 * (i.e. one is the negation of the other via a {@link Minus} wrapper).
 	 *
@@ -842,6 +882,97 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			} else {
 				return expression.multiply((long) coefficient);
 			}
+		}
+	}
+
+	/**
+	 * The part of a non-negative integer {@code x} that a mixed-radix numeral writes in the places
+	 * from {@code low} up to {@code high}: {@code ((x % high) / low) * low}, where {@code low}
+	 * divides {@code high}, or {@code (x / low) * low} when there is no upper place.
+	 */
+	private static class Places {
+		/** The integer {@code x}. */
+		private final Expression<?> value;
+
+		/** The value of the lowest place, 1 for the units. */
+		private final long low;
+
+		/** The value of the place above the highest, or 0 if there is no upper place. */
+		private final long high;
+
+		/**
+		 * Constructs the places of an integer from {@code low} up to {@code high}.
+		 *
+		 * @param value the non-negative integer
+		 * @param low   the value of the lowest place
+		 * @param high  the value of the place above the highest, or 0 if there is none
+		 */
+		private Places(Expression<?> value, long low, long high) {
+			this.value = value;
+			this.low = low;
+			this.high = high;
+		}
+
+		/**
+		 * Recognises an expression as places of an integer.
+		 *
+		 * @param e the expression
+		 * @return the places, or {@code null} if the expression does not have their form
+		 */
+		private static Places of(Expression<?> e) {
+			if (e.isFP()) return null;
+
+			long low = 1;
+			Expression<?> value = e;
+
+			if (e instanceof Product && e.getChildren().size() == 2) {
+				int constant = e.getChildren().get(0).longValue().isPresent() ? 0 : 1;
+				low = e.getChildren().get(constant).longValue().orElse(0);
+				value = e.getChildren().get(1 - constant);
+				if (low < 2 || !(value instanceof Quotient) || value.getChildren().size() != 2 ||
+						value.getChildren().get(1).longValue().orElse(0) != low) {
+					return null;
+				}
+
+				value = value.getChildren().get(0);
+			}
+
+			long high = 0;
+
+			if (value instanceof Mod) {
+				high = value.getChildren().get(1).longValue().orElse(0);
+				if (high < 1 || high % low != 0) return null;
+				value = value.getChildren().get(0);
+			}
+
+			return value.isFP() ? null : new Places(value, low, high);
+		}
+
+		/**
+		 * Joins these places with the ones directly below them. The sign of the integer is only
+		 * analysed once the places are known to be adjacent, so a sum that has no such form costs
+		 * no bounds analysis.
+		 *
+		 * @param below the lower places
+		 * @return all of the places, or {@code null} if the others are not directly below these
+		 *         or the integer may be negative
+		 */
+		private Places join(Places below) {
+			if (below.high != low || !value.equals(below.value) || value.isPossiblyNegative()) {
+				return null;
+			}
+
+			return new Places(value, below.low, high);
+		}
+
+		/**
+		 * Returns the expression of these places.
+		 *
+		 * @return the expression
+		 */
+		private Expression<?> result() {
+			Expression<?> result = high == 0 ? value : value.imod(high);
+			return low == 1 ? result : result.divide(low).multiply(low);
 		}
 	}
 

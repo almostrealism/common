@@ -16,14 +16,20 @@
 
 package org.almostrealism.collect.computations.test;
 
-import io.almostrealism.relation.Producer;
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Tests for padding and concatenation operations on collections.
@@ -323,6 +329,136 @@ public class CollectionPadTests extends TestSuiteBase {
 		Assert.assertEquals(0.0, result.valueAt(1, 1), 0.01);
 		Assert.assertEquals(15.0, result.valueAt(2, 0), 0.01);
 		Assert.assertEquals(0.0, result.valueAt(2, 1), 0.01);
+	}
+
+	/**
+	 * Padding to the input's own shape with zero offsets needs no padding computation,
+	 * so {@code pad} returns the input producer itself.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityReturnsInput() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(2, 3), input, 0, 0);
+		Assert.assertSame(input, padded);
+
+		PackedCollection result = padded.evaluate();
+		Assert.assertEquals(shape(2, 3), result.getShape());
+		for (int i = 0; i < 6; i++) {
+			assertEquals(i + 1.0, result.toDouble(i));
+		}
+	}
+
+	/**
+	 * When the target shape matches the input's dimensions but uses a different traversal
+	 * axis, {@code pad} returns the input traversed to that axis instead of padding it.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityTraversesAxis() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(2, 3).traverse(1), input, 0, 0);
+		Assert.assertNotSame(input, padded);
+		Assert.assertEquals(1, shape(padded).getTraversalAxis());
+		Assert.assertEquals(6, shape(padded).getTotalSize());
+
+		PackedCollection result = padded.evaluate();
+		for (int i = 0; i < 6; i++) {
+			assertEquals(i + 1.0, result.toDouble(i));
+		}
+	}
+
+	/**
+	 * Every {@code pad} method answers a request that needs no padding with the input itself, so
+	 * the choice of method does not change the generated program.
+	 */
+	@Test(timeout = 30000)
+	public void padIdentityIsTheInputForEveryMethod() {
+		CollectionProducer input = cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3)));
+
+		Assert.assertSame(input, input.pad(0, 0));
+		Assert.assertSame(input, pad(input, 0, 0));
+		Assert.assertSame(input, pad(new int[] { 1 }, 0, input));
+		Assert.assertSame(input, pad(shape(2, 3), new TraversalPolicy(true, 0, 0), input));
+		assertSameProgram(pad(shape(2, 3).traverse(1), input, 0, 0).multiply(2.0),
+				pad(shape(2, 3).traverse(1), new TraversalPolicy(true, 0, 0), input).multiply(2.0));
+	}
+
+	/**
+	 * A pad that adds zeros is the same program whichever method requests it, also when the
+	 * output is traversed along an axis before its last.
+	 */
+	@Test(timeout = 60000)
+	public void padIsOneProgramForEveryMethod() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer input = cp(data).traverse(axis);
+			TraversalPolicy padded = shape(4, 5).traverse(axis);
+			CollectionProducer byPosition = pad(padded, new TraversalPolicy(true, 1, 1), input);
+			Assert.assertEquals(padded, shape(byPosition));
+			assertSameProgram(pad(padded, input, 1, 1), byPosition);
+			assertSameProgram(byPosition, pad(input, 1, 1));
+		}
+	}
+
+	/** A pad regenerated over an input that is zero is zero, as a pad requested over that input is. */
+	@Test(timeout = 30000)
+	public void padRegeneratedOverZerosIsZero() {
+		PackedCollectionPad padded = new PackedCollectionPad(shape(4), new TraversalPolicy(true, 1),
+				cp(pack(1.0, 2.0)));
+
+		List<Process<?, ?>> children = new ArrayList<>(padded.getChildren());
+		children.set(1, (Process<?, ?>) zeros(shape(2)));
+		Assert.assertTrue(Algebraic.isZero(padded.generate(children)));
+	}
+
+	/** An offset missing for a dimension is refused, even when the target shape is that of the input. */
+	@Test(timeout = 30000)
+	public void padRequiresAnOffsetForEveryDimension() {
+		CollectionProducer input = cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3)));
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> pad(shape(2, 3), input, 0));
+	}
+
+	/**
+	 * Zero offsets with a larger target shape still pad: the input fills the leading
+	 * positions and the remainder is zero.
+	 */
+	@Test(timeout = 30000)
+	public void padZeroOffsetLargerShape() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+
+		PackedCollection result = pad(shape(2, 4), cp(data), 0, 0).evaluate();
+		Assert.assertEquals(2, result.getShape().length(0));
+		Assert.assertEquals(4, result.getShape().length(1));
+		for (int i = 0; i < 2; i++) {
+			for (int j = 0; j < 3; j++) {
+				assertEquals(data.valueAt(i, j), result.valueAt(i, j));
+			}
+			assertEquals(0.0, result.valueAt(i, 3));
+		}
+	}
+
+	/**
+	 * A non-zero offset is never an identity: the data shifts by the offset and the
+	 * vacated leading position is zero.
+	 */
+	@Test(timeout = 30000)
+	public void padNonZeroOffset() {
+		PackedCollection data = pack(1.0, 2.0, 3.0);
+		CollectionProducer input = cp(data);
+
+		CollectionProducer padded = pad(shape(4), input, 1);
+		Assert.assertNotSame(input, padded);
+
+		PackedCollection result = padded.evaluate();
+		assertEquals(0.0, result.valueAt(0));
+		assertEquals(1.0, result.valueAt(1));
+		assertEquals(2.0, result.valueAt(2));
+		assertEquals(3.0, result.valueAt(3));
 	}
 
 	/**

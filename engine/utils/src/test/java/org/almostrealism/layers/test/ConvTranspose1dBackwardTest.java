@@ -197,4 +197,13 @@ public class ConvTranspose1dBackwardTest extends TestSuiteBase {
 	public void gradientStride1Padding0() {
 		assertGradientsMatch("stride1_padding0", 2, 3, 4, 3, 1, 0, 0);
 	}
+
+	/**
+	 * Transposed convolution whose kernel is not a multiple of its stride, so that the filters are
+	 * padded before the weighted sum reads them.
+	 */
+	@Test(timeout = 120000)
+	public void gradientKernelNotMultipleOfStride() {
+		assertGradientsMatch("kernel5_stride3", 2, 3, 4, 5, 3, 1, 1);
+	}
 }

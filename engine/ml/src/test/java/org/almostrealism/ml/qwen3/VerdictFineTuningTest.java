@@ -19,6 +19,7 @@ package org.almostrealism.ml.qwen3;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
@@ -51,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 /**
  * Instruction fine-tuning of an audio-to-text captioner through {@link InstructionTuning}, on a
@@ -116,6 +118,12 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 
 	/** Number of positions every example is padded to. */
 	private static final int SEQ_LEN = 64;
+
+	/** Number of positions of the sequence whose embedding is timed. */
+	private static final int LONG_SEQUENCE = 2048;
+
+	/** Number of embeddings the timing averages over. */
+	private static final int EMBEDDINGS_TIMED = 20;
 
 	/** Number of epochs of training. */
 	private static final int EPOCHS = 8;
@@ -370,6 +378,50 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 		} finally {
 			cache.destroy();
 			tuning.destroy();
+		}
+	}
+
+	/**
+	 * The decoder's input holds, bit for bit, the embedding row of every token, the rows of the
+	 * clip's encoding at its placeholders, and the row of token 0 past the last token. The time
+	 * of embedding a long sequence without clips is logged.
+	 */
+	@Test(timeout = 10 * 60000)
+	public void embeddingHoldsEachTokensRow() {
+		PackedCollection clip = example("loud", 440.0, 0.8, LOUD).getClips().get(0);
+		List<PackedCollection> encodings = captioner().encode(List.of(clip));
+		int[] tokens = captioner().exchange(QUESTION, LOUD, captioner().rows(List.of(clip)));
+		int[] bytes = IntStream.range(0, LONG_SEQUENCE).map(i -> (i * 37) % 256).toArray();
+		PackedCollection embedded = null;
+		try {
+			PackedCollection table = captioner().getDecoderWeights().require("model.embed_tokens.weight");
+			int dim = table.getShape().length(1);
+			double[] rows = values(table);
+			double[] encoding = values(encodings.get(0));
+			embedded = captioner().embed(tokens, encodings, SEQ_LEN);
+			Assert.assertEquals(shape(1, SEQ_LEN, dim), embedded.getShape());
+
+			double[] expected = new double[SEQ_LEN * dim];
+			int placeholder = 0;
+			for (int p = 0; p < SEQ_LEN; p++) {
+				int token = p < tokens.length ? tokens[p] : 0;
+				boolean audio = token == 256 + 3;
+				System.arraycopy(audio ? encoding : rows, dim * (audio ? placeholder++ : token),
+						expected, dim * p, dim);
+			}
+			Assert.assertTrue(placeholder > 0);
+			Assert.assertArrayEquals(expected, values(embedded), 0.0);
+
+			captioner().embed(bytes, List.of(), LONG_SEQUENCE).destroy();
+			long start = System.nanoTime();
+			for (int i = 0; i < EMBEDDINGS_TIMED; i++) {
+				captioner().embed(bytes, List.of(), LONG_SEQUENCE).destroy();
+			}
+			log("positions=" + LONG_SEQUENCE + " embedMillis="
+					+ (System.nanoTime() - start) / 1e6 / EMBEDDINGS_TIMED);
+		} finally {
+			Destroyable.destroy(encodings);
+			Destroyable.destroy(Arrays.asList(clip, embedded));
 		}
 	}
 
