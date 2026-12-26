@@ -182,6 +182,33 @@ public class PendingJobRecovery extends ControllerDatabase {
     }
 
     /**
+     * Returns the ids of every job not yet ended whose persisted factory
+     * {@link JobFactory#isSelfNotify() asks} for its own workstream to be woken
+     * when it completes, whether it is still waiting to be dispatched or
+     * already running. The setting is read from the factory itself, which the
+     * controller persisted when it accepted the job, so it can be trusted where
+     * a flag on a posted completion event cannot. A blob that fails to decode
+     * is skipped.
+     *
+     * @return the job ids; empty when there are none or the store is unavailable
+     */
+    public synchronized Set<String> selfNotifyJobIds() {
+        Set<String> ids = new HashSet<>();
+        if (!isOpen()) return ids;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT job_id, factory_blob FROM recoverable_job");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                JobFactory factory = JobFactory.decode(rs.getString("factory_blob"));
+                if (factory != null && factory.isSelfNotify()) ids.add(rs.getString("job_id"));
+            }
+        } catch (SQLException e) {
+            warn("Failed to read self-notify jobs: " + e.getMessage());
+        }
+        return ids;
+    }
+
+    /**
      * Removes the persisted factory for a job, called when it reaches a terminal
      * state so the store holds only jobs that could still need re-dispatch. A
      * no-op when no blob exists for the job.

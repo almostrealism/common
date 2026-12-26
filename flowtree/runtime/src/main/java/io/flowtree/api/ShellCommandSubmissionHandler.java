@@ -74,7 +74,9 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
      * Job IDs legitimately eligible for self-notify on completion. See
      * {@code FlowTreeApiEndpoint#selfNotifyJobs}: the completion event's
      * self-notify flag is later resolved by membership in this registry
-     * rather than trusted from the posted status body.
+     * rather than trusted from the posted status body. The registry lives in
+     * memory; the factory the {@link #lifecycle} persists carries the same
+     * setting, from which the endpoint refills it after a restart.
      */
     private final Set<String> selfNotifyJobs;
     /** Records the controller-owned {@code SUBMITTED} row of each job, as a coding-agent submission's is. */
@@ -127,7 +129,6 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         String jobId = factory.getTaskId();
         factory.setSelfNotify(selfNotify);
         if (selfNotify) {
-            // TODO(review): memory-only, so a job recovered after a restart no longer wakes its own workstream
             selfNotifyJobs.add(jobId);
         }
         if (listener != null && listener.getDefaultWorkspacePath() != null) {

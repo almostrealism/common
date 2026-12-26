@@ -208,6 +208,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * trusted from the posted status body -- otherwise any caller able to POST a
      * completion event could set {@code selfNotify=true} on it and trigger a
      * self-wake even for a job that was never validated as an eligible shell job.
+     * Refilled from {@link PendingJobRecovery#selfNotifyJobIds()} by
+     * {@link #setDataDirectory}, so a job pending or running across a restart
+     * still wakes its workstream.
      */
     private final Set<String> selfNotifyJobs = ConcurrentHashMap.newKeySet();
 
@@ -599,7 +602,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * Roots the endpoint's durable state in the controller's data directory, so
      * it survives a restart: workstream conversations replace their memory-only
      * default, and the serialized factory of every accepted job is persisted for
-     * {@link #recoverPendingJobs()}. A recovery store opened by an earlier call
+     * {@link #recoverPendingJobs()} and read back for the jobs that wake their own
+     * workstream on completion. A recovery store opened by an earlier call
      * is closed before it is replaced.
      *
      * @param dataDirectory the controller's data directory; conversations are
@@ -621,6 +625,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         this.pendingJobRecovery = new PendingJobRecovery(
                 new File(dataDirectory, PendingJobRecovery.DATABASE_NAME).getAbsolutePath());
         this.pendingJobRecovery.initialize();
+        selfNotifyJobs.addAll(pendingJobRecovery.selfNotifyJobIds());
         if (statsQueryHandler.store() != null) statsQueryHandler.store().setRecovery(pendingJobRecovery);
         branchQueue.open(dataDirectory);
     }

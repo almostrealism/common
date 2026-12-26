@@ -624,6 +624,7 @@ public class ShellCommandJob extends GitManagedJob {
 		 *
 		 * @return {@code true} if self-notification is enabled
 		 */
+		@Override
 		public boolean isSelfNotify() {
 			return Boolean.parseBoolean(get("selfNotify"));
 		}
