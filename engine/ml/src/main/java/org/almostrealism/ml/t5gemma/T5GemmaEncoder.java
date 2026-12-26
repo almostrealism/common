@@ -27,7 +27,6 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -393,31 +392,18 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	}
 
 	/**
-	 * Takes a weight of the given shape from the dictionary, which records it as read. The weight must
-	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
-	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
-	 * expected ones — even when its total element count matches — is rejected rather than silently
-	 * reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
+	 * Takes a weight of the given shape from the dictionary, which records it as read, through
+	 * {@link StateDictionary#require(String, TraversalPolicy)}: a tensor whose layout differs from
+	 * the expected one — even when its total element count matches — is rejected rather than
+	 * silently reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
 	 *
 	 * @param key  the weight key
 	 * @param dims the expected shape
-	 * @return the weight
+	 * @return the weight, viewed in the expected shape
+	 * @throws IllegalArgumentException if the weight is missing or has another layout
 	 */
 	PackedCollection weight(String key, int... dims) {
-		PackedCollection value = weights.get(key);
-		if (value == null) {
-			throw new IllegalArgumentException("Missing weight " + key);
-		}
-
-		TraversalPolicy actual = value.getShape();
-		TraversalPolicy expected = shape(dims);
-		if (actual.getDimensions() != expected.getDimensions()
-				|| !Arrays.equals(actual.extent(), expected.extent())) {
-			throw new IllegalArgumentException("Weight " + key + " has shape " + actual
-					+ " but " + expected + " was expected");
-		}
-
-		return value;
+		return weights.require(key, shape(dims));
 	}
 
 	@Override
