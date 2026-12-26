@@ -40,6 +40,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -149,6 +150,84 @@ public class WaveDetailsNodeExploreTest extends TestSuiteBase {
 
 		Assert.assertTrue("neither the query nor a copy of it is listed: " + children,
 				children.stream().noneMatch(p -> p.endsWith("query.wav")));
+	}
+
+	/**
+	 * Records whose file is gone stay in the store, and may be nearer than any sound
+	 * that still has one. A column skips them, and must then go on to the sounds
+	 * further away rather than come back short while the library has more to list.
+	 */
+	@Test(timeout = 120000)
+	public void missingFilesDoNotShortenAColumn() throws IOException {
+		Path samples = tempDir.resolve("samples");
+		Random random = new Random(13);
+
+		openLibrary(samples, ProtobufDiskStore.DEFAULT_MAX_MEMORY_BYTES);
+
+		PackedCollection centroid = features(random, null);
+		String queryPath = addSample(samples.resolve("query.wav"), random, centroid, 0.5);
+
+		for (int i = 0; i < 130; i++) {
+			Files.delete(Path.of(addSample(samples.resolve("gone-" + i + ".wav"),
+					random, features(random, centroid), 0.5)));
+		}
+
+		Set<String> kept = new HashSet<>();
+		for (int i = 0; i < 5; i++) {
+			kept.add(addSample(samples.resolve("kept-" + i + ".wav"), random, features(random, null), 0.5));
+		}
+
+		WaveDetailsNode root = new WaveDetailsNode(library, queryPath);
+		root.prepareChildren();
+
+		List<Double> scores = root.getChildren().stream().map(n -> library.getNearestSimilarities(
+				root.getDetails(), 200, Set.of()).get(n.getDetails().getIdentifier())).toList();
+		Assert.assertEquals("every sound that still has a file is listed", kept,
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).collect(Collectors.toSet()));
+		Assert.assertEquals("the most similar sound is listed first",
+				scores.stream().sorted(Comparator.reverseOrder()).toList(), scores);
+	}
+
+	/**
+	 * A node limited to some of the library's files lists only those, and every node below
+	 * it does too. A near sound with a copy it may list is listed under that copy, and the
+	 * near sounds it may not list do not shorten the column while further sounds can fill it.
+	 */
+	@Test(timeout = 120000)
+	public void aColumnListsOnlyTheFilesItMay() throws IOException {
+		Path samples = tempDir.resolve("samples");
+		Path hidden = samples.resolve("hidden");
+		Random random = new Random(17);
+
+		openLibrary(samples, ProtobufDiskStore.DEFAULT_MAX_MEMORY_BYTES);
+
+		PackedCollection centroid = features(random, null);
+		String queryPath = addSample(samples.resolve("query.wav"), random, centroid, 0.5);
+		for (int i = 0; i < 130; i++) {
+			addSample(hidden.resolve("near-" + i + ".wav"), random, features(random, centroid), 0.5);
+		}
+
+		Set<String> listable = new HashSet<>();
+		for (int i = 0; i < 4; i++) {
+			listable.add(addSample(samples.resolve("far-" + i + ".wav"), random, features(random, null), 0.5));
+		}
+
+		Path copy = Files.copy(hidden.resolve("near-0.wav"), samples.resolve("copy of near.wav"));
+		listable.add(copy.toString());
+		library.indexFiles();
+
+		WaveDetailsNode root = new WaveDetailsNode(library, library.getDetailsForFileAwait(queryPath, false),
+				queryPath, 20, Set.of(), file -> !file.toPath().startsWith(hidden));
+		root.prepareChildren();
+
+		Assert.assertEquals("every sound with a file it may list is listed, under that file", listable,
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).collect(Collectors.toSet()));
+
+		for (WaveDetailsNode child : root.getChildren()) {
+			child.prepareChildren();
+			Assert.assertTrue("a node below lists only the files the column may",
+					child.getChildren().stream().noneMatch(n -> Path.of(n.getResourcePath()).startsWith(hidden)));
+		}
 	}
 
 	/**

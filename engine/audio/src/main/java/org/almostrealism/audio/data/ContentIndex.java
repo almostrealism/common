@@ -103,7 +103,21 @@ public class ContentIndex implements ContentGroups {
 	 * @param identifier the content identifier
 	 * @return the file, or {@code null} if the index cannot say
 	 */
-	public File fileFor(String identifier) {
+	public File fileFor(String identifier) { return fileFor(identifier, file -> true); }
+
+	/**
+	 * Returns the file holding the given content that a caller accepts, from the
+	 * index alone: the file {@link #fileFor(String)} returns when it is accepted, and
+	 * otherwise the next recorded copy that still exists and is.
+	 *
+	 * <p>What is remembered for {@link #getGeneration()} is what the identifier
+	 * resolves to for every caller, not what this one accepts of it.</p>
+	 *
+	 * @param identifier the content identifier
+	 * @param included   which files the caller accepts
+	 * @return the file, or {@code null} if the index holds no accepted file for it
+	 */
+	public File fileFor(String identifier, Predicate<File> included) {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		Snapshot current = snapshot;
@@ -111,7 +125,8 @@ public class ContentIndex implements ContentGroups {
 
 		File file = resolve(current.paths(), identifier);
 		remember(identifier, file, false);
-		return file;
+		if (file == null || included.test(file)) return file;
+		return existing(current.paths(), identifier).filter(included).findFirst().orElse(null);
 	}
 
 	/**
@@ -123,7 +138,7 @@ public class ContentIndex implements ContentGroups {
 	public synchronized void replace(Map<String, File> entries) {
 		publish(entries == null ? null : new Snapshot(
 				entries.entrySet().stream().collect(Collectors.toUnmodifiableMap(
-						Map.Entry::getKey, e -> List.of(e.getValue()))), Map.of()), true);
+						Map.Entry::getKey, e -> List.of(e.getValue()))), Map.of(), true), true);
 	}
 
 	/**
@@ -133,7 +148,7 @@ public class ContentIndex implements ContentGroups {
 	 *
 	 * @return an empty builder for this index
 	 */
-	public Builder builder() { return new Builder(null); }
+	public Builder builder() { return new Builder(null, true); }
 
 	/**
 	 * Indexes a single file as the content of {@code identifier}, so a reader
@@ -160,7 +175,7 @@ public class ContentIndex implements ContentGroups {
 	public synchronized void put(String identifier, File file) {
 		if (!indexable(identifier, file)) return;
 
-		Builder updated = new Builder(snapshot);
+		Builder updated = new Builder(snapshot, isComplete());
 		boolean changed = updated.place(identifier, file);
 		publish(updated.snapshot(), changed);
 	}
@@ -177,7 +192,7 @@ public class ContentIndex implements ContentGroups {
 	public synchronized void forget(File file) {
 		if (file == null || snapshot == null) return;
 
-		Builder updated = new Builder(snapshot);
+		Builder updated = new Builder(snapshot, isComplete());
 		boolean changed = updated.detach(updated.sameFile(file, canonicalForm(file)), null);
 		publish(updated.snapshot(), changed);
 	}
@@ -330,6 +345,19 @@ public class ContentIndex implements ContentGroups {
 	public boolean isPresent() { return snapshot != null; }
 
 	/**
+	 * Returns whether the index was built as a whole, from a {@link #builder() walk} or
+	 * by {@link #replace}, since it was last {@link #clear() cleared}. An index started
+	 * by {@link #put} alone holds only the files put into it, so what it does not hold
+	 * (a further copy, for example) is not known to be absent.
+	 *
+	 * @return whether the entries cover everything the index was built from
+	 */
+	public boolean isComplete() {
+		Snapshot current = snapshot;
+		return current != null && current.complete();
+	}
+
+	/**
 	 * Returns how many times what a lookup of this index returns has changed:
 	 * by recording, forgetting or replacing entries, and by a recorded file being
 	 * deleted or restored on disk while the index was not told.
@@ -376,8 +404,9 @@ public class ContentIndex implements ContentGroups {
 	 * @param paths     every file recorded for each identifier, never an empty list
 	 * @param canonical the canonical form of each recorded path that was recorded
 	 *                  in another form
+	 * @param complete  whether the entries came from building the index as a whole
 	 */
-	private record Snapshot(Map<String, List<File>> paths, Map<File, File> canonical) { }
+	private record Snapshot(Map<String, List<File>> paths, Map<File, File> canonical, boolean complete) { }
 
 	/**
 	 * An index under construction, which replaces the index it was obtained from
@@ -390,12 +419,17 @@ public class ContentIndex implements ContentGroups {
 		/** The canonical form of each recorded path that was recorded in another form. */
 		private final Map<File, File> canonical;
 
+		/** Whether the entries, once recorded, cover everything the index is built from. */
+		private final boolean complete;
+
 		/**
 		 * Creates a builder holding a copy of the given snapshot.
 		 *
-		 * @param from the snapshot to start from, or {@code null} to start empty
+		 * @param from     the snapshot to start from, or {@code null} to start empty
+		 * @param complete whether the resulting index is {@link ContentIndex#isComplete() complete}
 		 */
-		private Builder(Snapshot from) {
+		private Builder(Snapshot from, boolean complete) {
+			this.complete = complete;
 			this.paths = new HashMap<>();
 			this.canonical = from == null ? new HashMap<>() : new HashMap<>(from.canonical());
 			if (from != null) from.paths().forEach((id, files) -> paths.put(id, new ArrayList<>(files)));
@@ -564,7 +598,7 @@ public class ContentIndex implements ContentGroups {
 
 			return new Snapshot(paths.entrySet().stream()
 					.collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, e -> List.copyOf(e.getValue()))),
-					Map.copyOf(kept));
+					Map.copyOf(kept), complete);
 		}
 	}
 }
