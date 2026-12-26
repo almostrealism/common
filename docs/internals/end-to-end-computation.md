@@ -48,7 +48,10 @@ Nothing has been compiled or executed. The graph is a lightweight description.
 ## Stage 2: Evaluable Creation
 
 Calling `evaluate()` on `Producer` optimizes first and then evaluates --
-`Process.optimized(this).get().evaluate()` (see `Producer.java`). The deliberate
+`Process.optimized(this).get().evaluate()` (see `Producer.java`). Because it is a single
+evaluation, it then releases what that evaluable memoized for later evaluations, such as
+the constant arguments it evaluated (see `Memoizing`); the kernel and the result are the
+same as holding the evaluable and calling it. The deliberate
 unoptimized path, `evaluateExplicit()`, is the plain `get().evaluate()`.
 
 `CollectionProducerComputationBase.get()` creates a `HardwareEvaluable` -- a lazy

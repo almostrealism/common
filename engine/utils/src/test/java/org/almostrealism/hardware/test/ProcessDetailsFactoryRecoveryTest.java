@@ -23,8 +23,10 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
+import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestFeatures;
@@ -36,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Verifies that a failure during argument preparation does not permanently
@@ -215,6 +218,118 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
 			b.destroy();
+		}
+	}
+
+	/**
+	 * A construction that fails while preparing its constants again reports its own failure even
+	 * when ending its invocation then fails to destroy a retired constant: that failure is
+	 * attached to it as suppressed, and the other retired constants are still destroyed.
+	 *
+	 * <p>The first invocation binds constants whose destruction fails and stays in flight while
+	 * the factory retires them. The second invocation finds its own constants destroyed, prepares
+	 * them again and fails; the first invocation ends during that preparation, so the retired
+	 * constants are destroyed when the failed one ends.</p>
+	 */
+	@Test(timeout = 120000)
+	public void failedConstructionKeepsItsCauseWhenCleanupFails() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<MemoryData> failing = new ArrayList<>();
+		AtomicBoolean failDestroy = new AtomicBoolean(true);
+		AtomicReference<AcceleratedProcessDetails> first = new AtomicReference<>();
+		HardwareException evaluationFailure = new HardwareException("Simulated constant evaluation failure");
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							AcceleratedProcessDetails inFlight = first.getAndSet(null);
+							if (inFlight != null) {
+								inFlight.destroy();
+								throw evaluationFailure;
+							}
+
+							ConstantCopy copy = new ConstantCopy((MemoryData) evaluable.evaluate(args),
+									failDestroy.get());
+							failing.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertTrue("the operation reads no argument through its evaluator", failing.size() > 0);
+			AcceleratedProcessDetails details = factory.construct();
+			failDestroy.set(false);
+
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			List<MemoryData> replacements = new ArrayList<>(failing.subList(failing.size() / 2, failing.size()));
+			replacements.forEach(MemoryData::destroy);
+			failing.removeAll(replacements);
+			failing.forEach(value -> Assert.assertFalse("a constant read by an invocation in flight was destroyed",
+					value.isDestroyed()));
+
+			first.set(details);
+			HardwareException thrown = Assert.assertThrows(HardwareException.class, factory::construct);
+
+			Assert.assertSame(evaluationFailure, thrown);
+			assertEquals(1, thrown.getSuppressed().length);
+			assertEquals(ConstantCopy.FAILED_DESTROY, thrown.getSuppressed()[0].getMessage());
+			assertEquals("every other failed destroy is carried by the first",
+					failing.size() - 1, thrown.getSuppressed()[0].getSuppressed().length);
+			failing.forEach(value -> assertTrue("every retired constant must be destroyed", value.isDestroyed()));
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/** A copy of an evaluated constant whose destruction frees its memory and may then fail. */
+	private static final class ConstantCopy extends Bytes {
+		/** The message of the failure a failing destroy reports. */
+		private static final String FAILED_DESTROY = "Simulated deallocation failure";
+
+		/** Whether destroying this copy reports a failure. */
+		private final boolean failsToDestroy;
+
+		/**
+		 * Copies {@code source}.
+		 *
+		 * @param source         the evaluated constant
+		 * @param failsToDestroy whether destroying the copy reports a failure
+		 */
+		private ConstantCopy(MemoryData source, boolean failsToDestroy) {
+			super(source.getMemLength(), source.getAtomicMemLength());
+			this.failsToDestroy = failsToDestroy;
+			setFrom(0, source);
+		}
+
+		@Override
+		public void destroy() {
+			super.destroy();
+			if (failsToDestroy) throw new IllegalStateException(FAILED_DESTROY);
 		}
 	}
 
