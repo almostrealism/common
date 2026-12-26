@@ -95,10 +95,12 @@ class LibraryFiles {
 	 * @return the provider, or {@code null} if no file in the tree has that content
 	 */
 	WaveDataProvider find(String identifier) {
-		return providers()
-				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
-				.findFirst()
-				.orElse(null);
+		return holding(identifier).findFirst().orElse(null);
+	}
+
+	/** Returns the providers of the tree whose content identifier is the given one, hashing files as they are reached. */
+	private Stream<FileWaveDataProvider> holding(String identifier) {
+		return providers().filter(f -> Objects.equals(identifier, f.getIdentifier()));
 	}
 
 	/**
@@ -108,17 +110,25 @@ class LibraryFiles {
 	 * @param identifier the content identifier to resolve
 	 * @return the file, or {@code null} if the identifier is blank, unknown, or names a file that is gone
 	 */
-	File fileFor(String identifier) {
+	File fileFor(String identifier) { return fileFor(identifier, file -> true); }
+
+	/**
+	 * Resolves a content identifier to an existing file backing it that a caller accepts, from the
+	 * index when it holds one and by searching the tree otherwise. A copy the caller does not accept
+	 * never hides one it does, whether the index or the tree holds them.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the file, or {@code null} if the identifier is blank or no existing accepted file has it
+	 */
+	File fileFor(String identifier, Predicate<File> included) {
 		if (identifier == null || identifier.isBlank()) return null;
 
-		File indexed = index.fileFor(identifier);
+		File indexed = index.fileFor(identifier, included);
 		if (indexed != null) return indexed;
 
-		WaveDataProvider provider = find(identifier);
-		if (provider == null) return null;
-
-		File file = new File(provider.getKey());
-		return file.isFile() ? file : null;
+		return holding(identifier).map(provider -> new File(provider.getKey()))
+				.filter(File::isFile).filter(included).findFirst().orElse(null);
 	}
 
 	/**

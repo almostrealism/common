@@ -70,16 +70,22 @@ public class SimilaritySearch implements ConsoleFeatures {
 	/**
 	 * Computes the similarity scores missing from the given details' similarity
 	 * map for each of the given targets. Each score is stored in both items'
-	 * maps. The details' own identifier is skipped.
+	 * maps. The details' own identifier is skipped. A failure is reported as a
+	 * warning, and leaves the map without the scores not yet computed.
 	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
 	 * @return the same WaveDetails instance with its similarity map updated
 	 */
 	public WaveDetails compute(WaveDetails details, Collection<String> targetIds) {
-		score(details, targetIds.stream()
-				.filter(id -> !details.getSimilarities().containsKey(id))
-				.toList());
+		try {
+			score(details, targetIds.stream()
+					.filter(id -> !details.getSimilarities().containsKey(id))
+					.toList());
+		} catch (Exception e) {
+			warn("Failed to load similarities for " + details.getIdentifier(), e);
+		}
+
 		return details;
 	}
 
@@ -97,36 +103,32 @@ public class SimilaritySearch implements ConsoleFeatures {
 	private Map<String, Double> score(WaveDetails details, Collection<String> targetIds) {
 		Map<String, Double> scores = new HashMap<>();
 
-		try {
-			List<String> targets = new ArrayList<>(targetIds);
-			targets.remove(details.getIdentifier());
+		List<String> targets = new ArrayList<>(targetIds);
+		targets.remove(details.getIdentifier());
 
-			int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
+		int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
 
-			for (int start = 0; start < targets.size(); start += batchSize) {
-				List<WaveDetails> batch = targets.subList(start, Math.min(start + batchSize, targets.size()))
-						.stream().map(library::get).filter(Objects::nonNull).toList();
-				if (batch.isEmpty()) continue;
+		for (int start = 0; start < targets.size(); start += batchSize) {
+			List<WaveDetails> batch = targets.subList(start, Math.min(start + batchSize, targets.size()))
+					.stream().map(library::get).filter(Objects::nonNull).toList();
+			if (batch.isEmpty()) continue;
 
-				double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
+			double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
 
-				for (int i = 0; i < batch.size(); i++) {
-					WaveDetails target = batch.get(i);
-					double similarity = similarities[i];
+			for (int i = 0; i < batch.size(); i++) {
+				WaveDetails target = batch.get(i);
+				double similarity = similarities[i];
 
-					if (Math.abs(similarity - 1.0) < 1e-5) {
-						warn("Identical features for distinct files");
-					}
-
-					scores.put(target.getIdentifier(), similarity);
-					details.getSimilarities().put(target.getIdentifier(), similarity);
-
-					if (details.getIdentifier() != null)
-						target.getSimilarities().put(details.getIdentifier(), similarity);
+				if (Math.abs(similarity - 1.0) < 1e-5) {
+					warn("Identical features for distinct files");
 				}
+
+				scores.put(target.getIdentifier(), similarity);
+				details.getSimilarities().put(target.getIdentifier(), similarity);
+
+				if (details.getIdentifier() != null)
+					target.getSimilarities().put(details.getIdentifier(), similarity);
 			}
-		} catch (Exception e) {
-			warn("Failed to load similarities for " + details.getIdentifier(), e);
 		}
 
 		return scores;
@@ -146,6 +148,9 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * item is left out merely because it has not been indexed yet. Either way
 	 * the scores are computed afresh rather than read from the stored similarity
 	 * map, which may hold scores computed under an earlier definition.</p>
+	 *
+	 * <p>A failure to score is thrown to the caller, so an empty result always means
+	 * there was nothing to compare, never that the comparison failed.</p>
 	 *
 	 * <p>Excluded items are never scored, so they cost nothing to leave out;
 	 * {@code candidates} counts the items that remain.</p>

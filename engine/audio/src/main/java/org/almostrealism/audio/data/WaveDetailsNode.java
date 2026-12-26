@@ -441,30 +441,15 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		 *         list holds it
 		 */
 		String pathFor(String identifier) {
-			File file = listedFileFor(identifier);
+			File file = library.indexedFileFor(identifier, listable);
 
 			if (file == null && !reindexed) {
 				reindexed = true;
 				library.indexFiles();
-				file = listedFileFor(identifier);
+				file = library.indexedFileFor(identifier, listable);
 			}
 
 			return file == null ? null : file.getPath();
-		}
-
-		/**
-		 * Returns the file the library resolves the content to when the node may list
-		 * it, and otherwise the first other indexed copy of it the node may list.
-		 *
-		 * @param identifier the content identifier
-		 * @return the file, or {@code null} if the index holds no copy the node may list
-		 */
-		private File listedFileFor(String identifier) {
-			File file = library.indexedFileFor(identifier);
-			if (file == null || listable.test(file)) return file;
-
-			List<File> listed = library.getContentGroups().filesFor(identifier, listable);
-			return listed.isEmpty() ? null : listed.get(0);
 		}
 	}
 
