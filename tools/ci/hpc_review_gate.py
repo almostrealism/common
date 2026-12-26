@@ -163,6 +163,34 @@ def _concatenated_literals(source, start, terminator):
     raise GateError("a rules constant is not terminated")
 
 
+def _java_word_edges(expression):
+    """Rewrites each ``\\b`` of a Java pattern so Python matches it as Java 17 does.
+
+    Before JDK 19, Java's ``\\b`` takes any letter or digit, ASCII or not, as a
+    word character, although its ``\\w`` is ASCII only. Under ``re.ASCII`` a
+    Python ``\\b`` would see an edge beside a non-ASCII letter (``éreturn``)
+    where Java sees none, so each ``\\b`` outside a character class becomes the
+    scoped Unicode edge ``(?u:\\b)``. Every other escape is kept as written.
+    """
+    result = []
+    in_class = False
+    i = 0
+    while i < len(expression):
+        c = expression[i]
+        if c == "\\" and i + 1 < len(expression):
+            escape = expression[i:i + 2]
+            result.append("(?u:\\b)" if escape == "\\b" and not in_class else escape)
+            i += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        result.append(c)
+        i += 1
+    return "".join(result)
+
+
 def load_rules(java_source):
     """Reads the risk gate's patterns and constants from ``HpcRiskGate.java``'s source.
 
@@ -170,15 +198,16 @@ def load_rules(java_source):
     port knows, and every one this port uses must be declared, so a rule added,
     removed or renamed in the Java class fails here rather than being ignored.
     Patterns compile with ``re.ASCII`` because ``\\w`` in Java matches ASCII
-    only. The Java rules avoid ``\\b``, which Java before 19 does not keep to
-    ASCII, and write word edges as lookarounds on ``\\w`` instead.
+    only. Java before 19 does not keep ``\\b`` to ASCII, so a ``\\b`` is
+    compiled with Unicode word edges (see :func:`_java_word_edges`). The Java
+    rules prefer lookarounds on ``\\w``, which mean the same on both sides.
     """
     patterns = {}
     for match in re.finditer(r"static\s+final\s+Pattern\s+(\w+)\s*=\s*Pattern\.compile\(", java_source):
         name = match.group(1)
         expression = _concatenated_literals(java_source, match.end(), ")")
         try:
-            patterns[name] = re.compile(expression, re.ASCII)
+            patterns[name] = re.compile(_java_word_edges(expression), re.ASCII)
         except re.error as e:
             raise GateError("pattern " + name + " does not compile: " + str(e))
     integers = {m.group(1): int(m.group(2)) for m in

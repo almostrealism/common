@@ -50,7 +50,9 @@ both sides. The remaining known differences are listed in `docs/ci/pr-workflows.
 
 A third difference, Java's `\b` treating non-ASCII letters as word characters on a JDK before 19
 (the agent hosts run 17), was closed in review: the rules in `HpcRiskGate` now write word edges
-as `(?<!\w)`/`(?!\w)`, and the shared cases include a call next to a non-ASCII letter.
+as `(?<!\w)`/`(?!\w)` where they can, the gate compiles the `\b` that the `RETURN` pattern keeps
+as a Unicode word edge, and the shared cases include a call and a `return` next to a non-ASCII
+letter.
 
 ## What the gate says today
 

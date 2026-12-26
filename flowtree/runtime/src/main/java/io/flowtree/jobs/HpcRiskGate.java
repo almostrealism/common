@@ -45,9 +45,10 @@ import java.util.regex.Pattern;
  *
  * <p>The CI merge gate ({@code tools/ci/hpc_review_gate.py}) reads these patterns from this source
  * and compiles them with ASCII classes, so a pattern must mean the same in both. Word edges are
- * therefore written as {@code (?<!\w)} and {@code (?!\w)}, never {@code \b}: before JDK 19 Java's
+ * therefore written as {@code (?<!\w)} and {@code (?!\w)} where they can be: before JDK 19 Java's
  * {@code \b} treats a non-ASCII letter as a word character although {@code \w} does not, so a call
- * next to one ({@code éProcess.isolated(x)}) would be flagged by the gate and not by the review.</p>
+ * next to one ({@code éProcess.isolated(x)}) would otherwise be flagged by one side and not the other.
+ * The gate compiles a {@code \b} with Unicode word edges to match Java's; {@code RETURN} keeps it.</p>
  *
  * @see HpcDesignReviewRule
  */
@@ -188,7 +189,7 @@ class HpcRiskGate {
             "(?<!\\w)if\\s*\\(.*(?<!\\w)(?:getenv|getProperty)\\s*\\(");
 
     /** A {@code return} statement. */
-    private static final Pattern RETURN = Pattern.compile("(?<!\\w)return(?!\\w)");
+    private static final Pattern RETURN = Pattern.compile("\\breturn\\b");
 
     /** A method declaration with at least one modifier; captures the method's name. */
     private static final Pattern METHOD_DECLARATION = Pattern.compile(

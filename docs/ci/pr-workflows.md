@@ -189,9 +189,10 @@ before this gate, a class it left open only produced an unusual job status.
   against the target's tip, not the merge base (above), so a branch behind its
   target can be judged on lines the review saw differently; and a path holding a
   tab, newline, quote or backslash is still quoted by the review's listing and
-  so not reviewed. The rules write word edges as `(?<!\w)` and `(?!\w)`, never
-  `\b`, which before JDK 19 treats a non-ASCII letter as a word character in
-  Java and not in the gate.
+  so not reviewed. Before JDK 19 Java's `\b` treats a non-ASCII letter as a word
+  character although its `\w` does not, so the rules prefer `(?<!\w)` and
+  `(?!\w)` for word edges, and the gate compiles any `\b` a rule still uses
+  (the `return` pattern keeps one) as a Unicode word edge, as Java reads it.
 - **Rebase and merging `master`.** The ledger is keyed by branch name and blob id,
   never by commit, so a rebase or a merge of `master` that leaves a file's content
   alone keeps its verdict. A file whose content changes (a conflict resolution, or

@@ -81,6 +81,12 @@ class RulesTest(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.load_rules(changed)
 
+    def test_a_word_boundary_matches_as_in_java(self):
+        rules = gate.load_rules(self.source)
+        self.assertTrue(rules["patterns"]["RETURN"].search("if (x) return;"))
+        self.assertFalse(rules["patterns"]["RETURN"].search("int \u00e9return = 1;"))
+        self.assertEqual("[\\b](?u:\\b)x\\\\b", gate._java_word_edges("[\\b]\\bx\\\\b"))
+
     def test_string_literal_escapes_are_decoded(self):
         rules = gate.load_rules(self.source.replace(
             'READ_MARK = ', 'READ_MARK = "a\\\\b\\"c" + ', 1))

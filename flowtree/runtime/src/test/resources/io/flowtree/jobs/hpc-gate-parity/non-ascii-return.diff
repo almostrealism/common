@@ -1,0 +1,9 @@
+diff --git a/engine/ml/src/test/java/org/example/AccentTest.java b/engine/ml/src/test/java/org/example/AccentTest.java
+index 1111111..2222222 100644
+--- a/engine/ml/src/test/java/org/example/AccentTest.java
++++ b/engine/ml/src/test/java/org/example/AccentTest.java
+@@ -1,2 +1,4 @@
+ public class AccentTest {
++    if (System.getenv("HOME") != null) {
++        int éreturn = 1; }
+ }
