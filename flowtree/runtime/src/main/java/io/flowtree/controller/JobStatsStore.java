@@ -170,11 +170,17 @@ public class JobStatsStore extends ControllerDatabase {
      * @param requiredLabels the node-routing labels the job was submitted with;
      *                       serialized compactly, or {@code null}/empty
      * @param submittedAt    the moment the controller accepted the job
+     * @param targetBranch   the branch the job commits to, or {@code null} when
+     *                       not known; recorded from submission on so a job
+     *                       still in flight can be matched by its own branch
+     * @param repoUrl        the repository the job checks out, or {@code null}
+     *                       when not known; recorded for the same reason
      */
     public synchronized void recordJobSubmitted(String jobId, String workstreamId,
                                                 String description, String submittedBy,
                                                 Map<String, String> requiredLabels,
-                                                Instant submittedAt) {
+                                                Instant submittedAt, String targetBranch,
+                                                String repoUrl) {
         if (!isOpen() || jobId == null || jobId.isEmpty()) return;
         if (submittedAt == null) return;
 
@@ -182,11 +188,12 @@ public class JobStatsStore extends ControllerDatabase {
         String triggerReason = (pendingReason != null && !pendingReason.isEmpty())
                 ? pendingReason : "manual";
 
-        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?)) "
-            + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl) ON job_timing.job_id = vals.jid "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, "
-            + "submitted_at, description, trigger_reason, submitted_by, required_labels) "
-            + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.sta, vals.dsc, vals.tr, vals.sby, vals.rl)";
+        String sql = "MERGE INTO job_timing USING (VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) "
+            + "AS vals(jid, wid, sts, sta, dsc, tr, sby, rl, tb, ru) ON job_timing.job_id = vals.jid "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, status, started_at, submitted_at, "
+            + "description, trigger_reason, submitted_by, required_labels, target_branch, repo_url) "
+            + "VALUES (vals.jid, vals.wid, vals.sts, vals.sta, vals.sta, vals.dsc, vals.tr, vals.sby, vals.rl, "
+            + "vals.tb, vals.ru)";
 
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
@@ -197,6 +204,8 @@ public class JobStatsStore extends ControllerDatabase {
             ps.setString(6, triggerReason);
             ps.setString(7, truncate(submittedBy, 255));
             ps.setString(8, truncate(serializeLabels(requiredLabels), 2000));
+            ps.setString(9, truncate(targetBranch, 255));
+            ps.setString(10, truncate(repoUrl, 1000));
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to record job submitted: " + e.getMessage());
@@ -404,7 +413,7 @@ public class JobStatsStore extends ControllerDatabase {
             + "duration_ms = ?, duration_api_ms = ?, cost_usd = ?, "
             + "num_turns = ?, session_id = ?, exit_code = ?, "
             + "subtype = ?, session_error = ?, permission_denials = ?, "
-            + "target_branch = ?, commit_hash = ?, pull_request_url = ?, error_message = ?");
+            + "target_branch = COALESCE(?, target_branch), commit_hash = ?, pull_request_url = ?, error_message = ?");
         if (description != null) {
             updateSql.append(", description = ?");
         }
@@ -783,50 +792,18 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
-     * Returns every job still recorded as running, newest first.
-     *
-     * <p>A job qualifies when its status is {@code STARTED} and it has no
-     * completion timestamp. Both conditions are checked rather than just the
-     * status so a row left inconsistent by a crash mid-write is still
-     * reported.</p>
+     * Returns every job still recorded as running, newest first: status
+     * {@code STARTED} and no completion timestamp.
      *
      * @param workstreamId restrict to one workstream, or {@code null} for all
-     * @return the active jobs, or an empty list when none or the store is
-     *         unavailable
+     * @return the active jobs, empty only when none is running
+     * @throws JobStateUnavailableException when the store is not open or the
+     *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<ActiveJob> getActiveJobs(String workstreamId) {
-        if (!isOpen()) return Collections.emptyList();
-
-        String sql = "SELECT job_id, workstream_id, started_at, heartbeat_at, description, node "
-            + "FROM job_timing WHERE status = 'STARTED' AND completed_at IS NULL"
-            + (workstreamId == null ? "" : " AND workstream_id = ?")
-            + " ORDER BY started_at DESC";
-
-        List<ActiveJob> result = new ArrayList<>();
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            if (workstreamId != null) ps.setString(1, workstreamId);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(rowToActiveJob(rs));
-                }
-            }
-        } catch (SQLException e) {
-            warn("Failed to query active jobs: " + e.getMessage());
-        }
-        return result;
-    }
-
-    /** Constructs an {@link ActiveJob} from the current row of a result set. */
-    private static ActiveJob rowToActiveJob(ResultSet rs) throws SQLException {
-        Timestamp started = rs.getTimestamp("started_at");
-        Timestamp beat = rs.getTimestamp("heartbeat_at");
-        return new ActiveJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                started == null ? null : started.toInstant(),
-                beat == null ? null : beat.toInstant(),
-                rs.getString("description"),
-                rs.getString("node"));
+        return listInFlight("active", "SELECT job_id, workstream_id, started_at, heartbeat_at, description, node "
+                + "FROM job_timing WHERE status = 'STARTED' AND completed_at IS NULL", "started_at",
+                workstreamId, ActiveJob::fromRow);
     }
 
     /**
@@ -869,50 +846,74 @@ public class JobStatsStore extends ControllerDatabase {
 
     /**
      * Returns every job the controller accepted but which has not yet started
-     * on any worker, newest submission first.
-     *
-     * <p>A job qualifies when its status is {@code SUBMITTED} and it has no
+     * on any worker, newest submission first: status {@code SUBMITTED} and no
      * completion timestamp. This is the query behind the pending/lost surface:
      * a {@link PendingJob} whose {@link PendingJob#isLost(Duration, Instant)}
-     * holds is a job that was accepted and never picked up.</p>
+     * holds is a job that was accepted and never picked up.
      *
      * @param workstreamId restrict to one workstream, or {@code null} for all
-     * @return the pending jobs, or an empty list when none or the store is
-     *         unavailable
+     * @return the pending jobs, empty only when none is waiting
+     * @throws JobStateUnavailableException when the store is not open or the
+     *         query fails; a failed query is never reported as "no jobs"
      */
     public synchronized List<PendingJob> getPendingJobs(String workstreamId) {
-        if (!isOpen()) return Collections.emptyList();
+        return listInFlight("pending", "SELECT job_id, workstream_id, submitted_at, submitted_by, "
+                + "required_labels, description "
+                + "FROM job_timing WHERE status = 'SUBMITTED' AND completed_at IS NULL", "submitted_at",
+                workstreamId, PendingJob::fromRow);
+    }
 
-        String sql = "SELECT job_id, workstream_id, submitted_at, submitted_by, "
-            + "required_labels, description "
-            + "FROM job_timing WHERE status = 'SUBMITTED' AND completed_at IS NULL"
-            + (workstreamId == null ? "" : " AND workstream_id = ?")
-            + " ORDER BY submitted_at DESC";
-
-        List<PendingJob> result = new ArrayList<>();
+    /**
+     * Lists the jobs still in flight that {@code select} finds, newest first.
+     * What is in flight decides whether another job may start and whether a
+     * workstream may be archived, so a store that cannot be asked throws
+     * rather than answering empty.
+     *
+     * @param which        which jobs are being listed, for the failure message
+     * @param select       the query, without its workstream filter or ordering
+     * @param newestColumn the timestamp column ordered on, newest first
+     * @param workstreamId restrict to one workstream, or {@code null} for all
+     * @param row          reads one job from the current row
+     * @param <T>          the kind of job listed
+     * @return the jobs, empty only when none is in flight
+     * @throws JobStateUnavailableException when the store is not open or the query fails
+     */
+    private <T> List<T> listInFlight(String which, String select, String newestColumn,
+                                     String workstreamId, RowReader<T> row) {
+        if (!isOpen()) {
+            throw new JobStateUnavailableException("the job store is not open, so its " + which
+                    + " jobs cannot be listed", null);
+        }
+        String sql = select + (workstreamId == null ? "" : " AND workstream_id = ?")
+                + " ORDER BY " + newestColumn + " DESC";
+        List<T> result = new ArrayList<>();
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             if (workstreamId != null) ps.setString(1, workstreamId);
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    result.add(rowToPendingJob(rs));
-                }
+                while (rs.next()) result.add(row.read(rs));
             }
         } catch (SQLException e) {
-            warn("Failed to query pending jobs: " + e.getMessage());
+            throw new JobStateUnavailableException("the " + which + "-job query failed: " + e.getMessage(), e);
         }
         return result;
     }
 
-    /** Constructs a {@link PendingJob} from the current row of a result set. */
-    private static PendingJob rowToPendingJob(ResultSet rs) throws SQLException {
-        Timestamp submitted = rs.getTimestamp("submitted_at");
-        return new PendingJob(
-                rs.getString("job_id"),
-                rs.getString("workstream_id"),
-                submitted == null ? null : submitted.toInstant(),
-                rs.getString("submitted_by"),
-                rs.getString("required_labels"),
-                rs.getString("description"));
+    /**
+     * Reads one value from the current row of a result set.
+     *
+     * @param <T> the value read
+     */
+    @FunctionalInterface
+    private interface RowReader<T> {
+
+        /**
+         * Reads the value from the current row.
+         *
+         * @param rs the result set, positioned on a row
+         * @return the value
+         * @throws SQLException when a column cannot be read
+         */
+        T read(ResultSet rs) throws SQLException;
     }
 
     /**
@@ -1064,12 +1065,18 @@ public class JobStatsStore extends ControllerDatabase {
      * for a {@code STARTED} one, matching {@link #getPendingJobs} and
      * {@link #getActiveJobs}.</p>
      *
+     * <p>A read that cannot be made throws rather than answering {@code null}:
+     * a caller deciding on the job's recorded branch must not mistake "the
+     * store could not be asked" for "the job has no record".</p>
+     *
      * @param jobId the job identifier
-     * @return the snapshot, or {@code null} when the job is unknown or the store
-     *         is unavailable
+     * @return the snapshot, or {@code null} when the job is unknown or {@code jobId} is {@code null}
+     * @throws JobStateUnavailableException when the store is not open or the query fails
      */
     public synchronized JobRecord getJobRecord(String jobId) {
-        if (!isOpen() || jobId == null) return null;
+        if (jobId == null) return null;
+        if (!isOpen()) throw new JobStateUnavailableException("the job store is not open, so job " + jobId
+                + " cannot be read", null);
 
         String sql = "SELECT * FROM job_timing WHERE job_id = ?";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -1078,8 +1085,8 @@ public class JobStatsStore extends ControllerDatabase {
                 return rs.next() ? rowToJobRecord(rs) : null;
             }
         } catch (SQLException e) {
-            warn("Failed to query job record: " + e.getMessage());
-            return null;
+            throw new JobStateUnavailableException("the record of job " + jobId + " could not be read: "
+                    + e.getMessage(), e);
         }
     }
 
@@ -1091,13 +1098,13 @@ public class JobStatsStore extends ControllerDatabase {
     private JobRecord rowToJobRecord(ResultSet rs) throws SQLException {
         JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
         PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
-                ? rowToPendingJob(rs) : null;
+                ? PendingJob.fromRow(rs) : null;
         ActiveJob active = status == JobCompletionEvent.Status.STARTED
-                ? rowToActiveJob(rs) : null;
+                ? ActiveJob.fromRow(rs) : null;
         Timestamp submitted = rs.getTimestamp("submitted_at");
         Instant submittedAt = submitted == null ? null : submitted.toInstant();
         String phase = rs.getString("phase");
-        return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase);
+        return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase, rs.getString("repo_url"));
     }
 
     /**

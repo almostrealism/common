@@ -52,6 +52,7 @@ final class JobTimingSchema {
         + "    session_error  BOOLEAN,"
         + "    permission_denials INTEGER,"
         + "    target_branch  VARCHAR(255),"
+        + "    repo_url       VARCHAR(1000),"
         + "    commit_hash    VARCHAR(64),"
         + "    pull_request_url VARCHAR(1000),"
         + "    error_message  VARCHAR(2000),"
@@ -154,7 +155,8 @@ final class JobTimingSchema {
         "ALTER TABLE job_timing ADD COLUMN required_labels VARCHAR(2000)",
         "ALTER TABLE job_timing ADD COLUMN node VARCHAR(255)",
         "ALTER TABLE job_timing ADD COLUMN rescue_ref VARCHAR(1000)",
-        "ALTER TABLE job_timing ADD COLUMN validation_refusal VARCHAR(8000)"
+        "ALTER TABLE job_timing ADD COLUMN validation_refusal VARCHAR(8000)",
+        "ALTER TABLE job_timing ADD COLUMN repo_url VARCHAR(1000)"
     };
 
     /** DML statement that removes stale {@code STARTED} rows older than a given cutoff timestamp. */

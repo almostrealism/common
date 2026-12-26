@@ -36,6 +36,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.controller.FlowTreeController;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamConfig;
@@ -826,7 +827,7 @@ public class SlackListener implements ConsoleFeatures {
                     if (job != null) {
                         Workstream ws = workstreamFor(subcommand, channelId, workspaceId, responder);
                         if (ws != null) {
-                            standardJobs.submit(job, ws, args, submissionPath, notifier.getStatsStore(),
+                            standardJobs.submit(job, ws, args, submissionPath,
                                     resolveNotifier(ws.getWorkspaceId()), responder);
                         }
                         break;
@@ -1359,7 +1360,14 @@ public class SlackListener implements ConsoleFeatures {
         }
 
         SlackNotifier wsNotifier = resolveNotifier(ws.getWorkspaceId());
-        List<String> active = wsNotifier.getActiveJobIds(ws.getWorkstreamId());
+        List<String> active;
+        try {
+            active = wsNotifier.getActiveJobIds(ws.getWorkstreamId());
+        } catch (JobStateUnavailableException e) {
+            ctx.respond(":warning: Cannot archive: whether a job is still running cannot be read ("
+                + e.getMessage() + "). Try again once the controller's job record is available.");
+            return;
+        }
         if (!active.isEmpty()) {
             ctx.respond(":warning: Cannot archive while " + active.size()
                 + " job(s) are still running: `" + String.join("`, `", active) + "`");
