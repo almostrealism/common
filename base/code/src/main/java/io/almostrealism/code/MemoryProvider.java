@@ -66,7 +66,9 @@ public interface MemoryProvider<T extends Memory> extends Named {
 	 *
 	 * <p>The default implementation reports none, which is the case of a provider that
 	 * only wraps existing external data (a serialized message, a mapped file) and owns no
-	 * storage. Providers that own storage override this.</p>
+	 * storage, and of one whose storage is ordinary Java arrays, which the garbage collector
+	 * releases without the provider learning of it. Providers that own native or device storage
+	 * override this.</p>
 	 *
 	 * @return the allocated bytes
 	 */

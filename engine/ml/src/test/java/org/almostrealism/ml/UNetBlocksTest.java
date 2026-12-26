@@ -34,6 +34,7 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.BiFunction;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 
@@ -50,6 +51,7 @@ import java.util.function.Function;
  *   <li>projected cross-attention to a context with one masked token</li>
  *   <li>the spatial transformer around a self-attention, cross-attention and GELU-gated
  *       feed-forward transformer block</li>
+ *   <li>the independence of the entries of a batch, each with its own shift, context and mask</li>
  * </ul>
  *
  * <p>The host references follow the descriptions of the modules (PyTorch's {@code GroupNorm},
@@ -73,7 +75,7 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		PackedCollection timesteps = pack(0.0, 17.0, 999.0).reshape(shape(3, 1));
 
 		for (boolean flip : new boolean[] { true, false }) {
-			double[] actual = run(timestepFeatures(3, 8, flip, 0.0, 1.0), timesteps);
+			double[] actual = run(timestepLayer(3, 8, flip, 0.0, 1.0), timesteps);
 			assertMatches("timesteps flip=" + flip, expectedTimestepFeatures(timesteps, 8, flip, 0.0, 1.0), actual);
 		}
 	}
@@ -85,12 +87,27 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	@Test(timeout = 120000)
 	public void timestepFeaturesApplyTheScaleAndFrequencyShift() {
 		PackedCollection timesteps = pack(0.0, 0.25, 0.999).reshape(shape(3, 1));
-		double[] actual = run(timestepFeatures(3, 8, true, 1.0, 1000.0), timesteps);
+		double[] actual = run(timestepLayer(3, 8, true, 1.0, 1000.0), timesteps);
 		double[] expected = expectedTimestepFeatures(timesteps, 8, true, 1.0, 1000.0);
 		assertMatches("timesteps scale=1000 shift=1", expected, actual);
 
-		double[] unscaled = run(timestepFeatures(3, 8, true, 1.0, 1.0), timesteps);
+		double[] unscaled = run(timestepLayer(3, 8, true, 1.0, 1.0), timesteps);
 		Assert.assertNotEquals("the scale must change the features", expected[8], unscaled[8], 1e-3);
+	}
+
+	/**
+	 * The {@link #timesteps(int, boolean, double, double) timestep embedding} as a layer over
+	 * {@code [batch, 1]} timesteps, as {@code LatentDiffusionUNet} places it in its timestep input.
+	 *
+	 * @param batch the number of timesteps
+	 * @param width the feature width
+	 * @param flip  whether the cosines come first
+	 * @param shift the frequency spacing shift
+	 * @param scale the factor applied to the timestep
+	 * @return the layer
+	 */
+	private Block timestepLayer(int batch, int width, boolean flip, double shift, double scale) {
+		return layer("timesteps", shape(batch, 1), shape(batch, width), timesteps(width, flip, shift, scale));
 	}
 
 	/**
@@ -124,8 +141,8 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	/** Timestep features hold a sine and a cosine per frequency, so their width must be even and positive. */
 	@Test(timeout = 60000)
 	public void timestepFeaturesRejectAnOddWidth() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 7, true, 0.0, 1.0));
-		Assert.assertThrows(IllegalArgumentException.class, () -> timestepFeatures(1, 0, true, 0.0, 1.0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(7, true, 0.0, 1.0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(0, true, 0.0, 1.0));
 	}
 
 	/**
@@ -230,13 +247,35 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 	}
 
 	/**
-	 * Two residual blocks project their shifts from one timestep embedding, as every residual block
-	 * of the U-Net does: the first from the embedding's own chain and the second from a
-	 * {@link BranchBlock} of it. The gradient of the embedding weight is the sum of the two blocks'
-	 * contributions, so it matches finite differences of the whole model.
+	 * Two residual blocks project their shifts from one timestep embedding, the first from the
+	 * embedding's own chain and the second from a {@link BranchBlock} of it. The gradient of the
+	 * embedding weight is the sum of the two blocks' contributions.
 	 */
 	@Test(timeout = 600000)
 	public void sharedEmbeddingReceivesTheGradientOfEveryResidualBlock() {
+		assertSharedEmbeddingGradient(embedding -> {
+			BranchBlock split = embedding.add(new BranchBlock(embedding.getOutputShape()));
+			return List.of(embedding, split.append(new SequentialBlock(split.getOutputShape())));
+		});
+	}
+
+	/**
+	 * Every residual block projects its shift on its own branch of the timestep embedding, as those of
+	 * the U-Net do, so nothing continues the embedding's own chain. The embedding weight still
+	 * receives the sum of the two blocks' contributions.
+	 */
+	@Test(timeout = 600000)
+	public void embeddingReadOnlyThroughBranchesReceivesTheGradientOfEveryResidualBlock() {
+		assertSharedEmbeddingGradient(embedding -> List.of(embedding.branch(), embedding.branch()));
+	}
+
+	/**
+	 * Builds a model of two residual blocks whose shifts are projected from one timestep embedding and
+	 * asserts that the gradient of the embedding weight matches finite differences of the whole model.
+	 *
+	 * @param shiftPoints returns the two sequences the shifts are projected on, given the embedding
+	 */
+	private void assertSharedEmbeddingGradient(Function<SequentialBlock, List<SequentialBlock>> shiftPoints) {
 		Random random = new Random(23);
 		int channels = 4;
 		TraversalPolicy shape = shape(1, channels, 3, 3);
@@ -251,15 +290,14 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		SequentialBlock embedding = new SequentialBlock(timeShape);
 		model.addInput(embedding);
 		embedding.add(dense(embedWeight));
-		BranchBlock split = embedding.add(new BranchBlock(embedding.getOutputShape()));
-		SequentialBlock secondShift = split.append(new SequentialBlock(split.getOutputShape()));
+		List<SequentialBlock> shifts = shiftPoints.apply(embedding);
 
-		for (SequentialBlock shift : List.of(embedding, secondShift)) {
+		for (SequentialBlock shift : shifts) {
 			shift.add(silu());
 			shift.add(dense(gaussian(shape(channels, 5), random), gaussian(shape(channels), random)));
 		}
 
-		for (SequentialBlock shift : List.of(embedding, secondShift)) {
+		for (SequentialBlock shift : shifts) {
 			model.add(unetResnetBlock(shape, 2, GROUP_NORM_EPSILON,
 					gaussian(shape(channels), random), gaussian(shape(channels), random),
 					gaussian(shape(channels, channels, 3, 3), random), gaussian(shape(channels), random), shift,
@@ -444,6 +482,137 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 						t.cross.outBias, contextInput, null, t.norm3Weight, t.norm3Bias,
 						t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias),
 						shape(1, seqLen, dim), input, context));
+	}
+
+	/**
+	 * A residual block over a batch of two maps, each with its own timestep shift, gives each entry
+	 * the output it has on its own.
+	 */
+	@Test(timeout = 300000)
+	public void resnetBlockComputesBatchEntriesIndependently() {
+		Random random = new Random(29);
+		int channels = 4;
+		PackedCollection norm1Weight = gaussian(shape(channels), random);
+		PackedCollection norm1Bias = gaussian(shape(channels), random);
+		PackedCollection conv1Weight = gaussian(shape(8, channels, 3, 3), random);
+		PackedCollection conv1Bias = gaussian(shape(8), random);
+		PackedCollection norm2Weight = gaussian(shape(8), random);
+		PackedCollection norm2Bias = gaussian(shape(8), random);
+		PackedCollection conv2Weight = gaussian(shape(8, 8, 3, 3), random);
+		PackedCollection conv2Bias = gaussian(shape(8), random);
+		PackedCollection shortcutWeight = gaussian(shape(8, channels, 1, 1), random);
+		PackedCollection shortcutBias = gaussian(shape(8), random);
+
+		assertBatchEntriesIndependent("resnet block", gaussian(shape(2, channels, 4, 4), random),
+				gaussian(shape(2, 8), random), (input, shift) ->
+						run(shiftInput -> unetResnetBlock(input.getShape(), 2, GROUP_NORM_EPSILON,
+								norm1Weight, norm1Bias, conv1Weight, conv1Bias, shiftInput,
+								norm2Weight, norm2Bias, conv2Weight, conv2Bias, shortcutWeight, shortcutBias),
+								input.getShape(), input, shift));
+	}
+
+	/**
+	 * A spatial transformer over a batch of two maps, each with its own context, gives each entry the
+	 * output it has on its own.
+	 */
+	@Test(timeout = 300000)
+	public void spatialTransformerComputesBatchEntriesIndependently() {
+		Random random = new Random(31);
+		int channels = 4;
+		int contextLen = 3;
+		int contextDim = 5;
+		PackedCollection normWeight = gaussian(shape(channels), random);
+		PackedCollection normBias = gaussian(shape(channels), random);
+		PackedCollection projIn = gaussian(shape(channels, channels), random);
+		PackedCollection projInBias = gaussian(shape(channels), random);
+		PackedCollection projOut = gaussian(shape(channels, channels), random);
+		PackedCollection projOutBias = gaussian(shape(channels), random);
+		TransformerWeights t = new TransformerWeights(random, channels, contextDim, 8);
+
+		assertBatchEntriesIndependent("spatial transformer", gaussian(shape(2, channels, 2, 3), random),
+				gaussian(shape(2, contextLen, contextDim), random), (input, context) -> {
+					int batch = input.getShape().length(0);
+					return run(contextInput -> unetSpatialTransformer(input.getShape(), 2, GROUP_NORM_EPSILON,
+							normWeight, normBias, projIn, projInBias,
+							crossAttentionTransformerBlock(batch, 6, contextLen, 2, LAYER_NORM_EPSILON,
+									t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v, t.self.out, t.self.outBias,
+									t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k, t.cross.v, t.cross.out,
+									t.cross.outBias, contextInput, null, t.norm3Weight, t.norm3Bias,
+									t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias),
+							projOut, projOutBias), input.getShape(), input, context);
+				});
+	}
+
+	/**
+	 * Cross-attention over a batch of two sequences excludes from each entry the context tokens that
+	 * entry's own mask row marks as padding, matching the host formula entry by entry.
+	 */
+	@Test(timeout = 180000)
+	public void projectedCrossAttentionMasksEachBatchEntry() {
+		Random random = new Random(37);
+		int seqLen = 5;
+		int dim = 4;
+		int contextLen = 3;
+		int contextDim = 6;
+		int heads = 2;
+		PackedCollection input = gaussian(shape(2, seqLen, dim), random);
+		PackedCollection context = gaussian(shape(2, contextLen, contextDim), random);
+		PackedCollection mask = pack(1.0, 0.0, 1.0, 1.0, 1.0, 0.0).reshape(shape(2, contextLen));
+		AttentionWeights w = new AttentionWeights(random, dim, contextDim);
+
+		double[] actual = run(contextInput -> projectedCrossAttention(2, seqLen, contextLen, heads,
+				w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
+				shape(2, seqLen, dim), input, context);
+		for (int b = 0; b < 2; b++) {
+			assertMatches("cross attention entry " + b,
+					attention(entry(values(input), b), seqLen, entry(values(context), b), contextLen,
+							entry(values(mask), b), heads, w),
+					entry(actual, b));
+		}
+	}
+
+	/**
+	 * Runs a block over a batch of two and over each entry alone, and asserts that each entry has the
+	 * same output both ways.
+	 *
+	 * @param label   what is compared
+	 * @param input   the inputs, {@code [2, ...]}
+	 * @param operand the second operand of each entry, {@code [2, ...]}
+	 * @param block   builds the block for the batch of its arguments and runs it on them
+	 */
+	private void assertBatchEntriesIndependent(String label, PackedCollection input, PackedCollection operand,
+											   BiFunction<PackedCollection, PackedCollection, double[]> block) {
+		double[] together = block.apply(input, operand);
+		for (int b = 0; b < 2; b++) {
+			double[] alone = block.apply(entry(input, b), entry(operand, b));
+			assertMatches(label + " entry " + b, alone, entry(together, b));
+		}
+	}
+
+	/**
+	 * A view of one entry of a batch, with a batch dimension of one.
+	 *
+	 * @param batch the batch
+	 * @param index the entry
+	 * @return the entry, sharing the memory of the batch
+	 */
+	private static PackedCollection entry(PackedCollection batch, int index) {
+		int[] dims = batch.getShape().extent();
+		dims[0] = 1;
+		TraversalPolicy shape = new TraversalPolicy(dims);
+		return batch.range(shape, index * shape.getTotalSize());
+	}
+
+	/**
+	 * The values of one entry of a batch of two.
+	 *
+	 * @param values the values of the batch
+	 * @param index  the entry
+	 * @return the values of the entry
+	 */
+	private static double[] entry(double[] values, int index) {
+		int size = values.length / 2;
+		return Arrays.copyOfRange(values, index * size, (index + 1) * size);
 	}
 
 	/**

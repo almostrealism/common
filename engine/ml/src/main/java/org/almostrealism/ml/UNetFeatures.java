@@ -48,8 +48,8 @@ import java.util.Map;
  * <p>The convolution into the first resolution level and the strided 3x3 downsampler between levels
  * are plain convolutions ({@code convolution2d} with stride 1 and 2). The upsampler is
  * {@link #upsample(TraversalPolicy, PackedCollection, PackedCollection)} of
- * {@link DiffusionFeatures}, and the timestep features are
- * {@link #timestepFeatures(int, int, boolean, double, double)}. A skip connection from the encoder
+ * {@link DiffusionFeatures}, and the timestep features are a layer over
+ * {@link #timesteps(int, boolean, double, double)}. A skip connection from the encoder
  * half to the decoder half is a {@link org.almostrealism.model.SequentialBlock#branch() branch} of
  * the encoder's main path that the decoder appends to its input with
  * {@link #concat(int, Block, io.almostrealism.compute.ComputeRequirement...)}.</p>
@@ -79,10 +79,9 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 *
 	 * <p>The shift is an operand of the graph, computed by an input of the same
 	 * {@link org.almostrealism.model.Model}, so a backward pass reaches the projection and the
-	 * embedding behind it. When several residual blocks share an embedding, a
-	 * {@link org.almostrealism.model.BranchBlock} sums the gradients of its branches and passes them on
-	 * only with the gradient of the chain it is on, so the first residual block to run, whose gradient
-	 * arrives last, takes its shift from that chain and the others from the branches.</p>
+	 * embedding behind it. Residual blocks that share an embedding each project their shift on a
+	 * {@link org.almostrealism.model.SequentialBlock#branch() branch} of it, which sums their
+	 * gradients into the embedding.</p>
 	 *
 	 * @param inputShape     the input shape {@code [batch, inChannels, height, width]}
 	 * @param groups         the number of normalization groups

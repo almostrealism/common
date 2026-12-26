@@ -30,6 +30,7 @@ import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
 import java.util.HashMap;
@@ -878,7 +879,7 @@ public class DiffusionTransformer extends CompiledDiffusionModel implements Diff
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									   PackedCollection crossAttnCond,
 									   PackedCollection globalCond) {
-		if (compiled == null) {
+		if (!isCompiled()) {
 			OperationProfile profile = null;
 			if (enableProfile) {
 				profile = new OperationProfileNode("dit");
@@ -899,6 +900,7 @@ public class DiffusionTransformer extends CompiledDiffusionModel implements Diff
 			globalCond = new PackedCollection(globalCondDim);
 		}
 
+		CompiledModel compiled = getCompiledModel();
 		if (hasCrossAttn && globalCondDim > 0) {
 			return compiled.forward(x, t, crossAttnCond, globalCond);
 		} else if (hasCrossAttn) {

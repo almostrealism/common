@@ -169,29 +169,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * The geometric frequency ladder used by {@link #expoFourierFeatures}: {@code outFeatures / 2}
-	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly.
-	 *
-	 * @param outFeatures number of output features (even)
-	 * @param minFreq     lowest frequency
-	 * @param maxFreq     highest frequency
-	 * @return a producer of the frequency matrix
-	 */
-	default CollectionProducer expoFourierFrequencies(int outFeatures, double minFreq, double maxFreq) {
-		if (outFeatures % 2 != 0) {
-			throw new IllegalArgumentException("Output features must be even for Fourier features");
-		}
-
-		int half = outFeatures / 2;
-		double logMin = Math.log(minFreq);
-		double logMax = Math.log(maxFreq);
-		double logStep = half == 1 ? 0.0 : (logMax - logMin) / (half - 1);
-
-		return exp(integers(0, half).multiply(logStep).add(logMin)).reshape(half, 1);
-	}
-
-	/**
 	 * Deterministic Fourier features of a scalar: {@code [cos(2 pi t f), sin(2 pi t f)]} over the
 	 * geometric frequency ladder of {@link #expoFourierFrequencies}. This is
 	 * {@link #fourierFeatures} with a fixed rather than learned frequency matrix.

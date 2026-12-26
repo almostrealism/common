@@ -483,13 +483,14 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * double, boolean, ComputeRequirement...) norm layer} applies, as a computation: every run of
 	 * {@code size} consecutive values is divided into {@code groups} groups, each group is shifted
 	 * to zero mean and scaled to unit variance ({@code eps} added to the variance), and the
-	 * optional per-feature scale and shift are applied.
+	 * optional scale and shift are applied. These hold one value per feature, or one per channel
+	 * when the features are laid out as equal consecutive runs, one for each channel.
 	 *
 	 * @param input   the values, whose total size is a multiple of {@code size}
 	 * @param size    the number of features normalized together
 	 * @param groups  the number of groups the features are divided into
-	 * @param weights the per-feature scale, {@code size} values, or null
-	 * @param biases  the per-feature shift, {@code size} values, or null
+	 * @param weights the per-feature or per-channel scale, or null
+	 * @param biases  the per-feature or per-channel shift, or null
 	 * @param eps     the value added to the variance
 	 * @return the normalized values, shaped {@code [rows, size]}
 	 */

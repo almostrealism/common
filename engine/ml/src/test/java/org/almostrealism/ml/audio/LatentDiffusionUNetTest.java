@@ -62,8 +62,21 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	/** The features of each context token of the small configuration. */
 	private static final int CONTEXT_DIM = 6;
 
-	/** The difference an input change must at least cause in the output. */
-	private static final double SENSITIVITY = 1e-4;
+	/**
+	 * The difference an input change must at least cause in the output, whose largest magnitude is
+	 * about 2.5: far above single-precision rounding, and far below the 0.4 to 1.8 the changes cause.
+	 */
+	private static final double SENSITIVITY = 1e-2;
+
+	/** The number of tensors of the 1024-feature-context Stable Diffusion U-Net, which Tango shares. */
+	private static final int TANGO_TENSORS = 686;
+
+	/**
+	 * The parameters of the published Tango U-Net: the 865,910,724 of the Stable Diffusion U-Net with a
+	 * 1024-feature context and 4 latent channels, and the 23,044 that 4 more channels add to the first
+	 * convolution (320 x 4 x 9) and the last (4 x 320 x 9 weights and 4 biases).
+	 */
+	private static final long TANGO_PARAMETERS = 865_910_724L + 23_044L;
 
 	/**
 	 * The published topology at a small width: a 4-channel 16x8 latent, levels of 8, 16, 16 and 16
@@ -94,7 +107,8 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		LatentDiffusionUNetWeightFixture tango = new LatentDiffusionUNetWeightFixture(LatentDiffusionUNetConfig.tango(77));
 		long parameters = tango.parameterCount();
 		log("Tango U-Net layout: " + tango.shapes().size() + " tensors, " + parameters + " parameters");
-		Assert.assertEquals("The published Tango U-Net has 866M parameters", 866e6, parameters, 1e6);
+		Assert.assertEquals("tensors of the published Tango U-Net", TANGO_TENSORS, tango.shapes().size());
+		Assert.assertEquals("parameters of the published Tango U-Net", TANGO_PARAMETERS, parameters);
 	}
 
 	/** A missing tensor, a tensor of the wrong size and a tensor the network does not use are rejected. */
@@ -121,6 +135,16 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 		unet.getModel();
 		error = Assert.assertThrows(IllegalArgumentException.class, unet::validateWeights);
 		Assert.assertTrue(error.getMessage(), error.getMessage().contains("down_blocks.3.attentions.0.norm.weight"));
+	}
+
+	/** The U-Net has no use for freshly allocated weights, so both constructors refuse a missing dictionary. */
+	@Test(timeout = 60000)
+	public void constructionRequiresADictionary() {
+		LatentDiffusionUNetConfig config = smallConfig();
+		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> new LatentDiffusionUNet(config, null));
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains("StateDictionary"));
+		Assert.assertThrows(IllegalArgumentException.class, () -> new LatentDiffusionUNet(config, null, null));
 	}
 
 	/**
@@ -187,8 +211,9 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 			assertChanged("a different valid token", reference, run(unet, x, t, validTokenChanged));
 
 			PackedCollection maskedTokenChanged = withToken(context, 2, new Random(10));
-			Assert.assertArrayEquals("a masked token must not reach the output",
-					reference, run(unet, x, t, maskedTokenChanged), 1e-6);
+			double[] masked = run(unet, x, t, maskedTokenChanged);
+			log("maxOutput=" + maxAbs(reference) + " maskedTokenDifference=" + maxDifference(reference, masked));
+			Assert.assertArrayEquals("a masked token must not reach the output", reference, masked, 0.0);
 		} finally {
 			unet.destroy();
 		}
@@ -326,13 +351,24 @@ public class LatentDiffusionUNetTest extends TestSuiteBase {
 	 * @param expected the output before the change
 	 * @param actual   the output after it
 	 */
-	private static void assertChanged(String what, double[] expected, double[] actual) {
-		double difference = 0;
-		for (int i = 0; i < expected.length; i++) {
-			difference = Math.max(difference, Math.abs(expected[i] - actual[i]));
-		}
+	private void assertChanged(String what, double[] expected, double[] actual) {
+		double difference = maxDifference(expected, actual);
+		log(what + ": largest output difference " + difference);
 		Assert.assertTrue(what + " must change the output (largest difference " + difference + ")",
 				difference > SENSITIVITY);
+	}
+
+	/**
+	 * The largest absolute difference between two outputs.
+	 *
+	 * @param a the first output
+	 * @param b the second output
+	 * @return the largest difference
+	 */
+	private static double maxDifference(double[] a, double[] b) {
+		double max = 0;
+		for (int i = 0; i < a.length; i++) max = Math.max(max, Math.abs(a[i] - b[i]));
+		return max;
 	}
 
 	/**

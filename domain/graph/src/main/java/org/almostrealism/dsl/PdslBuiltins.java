@@ -21,6 +21,7 @@ import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
+import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -1546,9 +1547,9 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * position across the other non-batch axes: the shift-only counterpart of
 	 * {@code modulate(factors, offsets, axis)}, as {@code scale(factors, axis)} is its scale-only one.
 	 *
-	 * <p>Offsets given as a tensor enter the sum as a constant. Offsets given as a branch are the
-	 * sum's second operand, so a backward pass carries their gradient into the branch, as for
-	 * {@link #callScaledDotProduct}; a branch feeds one operand.</p>
+	 * <p>The sum is the same for offsets given as a tensor, which enter it as a constant, and as a
+	 * branch, the sum's second operand, so a backward pass carries their gradient into the branch, as
+	 * for {@link #callScaledDotProduct}; a branch feeds one operand.</p>
 	 *
 	 * @param args {@code (addend)}: a collection or a producer; or {@code (offsets, axis)}, the
 	 *             offsets a collection, a producer or a branch
@@ -1557,25 +1558,25 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * @return a factory that creates the addition for an input whose trailing axes are the
 	 *         addend's shape, or which has the axis
 	 * @see org.almostrealism.layers.LayerFeatures#addBroadcast
-	 * @see org.almostrealism.layers.LayerFeatures#modulate(TraversalPolicy, int, Producer, Producer,
-	 *      io.almostrealism.compute.ComputeRequirement...)
 	 */
 	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args, Set<Block> consumedBranchOperands) {
 		if (args.size() == 2 && args.get(1) instanceof Number) {
 			int axis = toInt(args.get(1));
-			if (args.get(0) instanceof Block) {
-				Block branch = (Block) args.get(0);
-				if (!consumedBranchOperands.add(branch)) {
-					throw new PdslParseException("add() offsets are a branch already consumed by another operand");
-				}
-				return inputShape -> {
-					PdslAxisValues.requireShape("add() offsets", branch.getOutputShape(), axis, inputShape);
-					return compose("addAlongAxis", inputShape, branch, inputShape,
-							(input, offsets) -> c(input).add(broadcast(inputShape, axis, offsets)));
-				};
+			Block branch = args.get(0) instanceof Block ? (Block) args.get(0) : null;
+			if (branch != null && !consumedBranchOperands.add(branch)) {
+				throw new PdslParseException("add() offsets are a branch already consumed by another operand");
 			}
-			PdslAxisValues offsets = axisValues("add() offsets", args.get(0), axis);
-			return inputShape -> modulate(inputShape, axis, null, offsets.forInput(inputShape));
+			PdslAxisValues tensor = branch == null ? axisValues("add() offsets", args.get(0), axis) : null;
+			return inputShape -> {
+				Composition<PackedCollection> sum =
+						(input, offsets) -> c(input).add(broadcast(inputShape, axis, offsets));
+				if (branch != null) {
+					PdslAxisValues.requireShape("add() offsets", branch.getOutputShape(), axis, inputShape);
+					return compose("addAlongAxis", inputShape, branch, inputShape, sum);
+				}
+				CollectionProducer values = tensor.forInput(inputShape);
+				return layer("addAlongAxis", inputShape, inputShape, input -> sum.compose(input, values));
+			};
 		}
 
 		if (args.size() != 1) {

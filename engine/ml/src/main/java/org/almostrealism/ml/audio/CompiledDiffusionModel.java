@@ -17,6 +17,7 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -32,8 +33,9 @@ import java.util.Set;
  * shares. A subclass describes its network in {@link #buildModel()}, reading each weight it uses
  * through {@link #weight(String, TraversalPolicy)} (or reporting one it read another way with
  * {@link #markWeightUsed(String)}); this class builds the network once, checks before compiling
- * that the network read every weight of the dictionary, compiles it once, and destroys the
- * compiled network, the network and the dictionary together.
+ * that the network read every weight of the dictionary, compiles it once (for inference, or with
+ * its backward pass by {@link #compileForTraining()}), and destroys the compiled network, the
+ * network and the dictionary together.
  *
  * @see DiffusionTransformer
  * @see LatentDiffusionUNet
@@ -46,14 +48,16 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	/** The weights of {@link #stateDictionary} the network has not read yet. */
 	private final Set<String> unusedWeights;
 
-	/** The assembled network, built on first use. */
+	/** The assembled network, built on first use and released after its compiled form. */
+	@Owned(order = 1)
 	private Model model;
 
 	/** The profile the network was compiled with, if any. */
 	private OperationProfile profile;
 
-	/** The compiled network, compiled on first use. */
-	protected CompiledModel compiled;
+	/** The compiled network, compiled on first use or by {@link #compileForTraining()}. */
+	@Owned
+	private CompiledModel compiled;
 
 	/**
 	 * Creates a model over the given weights, which it takes over and destroys with itself.
@@ -113,11 +117,63 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 			return;
 		}
 
+		compileNetwork(false, profile);
+	}
+
+	/**
+	 * Builds the network, checks that it read every weight of the dictionary and compiles it with its
+	 * backward pass. {@link #forward} runs this compiled network rather than compiling a second one
+	 * for inference, so a model that is trained and sampled in turn holds one compiled network. To
+	 * train a network that was compiled for inference, {@link #releaseCompiledModel() release} that
+	 * compiled network first.
+	 *
+	 * @return the compiled network, which this model owns
+	 * @throws IllegalArgumentException if the weights hold a tensor the network does not use
+	 * @throws IllegalStateException    if the network is already compiled
+	 */
+	public CompiledModel compileForTraining() {
+		if (isCompiled()) {
+			throw new IllegalStateException("The network is already compiled; release it before compiling it for training");
+		}
+
+		compileNetwork(true, null);
+		return compiled;
+	}
+
+	/**
+	 * Destroys the compiled network and keeps the network itself with its weights, including any that
+	 * were trained. The next {@link #forward} compiles it again, for inference only, which takes less
+	 * memory than the backward pass of a network compiled for training. Does nothing when the network
+	 * is not compiled.
+	 */
+	public void releaseCompiledModel() {
+		if (compiled != null) {
+			compiled.destroy();
+			compiled = null;
+			profile = null;
+		}
+	}
+
+	/**
+	 * Builds the network, checks that it read every weight of the dictionary and compiles it: the one
+	 * way the network of this model is compiled.
+	 *
+	 * @param backprop whether to compile the backward pass
+	 * @param profile  the profile to compile with, or {@code null}
+	 */
+	private void compileNetwork(boolean backprop, OperationProfile profile) {
 		Model m = getModel();
 		validateWeights();
+		compiled = m.compile(backprop, profile);
 		this.profile = profile;
-		compiled = m.compile(false, profile);
 	}
+
+	/**
+	 * Returns whether the network is compiled.
+	 *
+	 * @return whether the network is compiled
+	 */
+	protected boolean isCompiled() { return compiled != null; }
 
 	/**
 	 * Returns the compiled network, compiling it without a profile if it has not been compiled.
@@ -191,19 +247,12 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	}
 
 	/**
-	 * Destroys the compiled network, the network and the dictionary.
+	 * Destroys the compiled network and the network, which this model {@link Owned owns}, and then
+	 * the dictionary, which was given to it.
 	 */
 	@Override
 	public void destroy() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
-
-		if (model != null) {
-			model.destroy();
-			model = null;
-		}
+		DiffusionModel.super.destroy();
 
 		if (stateDictionary != null) {
 			stateDictionary.destroy();

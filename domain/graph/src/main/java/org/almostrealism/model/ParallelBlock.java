@@ -217,8 +217,9 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	 * {@inheritDoc}
 	 *
 	 * <p>Pushes the {@link #distribute(Producer, int) distributed} output gradient into every
-	 * child's backward chain and accumulates each child's emitted input-gradient into the shared
-	 * buffer, then pushes the accumulated sum upstream and clears the buffer for the next step.
+	 * child's backward chain, {@link Block#completeBackward() completes} the children and
+	 * accumulates each child's emitted input-gradient into the shared buffer, then pushes the
+	 * accumulated sum upstream and clears the buffer for the next step.
 	 * Accumulation happens as each child emits, because a child ending in a {@link BranchBlock}
 	 * clears the gradient it emitted immediately afterward.</p>
 	 *
@@ -261,6 +262,8 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 						ops.add(childBackward.push(distribute(gradientValue, i)));
 					}
 				}
+
+				children.forEach(child -> ops.add(child.completeBackward()));
 
 				if (next != null) {
 					ops.add(next.push(p(gradient)));

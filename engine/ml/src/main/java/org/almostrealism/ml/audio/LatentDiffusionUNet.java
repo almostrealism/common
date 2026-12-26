@@ -21,7 +21,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 
@@ -91,20 +90,15 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	private final PackedCollection contextMask;
 
 	/**
-	 * The timestep input: the timestep embedding, and then the first residual block's shift.
+	 * The timestep input: the timestep embedding, whose branches the shifts of the residual blocks
+	 * are projected on.
 	 *
 	 * @see #timeShift(String, int)
 	 */
 	private SequentialBlock embedding;
 
-	/**
-	 * The point of {@link #embedding} every residual block after the first branches its shift from,
-	 * or {@code null} until the first one is added.
-	 */
-	private BranchBlock embeddingSplit;
-
 	/** The context input, whose branches the cross-attention keys and values are projected on. */
-	private Block context;
+	private SequentialBlock context;
 
 	/**
 	 * Creates a U-Net whose cross-attention reads every context token. Nothing is built until the
@@ -122,7 +116,8 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 * Creates a U-Net whose cross-attention reads the context tokens {@code contextMask} marks valid.
 	 * The mask stays the caller's: the network reads its current values on every call, so the caller
 	 * writes the mask of each prompt into it before running the network. Nothing is built until the
-	 * first {@link #compile} or {@link #forward}.
+	 * first {@link #compile} or {@link #forward}. Unlike a network trained from scratch, the U-Net has
+	 * no use for freshly allocated weights, so the dictionary is required.
 	 *
 	 * @param config          the architecture
 	 * @param stateDictionary the weights under the module's own names, which this U-Net takes over
@@ -134,7 +129,11 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary,
 							   PackedCollection contextMask) {
-		super(requireWeights(stateDictionary));
+		super(stateDictionary);
+		if (stateDictionary == null) {
+			throw new IllegalArgumentException("The U-Net requires a StateDictionary of its weights");
+		}
+
 		if (contextMask != null && contextMask.getShape().getTotalSize() != config.getContextLength()) {
 			throw new IllegalArgumentException("The context mask must hold " + config.getContextLength()
 					+ " values, not " + contextMask.getShape().getTotalSize());
@@ -178,22 +177,6 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 */
 	public List<TraversalPolicy> getLevelShapes() { return Collections.unmodifiableList(levelShapes); }
 
-	/**
-	 * Returns the weights given to a constructor, failing when there are none: unlike a network
-	 * trained from scratch, the U-Net has no use for freshly allocated weights.
-	 *
-	 * @param stateDictionary the weights
-	 * @return {@code stateDictionary}
-	 * @throws IllegalArgumentException if there is no dictionary
-	 */
-	private static StateDictionary requireWeights(StateDictionary stateDictionary) {
-		if (stateDictionary == null) {
-			throw new IllegalArgumentException("The U-Net requires a StateDictionary of its weights");
-		}
-
-		return stateDictionary;
-	}
-
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									PackedCollection crossAttnCond, PackedCollection globalCond) {
@@ -219,8 +202,9 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 		int timeDim = config.getTimeEmbedDim();
 		int firstChannels = config.getChannels(0);
 		Block time = timestepEmbedding(BATCH, timeDim,
-				timestepFeatures(BATCH, firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
-						config.getTrainTimesteps()),
+				layer("timestepFeatures", shape(BATCH, 1), shape(BATCH, firstChannels),
+						timesteps(firstChannels, config.isFlipSinToCos(), config.getFreqShift(),
+								config.getTrainTimesteps())),
 				weight("time_embedding.linear_1.weight", timeDim, firstChannels),
 				weight("time_embedding.linear_1.bias", timeDim),
 				weight("time_embedding.linear_2.weight", timeDim, timeDim),
@@ -229,7 +213,7 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 		embedding.add(time);
 		network.addInput(embedding);
 
-		context = passThrough(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
+		context = new SequentialBlock(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
 		network.addInput(context);
 
 		SequentialBlock unet = new SequentialBlock(latent);
@@ -406,24 +390,15 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 	 * Projects the embedding to a residual block's per-channel shift,
 	 * {@code linear(silu(embedding))}.
 	 *
-	 * <p>The shift of the first residual block stays on the embedding's own chain and every later one
-	 * is projected on a branch of it. The backward pass reaches the first residual block last, so the
-	 * gradient of its shift is the one that carries the sum of all of them on to the timestep
-	 * embedding weights. The residual blocks must therefore be added in the order they run.</p>
+	 * <p>Every shift is projected on its own {@link SequentialBlock#branch() branch} of the embedding,
+	 * so a backward pass sums the gradients of all of them into the timestep embedding weights.</p>
 	 *
 	 * @param prefix      the residual block's weight prefix
 	 * @param outChannels the residual block's output channels
 	 * @return the block producing the shift, {@code [1, outChannels]}
 	 */
 	private Block timeShift(String prefix, int outChannels) {
-		SequentialBlock shift;
-		if (embeddingSplit == null) {
-			embeddingSplit = embedding.add(new BranchBlock(embedding.getOutputShape()));
-			shift = embedding;
-		} else {
-			shift = embeddingSplit.append(new SequentialBlock(embeddingSplit.getOutputShape()));
-		}
-
+		SequentialBlock shift = embedding.branch();
 		shift.add(silu());
 		shift.add(dense(weight(prefix + ".time_emb_proj.weight", outChannels, config.getTimeEmbedDim()),
 				weight(prefix + ".time_emb_proj.bias", outChannels)));

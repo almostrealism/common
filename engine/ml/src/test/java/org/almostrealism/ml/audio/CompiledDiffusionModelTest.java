@@ -170,6 +170,44 @@ public class CompiledDiffusionModelTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Compiling for training checks the weights as compiling for inference does, and gives the network
+	 * {@code forward} runs from then on. A network that is already compiled is refused until it is
+	 * released, whichever way it was compiled; after releasing it the same weights run again.
+	 */
+	@Test(timeout = 120000)
+	public void compileForTrainingSharesTheCompiledNetwork() {
+		Map<String, PackedCollection> extra = weights();
+		extra.put("dense.unknown", new PackedCollection(shape(2)));
+		DenseDenoiser rejected = new DenseDenoiser(new StateDictionary(extra));
+		try {
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					rejected::compileForTraining);
+			Assert.assertTrue(error.getMessage(), error.getMessage().contains("dense.unknown"));
+		} finally {
+			rejected.destroy();
+		}
+
+		DenseDenoiser model = new DenseDenoiser(new StateDictionary(weights()));
+		try {
+			PackedCollection input = pack(1.0, 1.0, 1.0).reshape(shape(1, 3));
+			double[] expected = { 6.5, 14.0 };
+
+			Object training = model.compileForTraining();
+			Assert.assertSame(training, model.getCompiledModel());
+			Assert.assertArrayEquals(expected, model.forward(input, null, null, null).toArray(), 1e-5);
+			Assert.assertThrows(IllegalStateException.class, model::compileForTraining);
+
+			model.releaseCompiledModel();
+			Assert.assertFalse(model.isCompiled());
+			Assert.assertArrayEquals(expected, model.forward(input, null, null, null).toArray(), 1e-5);
+			Assert.assertNotSame(training, model.getCompiledModel());
+			Assert.assertThrows(IllegalStateException.class, model::compileForTraining);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
 	 * The weights of {@link DenseDenoiser}: a {@code [2, 3]} matrix of {@code 1..6} and the bias
 	 * {@code (0.5, -1)}.
 	 *

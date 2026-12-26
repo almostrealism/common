@@ -185,15 +185,16 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 *                                  throws it as well for an input that is neither {@code [batch]}
 	 *                                  nor {@code [batch, 1]}, rather than reading it as a flat batch
 	 */
-	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
+	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, double maxPeriod) {
 		if (inputCount < 2 || inputCount % 2 != 0) {
 			throw new IllegalArgumentException("Timestep embeddings require an even width, not " + inputCount);
 		}
 
-		int hDim = inputCount / 2;
-		CollectionProducer frequencies = integers(0, hDim)
-				.multiply(-Math.log(maxPeriod) / (hDim - downscaleFreqShift)).exp()
-				.multiply(scale / (2.0 * Math.PI)).reshape(hDim, 1);
+		// The projection multiplies its frequencies by 2 pi, which these do not include
+		int half = inputCount / 2;
+		double lowest = Math.pow(maxPeriod, -(half - 1.0) / (half - downscaleFreqShift));
+		CollectionProducer frequencies =
+				expoFourierFrequencies(inputCount, 1.0 / (2.0 * Math.PI), lowest / (2.0 * Math.PI)).multiply(scale);
 
 		return input -> {
 			TraversalPolicy inputShape = shape(input);
@@ -213,7 +214,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and then
 	 * their cosines and sines side by side, the cosines first or the sines first. The frequencies may
 	 * be learned weights or a computed ladder, such as the geometric one of the sinusoidal timestep
-	 * embedding of {@link #timesteps(int, boolean, double, double, int)}, so every sinusoidal feature
+	 * embedding of {@link #timesteps(int, boolean, double, double, double)}, so every sinusoidal feature
 	 * of a scalar is this one computation.
 	 *
 	 * @param batchSize    batch dimension
@@ -238,20 +239,28 @@ public interface DiffusionFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Builds the sinusoidal timestep features of {@link #timesteps(int, boolean, double, double, int)}
-	 * as a layer, mapping {@code [batch, 1]} timesteps to {@code [batch, width]} features with a
-	 * maximum period of 10000.
+	 * The geometric frequency ladder every fixed Fourier feature projection uses: {@code outFeatures / 2}
+	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
+	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly. The ladder
+	 * descends when {@code minFreq} is the larger of the two, as that of
+	 * {@link #timesteps(int, boolean, double, double, double)} does.
 	 *
-	 * @param batch              the number of timesteps
-	 * @param width              the feature width, which must be even
-	 * @param flip               whether the cosines come first
-	 * @param downscaleFreqShift shift applied when computing frequency spacing
-	 * @param scale              factor applied to the timestep before it multiplies the frequencies
-	 * @return the timestep feature layer
+	 * @param outFeatures number of output features (even)
+	 * @param minFreq     first frequency
+	 * @param maxFreq     last frequency
+	 * @return a producer of the frequency matrix
 	 */
-	default Block timestepFeatures(int batch, int width, boolean flip, double downscaleFreqShift, double scale) {
-		return layer("timestepFeatures", shape(batch, 1), shape(batch, width),
-				timesteps(width, flip, downscaleFreqShift, scale));
+	default CollectionProducer expoFourierFrequencies(int outFeatures, double minFreq, double maxFreq) {
+		if (outFeatures % 2 != 0) {
+			throw new IllegalArgumentException("Output features must be even for Fourier features");
+		}
+
+		int half = outFeatures / 2;
+		double logMin = Math.log(minFreq);
+		double logMax = Math.log(maxFreq);
+		double logStep = half == 1 ? 0.0 : (logMax - logMin) / (half - 1);
+
+		return exp(integers(0, half).multiply(logStep).add(logMin)).reshape(half, 1);
 	}
 
 	/**

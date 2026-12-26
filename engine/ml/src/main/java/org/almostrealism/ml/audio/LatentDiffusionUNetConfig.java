@@ -23,8 +23,8 @@ import java.util.Arrays;
  * models, as the widely used {@code UNet2DConditionModel} module describes it and as text-to-audio
  * latent diffusion models built on mel-spectrogram autoencoders publish it.
  *
- * <p>The network has one resolution level per entry of {@link #getBlockOutChannels()}. Each level of
- * the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
+ * <p>The network has {@link #getLevels()} resolution levels, each with its own
+ * {@link #getChannels(int) channels}. Each level of the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
  * transformer when the level has cross-attention, and every level but the last halves the map with a
  * strided convolution. A middle block (residual block, spatial transformer, residual block) joins
  * the halves, and the decoder half mirrors the encoder with one more residual block per level, each
@@ -196,13 +196,6 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the number of resolution levels
 	 */
 	public int getLevels() { return blockOutChannels.length; }
-
-	/**
-	 * Returns a copy of the channels of each resolution level.
-	 *
-	 * @return a copy of the channels of each resolution level
-	 */
-	public int[] getBlockOutChannels() { return blockOutChannels.clone(); }
 
 	/**
 	 * Returns the channels of one resolution level.

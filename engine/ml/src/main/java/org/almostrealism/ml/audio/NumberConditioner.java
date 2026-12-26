@@ -120,7 +120,7 @@ public class NumberConditioner implements DiffusionTransformerFeatures {
 
 	/**
 	 * Creates a number conditioner whose Fourier features use the deterministic geometric
-	 * frequency ladder of {@link DiffusionTransformerFeatures#expoFourierFrequencies} rather than
+	 * frequency ladder of {@link #expoFourierFrequencies} rather than
 	 * learned frequencies; the checkpoint then carries only the projection.
 	 *
 	 * @param minVal     lower bound of the input range

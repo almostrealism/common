@@ -56,7 +56,7 @@ loads one loads the other. The parity script takes any of them.
 | GroupNorm (channel-first, affine) | **New** in stage 1: per-channel parameters of the general `norm` layer + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; the sub-layers **take** their pre-norm epsilon | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
-| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the existing Fourier feature projection, moved to `DiffusionFeatures` with a cosines-first choice | `DiffusionFeatures.timesteps/fourierFeatures/timestepFeatures` |
+| Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) over the existing Fourier feature projection and geometric frequency ladder, both moved to `DiffusionFeatures` | `DiffusionFeatures.timesteps/fourierFeatures/expoFourierFrequencies` |
 | Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
 | Residual block with timestep injection | **New** general layer; the shift is added by the PDSL `add(offsets, axis)` | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock`, `PdslBuiltins` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
@@ -68,7 +68,7 @@ loads one loads the other. The parity script takes any of them.
 | Classifier-free guidance with an empty-prompt branch | Existing in the sampler (to be wired in stage 4) | `DiffusionSampler` |
 | Flan-T5 encoder | Needs work (stage 2) | — |
 | Mel VAE decoder | Mostly reuse (stage 3) | — |
-| HiFi-GAN vocoder | Needs work (stage 3) | — |
+| HiFi-GAN vocoder | Layers existing; assembly and key mapping needed (stage 3) | `ConvolutionLayerFeatures`, `ResidualConvolutionFeatures` |
 | Weights | `StateDictionary` protobuf shards from a conversion script | `engine/ml/scripts` |
 
 ## Stage 1 (this stage): the latent diffusion U-Net
@@ -179,9 +179,10 @@ bidirectional) computed in the first layer and shared by all. Needs:
   The encoder is needed only for audio-to-audio editing and is deferred.
 * **HiFi-GAN vocoder**: conv1d in, four transposed-conv up-sampling stages to the hop of 160,
   each followed by a multi-receptive-field fusion of dilated residual conv1d stacks with
-  leaky ReLU, conv1d out and tanh. `convTranspose1d` and conv1d exist; dilation support,
-  leaky ReLU and the fusion block need checking or adding as general layers. Weight
-  normalisation is folded during conversion.
+  leaky ReLU, conv1d out and tanh. The general layers exist: `convolution1d` with dilation and
+  `convTranspose1d` (`ConvolutionLayerFeatures`), `leakyRelu` (`ActivationFeatures`) and
+  `dilatedResidualBlock` (`ResidualConvolutionFeatures`), which also cover weight-normalised
+  parameters. What remains is the vocoder's configuration, its key mapping and a parity test.
 
 ### Stage 4: the pipeline
 

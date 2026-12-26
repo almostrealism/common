@@ -372,21 +372,6 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	}
 
 	/**
-	 * Compiles the model for training with backward pass enabled.
-	 *
-	 * <p>The compiled model is also stored so that {@link #forward} reuses it
-	 * rather than compiling a second inference-only copy.  This avoids doubling
-	 * the native memory footprint when the same model is used for both training
-	 * and sample generation.</p>
-	 *
-	 * @return CompiledModel ready for training
-	 */
-	public CompiledModel compileForTraining() {
-		compiled = getModel().compile(true);
-		return compiled;
-	}
-
-	/**
 	 * Compiles the model for training as {@link #compileForTraining()} does, with the given
 	 * update strategy applied to the trainable weights. The base model weights are frozen, so
 	 * the update is applied to the adapter matrices alone.
@@ -398,24 +383,4 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 		getModel().setParameterUpdate(update);
 		return compileForTraining();
 	}
-
-	/**
-	 * Releases the compiled model, freeing its native memory.
-	 *
-	 * <p>After calling this method, the next call to {@link #forward} will
-	 * recompile the model for inference only (without backward pass support),
-	 * which uses significantly less memory. This is useful after training
-	 * completes and the backward pass graphs are no longer needed.</p>
-	 *
-	 * <p>The underlying {@link org.almostrealism.model.Model} and its layers
-	 * (including trained LoRA weights) are preserved. Only the compiled
-	 * execution plan is released.</p>
-	 */
-	public void releaseCompiledModel() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
-	}
-
 }
