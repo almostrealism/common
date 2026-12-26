@@ -180,7 +180,7 @@ public class DiffusionTrainingDataset implements Dataset<PackedCollection>, Coll
 			PackedCollection cleanSample = samples.get(sampleIndex);
 
 			// Sample noise
-			PackedCollection noise = scheduler.sampleNoiseLike(cleanSample).evaluate();
+			PackedCollection noise = scheduler.sampleNoise(cleanSample.getShape()).evaluate();
 
 			PackedCollection noisySample;
 			PackedCollection timestep;

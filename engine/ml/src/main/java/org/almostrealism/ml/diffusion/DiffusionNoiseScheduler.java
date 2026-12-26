@@ -19,7 +19,6 @@ package org.almostrealism.ml.diffusion;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 
 import java.util.Random;
 
@@ -45,7 +44,7 @@ import java.util.Random;
  * // For each training step
  * int step = scheduler.sampleTimestep();
  * PackedCollection t = PackedCollection.of(step);
- * PackedCollection noise = scheduler.sampleNoiseLike(latent).evaluate();
+ * PackedCollection noise = scheduler.sampleNoise(latent.getShape()).evaluate();
  * PackedCollection noisyLatent = scheduler.addNoise(
  *         scheduler.cp(latent), scheduler.cp(noise), scheduler.cp(t)).evaluate();
  *
@@ -150,19 +149,6 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 */
 	public CollectionProducer sampleNoise(TraversalPolicy shape) {
 		return randn(shape, random);
-	}
-
-	/**
-	 * Returns a Producer for Gaussian noise matching another collection's shape.
-	 *
-	 * <p>Returns a {@link CollectionProducer} for GPU-accelerated computation.
-	 * Call {@code .evaluate()} to materialize the noise values.</p>
-	 *
-	 * @param like Collection to match shape
-	 * @return Producer for noise tensor with standard normal values
-	 */
-	public CollectionProducer sampleNoiseLike(PackedCollection like) {
-		return randn(like.getShape(), random);
 	}
 
 	/**

@@ -107,7 +107,7 @@ public class MaskedDiffusionSamplingStrategyTest extends TestSuiteBase {
 		int[] shape = { BATCH, SEQ_LEN };
 
 		Random created = new Random(SEED);
-		strategy.sampleNoise(shape, created);
+		strategy.sampleNoise(shape, created).destroy();
 
 		Random evaluated = new Random(SEED);
 		strategy.sampleNoise(shape, evaluated).evaluate().destroy();

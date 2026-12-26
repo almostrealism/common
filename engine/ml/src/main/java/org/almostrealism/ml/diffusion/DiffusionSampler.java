@@ -184,7 +184,7 @@ public class DiffusionSampler implements CodeFeatures {
 	public PackedCollection sample(long seed, PackedCollection crossAttnCond,
 								   PackedCollection globalCond) {
 		Random random = new Random(seed);
-		PackedCollection x = sampleInitialNoise(random);
+		PackedCollection x = realize(strategy.sampleInitialNoise(latentShape.extent(), random));
 
 		double[] timesteps = strategy.getTimesteps(numSteps, numInferenceSteps, latentSequenceLength());
 		return runSchedule(x, timesteps, 0, random, crossAttnCond, globalCond);
@@ -240,7 +240,7 @@ public class DiffusionSampler implements CodeFeatures {
 		}
 
 		Random random = new Random(seed);
-		PackedCollection x = sampleInitialNoise(random);
+		PackedCollection x = realize(strategy.sampleInitialNoise(latentShape.extent(), random));
 		return runSamplingLoop(x, cp(chunkTimes), step -> strategy.usesNoise(), 0, steps,
 				random, crossAttnCond, globalCond);
 	}
@@ -317,7 +317,7 @@ public class DiffusionSampler implements CodeFeatures {
 
 		// Add noise to start latent at the target timestep
 		double startT = timesteps[startStep];
-		PackedCollection noise = sampleNoise(startLatent.getShape().extent(), random);
+		PackedCollection noise = realize(strategy.sampleNoise(startLatent.getShape().extent(), random));
 		// A strategy may return the noise itself at a time where the start latent has no weight;
 		// it then becomes the loop's latent and must not be released here.
 		PackedCollection x = null;
@@ -455,7 +455,7 @@ public class DiffusionSampler implements CodeFeatures {
 				}
 				modelTotal += System.currentTimeMillis() - start;
 
-				PackedCollection noise = noisy.test(step) ? sampleNoise(shapeArray, random) : null;
+				PackedCollection noise = noisy.test(step) ? realize(strategy.sampleNoise(shapeArray, random)) : null;
 				currentNoise = noise;
 
 				start = System.currentTimeMillis();
@@ -527,32 +527,32 @@ public class DiffusionSampler implements CodeFeatures {
 	}
 
 	/**
-	 * Draws the noise of one step, in the form the strategy's step consumes, at the boundary of
-	 * that step.
+	 * Realizes a sample the strategy drew ({@link SamplingStrategy#sampleInitialNoise} or
+	 * {@link SamplingStrategy#sampleNoise}) at the step or run boundary that consumes it, and then
+	 * destroys the producer, releasing whatever native state its generator holds (the seed and
+	 * counter of a counter-based generator).
 	 *
-	 * @param shape the shape of the latent
-	 * @param random the source of the noise
-	 * @return the noise, owned by the caller
-	 */
-	private PackedCollection sampleNoise(int[] shape, Random random) {
-		return strategy.sampleNoise(shape, random).evaluate();
-	}
-
-	/**
-	 * Draws the sample a run starts from, at the boundary where the run begins.
+	 * <p>Destroying the producer never releases the realized values: a host-drawn generator owns
+	 * no fields that {@code destroy()} releases, and returns its held values, which the caller now
+	 * owns and destroys; a counter-based generator evaluates into a fresh destination.</p>
 	 *
-	 * @param random the source of the noise
-	 * @return the initial latent, owned by the caller
+	 * @param drawn the producer of the sample, whose values were drawn when it was created
+	 * @return the sample, owned by the caller
 	 */
-	private PackedCollection sampleInitialNoise(Random random) {
-		return strategy.sampleInitialNoise(latentShape.extent(), random).evaluate();
+	private static PackedCollection realize(CollectionProducer drawn) {
+		try {
+			return drawn.evaluate();
+		} finally {
+			drawn.destroy();
+		}
 	}
 
 	/**
 	 * Advances the random state to simulate having run earlier steps, by creating and discarding the
 	 * noise producer each of them would have created, so that it matches whatever form of noise the
 	 * strategy samples. A noise producer draws its values when it is created
-	 * ({@link SamplingStrategy#sampleNoise}), so nothing is evaluated. As in {@link #runSchedule}, a
+	 * ({@link SamplingStrategy#sampleNoise}), so nothing is evaluated; each producer is destroyed at
+	 * once, releasing whatever native state its generator holds. As in {@link #runSchedule}, a
 	 * step draws only when the strategy consumes noise at its target time. This ensures
 	 * reproducibility when starting from a non-zero step.
 	 *
@@ -563,7 +563,7 @@ public class DiffusionSampler implements CodeFeatures {
 	private void advanceRandomState(Random random, double[] timesteps, int startStep) {
 		int[] shapeArray = latentShape.extent();
 		for (int i = 0; i < startStep; i++) {
-			if (strategy.usesNoise(timesteps[i + 1])) strategy.sampleNoise(shapeArray, random);
+			if (strategy.usesNoise(timesteps[i + 1])) strategy.sampleNoise(shapeArray, random).destroy();
 		}
 	}
 

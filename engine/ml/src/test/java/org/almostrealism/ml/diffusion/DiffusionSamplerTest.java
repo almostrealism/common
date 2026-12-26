@@ -241,7 +241,7 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		int[] shape = shape(BATCH, CHANNELS, SEQ_LEN).extent();
 
 		Random created = new Random(11);
-		strategy.sampleNoise(shape, created);
+		strategy.sampleNoise(shape, created).destroy();
 
 		Random evaluated = new Random(11);
 		strategy.sampleNoise(shape, evaluated).evaluate().destroy();

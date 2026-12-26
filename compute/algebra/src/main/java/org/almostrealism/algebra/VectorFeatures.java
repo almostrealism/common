@@ -459,9 +459,15 @@ public interface VectorFeatures extends ScalarFeatures {
 	}
 
 	/**
+	 * The epsilon weight normalization adds to every length it divides by, so that a zero vector
+	 * stays zero: what {@link #rescale} is given wherever a weight is a direction times a magnitude.
+	 */
+	double RESCALE_EPSILON = 1e-12;
+
+	/**
 	 * Gives every vector a magnitude of its own while keeping its direction:
 	 * {@code m * v / (||v|| + epsilon)}. This is the weight-normalization formula, in which a weight
-	 * is the product of a direction and a magnitude per row.
+	 * is the product of a direction and a magnitude per row, with {@link #RESCALE_EPSILON}.
 	 *
 	 * @param vectors    the vector, or batch of vectors with shape {@code (N, M)}, to rescale
 	 * @param magnitudes the magnitude of each vector, in the shape {@link #scale} takes its scalars

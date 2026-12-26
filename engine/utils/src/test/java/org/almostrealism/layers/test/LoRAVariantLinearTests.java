@@ -17,6 +17,7 @@
 package org.almostrealism.layers.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.CellularLayer;
@@ -411,7 +412,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 			for (int o = 0; o < OUT; o++) {
 				double norm = 0.0;
 				for (int i = 0; i < IN; i++) norm += v[o][i] * v[o][i];
-				double factor = m[o] / (Math.sqrt(norm) + LowRankAdapter.EPSILON);
+				double factor = m[o] / (Math.sqrt(norm) + VectorFeatures.RESCALE_EPSILON);
 				for (int i = 0; i < IN; i++) v[o][i] *= factor;
 			}
 		}
@@ -421,7 +422,7 @@ public class LoRAVariantLinearTests extends TestSuiteBase implements LayerFeatur
 			for (int i = 0; i < IN; i++) {
 				double norm = 0.0;
 				for (int o = 0; o < OUT; o++) norm += v[o][i] * v[o][i];
-				double factor = m[i] / (Math.sqrt(norm) + LowRankAdapter.EPSILON);
+				double factor = m[i] / (Math.sqrt(norm) + VectorFeatures.RESCALE_EPSILON);
 				for (int o = 0; o < OUT; o++) v[o][i] *= factor;
 			}
 		}

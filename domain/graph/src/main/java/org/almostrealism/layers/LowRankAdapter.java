@@ -47,16 +47,13 @@ import java.util.Locale;
  * {@link #getColumnMagnitude() column magnitude} {@code c} ({@code in} values) every column is,
  * {@code V[:, j] = c[j] * V[:, j] / (||V[:, j]|| + eps)}. A row magnitude alone is DoRA over rows,
  * a column magnitude alone DoRA over columns, and both BoRA; each combines with LoRA-XS.
- * {@code eps} is {@value #EPSILON}.</p>
+ * {@code eps} is {@link VectorFeatures#RESCALE_EPSILON}.</p>
  *
  * <p>The factors belong to the caller (typically the adapter checkpoint's dictionary); this
  * adapter neither copies nor releases them. All arithmetic is one Producer graph evaluated on the
  * device.</p>
  */
 public class LowRankAdapter implements LayerFeatures, VectorFeatures {
-
-	/** Added to every norm a magnitude divides by, so that a zero row or column stays zero. */
-	public static final double EPSILON = 1e-12;
 
 	/**
 	 * The forms of the LoRA family, each known by which of the optional factors it holds: a
@@ -364,19 +361,19 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 
 	/**
 	 * Returns the norm of every row of the {@link #directed(CollectionProducer) direction}, plus
-	 * {@link #EPSILON}, which is what the row magnitude divides by: a row magnitude holding these
+	 * {@link #RESCALE_EPSILON}, which is what the row magnitude divides by: a row magnitude holding these
 	 * values leaves the rows as they are.
 	 *
 	 * @param weight the weight to adapt, of {@code out * in} values
 	 * @return a producer of the {@code out} row divisors
 	 */
 	public CollectionProducer rowDivisors(CollectionProducer weight) {
-		return rescaleDivisors(directed(weight), EPSILON).reshape(shape(getOutputSize()));
+		return rescaleDivisors(directed(weight), RESCALE_EPSILON).reshape(shape(getOutputSize()));
 	}
 
 	/**
 	 * Returns the norm of every column of the direction after its rows are rescaled, plus
-	 * {@link #EPSILON}, which is what the column magnitude divides by: a column magnitude holding
+	 * {@link #RESCALE_EPSILON}, which is what the column magnitude divides by: a column magnitude holding
 	 * these values leaves the columns as they are.
 	 *
 	 * @param weight the weight to adapt, of {@code out * in} values
@@ -384,7 +381,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 */
 	public CollectionProducer columnDivisors(CollectionProducer weight) {
 		CollectionProducer columns = rowScaled(directed(weight)).transpose().traverse(0);
-		return rescaleDivisors(columns, EPSILON).reshape(shape(getInputSize()));
+		return rescaleDivisors(columns, RESCALE_EPSILON).reshape(shape(getInputSize()));
 	}
 
 	/**
@@ -407,7 +404,7 @@ public class LowRankAdapter implements LayerFeatures, VectorFeatures {
 	 */
 	protected CollectionProducer scaledRows(CollectionProducer matrix, PackedCollection magnitudes) {
 		int rows = shape(matrix).length(0);
-		return rescale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1), EPSILON);
+		return rescale(matrix, cp(magnitudes).reshape(shape(rows, 1)).traverse(1), RESCALE_EPSILON);
 	}
 
 	/**
