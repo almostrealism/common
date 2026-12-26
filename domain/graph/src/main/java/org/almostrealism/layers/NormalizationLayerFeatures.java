@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -453,15 +454,59 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		}
 
 		TraversalPolicy outputShape = shape.traverse(1);
-		return layer("norm", outputShape, outputShape, input -> {
-			CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
-			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
-			out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+		return layer("norm", outputShape, outputShape,
+				input -> normalize(input, size, groups, w, b, eps).reshape(outputShape.traverseEach()),
+				prop, setup, requirements);
+	}
 
-			if (w != null) out = out.multiply(perFeature(out, w));
-			if (b != null) out = out.add(perFeature(out, b));
-			return out.reshape(outputShape.traverseEach());
-		}, prop, setup, requirements);
+	/**
+	 * The normalization a {@link #norm(TraversalPolicy, int, int, PackedCollection, PackedCollection,
+	 * double, boolean, ComputeRequirement...) norm layer} applies, as a computation: every run of
+	 * {@code size} consecutive values is divided into {@code groups} groups, each group is shifted
+	 * to zero mean and scaled to unit variance ({@code eps} added to the variance), and the
+	 * optional per-feature scale and shift are applied.
+	 *
+	 * @param input   the values, whose total size is a multiple of {@code size}
+	 * @param size    the number of features normalized together
+	 * @param groups  the number of groups the features are divided into
+	 * @param weights the per-feature scale, {@code size} values, or null
+	 * @param biases  the per-feature shift, {@code size} values, or null
+	 * @param eps     the value added to the variance
+	 * @return the normalized values, shaped {@code [rows, size]}
+	 */
+	default CollectionProducer normalize(Producer<PackedCollection> input, int size, int groups,
+										 PackedCollection weights, PackedCollection biases, double eps) {
+		CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
+		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
+		out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+
+		if (weights != null) out = out.multiply(perFeature(out, weights.flatten()));
+		if (biases != null) out = out.add(perFeature(out, biases.flatten()));
+		return out;
+	}
+
+	/**
+	 * Layer normalization over the channel axis of a channel-first {@code [batch, channels,
+	 * length]} signal: at every position the channel vector is normalized to zero mean and unit
+	 * variance and given the per-channel scale and shift. This is the layer normalization of
+	 * convolutional and relative-position transformer encoders that keep their activations
+	 * channel-first.
+	 *
+	 * @param input the signal, {@code [batch, channels, length]}
+	 * @param gamma the per-channel scale, or null
+	 * @param beta  the per-channel shift, or null
+	 * @param eps   the value added to the variance
+	 * @return the normalized signal, {@code [batch, channels, length]}
+	 */
+	default CollectionProducer channelLayerNorm(Producer<PackedCollection> input,
+												PackedCollection gamma, PackedCollection beta, double eps) {
+		TraversalPolicy shape = shape(input);
+		int batch = shape.length(0);
+		int channels = shape.length(1);
+		int length = shape.length(2);
+		CollectionProducer positions = permute(input, 0, 2, 1).reshape(batch * length, channels);
+		return normalize(positions, channels, 1, gamma, beta, eps)
+				.reshape(batch, length, channels).permute(0, 2, 1);
 	}
 
 	/**
