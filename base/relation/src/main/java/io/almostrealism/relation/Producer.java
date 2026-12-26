@@ -17,7 +17,9 @@
 package io.almostrealism.relation;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 
 import java.util.Collection;
 import java.util.List;
@@ -123,8 +125,17 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * the graph even if no isolation target is present, so the result is not
 	 * guaranteed to be identical to the unoptimized path.</p>
 	 *
-	 * <p>For repeated evaluations, consider caching the {@link Evaluable} returned
-	 * by {@code Process.optimized(this).get()} rather than optimizing on each call.</p>
+	 * <p>This is a single evaluation: once the result has been produced, if the evaluable is
+	 * {@link Memoizing}, the {@link Memoizing#releaseCachedValues() values it cached} for later
+	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
+	 * would release them. The result itself is not released. For repeated evaluations, hold
+	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
+	 * keeps those values and avoids optimizing on each call. That evaluable may be the same one
+	 * this method uses; an evaluation of it in progress on another thread keeps the values it
+	 * is reading until it finishes, and its next evaluation computes them again.</p>
+	 *
+	 * <p>The cached values are also released when the evaluation fails. That failure is always
+	 * the one thrown; a failure of the release is attached to it as suppressed.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
@@ -133,7 +144,19 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * @see #evaluateExplicit(Object...)
 	 */
 	default T evaluate(Object... args) {
-		return Process.optimized(this).get().evaluate(args);
+		Evaluable<? extends T> evaluable = Process.optimized(this).get();
+
+		T result;
+
+		try {
+			result = evaluable.evaluate(args);
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> Memoizing.release(evaluable));
+			throw e;
+		}
+
+		Memoizing.release(evaluable);
+		return result;
 	}
 
 	/**

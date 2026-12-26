@@ -18,6 +18,7 @@ package io.almostrealism.lifecycle;
 
 import io.almostrealism.error.Try;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -228,6 +229,11 @@ public interface Destroyable extends AutoCloseable {
 	/**
 	 * Destroys all {@link Destroyable} elements in the given iterable.
 	 *
+	 * <p>Every element is destroyed even when destroying an earlier one fails, since a caller
+	 * handing over a group of objects to destroy has nothing else that would destroy the rest.
+	 * Failures are aggregated as by {@link Try#runAll(Iterable)}: the first is rethrown once
+	 * every element has been attempted, with any later ones attached to it as suppressed.</p>
+	 *
 	 * @param targets the iterable of objects to destroy
 	 * @param <T>     the element type
 	 * @return the number of elements that were destroyed
@@ -235,15 +241,15 @@ public interface Destroyable extends AutoCloseable {
 	static <T> int destroy(Iterable<T> targets) {
 		if (targets == null) return 0;
 
-		int destroyed = 0;
+		List<Runnable> destroys = new ArrayList<>();
 
 		for (T target : targets) {
 			if (target instanceof Destroyable) {
-				destroy(target);
-				destroyed++;
+				destroys.add(((Destroyable) target)::destroy);
 			}
 		}
 
-		return destroyed;
+		Try.runAll(destroys);
+		return destroys.size();
 	}
 }

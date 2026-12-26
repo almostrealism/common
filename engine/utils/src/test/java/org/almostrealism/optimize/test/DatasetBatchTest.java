@@ -16,14 +16,11 @@
 
 package org.almostrealism.optimize.test;
 
-import io.almostrealism.code.Memory;
-import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -31,8 +28,6 @@ import org.junit.Test;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -41,7 +36,7 @@ import java.util.Set;
  * lands in a batch, in order, and a trailing partial batch is kept unless it is explicitly
  * dropped.
  */
-public class DatasetBatchTest extends TestSuiteBase {
+public class DatasetBatchTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** A dataset smaller than the batch size yields one batch holding every sample. */
 	@Test(timeout = 30000)
@@ -229,7 +224,7 @@ public class DatasetBatchTest extends TestSuiteBase {
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(matrix));
 
-		Set<NativeRef<?>> before = liveBlocks();
+		Set<NativeRef<?>> before = allocatedBlocks();
 		assertRejected(() -> ValueTarget.stack(countMismatch));
 		assertRejected(() -> ValueTarget.stack(shapeMismatch));
 		Assert.assertEquals("A rejected batch left stacked tensors allocated", 0, newBlocks(before));
@@ -242,29 +237,13 @@ public class DatasetBatchTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Returns the live native blocks across the hardware memory providers of the local
-	 * hardware, compared by identity, without requesting a collection.
-	 */
-	private static Set<NativeRef<?>> liveBlocks() {
-		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (MemoryProvider<? extends Memory> provider :
-				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof HardwareMemoryProvider) {
-				blocks.addAll(((HardwareMemoryProvider<?>) provider).getAllocated());
-			}
-		}
-
-		return blocks;
-	}
-
-	/**
 	 * Returns the number of live native blocks that are absent from {@code before}. Blocks
 	 * released since {@code before} was taken do not affect the result, so unrelated garbage
 	 * reclaimed by the reference queue in the meantime cannot hide or fake an allocation.
 	 */
-	private static int newBlocks(Set<NativeRef<?>> before) {
+	private int newBlocks(Set<NativeRef<?>> before) {
 		int count = 0;
-		for (NativeRef<?> block : liveBlocks()) {
+		for (NativeRef<?> block : allocatedBlocks()) {
 			if (!before.contains(block)) count++;
 		}
 

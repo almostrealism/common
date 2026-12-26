@@ -88,7 +88,7 @@ public class StableAudio3MemoryMeasurementTest extends StableAudio3TestBase {
 				model.setTokenizer(tokenizer);
 				rows.add(settle(sampler, "Generator built", 0));
 				assertTrue("tracked memory is only measurable on the Metal or OpenCL backend",
-						sampler.trackedBytes() > 0);
+						sampler.allocatedMemory() > 0);
 
 				for (int i = 1; i <= 3; i++) {
 					sampler.resetPeaks();

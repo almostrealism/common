@@ -18,6 +18,8 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
@@ -499,6 +501,10 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * record, which the operator could otherwise read while another thread is still writing it. The
 	 * record is still written for the backward pass and for a branch that this pass does not reach.</p>
 	 *
+	 * <p>The backward cell of the composed layer owns the two {@link BackPropagationCell}s it
+	 * pushes through, one for each operand, so destroying the layer releases the gradient buffers
+	 * their propagations allocated.</p>
+	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
 	 * @param auxShape     the shape of data from the auxiliary branch
@@ -571,7 +577,16 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		auxBackward.setForwardInput(auxInput);
 		auxBackward.setReceptor(aux.getBackward());
 
-		layer.setBackward(new LayerFeatures.LearningCell() {
+		/** The backward cell of the composed layer, which owns both propagation cells. */
+		class ComposedBackward implements LayerFeatures.LearningCell, Destroyable {
+			/** Propagates the gradient to the main input. */
+			@Owned
+			private BackPropagationCell main = mainBackward;
+
+			/** Propagates the gradient to the auxiliary branch. */
+			@Owned
+			private BackPropagationCell auxiliary = auxBackward;
+
 			@Override
 			public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
 				if (aux instanceof Learning) {
@@ -582,16 +597,18 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
 				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
+				op.add(auxiliary.push(input));
+				op.add(main.push(input));
 				return op;
 			}
 
 			@Override
 			public void setReceptor(Receptor<PackedCollection> r) {
-				mainBackward.setReceptor(r);
+				main.setReceptor(r);
 			}
-		});
+		}
+
+		layer.setBackward(new ComposedBackward());
 		return layer;
 	}
 

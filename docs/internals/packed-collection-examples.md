@@ -458,18 +458,10 @@ new allocation:
 | Native CPU/JNI (`NativeMemoryProvider`) | `calloc` (see `Malloc.getFunctionDefinition`) |
 | Metal (`MetalMemoryProvider`, default mode) | `newBufferWithLength` — zero-filled per the Metal API contract (`MTL.cpp createBuffer32`) |
 | NIO (`NativeBufferMemoryProvider`) | `ByteBuffer.allocateDirect` — zeroed by the JVM spec |
+| OpenCL (`CLMemoryProvider`, every `Location` value) | `clCreateBuffer` leaves the contents undefined, so the provider fills each new buffer with zeros (`clEnqueueFillBuffer` on its transfer queue) and waits for the fill before returning it; a provider without a transfer queue creates the buffer from zeroed host memory (`CL_MEM_COPY_HOST_PTR`) |
 
 The exceptions, where zero contents are **NOT** guaranteed:
 
-- **OpenCL (`CLMemoryProvider`) on every `Location` value** — bare
-  `clCreateBuffer` with `CL_MEM_READ_WRITE`; the OpenCL specification leaves
-  the contents undefined. `CLMemoryProvider.Location.HOST`,
-  `CLMemoryProvider.Location.HEAP`, and `CLMemoryProvider.Location.DELEGATE`
-  are no longer honored by `CLMemoryProvider` itself (a warning is logged at
-  construction); they remain in the enum only for source compatibility and
-  behave as `DEVICE`. See `CLMemoryProvider` Javadoc for the full statement.
-  Zero contents are only established after a subsequent `fill(0.0)`,
-  `clear()`, or kernel write.
 - **Heap-carved allocations** — `PackedCollection.factory()` under an active
   `Heap` (or inside `Heap.stage(...)`) carves bump-pointer views from the
   stage's backing block without clearing them. The block is zeroed when first

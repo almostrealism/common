@@ -23,7 +23,11 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
+import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
+import org.almostrealism.hardware.mem.Bytes;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestFeatures;
@@ -35,6 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Verifies that a failure during argument preparation does not permanently
@@ -146,23 +151,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		List<PackedCollection> outputs = new ArrayList<>();
 
 		try {
-			factory.setEvaluator(new ProcessArgumentEvaluator() {
-				@Override
-				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
-					lookups.incrementAndGet();
-					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
-					return new Evaluable<Multiple<V>>() {
-						@Override
-						public Multiple<V> evaluate(Object... args) {
-							evaluations.incrementAndGet();
-							return evaluable.evaluate(args);
-						}
-
-						@Override
-						public boolean isConstant() { return true; }
-					};
-				}
-			});
+			factory.setEvaluator(constantEvaluator(original, lookups, evaluations));
 
 			factory.init(output(outputs, size), new Object[0]);
 			int firstLookups = lookups.get();
@@ -181,6 +170,266 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			a.destroy();
 			b.destroy();
 		}
+	}
+
+	/**
+	 * Constructing from the prepared snapshot after its constant values were released, as a
+	 * single evaluation of a shared operation releases them, evaluates the constants again
+	 * and binds the output the snapshot was prepared for, rather than binding the released
+	 * snapshot, which holds no values.
+	 */
+	@Test(timeout = 120000)
+	public void constructAfterReleaseEvaluatesConstantsAgain() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		AtomicInteger evaluations = new AtomicInteger();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<AcceleratedProcessDetails> details = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(constantEvaluator(original, new AtomicInteger(), evaluations));
+
+			PackedCollection output = output(outputs, size);
+			factory.init(output, new Object[0]);
+			int cached = evaluations.get();
+			assertTrue("the operation reads no argument through its evaluator", cached > 0);
+
+			details.add(factory.construct());
+			int perConstruction = evaluations.get() - cached;
+
+			factory.releaseConstants();
+			int beforeRelease = evaluations.get();
+			details.add(factory.construct());
+
+			assertEquals("every released constant must be evaluated again",
+					cached + perConstruction, evaluations.get() - beforeRelease);
+			Assert.assertSame(output, details.get(1).getOutputArgument());
+		} finally {
+			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * A construction that fails while preparing its constants again reports its own failure even
+	 * when ending its invocation then fails to destroy a retired constant: that failure is
+	 * attached to it as suppressed, and the other retired constants are still destroyed.
+	 *
+	 * <p>The first invocation binds constants whose destruction fails and stays in flight while
+	 * the factory retires them. The constants of the second snapshot are then released, so the
+	 * second invocation prepares them again and fails; the first invocation ends during that preparation, so the retired
+	 * constants are destroyed when the failed one ends.</p>
+	 */
+	@Test(timeout = 120000)
+	public void failedConstructionKeepsItsCauseWhenCleanupFails() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<MemoryData> failing = new ArrayList<>();
+		AtomicBoolean failDestroy = new AtomicBoolean(true);
+		AtomicReference<AcceleratedProcessDetails> first = new AtomicReference<>();
+		HardwareException evaluationFailure = new HardwareException("Simulated constant evaluation failure");
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							AcceleratedProcessDetails inFlight = first.getAndSet(null);
+							if (inFlight != null) {
+								inFlight.destroy();
+								throw evaluationFailure;
+							}
+
+							ConstantCopy copy = new ConstantCopy((MemoryData) evaluable.evaluate(args),
+									failDestroy.get());
+							failing.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertTrue("the operation reads no argument through its evaluator", failing.size() > 0);
+			AcceleratedProcessDetails details = factory.construct();
+			failDestroy.set(false);
+
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			List<MemoryData> replacements = new ArrayList<>(failing.subList(failing.size() / 2, failing.size()));
+			factory.releaseConstants();
+			replacements.forEach(value -> assertTrue("a released constant no invocation reads must be destroyed",
+					value.isDestroyed()));
+			failing.removeAll(replacements);
+			failing.forEach(value -> Assert.assertFalse("a constant read by an invocation in flight was destroyed",
+					value.isDestroyed()));
+
+			first.set(details);
+			HardwareException thrown = Assert.assertThrows(HardwareException.class, factory::construct);
+
+			Assert.assertSame(evaluationFailure, thrown);
+			assertEquals(1, thrown.getSuppressed().length);
+			assertEquals(ConstantCopy.FAILED_DESTROY, thrown.getSuppressed()[0].getMessage());
+			assertEquals("every other failed destroy is carried by the first",
+					failing.size() - 1, thrown.getSuppressed()[0].getSuppressed().length);
+			failing.forEach(value -> assertTrue("every retired constant must be destroyed", value.isDestroyed()));
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * A constant evaluated while a {@link Heap} stage is active, by an evaluable that provides
+	 * no destination and so registers the result it allocates with the active stage, is still
+	 * owned by the factory alone: the exit of the stage does not destroy it, and a later
+	 * invocation binds it rather than reporting it as destroyed by code that does not own it.
+	 */
+	@Test(timeout = 120000)
+	public void constantEvaluatedInHeapStageOutlivesTheStage() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<MemoryData> evaluated = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<AcceleratedProcessDetails> details = new ArrayList<>();
+		Heap heap = new Heap(4 * size);
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							ConstantCopy copy = Heap.addCreatedMemory(
+									new ConstantCopy((MemoryData) evaluable.evaluate(args), false));
+							evaluated.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			PackedCollection output = output(outputs, size);
+			heap.use(() -> Heap.stage(() -> factory.init(output, new Object[0])));
+			assertTrue("the operation reads no argument through its evaluator", !evaluated.isEmpty());
+			evaluated.forEach(value -> Assert.assertFalse("the exit of the stage destroyed a cached constant",
+					value.isDestroyed()));
+
+			List<MemoryData> cached = new ArrayList<>(evaluated);
+			details.add(factory.construct());
+			Assert.assertSame(output, details.get(0).getOutputArgument());
+			cached.forEach(value -> Assert.assertFalse("a constant bound by an invocation in flight was destroyed",
+					value.isDestroyed()));
+		} finally {
+			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			factory.releaseConstants();
+			heap.destroy();
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/** A copy of an evaluated constant whose destruction frees its memory and may then fail. */
+	private static final class ConstantCopy extends Bytes {
+		/** The message of the failure a failing destroy reports. */
+		private static final String FAILED_DESTROY = "Simulated deallocation failure";
+
+		/** Whether destroying this copy reports a failure. */
+		private final boolean failsToDestroy;
+
+		/**
+		 * Copies {@code source}.
+		 *
+		 * @param source         the evaluated constant
+		 * @param failsToDestroy whether destroying the copy reports a failure
+		 */
+		private ConstantCopy(MemoryData source, boolean failsToDestroy) {
+			super(source.getMemLength(), source.getAtomicMemLength());
+			this.failsToDestroy = failsToDestroy;
+			setFrom(0, source);
+		}
+
+		@Override
+		public void destroy() {
+			super.destroy();
+			if (failsToDestroy) throw new IllegalStateException(FAILED_DESTROY);
+		}
+	}
+
+	/**
+	 * Returns an evaluator that resolves each argument as {@code original} does and reports it
+	 * as a constant, counting the lookups and the evaluations so that they are observable.
+	 *
+	 * @param original    the evaluator to resolve arguments with
+	 * @param lookups     incremented for each argument resolved
+	 * @param evaluations incremented for each evaluation of a resolved argument
+	 * @return the counting evaluator
+	 */
+	private ProcessArgumentEvaluator constantEvaluator(ProcessArgumentEvaluator original,
+													   AtomicInteger lookups, AtomicInteger evaluations) {
+		return new ProcessArgumentEvaluator() {
+			@Override
+			public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+				lookups.incrementAndGet();
+				Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+				return new Evaluable<Multiple<V>>() {
+					@Override
+					public Multiple<V> evaluate(Object... args) {
+						evaluations.incrementAndGet();
+						return evaluable.evaluate(args);
+					}
+
+					@Override
+					public boolean isConstant() { return true; }
+				};
+			}
+		};
 	}
 
 	/**

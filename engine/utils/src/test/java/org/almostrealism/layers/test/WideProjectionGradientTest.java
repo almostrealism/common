@@ -132,12 +132,11 @@ public class WideProjectionGradientTest extends TestSuiteBase
 		long peakGrowth;
 
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long before = sampler.trackedBytes();
+			long before = sampler.allocatedMemory();
 			compiled = model.compile(true, true);
 			compiled.forward(input);
 			inputGradient = compiled.backward(gradient);
-			sampler.sampleTracked();
-			peakGrowth = sampler.getPeakTracked() - before;
+			peakGrowth = sampler.peakAllocatedMemory() - before;
 		}
 
 		log("projectionBytes=" + projectionBytes + " jacobianBytes=" + jacobianBytes +

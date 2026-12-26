@@ -268,6 +268,12 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	/** Number of loop iterations (queue poll plus deferred sweep) the process thread has completed. */
 	private final AtomicLong processIterations = new AtomicLong();
 
+	/**
+	 * The high-water mark of the bytes this provider has held at once since it was created or
+	 * since the last {@link #resetPeakAllocatedMemory()}; see {@link #recordAllocated(long)}.
+	 */
+	private final AtomicLong peakAllocated = new AtomicLong();
+
 	/** Releases held back while kernels are still using the memory, by address. */
 	private final ConcurrentHashMap<Long, DeferredRelease<T>> deferred = new ConcurrentHashMap<>();
 	/** Reference queue populated by the GC when tracked {@link RAM} objects become unreachable. */
@@ -457,7 +463,11 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			long current = used.get();
 
 			while (current + size <= max) {
-				if (used.compareAndSet(current, current + size)) return true;
+				if (used.compareAndSet(current, current + size)) {
+					recordAllocated(current + size);
+					return true;
+				}
+
 				current = used.get();
 			}
 
@@ -551,6 +561,59 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	public long getAllocatedMemory() {
 		return allocated.values().stream().mapToLong(NativeRef::getSize).sum();
+	}
+
+	/**
+	 * Raises the {@link #getPeakAllocatedMemory() high-water mark} to {@code allocatedBytes}
+	 * if it is lower. A provider that keeps a running counter of its allocated bytes calls this
+	 * with the counter's new value each time it increases the counter, so that every
+	 * allocation, however short-lived, is reflected in the mark.
+	 *
+	 * <p>The update is a compare-and-set loop that ends as soon as the mark is at least
+	 * {@code allocatedBytes}, so it never lowers a mark raised concurrently by another
+	 * allocation, and an allocation below the mark costs one volatile read.</p>
+	 *
+	 * @param allocatedBytes the bytes this provider holds after an allocation
+	 */
+	protected final void recordAllocated(long allocatedBytes) {
+		long peak = peakAllocated.get();
+
+		while (allocatedBytes > peak) {
+			if (peakAllocated.compareAndSet(peak, allocatedBytes)) return;
+			peak = peakAllocated.get();
+		}
+	}
+
+	/**
+	 * Returns the high-water mark of {@link #getAllocatedMemory()}: the most bytes this
+	 * provider has held at once since it was created or since the last
+	 * {@link #resetPeakAllocatedMemory()}. Unlike a periodic sample of
+	 * {@link #getAllocatedMemory()}, the mark is raised by every allocation (each subclass
+	 * reports its counter through {@link #recordAllocated(long)}), so a transient allocation
+	 * that is released again before anyone looks is not missed.
+	 *
+	 * <p>The mark includes bytes reserved for an allocation whose backend call then failed,
+	 * since they were charged against the memory ceiling while the call ran. It is never
+	 * lower than the bytes allocated at the moment it is read.</p>
+	 *
+	 * @return the peak allocated bytes
+	 */
+	public long getPeakAllocatedMemory() {
+		recordAllocated(getAllocatedMemory());
+		return peakAllocated.get();
+	}
+
+	/**
+	 * Restarts the high-water mark reported by {@link #getPeakAllocatedMemory()} from the
+	 * bytes allocated now, so that the next reading covers only what happens after this call.
+	 *
+	 * <p>The mark is cleared before the current allocation is read, so an allocation that
+	 * completes concurrently with the reset is either included in that reading or raises
+	 * the mark itself; it cannot be lost.</p>
+	 */
+	public void resetPeakAllocatedMemory() {
+		peakAllocated.set(0);
+		recordAllocated(getAllocatedMemory());
 	}
 
 	/**

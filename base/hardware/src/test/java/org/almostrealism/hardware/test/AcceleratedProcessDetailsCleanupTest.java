@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import org.almostrealism.hardware.CachedConstants;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
@@ -192,6 +193,127 @@ public class AcceleratedProcessDetailsCleanupTest {
 		} finally {
 			arg.destroy();
 		}
+	}
+
+	/**
+	 * Builds process details with the given number of arguments and no replacements.
+	 *
+	 * @param argumentCount the number of original arguments, all not yet delivered
+	 * @return the details
+	 */
+	private static AcceleratedProcessDetails emptyDetails(int argumentCount) {
+		return new AcceleratedProcessDetails(new Object[argumentCount], 0,
+				new MemoryReplacementManager(null, null, null), DIRECT);
+	}
+
+	/**
+	 * Begins an invocation of {@code constants} that binds {@code value}, which is then retired
+	 * by a release so that only the invocation keeps it from being destroyed.
+	 *
+	 * @param constants the cached constants holding {@code value}
+	 * @param value     the value the invocation reads
+	 * @return the bound invocation
+	 */
+	private static CachedConstants.Invocation readRetired(CachedConstants constants, Bytes value) {
+		constants.add(value);
+		CachedConstants.Invocation invocation = constants.begin();
+		invocation.bind(List.of(value));
+		constants.release();
+		Assert.assertFalse("a value read by an invocation in flight is kept", value.isDestroyed());
+		return invocation;
+	}
+
+	/**
+	 * The details own the reading of cached constants they are given: it counts as a resource
+	 * until {@code releaseResources} ends it, which lets the retired value be destroyed, and a
+	 * second {@code releaseResources} does not end it again.
+	 */
+	@Test(timeout = 30000)
+	public void releaseResourcesEndsConstantReads() {
+		CachedConstants constants = new CachedConstants();
+		Bytes value = new Bytes(2);
+		AcceleratedProcessDetails details = emptyDetails(0);
+
+		Assert.assertFalse(details.hasResources());
+		details.readConstants(readRetired(constants, value));
+		Assert.assertTrue("a reading of constants is a resource", details.hasResources());
+
+		details.releaseResources();
+		Assert.assertTrue("ending the reading destroys the retired value", value.isDestroyed());
+		Assert.assertFalse(details.hasResources());
+
+		details.releaseResources();
+		Assert.assertFalse(details.hasResources());
+	}
+
+	/** The details hold at most one reading of cached constants; a second one is refused. */
+	@Test(timeout = 30000)
+	public void readConstantsRejectsASecondReading() {
+		CachedConstants constants = new CachedConstants();
+		Bytes value = new Bytes(2);
+		AcceleratedProcessDetails details = emptyDetails(0);
+		CachedConstants.Invocation first = readRetired(constants, value);
+		CachedConstants.Invocation second = constants.begin();
+
+		details.readConstants(first);
+
+		try {
+			details.readConstants(second);
+			Assert.fail("a second reading must be refused");
+		} catch (IllegalStateException expected) {
+			// The first reading is still the one the details hold
+		}
+
+		second.end();
+		Assert.assertFalse("the first reading still keeps the value", value.isDestroyed());
+		details.releaseResources();
+		Assert.assertTrue(value.isDestroyed());
+	}
+
+	/**
+	 * When an argument request fails before it is delivered, the dispatch will never be issued
+	 * and its completion never settles, so the details end their reading of cached constants on
+	 * that failure path rather than keeping the retired values forever.
+	 */
+	@Test(timeout = 30000)
+	public void failedArgumentRequestEndsConstantReads() {
+		CachedConstants constants = new CachedConstants();
+		Bytes value = new Bytes(2);
+		AcceleratedProcessDetails details = emptyDetails(1);
+		details.readConstants(readRetired(constants, value));
+
+		List<Throwable> failures = new ArrayList<>();
+		details.whenReadyFailed(failures::add);
+
+		IllegalStateException failure = new IllegalStateException("argument evaluation failed");
+		details.request(0, () -> { throw failure; });
+
+		Assert.assertEquals(List.of(failure), failures);
+		Assert.assertTrue("the failure path ends the reading", value.isDestroyed());
+		Assert.assertFalse(details.hasResources());
+	}
+
+	/**
+	 * When destroying a retired constant fails on the failure path, the handlers still receive
+	 * the failure of the argument request, which carries the cleanup failure as suppressed.
+	 */
+	@Test(timeout = 30000)
+	public void failedConstantCleanupStillReportsTheRequestFailure() {
+		CachedConstants constants = new CachedConstants();
+		Bytes value = new FailingDestroy(2, 1);
+		AcceleratedProcessDetails details = emptyDetails(1);
+		details.readConstants(readRetired(constants, value));
+
+		List<Throwable> failures = new ArrayList<>();
+		details.whenReadyFailed(failures::add);
+
+		IllegalStateException failure = new IllegalStateException("argument evaluation failed");
+		details.request(0, () -> { throw failure; });
+
+		Assert.assertEquals(List.of(failure), failures);
+		Assert.assertEquals(1, failure.getSuppressed().length);
+		Assert.assertEquals(FailingDestroy.MESSAGE, failure.getSuppressed()[0].getMessage());
+		Assert.assertTrue(value.isDestroyed());
 	}
 
 	/** A temporary that frees its memory on destroy and then reports a deallocation failure. */

@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect;
 
+import io.almostrealism.code.AdaptProducer;
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.Shape;
@@ -39,6 +40,7 @@ import org.almostrealism.collect.computations.IndexOfPositionComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.io.Console;
 
 import java.util.ArrayList;
@@ -587,6 +589,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * identifies the generated kernel and structurally identical gathers reuse one
 	 * compiled program instead of poisoning their enclosing scope's signature.</p>
 	 *
+	 * <p>A gather of a single value is evaluated on the host. Both inputs are resolved on the
+	 * first evaluation, and what their evaluables cache is released with the gather's own.</p>
+	 *
 	 * @param shape the output shape
 	 * @param collection the collection to read values from
 	 * @param index the producer of indices into the collection
@@ -600,17 +605,13 @@ public interface CollectionFeatures extends GradientFeatures {
 				args -> CollectionExpression.create(shape, idx -> args[1].getValueAt(args[2].getValueAt(idx).toInt())),
 				collection, index);
 		if (shape.getTotalSize() == 1 && Countable.isFixedCount(index)) {
-			exp.setShortCircuit(args -> {
-				Evaluable<? extends PackedCollection> out = ag -> new PackedCollection(1);
-				Evaluable<? extends PackedCollection> c = collection.get();
-				Evaluable<? extends PackedCollection> i = index.get();
-
-				PackedCollection col = c.evaluate(args);
-				PackedCollection idx = i.evaluate(args);
-				PackedCollection dest = out.evaluate(args);
-				dest.setFrom(0, col, (int) idx.toDouble(0), 1);
+			Producer<PackedCollection> gather = new AdaptProducer<>(() -> values -> {
+				PackedCollection dest = new PackedCollection(1);
+				dest.setFrom(0, (PackedCollection) values[0], (int) ((PackedCollection) values[1]).toDouble(0), 1);
 				return dest;
-			});
+			}, collection, index);
+			exp.setShortCircuit(new HardwareEvaluable<>(
+					() -> (Evaluable<PackedCollection>) gather.get(), null, null, false));
 		}
 
 		return exp;

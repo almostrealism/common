@@ -17,6 +17,7 @@
 package org.almostrealism.space;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -66,7 +67,7 @@ import java.util.stream.Stream;
  * @see Mesh
  * @see DimensionAware
  */
-public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>, DimensionAware {
+public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>, Memoizing, DimensionAware {
 	/** The mesh data containing triangle geometry for intersection testing. */
 	private MeshData data;
 
@@ -207,6 +208,16 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 		return accelerated ? data.evaluateIntersectionAccelerated(ray, args)
 				: data.evaluateIntersection(ray, args);
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the ray evaluable. The intersections of the last batch are kept, since they
+	 * are what {@link #evaluate} and {@link #getClosestNormal()} read by pixel position: they
+	 * cannot be computed again from the arguments of those evaluations.</p>
+	 */
+	@Override
+	public void releaseCachedValues() { Memoizing.release(ray); }
 
 	/**
 	 * Returns an evaluable that computes the surface normal at the closest intersection point.

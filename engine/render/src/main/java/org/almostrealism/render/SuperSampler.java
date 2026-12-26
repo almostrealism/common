@@ -18,6 +18,7 @@ package org.almostrealism.render;
 
 import org.almostrealism.collect.CollectionFeatures;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
@@ -27,6 +28,7 @@ import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * {@link SuperSampler} implements anti-aliasing by averaging multiple color samples
@@ -106,8 +108,8 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 				ev[i][j] = samples[i][j].get();
 			}));
 
-		return new Evaluable<>() {
-
+		/** Averages the samples, and releases what their evaluables have cached. */
+		class SampleEvaluable implements Evaluable<PackedCollection>, Memoizing {
 			@Override
 			public PackedCollection evaluate(Object... args) {
 				Pair pos = (Pair) args[0];
@@ -170,6 +172,13 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 					return destination;
 				};
 			}
-		};
+
+			@Override
+			public void releaseCachedValues() {
+				Stream.of(ev).flatMap(Stream::of).forEach(Memoizing::release);
+			}
+		}
+
+		return new SampleEvaluable();
 	}
 }

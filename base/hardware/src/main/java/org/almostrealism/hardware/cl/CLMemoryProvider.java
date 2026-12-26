@@ -35,6 +35,7 @@ import org.jocl.cl_event;
 import org.jocl.cl_mem;
 
 import java.lang.ref.Reference;
+import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -255,7 +256,15 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	}
 
 	/**
-	 * Creates a device-resident OpenCL buffer.
+	 * Creates a device-resident OpenCL buffer whose contents read as zero, as every
+	 * {@link MemoryProvider} guarantees for new memory. The OpenCL specification leaves the
+	 * contents of a buffer created by {@code clCreateBuffer} undefined, and drivers commonly
+	 * hand back a block another buffer released with its old contents, so the buffer is filled
+	 * with zeros on the transfer queue and the fill is waited for before the buffer is returned:
+	 * any command enqueued afterwards, on any queue of the context, sees the zeros.
+	 *
+	 * <p>A provider constructed without a transfer queue has no queue to fill on; it creates
+	 * the buffer from a zero-filled host region instead ({@code CL_MEM_COPY_HOST_PTR}).</p>
 	 *
 	 * @param len the number of elements to allocate
 	 * @return the created OpenCL buffer object
@@ -271,9 +280,42 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 			throw new UnsupportedOperationException("It is not possible to allocate " + sizeOf + " bytes of memory at once");
 		}
 
-		return allocateReserved(memoryUsed, memoryMax, sizeOf, () ->
-				CL.clCreateBuffer(getContext().getClContext(),
-						CL.CL_MEM_READ_WRITE, sizeOf, null, null));
+		return allocateReserved(memoryUsed, memoryMax, sizeOf, () -> {
+			if (queue == null) {
+				return CL.clCreateBuffer(getContext().getClContext(),
+						CL.CL_MEM_READ_WRITE | CL.CL_MEM_COPY_HOST_PTR, sizeOf,
+						Pointer.to(ByteBuffer.allocateDirect((int) sizeOf)), null);
+			}
+
+			cl_mem mem = CL.clCreateBuffer(getContext().getClContext(),
+					CL.CL_MEM_READ_WRITE, sizeOf, null, null);
+
+			try {
+				clear(mem, sizeOf);
+				return mem;
+			} catch (RuntimeException | Error e) {
+				CL.clReleaseMemObject(mem);
+				throw e;
+			}
+		});
+	}
+
+	/**
+	 * Sets every byte of {@code mem} to zero with {@code clEnqueueFillBuffer} on the transfer
+	 * queue, and blocks until the fill completes. The pattern is one element of this provider's
+	 * {@link #getNumberSize() number size}, which every buffer size is a multiple of. The time
+	 * taken is recorded in {@link #ioTime} as {@code clear}.
+	 *
+	 * @param mem   the buffer to clear
+	 * @param bytes the size of the buffer in bytes
+	 */
+	private void clear(cl_mem mem, long bytes) {
+		long start = System.nanoTime();
+		cl_event event = new cl_event();
+		CL.clEnqueueFillBuffer(queue, mem, Pointer.to(new byte[getNumberSize()]), getNumberSize(),
+				0, bytes, 0, null, event);
+		processEvent(event);
+		ioTime.addEntry("clear", System.nanoTime() - start);
 	}
 
 	/** {@inheritDoc} */

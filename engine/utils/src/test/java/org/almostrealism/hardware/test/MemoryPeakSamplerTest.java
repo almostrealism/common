@@ -42,18 +42,17 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 	public void peakOutlivesReleaseUntilReset() {
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
 			long before = allocatedMemory();
-			assertEquals(before, sampler.trackedBytes());
+			assertEquals(before, sampler.allocatedMemory());
 
 			PackedCollection buffer = new PackedCollection(SIZE);
 			buffer.fill(1.0);
 			long bufferBytes = allocatedMemory() - before;
 			assertTrue("the buffer must be tracked", bufferBytes > 0);
-			sampler.sampleTracked();
 			buffer.destroy();
 
 			long after = settledAllocatedMemory(before, SETTLE_MILLIS);
 			assertTrue("the peak must include the released buffer",
-					sampler.getPeakTracked() >= before + bufferBytes);
+					sampler.peakAllocatedMemory() >= before + bufferBytes);
 
 			MemoryPeakSampler.Reading reading = sampler.settle();
 			assertTrue(reading.peakTracked() >= before + bufferBytes);
@@ -62,7 +61,7 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 
 			sampler.resetPeaks();
 			assertTrue("a reset must drop the released buffer from the peak",
-					sampler.getPeakTracked() < before + bufferBytes);
+					sampler.peakAllocatedMemory() < before + bufferBytes);
 		}
 	}
 }

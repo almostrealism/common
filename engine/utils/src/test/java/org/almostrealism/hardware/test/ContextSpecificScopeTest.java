@@ -25,6 +25,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
@@ -113,5 +114,64 @@ public class ContextSpecificScopeTest extends TestSuiteBase {
 
 		assertSame("Outer value inside the scope", before, inside);
 		assertSame("Outer value after the scope", before, after);
+	}
+
+	/**
+	 * Visiting the available values reaches the value of every context, creates none where none
+	 * was asked for yet, and does not dispose of any.
+	 */
+	@Test(timeout = 60_000)
+	public void forEachAvailableVisitsOnlyCreatedValues() {
+		AtomicInteger created = new AtomicInteger();
+		List<Object> disposed = new ArrayList<>();
+		ContextSpecific<Object> specific = new DefaultContextSpecific<>(() -> {
+			created.incrementAndGet();
+			return new Object();
+		}, disposed::add);
+		specific.init();
+
+		try {
+			List<Object> visited = new ArrayList<>();
+			specific.forEachAvailable(visited::add);
+			assertEquals("Values visited before any was created", 0, visited.size());
+			assertEquals("Values created by the visit", 0, created.get());
+
+			Object outer = specific.getValue();
+			dc(() -> {
+				specific.forEachAvailable(visited::add);
+				assertEquals("Values visited while the scope has none", 1, visited.size());
+				assertSame(outer, visited.get(0));
+
+				Object inside = specific.getValue();
+				visited.clear();
+				specific.forEachAvailable(visited::add);
+				assertEquals("Values visited in the scope", 2, visited.size());
+				assertTrue("Both values were visited", visited.contains(outer) && visited.contains(inside));
+				assertEquals("Values disposed of by the visits", 0, disposed.size());
+				return inside;
+			});
+
+			assertEquals("Values created", 2, created.get());
+			assertSame("Outer value is still held", outer, specific.getValue());
+		} finally {
+			specific.destroy();
+		}
+	}
+
+	/** Visiting the available values of a thread-local holder reaches the values of other threads. */
+	@Test(timeout = 60_000)
+	public void forEachAvailableVisitsValuesOfEveryThread() throws InterruptedException {
+		ContextSpecific<Object> specific = new ThreadLocalContextSpecific<>(Object::new);
+		Object[] fromWorker = new Object[1];
+
+		Thread worker = new Thread(() -> fromWorker[0] = specific.getValue());
+		worker.start();
+		worker.join();
+
+		List<Object> visited = new ArrayList<>();
+		specific.forEachAvailable(visited::add);
+		assertEquals("Values visited", 1, visited.size());
+		assertSame("Worker's value was visited", fromWorker[0], visited.get(0));
+		specific.destroy();
 	}
 }

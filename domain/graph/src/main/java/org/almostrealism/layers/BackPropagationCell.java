@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
@@ -38,16 +39,26 @@ import java.util.function.Supplier;
  * cell of each {@link DefaultCellularLayer}. The downstream receptor is the backward
  * cell of the preceding layer in the network.</p>
  *
+ * <p>The cell owns the {@link BackPropagation} it is constructed with, and destroying the cell
+ * destroys it, releasing the memory the propagation allocated for the backward passes it built.
+ * A propagation must therefore be given to only one cell; every factory in this module creates a
+ * new one for each cell.</p>
+ *
  * @see BackPropagation
  * @see DefaultGradientPropagation
  * @see DefaultCellularLayer
  * @author Michael Murray
  */
-public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, CodeFeatures {
+public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, Destroyable, CodeFeatures {
 	/** The human-readable name for this cell, used in diagnostics and logging. */
 	private String name;
 
-	/** The gradient propagation strategy to invoke during backpropagation. */
+	/**
+	 * The gradient propagation strategy to invoke during backpropagation. The constructor's
+	 * contract makes this cell responsible for it, so {@link #destroy()} destroys it. It is not
+	 * {@link io.almostrealism.lifecycle.Owned}, because that annotation is reserved for values an
+	 * object creates itself.
+	 */
 	private final BackPropagation propagation;
 
 	/**
@@ -155,5 +166,17 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	public void setReceptor(Receptor<PackedCollection> next) {
 		Cell.warnReceptorReplacement(this, this.next);
 		this.next = next;
+	}
+
+	/**
+	 * Destroys the {@link BackPropagation} this cell was constructed with, releasing the memory
+	 * it allocated for the backward passes it built. Destroying the cell again is safe, since
+	 * {@link Destroyable#destroy()} is idempotent. Neither the forward input nor the downstream
+	 * receptor is released: this cell borrows both.
+	 */
+	@Override
+	public void destroy() {
+		if (propagation != null) propagation.destroy();
+		Destroyable.super.destroy();
 	}
 }

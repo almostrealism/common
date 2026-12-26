@@ -16,6 +16,7 @@
 
 package io.almostrealism.code;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 
 /**
@@ -26,9 +27,12 @@ import io.almostrealism.relation.Evaluable;
  * if all the supplied producers accept the exact same arguments in
  * the same order.
  *
+ * <p>It keeps nothing itself, and releases what the {@link Evaluable}s it combines have cached
+ * when it is asked to {@link #releaseCachedValues() release}.</p>
+ *
  * @author  Michael Murray
  */
-public class AdaptEvaluable<T> implements Evaluable<T> {
+public class AdaptEvaluable<T> implements Evaluable<T>, Memoizing {
 	/** The primary evaluable whose result type is produced. */
 	private Evaluable<T> p;
 
@@ -54,5 +58,16 @@ public class AdaptEvaluable<T> implements Evaluable<T> {
 		}
 
 		return p.evaluate(values);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the primary evaluable and to every argument evaluable.</p>
+	 */
+	@Override
+	public void releaseCachedValues() {
+		Memoizing.release(p);
+		for (Evaluable arg : args) Memoizing.release(arg);
 	}
 }

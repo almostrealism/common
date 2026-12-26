@@ -23,6 +23,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
+import org.almostrealism.hardware.CachedConstants;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
@@ -299,6 +300,14 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	private List<Runnable> destinationLeases;
 
 	/**
+	 * This invocation's reading of the cached constant argument values it binds (see
+	 * {@link CachedConstants}), which keeps them from being destroyed while it may still read
+	 * them. This instance owns it and {@link CachedConstants.Invocation#end() ends} it when its
+	 * resources are released, or when its dispatch will never be issued.
+	 */
+	private CachedConstants.Invocation constantReads;
+
+	/**
 	 * The temporary destinations this invocation created for its arguments (see
 	 * {@link #createTemporaryDestination(Evaluable, int)}). Only this instance creates them, it
 	 * owns them, and it {@link #destroy() destroys} them when it is itself destroyed.
@@ -467,6 +476,37 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
+	 * Takes ownership of this invocation's reading of cached constant argument values, which
+	 * this instance ends once its completion chain has fired ({@link #releaseResources()}) or
+	 * once its dispatch will never be issued ({@link #whenReadyFailed(Consumer)}).
+	 *
+	 * @param invocation the reading, already {@link CachedConstants.Invocation#bind bound}
+	 * @throws IllegalStateException if this instance already holds a reading
+	 */
+	public synchronized void readConstants(CachedConstants.Invocation invocation) {
+		if (constantReads != null) {
+			throw new IllegalStateException("The invocation already reads cached constants");
+		}
+
+		constantReads = invocation;
+	}
+
+	/**
+	 * Ends the reading of cached constant values this instance holds, if any, exactly once.
+	 * Safe to call only when nothing can still read those values.
+	 */
+	private void endConstantReads() {
+		CachedConstants.Invocation reads;
+
+		synchronized (this) {
+			reads = constantReads;
+			constantReads = null;
+		}
+
+		if (reads != null) reads.end();
+	}
+
+	/**
 	 * Creates a temporary destination of {@code size} elements for one of this invocation's
 	 * arguments, with {@link Evaluable#createDestination(int)}. The destination holds the
 	 * argument's value for this dispatch alone, or is a staging output that is copied out to the
@@ -524,29 +564,40 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 
 	/**
 	 * Returns true when this invocation holds anything that must be released once its
-	 * completion chain has fired: leased destination buffers, temporary destinations it
-	 * created, or temporary replacement buffers created for its arguments.
+	 * completion chain has fired: leased destination buffers, a reading of cached constant
+	 * values, temporary destinations it created, or temporary replacement buffers created for
+	 * its arguments.
 	 *
 	 * @return true when {@link #destroy()} has something to release
 	 */
 	public boolean hasResources() {
-		return hasDestinationLeases() || hasTemporaryDestinations() || !isEmpty();
+		return hasDestinationLeases() || hasConstantReads() || hasTemporaryDestinations() || !isEmpty();
 	}
 
 	/**
-	 * Releases the leased destination buffers ({@link #releaseDestinationLeases()}) and the
+	 * Returns whether this instance holds a reading of cached constant values that has not ended.
+	 *
+	 * @return true when {@link #readConstants} was called and the reading has not been ended
+	 */
+	private synchronized boolean hasConstantReads() {
+		return constantReads != null;
+	}
+
+	/**
+	 * Releases the leased destination buffers ({@link #releaseDestinationLeases()}), ends its
+	 * reading of cached constant values ({@link #readConstants}), and releases the
 	 * temporary buffers its arguments were replaced with
 	 * ({@link MemoryReplacementManager#releaseTemporaries()}). The same condition applies as
 	 * for {@link #releaseDestinationLeases()}: call only once the completion from
 	 * {@link #getSemaphore()} has fired.
 	 *
-	 * <p>Both phases are always attempted: destination-lease callbacks are arbitrary
+	 * <p>Every phase is always attempted: destination-lease callbacks are arbitrary
 	 * {@link Runnable}s and may throw, but a failure returning a lease must not leave the
-	 * temporary replacement buffers unreleased (nor vice versa). The first failure from either
-	 * phase is rethrown once both have run, with any later ones attached to it as suppressed.</p>
+	 * temporary replacement buffers unreleased (nor vice versa). The first failure from any
+	 * phase is rethrown once all have run, with any later ones attached to it as suppressed.</p>
 	 */
 	public void releaseResources() {
-		Try.runAll(List.<Runnable>of(this::releaseDestinationLeases,
+		Try.runAll(List.<Runnable>of(this::releaseDestinationLeases, this::endConstantReads,
 				replacementManager::releaseTemporaries));
 	}
 
@@ -910,7 +961,12 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	/**
 	 * Settles {@code pending}, listeners already taken from this instance, with {@code failure}
 	 * instead of running them, exactly as {@link #failListeners(Throwable)} settles the
-	 * listeners it takes.
+	 * listeners it takes. A failure to release the cached constants this instance reads is
+	 * attached to {@code failure} as suppressed, so that the handlers always run.
+	 *
+	 * <p>Only that reading is ended here, because only the kernel that will never run reads the
+	 * constants. The temporary and leased destinations are not released: the evaluations of the
+	 * other arguments may already have been requested, and may still be writing into them.</p>
 	 *
 	 * @param pending the taken listeners that will never run
 	 * @param failure the failure that prevents them from running
@@ -928,6 +984,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 			pending.forEach(r -> readyLatch.countDown());
 		}
 
+		Try.runAfterFailure(failure, this::endConstantReads);
 		handlers.forEach(h -> h.accept(failure));
 	}
 
