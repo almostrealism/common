@@ -23,6 +23,7 @@ import org.almostrealism.dsl.PdslInterpreter;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.model.Block;
+import org.almostrealism.studio.dsl.audio.AudioDspPrimitives;
 import org.almostrealism.studio.routing.MixdownRoutingResolver;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -93,7 +94,7 @@ public class PdslTraceForEachFallbackTest extends TestSuiteBase {
 	 */
 	private PdslTrace traceBuild() {
 		PdslTrace trace = new PdslTrace();
-		PdslLoader loader = MixdownRoutingResolver.newLoader(trace);
+		PdslLoader loader = new PdslLoader(AudioDspPrimitives::registerWith, trace);
 		Map<String, Object> args = new HashMap<>();
 		args.put("channels", CHANNELS);
 		args.put("gains", new PackedCollection(CHANNELS).fill(0.5));

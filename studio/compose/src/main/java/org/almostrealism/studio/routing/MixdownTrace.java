@@ -35,9 +35,9 @@ import java.util.Objects;
  * <p>Obtained from {@code AudioSceneRealtimeRunner.traceMixdown}. A trace is not a playback
  * build: producing one records nothing into the scene's {@link MixdownRoutingState} (so none of
  * its listeners hear of it), never reports a runtime failure to
- * {@link MixdownRoutingResolver}, and releases every block and argument collection it built
- * before it is returned. Its blocks are therefore never evaluated;
- * the trace carries shapes and structure, not audio.</p>
+ * {@link MixdownRoutingResolver}, and releases the block and every argument collection it built
+ * (see {@link MixdownRoutingResolver#dryRun}) before it is returned. Its blocks are therefore
+ * never evaluated; the trace carries shapes and structure, not audio.</p>
  *
  * <p>A trace is <em>not available</em> when the mixdown is not built from a routing document at
  * all — the PDSL mixdown is switched off ({@link org.almostrealism.studio.arrange.MixdownManager#enablePdslMixdown})
@@ -47,7 +47,9 @@ import java.util.Objects;
  *
  * <p>An application that embeds the visualiser wraps {@link #getTrace()} in the shared
  * visualisation envelope (the tools module's {@code PdslTraceEnvelope.wrap}) and attaches
- * {@link #getChannelAttrs()} to the channel nodes it draws.</p>
+ * {@link #getChannelAttrs()} to channel nodes of its own. They describe scene channels, not nodes of
+ * the trace: a {@code for each channel} statement is one block over every channel, whose body may
+ * have been built once for all of them.</p>
  */
 public final class MixdownTrace {
 	/** Annotation key: the scene channel index. */
@@ -61,9 +63,6 @@ public final class MixdownTrace {
 
 	/** Annotation key: whether the traced layer sends the channel to its reverb bus. */
 	public static final String ATTR_REVERB_SEND = "reverbSend";
-
-	/** The channel selection traced. */
-	private final List<Integer> channels;
 
 	/** Why no trace is available, or {@code null} when one is. */
 	private final String unavailableReason;
@@ -83,17 +82,15 @@ public final class MixdownTrace {
 	/**
 	 * Holds a trace or the reason there is none.
 	 *
-	 * @param channels          the channel selection
 	 * @param unavailableReason the reason, or {@code null} when a trace is available
 	 * @param layerName         the traced layer, or {@code null}
 	 * @param trace             the trace, or {@code null}
 	 * @param resolution        the traced resolution, or {@code null}
 	 * @param channelAttrs      the per-channel annotations
 	 */
-	private MixdownTrace(List<Integer> channels, String unavailableReason, String layerName,
+	private MixdownTrace(String unavailableReason, String layerName,
 						 PdslTrace trace, MixdownRoutingResolution resolution,
 						 List<Map<String, Object>> channelAttrs) {
-		this.channels = List.copyOf(channels);
 		this.unavailableReason = unavailableReason;
 		this.layerName = layerName;
 		this.trace = trace;
@@ -104,31 +101,28 @@ public final class MixdownTrace {
 	}
 
 	/**
-	 * Returns a trace that is not available for a channel selection.
+	 * Returns a trace that is not available.
 	 *
-	 * @param channels the channel selection
-	 * @param reason   why the mixdown is not built from a routing document
+	 * @param reason why the mixdown is not built from a routing document
 	 * @return the unavailable trace
 	 */
-	public static MixdownTrace notAvailable(List<Integer> channels, String reason) {
-		return new MixdownTrace(channels, Objects.requireNonNull(reason), null, null, null,
-				List.of());
+	public static MixdownTrace notAvailable(String reason) {
+		return new MixdownTrace(Objects.requireNonNull(reason), null, null, null, List.of());
 	}
 
 	/**
 	 * Returns an available trace.
 	 *
-	 * @param channels        the channel selection traced
 	 * @param layerName       the mixdown layer traced
 	 * @param trace           the recorded trace (possibly carrying a build error)
 	 * @param resolution      the resolution the traced program came from
 	 * @param channelAttrs    one annotation per channel, in selection order
 	 * @return the trace
 	 */
-	public static MixdownTrace of(List<Integer> channels, String layerName, PdslTrace trace,
+	public static MixdownTrace of(String layerName, PdslTrace trace,
 								  MixdownRoutingResolution resolution,
 								  List<Map<String, Object>> channelAttrs) {
-		return new MixdownTrace(channels, null, Objects.requireNonNull(layerName),
+		return new MixdownTrace(null, Objects.requireNonNull(layerName),
 				Objects.requireNonNull(trace), Objects.requireNonNull(resolution), channelAttrs);
 	}
 
@@ -156,9 +150,6 @@ public final class MixdownTrace {
 
 	/** Returns why no trace is available, or {@code null} when one is. */
 	public String getUnavailableReason() { return unavailableReason; }
-
-	/** Returns the channel selection traced. */
-	public List<Integer> getChannels() { return channels; }
 
 	/** Returns the mixdown layer traced, or {@code null} when not available. */
 	public String getLayerName() { return layerName; }

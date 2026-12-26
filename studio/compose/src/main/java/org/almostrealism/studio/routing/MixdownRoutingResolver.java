@@ -22,7 +22,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
-import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.model.Block;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
@@ -121,18 +120,7 @@ public final class MixdownRoutingResolver {
 	 * @return a new loader
 	 */
 	public static PdslLoader newLoader() {
-		return newLoader(null);
-	}
-
-	/**
-	 * Creates a loader with the audio primitives registered that records one processing run into
-	 * {@code trace}. A traced loader builds exactly what an untraced one does; it is single-run.
-	 *
-	 * @param trace the trace to record into, or {@code null} for an ordinary loader
-	 * @return a new loader
-	 */
-	public static PdslLoader newLoader(PdslTrace trace) {
-		return new PdslLoader(AudioDspPrimitives::registerWith, trace);
+		return new PdslLoader(AudioDspPrimitives::registerWith);
 	}
 
 	/**
@@ -303,18 +291,39 @@ public final class MixdownRoutingResolver {
 			return fail(routing, MixdownRoutingCheck.CONTRACT, violation);
 		}
 
+		try {
+			dryRun(loader, program, layerName, inputShape, argsFactory);
+		} catch (Exception e) {
+			return fail(routing, MixdownRoutingCheck.BUILD, describe(e));
+		}
+
+		return MixdownRoutingResolution.accepted(routing, program);
+	}
+
+	/**
+	 * Builds a mixdown layer without compiling or running it, then releases the built block and
+	 * the argument map it was built from. This is the {@link MixdownRoutingCheck#BUILD} check
+	 * and, with a loader that records a {@link org.almostrealism.dsl.PdslTrace}, the build a
+	 * {@link MixdownTrace} shows.
+	 *
+	 * @param loader      the loader to build with
+	 * @param program     the parsed program that declares the layer
+	 * @param layerName   the layer to build
+	 * @param inputShape  the layer's input shape
+	 * @param argsFactory produces the layer's argument map, freshly allocated for this build
+	 * @throws RuntimeException if the argument map or the layer cannot be built
+	 */
+	public static void dryRun(PdslLoader loader, PdslNode.Program program, String layerName,
+							  TraversalPolicy inputShape,
+							  Function<String, Map<String, Object>> argsFactory) {
 		Map<String, Object> args = null;
 		Block block = null;
 		try {
 			args = argsFactory.apply(layerName);
 			block = loader.buildLayer(program, layerName, inputShape, args);
-		} catch (Exception e) {
-			return fail(routing, MixdownRoutingCheck.BUILD, describe(e));
 		} finally {
 			releaseDryRun(args, block);
 		}
-
-		return MixdownRoutingResolution.accepted(routing, program);
 	}
 
 	/**

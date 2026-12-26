@@ -21,7 +21,6 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.AudioSceneRealtimeRunner;
@@ -67,15 +66,11 @@ public class MixdownTraceTest extends TestSuiteBase {
 	/** The PDSL mixdown switch as it was before the test. */
 	private boolean pdsl;
 
-	/** The hardware layer's constant cache switch as it was before the test. */
-	private boolean constantCache;
-
 	/** Creates a two-channel scene and forgets cached routing outcomes. */
 	@Before
 	public void createScene() {
 		efx = MixdownManager.enableEfx;
 		pdsl = MixdownManager.enablePdslMixdown;
-		constantCache = ProcessDetailsFactory.enableConstantCache;
 		MixdownManager.enablePdslMixdown = true;
 		MixdownRoutingResolver.clearCache();
 		scene = new AudioScene<>(120.0, CHANNELS, AudioScene.DEFAULT_DELAY_LAYERS, OutputLine.sampleRate);
@@ -87,7 +82,6 @@ public class MixdownTraceTest extends TestSuiteBase {
 	public void destroyScene() {
 		MixdownManager.enableEfx = efx;
 		MixdownManager.enablePdslMixdown = pdsl;
-		ProcessDetailsFactory.enableConstantCache = constantCache;
 		MixdownRoutingResolver.clearCache();
 		if (scene != null) scene.destroy();
 	}
@@ -150,7 +144,8 @@ public class MixdownTraceTest extends TestSuiteBase {
 			MixdownManager.enableEfx = effects;
 			MixdownTrace trace = trace();
 			assertBuilt(trace);
-			Assert.assertEquals(List.of(0, 1), trace.getChannels());
+			Assert.assertEquals(List.of(0, 1), trace.getChannelAttrs().stream()
+					.map(attrs -> attrs.get(MixdownTrace.ATTR_CHANNEL)).toList());
 
 			int rows = effects ? CHANNELS * 2 : CHANNELS;
 			List<PdslTrace.BlockRecord> built = trace.getTrace().getBuilt();
@@ -171,6 +166,22 @@ public class MixdownTraceTest extends TestSuiteBase {
 					+ " (input " + input + ")");
 			Assert.assertTrue("the built plane must be one multi-channel block", multiChannel);
 		}
+	}
+
+	/**
+	 * The visualiser's payload is rendered from what the trace recorded, not from the blocks it
+	 * refers to, so it is complete although the traced build has been released.
+	 */
+	@Test(timeout = 600000)
+	public void payloadRendersAfterRelease() {
+		MixdownTrace trace = trace();
+		assertBuilt(trace);
+
+		Map<String, Object> built = ((List<Map<String, Object>>) trace.getTrace().toPayload().get("stages"))
+				.stream().filter(stage -> "built".equals(stage.get("id"))).findFirst().orElseThrow();
+		List<Map<String, Object>> items = (List<Map<String, Object>>) built.get("items");
+		Assert.assertEquals(trace.getTrace().getBuilt().size(), items.size());
+		Assert.assertEquals(List.of(1, FRAMES), items.get(items.size() - 1).get("outputShape"));
 	}
 
 	/** The per-channel annotations follow the effects and reverb lists as they are toggled. */
@@ -273,10 +284,10 @@ public class MixdownTraceTest extends TestSuiteBase {
 		scene.getMixdownRouting().addListener(heard::add);
 
 		MixdownTrace reordered = new AudioSceneRealtimeRunner(scene).traceMixdown(List.of(1, 0), FRAMES);
-		assertNotAvailable(reordered);
+		assertNotAvailable(reordered, List.of(1, 0));
 
 		MixdownManager.enablePdslMixdown = false;
-		assertNotAvailable(trace());
+		assertNotAvailable(trace(), List.of(0, 1));
 
 		Assert.assertTrue(heard.isEmpty());
 		Assert.assertNull(scene.getMixdownRouting().getStatus());
@@ -285,12 +296,13 @@ public class MixdownTraceTest extends TestSuiteBase {
 	/**
 	 * Asserts a trace is not available and carries nothing but the reason.
 	 *
-	 * @param trace the trace
+	 * @param trace    the trace
+	 * @param channels the channel selection traced
 	 */
-	private static void assertNotAvailable(MixdownTrace trace) {
+	private static void assertNotAvailable(MixdownTrace trace, List<Integer> channels) {
 		Assert.assertFalse(trace.isAvailable());
 		Assert.assertNotNull(trace.getUnavailableReason());
-		Assert.assertEquals(MixdownRoutingResolver.capabilityViolation(trace.getChannels()),
+		Assert.assertEquals(MixdownRoutingResolver.capabilityViolation(channels),
 				trace.getUnavailableReason());
 		Assert.assertNull(trace.getTrace());
 		Assert.assertNull(trace.getLayerName());
@@ -378,14 +390,9 @@ public class MixdownTraceTest extends TestSuiteBase {
 	 * nothing refers to — such as the temporary results of evaluating the scene's automation
 	 * into its argument map — so a block or argument collection a trace failed to release, being
 	 * still referred to by the held trace, would remain in the reading.
-	 *
-	 * <p>The hardware layer's constant cache is off here: it keeps the constant arguments of the
-	 * last invocation on each shared compiled operation, which outlives any trace, so whether
-	 * they are in a reading depends on what else ran in the JVM.</p>
 	 */
 	@Test(timeout = 600000)
 	public void traceReleasesBuiltBlocks() throws InterruptedException {
-		ProcessDetailsFactory.enableConstantCache = false;
 		for (boolean effects : new boolean[] { true, false }) {
 			MixdownManager.enableEfx = effects;
 			assertBuilt(trace());
