@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.persist.assets.Mxfp4Tensor;
 
 import java.util.HashMap;
@@ -91,7 +92,7 @@ public class GptOssSyntheticCheckpoint implements CollectionFeatures {
 
 			for (String projection : new String[] {GptOssConfig.GATE_UP_PROJ, GptOssConfig.DOWN_PROJ}) {
 				TraversalPolicy shape = config.expertProjectionShape(projection);
-				int groups = shape.length(2) / Mxfp4Tensor.BLOCK_SIZE;
+				int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 				String name = prefix + "mlp.experts." + projection;
 				put(name + "_blocks", randomExperts
 						? bytes(0, 256, shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES)

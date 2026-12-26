@@ -674,7 +674,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 */
 	private Function<TraversalPolicy, CellularLayer> callDense(List<Object> args) {
 		if (args.size() == 1 && args.get(0) instanceof Producer) {
-			return dense((Producer<PackedCollection>) args.get(0));
+			return dense((Producer<PackedCollection>) args.get(0), null);
 		} else if (args.size() == 1) {
 			return dense((PackedCollection) args.get(0));
 		} else if (args.size() == 2

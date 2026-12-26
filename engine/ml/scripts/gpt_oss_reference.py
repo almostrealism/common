@@ -43,8 +43,17 @@ Usage::
     python3 gpt_oss_reference.py /path/to/gpt-oss-20b --ids 12194 11 1495 553 290 --layers 2 \\
         --fixture /path/to/gpt-oss-20b-parity
 
+``--synthetic SEED`` first writes a small random checkpoint in the published layout (the names,
+shapes, unsigned-byte MXFP4 blocks and ``config.json`` fields of the release, at the sizes of
+``SYNTHETIC_CONFIG``) to the checkpoint directory, which must not exist. The fixture committed under
+``engine/ml/src/test/resources/gptoss/parity``, which the test reads unless it is given another, is
+the one written by::
+
+    python3 gpt_oss_reference.py /tmp/gpt-oss-synthetic --synthetic 7 \\
+        --ids 3 17 5 11 2 19 7 13 --fixture ../src/test/resources/gptoss/parity
+
 The ids are tokens of the published ``o200k_harmony`` vocabulary; any ids below ``vocab_size``
-serve for parity. The fixture of a two-layer decoder is about 10 GB, and writing it needs several
+serve for parity. The fixture of a two-layer decoder is about 8 GB, and writing it needs several
 times that in memory, mostly for the embeddings and ``lm_head``.
 """
 
@@ -61,6 +70,57 @@ from safetensors_extractor import ShardedCheckpoint, write_state_dictionary  # n
 FP4_VALUES = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
                        -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0], dtype=np.float32)
 SWIGLU_ALPHA = 1.702
+
+# The sizes of the synthetic checkpoint. The prompt outgrows the sliding window, and the SwiGLU limit
+# is low enough that both clamps take effect on random experts.
+SYNTHETIC_CONFIG = {
+    "hidden_size": 32, "intermediate_size": 32, "num_hidden_layers": 2,
+    "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8, "vocab_size": 24,
+    "sliding_window": 3, "layer_types": ["sliding_attention", "full_attention"],
+    "num_local_experts": 4, "num_experts_per_tok": 2, "swiglu_limit": 1.0,
+    "rms_norm_eps": 1e-5, "rope_theta": 150000,
+    "rope_scaling": {"rope_type": "yarn", "factor": 32.0, "beta_fast": 32.0, "beta_slow": 1.0,
+                     "original_max_position_embeddings": 4096, "truncate": False}}
+
+
+def write_synthetic_checkpoint(directory, seed):
+    """Write a random checkpoint of ``SYNTHETIC_CONFIG`` with the published names, shapes and layout."""
+    from safetensors.numpy import save_file
+
+    c = SYNTHETIC_CONFIG
+    rng = np.random.default_rng(seed)
+    dim, experts = c["hidden_size"], c["num_local_experts"]
+    query = c["num_attention_heads"] * c["head_dim"]
+    kv = c["num_key_value_heads"] * c["head_dim"]
+
+    def normal(mean, scale, *shape):
+        return rng.normal(mean, scale, shape).astype(np.float32)
+
+    state = {"model.embed_tokens.weight": normal(0, 0.5, c["vocab_size"], dim),
+             "model.norm.weight": normal(1, 0.1, dim),
+             "lm_head.weight": normal(0, 0.2, c["vocab_size"], dim)}
+    for layer in range(c["num_hidden_layers"]):
+        base = f"model.layers.{layer}."
+        state[base + "input_layernorm.weight"] = normal(1, 0.1, dim)
+        state[base + "post_attention_layernorm.weight"] = normal(1, 0.1, dim)
+        for name, rows, cols in (("q_proj", query, dim), ("k_proj", kv, dim),
+                                 ("v_proj", kv, dim), ("o_proj", dim, query)):
+            state[base + f"self_attn.{name}.weight"] = normal(0, 0.2, rows, cols)
+            state[base + f"self_attn.{name}.bias"] = normal(0, 0.1, rows)
+        state[base + "self_attn.sinks"] = normal(0, 1, c["num_attention_heads"])
+        state[base + "mlp.router.weight"] = normal(0, 0.3, experts, dim)
+        state[base + "mlp.router.bias"] = normal(0, 0.3, experts)
+        for name, rows, cols in (("gate_up_proj", 2 * c["intermediate_size"], dim),
+                                 ("down_proj", dim, c["intermediate_size"])):
+            expert = base + "mlp.experts." + name
+            state[expert + "_blocks"] = rng.integers(0, 256, (experts, rows, cols // 32, 16), np.uint8)
+            state[expert + "_scales"] = rng.integers(122, 126, (experts, rows, cols // 32), np.uint8)
+            state[expert + "_bias"] = normal(0, 0.1, experts, rows)
+
+    os.makedirs(directory)
+    save_file(state, os.path.join(directory, "model.safetensors"))
+    with open(os.path.join(directory, "config.json"), "w") as handle:
+        json.dump(c, handle, indent=1)
 
 
 def decode_mxfp4(blocks, scales):
@@ -91,6 +151,8 @@ class GptOssReference:
         self.rope = c["rope_scaling"]
         if self.rope.get("rope_type") != "yarn":
             raise ValueError("expected yarn rotary scaling, not " + str(self.rope.get("rope_type")))
+        if self.rope.get("truncate", True):
+            raise ValueError("expected unrounded yarn ramp bounds, but rope_scaling does not set truncate to false")
         self.checkpoint = ShardedCheckpoint(directory)
         self.read = set()
 
@@ -218,10 +280,15 @@ def main():
     parser.add_argument("--layers", type=int, help="run only the first layers (even; all by default)")
     parser.add_argument("--top", type=int, default=10, help="highest logits reported per position")
     parser.add_argument("--fixture", help="directory the parity fixture is written to")
+    parser.add_argument("--synthetic", type=int, metavar="SEED",
+                        help="first write a small random checkpoint to the checkpoint directory")
     args = parser.parse_args()
 
     if args.layers is not None and (args.layers <= 0 or args.layers % 2 != 0):
         parser.error("--layers must be a positive even number")
+
+    if args.synthetic is not None:
+        write_synthetic_checkpoint(args.checkpoint, args.synthetic)
 
     model = GptOssReference(args.checkpoint, args.layers)
     logits = model.logits(args.ids)

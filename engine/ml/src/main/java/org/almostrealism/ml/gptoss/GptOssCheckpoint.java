@@ -22,6 +22,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.persist.assets.Mxfp4Tensor;
 
 import java.util.ArrayList;
@@ -119,7 +120,7 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 			}
 
 			this.weights = published.restructured(removed, added, fills);
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | Error e) {
 			destroy();
 			throw e;
 		}
@@ -136,7 +137,7 @@ public class GptOssCheckpoint implements WeightGroup, Destroyable {
 	 */
 	private Supplier<Runnable> decode(StateDictionary published, String name, PackedCollection destination) {
 		TraversalPolicy shape = destination.getShape();
-		int groups = shape.length(2) / Mxfp4Tensor.BLOCK_SIZE;
+		int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 		PackedCollection blocks = published.require(name + "_blocks",
 				shape(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
 		PackedCollection scales = published.require(name + "_scales",

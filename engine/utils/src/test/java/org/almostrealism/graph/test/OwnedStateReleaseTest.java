@@ -139,7 +139,7 @@ public class OwnedStateReleaseTest extends TestSuiteBase implements AllocationTe
 		PackedCollection router = pack(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8).reshape(shape(4, 2));
 		double lastWeight = router.toDouble(7);
 
-		TopKRoutingBlock single = new TopKRoutingBlock(shape(2), router, 2, true);
+		TopKRoutingBlock single = new TopKRoutingBlock(shape(2), router, null, 2, true);
 		PackedCollection chosen = single.getChosen();
 		PackedCollection gates = single.getGates();
 		single.destroy();
@@ -147,7 +147,7 @@ public class OwnedStateReleaseTest extends TestSuiteBase implements AllocationTe
 		assertTrue(chosen.isDestroyed());
 		assertTrue(gates.isDestroyed());
 
-		SequenceTopKRoutingBlock sequence = new SequenceTopKRoutingBlock(shape(3, 2), router, 2, true);
+		SequenceTopKRoutingBlock sequence = new SequenceTopKRoutingBlock(shape(3, 2), router, null, 2, true);
 		PackedCollection sequenceGates = sequence.getGates();
 		sequence.destroy();
 		sequence.destroy();

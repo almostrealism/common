@@ -33,8 +33,8 @@ import org.almostrealism.model.Block;
  * row, zero where a row was not routed to a member; it has one slot per member, each computing that
  * member for every row, so each member's weights are read once however many rows chose it.</p>
  *
- * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, int, boolean)
- * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
+ * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, PackedCollection, int, boolean)
+ * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, PackedCollection, int, boolean)
  */
 public interface MixtureRouting extends Block {
 

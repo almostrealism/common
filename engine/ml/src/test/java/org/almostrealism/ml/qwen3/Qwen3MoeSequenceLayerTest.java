@@ -148,7 +148,8 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 		int k = 2;
 		PackedCollection router = gaussian(1.0, EXPERTS, DIM);
 		PackedCollection input = gaussian(1.0, 1, POSITIONS, DIM);
-		SequenceTopKRoutingBlock routing = sequenceTopKRouting(shape(1, POSITIONS, DIM), router, k, false);
+		SequenceTopKRoutingBlock routing =
+				sequenceTopKRouting(shape(1, POSITIONS, DIM), router, null, k, false);
 
 		Model model = new Model(shape(1, POSITIONS, DIM));
 		model.add(routing);

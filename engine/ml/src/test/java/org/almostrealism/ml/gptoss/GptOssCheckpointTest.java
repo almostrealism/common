@@ -310,6 +310,51 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 	}
 
 	/**
+	 * YaRN with rounded ramp bounds, which the decoder does not compute, is rejected, and so is a
+	 * {@code rope_scaling} section without the option, since YaRN rounds them by default.
+	 */
+	@Test(timeout = 60000)
+	public void truncatedYarnIsRejected() throws Exception {
+		ObjectNode rounded = published20b(24);
+		((ObjectNode) rounded.get("rope_scaling")).put("truncate", true);
+		assertRejected(rounded, "truncate");
+
+		ObjectNode unstated = published20b(24);
+		((ObjectNode) unstated.get("rope_scaling")).remove("truncate");
+		assertRejected(unstated, "truncate");
+	}
+
+	/**
+	 * A window of no tokens, and a router that chooses no experts or more than there are, are
+	 * rejected; choosing every expert is accepted. A projection the experts do not have has no
+	 * shape.
+	 */
+	@Test(timeout = 60000)
+	public void impossibleSizesAreRejected() throws Exception {
+		ObjectNode window = published20b(24);
+		window.put("sliding_window", 0);
+		assertRejected(window, "sliding window");
+
+		ObjectNode choice = published20b(24);
+		choice.put("num_experts_per_tok", 0);
+		assertRejected(choice, "Cannot choose 0 of 32");
+		choice.put("num_experts_per_tok", 33);
+		assertRejected(choice, "Cannot choose 33 of 32");
+		choice.put("num_experts_per_tok", 32);
+		GptOssConfig config = GptOssConfig.fromCheckpoint(choice, 64);
+		Assert.assertEquals(32, config.expertsPerToken);
+
+		try {
+			config.expertProjectionShape("up_proj");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("up_proj"));
+			return;
+		}
+
+		Assert.fail("up_proj was given a shape");
+	}
+
+	/**
 	 * Returns the published gpt-oss-20b configuration with a given number of alternating layer
 	 * types.
 	 *
@@ -353,8 +398,8 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 	 * @return the value
 	 */
 	private static double decode(double[] blocks, double[] scales, int index) {
-		int block = index / Mxfp4Tensor.BLOCK_SIZE;
-		int k = index % Mxfp4Tensor.BLOCK_SIZE;
+		int block = index / GgmlType.MXFP4.getBlockSize();
+		int k = index % GgmlType.MXFP4.getBlockSize();
 		int packed = (int) blocks[block * Mxfp4Tensor.BLOCK_BYTES + k / 2];
 		int code = k % 2 == 0 ? packed & 0xF : packed >> 4;
 		return FP4[code] * Math.pow(2.0, scales[block] - 127);

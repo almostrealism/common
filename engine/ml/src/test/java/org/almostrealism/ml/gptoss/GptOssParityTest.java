@@ -20,11 +20,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.qwen3.CheckpointJson;
-import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
-import org.almostrealism.util.TestUtils;
 import org.junit.Assert;
-import org.junit.Assume;
 import org.junit.Test;
 
 import java.nio.file.Files;
@@ -32,41 +29,43 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 /**
- * Runs a gpt-oss decoder built from the published weights through {@code /pdsl/gpt_oss.pdsl} and
+ * Runs a gpt-oss decoder built from a checkpoint in the published layout through {@code /pdsl/gpt_oss.pdsl} and
  * compares its logits with those of {@code engine/ml/scripts/gpt_oss_reference.py}, a numpy
  * transcription of the published architecture that shares no code with the framework.
  *
- * <p>The fixture is a directory the script writes on a host that has the weights (see
- * {@code engine/ml/src/main/java/org/almostrealism/ml/gptoss/README.md}): {@code config.json},
- * the published configuration truncated to the first layers; {@code weights/}, those layers'
- * tensors under their published names; and {@code reference.json}, the prompt and the reference's
- * highest logits at every position. Its location is the {@value #FIXTURE_PROPERTY} system property
- * or environment variable. Outside the pipeline profile, where comparison tests run, the test
- * fails, saying why, when the location is not given or the directory does not hold the
- * fixture.</p>
+ * <p>The fixture is a directory the script writes: {@code config.json}, the checkpoint's
+ * configuration; {@code weights/}, its tensors under their published names; and
+ * {@code reference.json}, the prompt and the reference's highest logits at every position. The one
+ * at {@value #FIXTURE_RESOURCE} holds a small random checkpoint, so the test runs on every host; it
+ * shows that the decoder computes the architecture as the script reads it. The
+ * {@value #FIXTURE_PROPERTY} system property or environment variable names another, such as one
+ * written from the released weights (see
+ * {@code engine/ml/src/main/java/org/almostrealism/ml/gptoss/README.md}). The test fails, saying
+ * why, when the directory does not hold a fixture.</p>
  */
 public class GptOssParityTest extends TestSuiteBase {
 	/** The system property, or environment variable, naming the fixture directory. */
 	public static final String FIXTURE_PROPERTY = "AR_GPT_OSS_FIXTURE";
 
+	/** The classpath directory of the fixture that is read when no other is named. */
+	private static final String FIXTURE_RESOURCE = "/gptoss/parity";
+
 	/** The number of highest logits compared at every position. */
 	private static final int TOP = 5;
 
 	/**
-	 * Agreement required of each logit. Both computations read the same bfloat16 weights widened
-	 * to 32-bit floats and decode the experts exactly; they differ only in summation order.
+	 * Agreement required of each logit. Both computations read the same weights as 32-bit
+	 * floats and decode the experts exactly; they differ only in summation order.
 	 */
 	private static final double TOLERANCE = 5e-3;
 
 	/** Every position's highest logits agree with the reference decoder. */
 	@Test(timeout = 2400000)
-	@TestDepth(3)
 	public void logitsMatchReference() throws Exception {
-		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
 		String location = System.getProperty(FIXTURE_PROPERTY, System.getenv(FIXTURE_PROPERTY));
-		Assert.assertNotNull("No gpt-oss parity fixture: set " + FIXTURE_PROPERTY
-				+ " to a directory written by engine/ml/scripts/gpt_oss_reference.py --fixture", location);
-		Path fixture = Paths.get(location);
+		Path fixture = location == null
+				? Paths.get(GptOssParityTest.class.getResource(FIXTURE_RESOURCE).toURI()) : Paths.get(location);
+		log("fixture=" + fixture);
 		for (String part : new String[] {"config.json", "weights", "reference.json"}) {
 			Assert.assertTrue("The gpt-oss parity fixture at " + fixture + " has no " + part,
 					Files.exists(fixture.resolve(part)));

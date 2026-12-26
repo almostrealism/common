@@ -194,6 +194,21 @@ public class TransformerConfig {
 	}
 
 	/**
+	 * Requires a mixture of experts to choose at least one expert for each token, and no more than
+	 * it has.
+	 *
+	 * @param expertsPerToken number of experts chosen for each token
+	 * @param experts         number of experts in each layer
+	 * @throws IllegalArgumentException if that many cannot be chosen
+	 */
+	protected static void requireExpertChoice(int expertsPerToken, int experts) {
+		if (expertsPerToken <= 0 || expertsPerToken > experts) {
+			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
+					+ experts + " experts");
+		}
+	}
+
+	/**
 	 * Returns this configuration as the {@code settings} argument of a PDSL model, which reads
 	 * each entry as {@code settings.<name>}: {@code dim}, {@code hidden_dim}, {@code layers},
 	 * {@code heads}, {@code kv_heads}, {@code head_size}, {@code vocab_size} and {@code seq_len}.

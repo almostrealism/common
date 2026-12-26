@@ -130,6 +130,41 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	}
 
 	/**
+	 * YaRN frequencies are undefined for a factor below one (or not a number), an original context
+	 * that is not positive, and turn thresholds that are not {@code betaFast > betaSlow > 0}; each
+	 * is rejected rather than computed as a meaningless ramp.
+	 */
+	@Test(timeout = 60000)
+	public void yarnRejectsUndefinedParameters() {
+		assertYarnRejected(0.5, 4096, 32.0, 1.0);
+		assertYarnRejected(Double.NaN, 4096, 32.0, 1.0);
+		assertYarnRejected(32.0, 0, 32.0, 1.0);
+		assertYarnRejected(32.0, 4096, 1.0, 1.0);
+		assertYarnRejected(32.0, 4096, 1.0, 32.0);
+		assertYarnRejected(32.0, 4096, 32.0, 0.0);
+	}
+
+	/**
+	 * Requires YaRN's inverse frequencies for the given parameters to be rejected.
+	 *
+	 * @param factor          the context extension factor
+	 * @param originalContext the original context length
+	 * @param betaFast        the fast turn threshold
+	 * @param betaSlow        the slow turn threshold
+	 */
+	private void assertYarnRejected(double factor, int originalContext, double betaFast, double betaSlow) {
+		try {
+			computeYarnInvFreq(64, 150000, factor, originalContext, betaFast, betaSlow);
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("YaRN needs"));
+			return;
+		}
+
+		Assert.fail("accepted factor " + factor + ", context " + originalContext
+				+ ", betaFast " + betaFast + ", betaSlow " + betaSlow);
+	}
+
+	/**
 	 * The YaRN form of the PDSL primitive rope_freqs is the table computeYarnRopeFreqs computes: a head of
 	 * eight rotated at position three by that table, read through rope_rotation, is the split-half
 	 * rotation by the table's cosines and sines, which already carry YaRN's attention scaling.

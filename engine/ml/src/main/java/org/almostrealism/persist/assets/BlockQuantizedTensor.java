@@ -98,10 +98,9 @@ public class BlockQuantizedTensor implements CollectionFeatures, Destroyable {
 	/**
 	 * Expands a plane so it holds one value per element of the tensor: each of its values, in the
 	 * plane's order whatever its shape, is repeated for the consecutive elements of the part of a
-	 * block it applies to. A tensor whose
-	 * planes are stored in another arrangement than one value per part of a block (its codes
-	 * packed two to a byte, for example) overrides this to compute that plane's values from what
-	 * it stores, on the device like the rest of the dequantisation.
+	 * block it applies to. A tensor whose planes are stored in another arrangement than one value
+	 * per part of a block (its codes packed two to a byte, for example) overrides this to compute
+	 * that plane's values from what it stores, on the device like the rest of the dequantisation.
 	 *
 	 * @param index    the plane's position in {@link GgmlType#getPlanes()} order
 	 * @param elements the number of elements in the tensor

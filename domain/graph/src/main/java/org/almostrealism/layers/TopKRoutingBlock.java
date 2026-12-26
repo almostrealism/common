@@ -53,7 +53,7 @@ import java.util.function.Supplier;
  * and released when it is {@linkplain #destroy() destroyed} with the
  * {@link org.almostrealism.model.Model} that contains it.</p>
  *
- * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, int, boolean)
+ * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, PackedCollection, int, boolean)
  */
 public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 
@@ -66,22 +66,7 @@ public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 	private PackedCollection gates;
 
 	/**
-	 * Creates the routing stage for an input of the given shape.
-	 *
-	 * @param inputShape  the input shape, whose total size is the router's input width
-	 * @param router      the router weights, {@code [members, width]}
-	 * @param k           how many members each input is routed to
-	 * @param renormalize whether the gates are normalized over the chosen members only
-	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
-	 *                                  and the number of members
-	 */
-	public TopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
-							boolean renormalize) {
-		this(inputShape, router, null, k, renormalize);
-	}
-
-	/**
-	 * Creates the routing stage for an input of the given shape, whose router adds a bias to every
+	 * Creates the routing stage for an input of the given shape. A router bias is added to every
 	 * member's score.
 	 *
 	 * @param inputShape  the input shape, whose total size is the router's input width

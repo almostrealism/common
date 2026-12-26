@@ -19,8 +19,9 @@ any redistribution and modified files are marked as changed; it grants a patent 
 contributors and gives no trademark rights. The weights repository also ships a short usage
 policy; anyone distributing the weights or a derivative should read it alongside the licence.
 
-This repository contains neither the weights nor any reference code. The parity fixture (below)
-is produced by the owner of a host that has downloaded the weights and is never committed.
+This repository contains neither the weights nor any reference code. The committed parity fixture
+(below) holds random weights; one made from the released weights is produced by the owner of a host
+that has downloaded them and is never committed.
 
 ## The architecture as published
 
@@ -74,11 +75,11 @@ Everything else is common to both `config.json` files:
 - **The MXFP4 nibble order and E2M1 table** are not in the configuration. They are the Open
   Compute Project Microscaling (MX) definition — values 0, 0.5, 1, 1.5, 2, 3, 4, 6 and their
   negatives, the low four bits of each byte first, scale `2^(e - 127)` — which is how the published
-  loaders read the blocks. The parity fixture is what confirms this reading against the released
-  weights; until it has been run, it is an assumption stated here.
+  loaders read the blocks. A parity fixture made from the released weights is what confirms this
+  reading; until one has been run, it is an assumption stated here.
 - **`hidden_act` is `silu`** in `config.json`, yet the published experts compute the clamped
   `gate * sigmoid(1.702 * gate) * (up + 1)` described above; this replication follows the latter,
-  and the parity test is what decides it.
+  and the parity test on the released weights is what decides it.
 - **`initial_context_length` 4096** in `config.json` matches YaRN's original context; whether any
   other behaviour depends on it is not stated.
 
@@ -109,7 +110,7 @@ mixture tests fast. gpt-oss-120b follows by configuration once memory permits.
 | Checkpoint key mapping | **Added**: `GptOssCheckpoint` presents the published names, with each layer's stacked experts as numbered members that are views of one decoded tensor (so a mixture reads them in place), via `StateDictionary.restructured`. |
 | Tokenizer (`o200k_harmony`) and harmony format | **Not yet**: a later stage. |
 | Reading the released safetensors directly | **Gap**: the safetensors reader does not accept unsigned-byte (`U8`) tensors, so the MXFP4 blocks and scales cannot be read from the released shards. |
-| Holding the full model | **Gap**: decoded to 32-bit floats, gpt-oss-20b's experts alone are about 51 GB (the whole model about 84 GB), against 16 GB in MXFP4. Running the full model needs expert weights kept in a compact form and decoded inside the kernels that read them. |
+| Holding the full model | **Gap**: decoded to 32-bit floats, gpt-oss-20b's experts alone are about 76 GB (the whole model about 84 GB), against 16 GB in MXFP4. Running the full model needs expert weights kept in a compact form and decoded inside the kernels that read them. |
 
 ### Grouped-query attention for the existing decoders
 
@@ -148,17 +149,29 @@ equivalent multi-head checkpoint with each key/value head repeated.
 | `GptOssCheckpointTest` | The published names map to the layout the model reads, on a synthetic checkpoint with the published names and shapes; every decoded expert weight equals the MXFP4 definition computed by hand, and the setup of one layer's group decodes that layer's experts; misshapen tensors are reported; the published `config.json` is read and a non-alternating one rejected. |
 | `GptOssBlockTest` | One layer: with zero query/key projections the attention output has a closed form, `n / (n + exp(sink)) * b`, which checks the sinks, a three-row window (`n = min(t + 1, 3)`) and a full layer (`n = t + 1`); a router bias that selects experts 1 and 3 with hand-computed gates; the clamped SwiGLU of two experts computed by hand from the decoded weights, with both clamps taking effect. |
 | `GptOssModelTest` | A two-layer stack (sliding then full) through `GptOss`: finite logits of the vocabulary's size; replaying a sequence after a longer one has filled every cache row gives identical logits, so no position reads a later position's (or an expired) row; a token outside the window still reaches later positions through the full layer. |
-| `GptOssParityTest` | Logits of a decoder built from the released weights against the reference script's (outside the pipeline profile, fails, saying why, without a fixture). |
+| `GptOssParityTest` | The decoder's five highest logits at every position agree in token, order and value (within 5e-3) with the independent reference script's: on the committed fixture of random weights in every profile, or on the fixture `AR_GPT_OSS_FIXTURE` names. |
 | `GptOssBlockProfileTest` | Cost of one layer at gpt-oss-20b's sizes (a long, high-memory measurement). |
 
 ## Parity fixture
 
 `engine/ml/scripts/gpt_oss_reference.py` is a numpy transcription of the published description,
-sharing no code with the framework. On a host with the weights:
+sharing no code with the framework.
+
+The committed fixture, `engine/ml/src/test/resources/gptoss/parity`, is a two-layer decoder of
+random weights at small sizes, written in the published names and types and then read back by the
+script like any checkpoint. It shows that the framework and the transcription compute the same
+decoder; it shows nothing about the released weights, which neither has read. To write it again:
 
 ```bash
 pip install numpy safetensors ml_dtypes protobuf
 cd engine/ml/scripts && ./generate_protobuf_python.sh     # collections_pb2.py
+python3 gpt_oss_reference.py /path/to/synthetic --synthetic 7 \
+    --ids 3 17 5 11 2 19 7 13 --fixture ../src/test/resources/gptoss/parity
+```
+
+On a host with the released weights, make a fixture from them the same way:
+
+```bash
 huggingface-cli download openai/gpt-oss-20b --include "*.safetensors" "config.json" \
     --local-dir /path/to/gpt-oss-20b
 python3 gpt_oss_reference.py /path/to/gpt-oss-20b --layers 2 \
@@ -176,11 +189,10 @@ AR_GPT_OSS_FIXTURE=/path/to/gpt-oss-20b-parity AR_HARDWARE_MEMORY_SCALE=7 \
     mvn test -pl engine/ml -Dtest=GptOssParityTest
 ```
 
-Do not commit the fixture. Without `AR_GPT_OSS_FIXTURE`, or with a directory missing any of
-`config.json`, `weights/` and `reference.json`, the test fails with a message saying which.
-
-The script has not been run on the hosts this stage was developed on (they hold no weights and no
-numpy); its first run is part of the next stage.
+Do not commit a fixture made from the released weights. If the directory `AR_GPT_OSS_FIXTURE` names
+is missing any of `config.json`, `weights/` and `reference.json`, the test fails with a message
+saying which. The script has not been run on the released weights yet; that is part of the next
+stage.
 
 ## Cost of one layer at the target sizes
 

@@ -77,11 +77,7 @@ public class Qwen3MoeConfig extends Qwen3Config {
 						  int experts, int expertsPerToken, boolean renormalize, double epsilon) {
 		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen,
 				false, ropeTheta, headSize);
-		if (expertsPerToken <= 0 || expertsPerToken > experts) {
-			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
-					+ experts + " experts");
-		}
-
+		requireExpertChoice(expertsPerToken, experts);
 		this.experts = experts;
 		this.expertsPerToken = expertsPerToken;
 		this.renormalize = renormalize;

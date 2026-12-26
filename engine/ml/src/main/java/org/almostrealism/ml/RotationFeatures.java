@@ -463,8 +463,8 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	 * @return the inverse frequencies, shape {@code (dimHead / 2)}
 	 * @throws IllegalArgumentException if {@code factor} is below one, {@code originalContext} is
 	 *                                  not positive, {@code betaFast} is not above
-	 *                                  {@code betaSlow}, or {@link #computeInvFreq} rejects the head
-	 *                                  dimension or base
+	 *                                  {@code betaSlow}, {@code betaSlow} is not positive, or
+	 *                                  {@link #computeInvFreq} rejects the head dimension or base
 	 */
 	default CollectionProducer computeYarnInvFreq(int dimHead, double theta, double factor,
 												  int originalContext, double betaFast, double betaSlow) {

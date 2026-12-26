@@ -24,6 +24,7 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.persist.assets.Mxfp4Tensor;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -258,7 +259,7 @@ public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
 			String name = prefix() + "mlp.experts." + projection;
 			TraversalPolicy shape = config.expertProjectionShape(projection);
 			synthetic.put(name + "_blocks", synthetic.zero(config.experts, shape.length(1),
-					shape.length(2) / Mxfp4Tensor.BLOCK_SIZE, Mxfp4Tensor.BLOCK_BYTES));
+					shape.length(2) / GgmlType.MXFP4.getBlockSize(), Mxfp4Tensor.BLOCK_BYTES));
 			synthetic.put(name + "_bias", synthetic.zero(config.experts, shape.length(1)));
 		}
 	}

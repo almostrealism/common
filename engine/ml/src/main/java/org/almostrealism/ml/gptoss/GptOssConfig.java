@@ -131,11 +131,7 @@ public class GptOssConfig extends TransformerConfig {
 			throw new IllegalArgumentException("The sliding window must be positive, not " + slidingWindow);
 		}
 
-		if (expertsPerToken <= 0 || expertsPerToken > experts) {
-			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
-					+ experts + " experts");
-		}
-
+		requireExpertChoice(expertsPerToken, experts);
 		this.slidingWindow = slidingWindow;
 		this.experts = experts;
 		this.expertsPerToken = expertsPerToken;
@@ -157,12 +153,18 @@ public class GptOssConfig extends TransformerConfig {
 	 * {@code swiglu_limit}, {@code rms_norm_eps}, {@code rope_theta} and the {@code yarn}
 	 * {@code rope_scaling} section. The expert gate's sigmoid slope is {@link #SWIGLU_ALPHA}.
 	 *
+	 * <p>YaRN's {@code truncate} option, which rounds the bounds of its frequency ramp to whole
+	 * pairs, is published as {@code false} and is not computed here. YaRN rounds them when the option
+	 * is absent, so a section that sets it or omits it is rejected rather than read as the unrounded
+	 * frequencies.</p>
+	 *
 	 * @param config the parsed {@code config.json}
 	 * @param seqLen number of positions the full-attention caches hold
 	 * @return the configuration
 	 * @throws IllegalArgumentException if a field is absent or has the wrong JSON type, the rotary
-	 *                                  scaling is not {@code yarn}, or {@code layer_types} does not
-	 *                                  alternate strictly, starting with a sliding layer
+	 *                                  scaling is not {@code yarn} or sets {@code truncate}, or
+	 *                                  {@code layer_types} does not alternate strictly, starting
+	 *                                  with a sliding layer
 	 */
 	public static GptOssConfig fromCheckpoint(JsonNode config, int seqLen) {
 		int layers = CheckpointJson.integer(config, "num_hidden_layers");
@@ -172,6 +174,11 @@ public class GptOssConfig extends TransformerConfig {
 		String ropeType = CheckpointJson.text(rope, "rope_type");
 		if (!"yarn".equals(ropeType)) {
 			throw new IllegalArgumentException("gpt-oss rotary scaling is yarn, not " + ropeType);
+		}
+
+		if (CheckpointJson.bool(rope, "truncate")) {
+			throw new IllegalArgumentException("gpt-oss computes YaRN with unrounded ramp bounds,"
+					+ " but rope_scaling sets truncate");
 		}
 
 		return new GptOssConfig(CheckpointJson.integer(config, "hidden_size"),

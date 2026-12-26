@@ -53,7 +53,7 @@ import java.util.stream.IntStream;
  * @see GgufFile
  * @see BlockQuantizedTensor
  */
-public enum GgmlType {
+public enum GgmlType implements CollectionFeatures {
 	/** IEEE single precision. */
 	F32(0, "F32", 1, 4, values("F32")),
 	/** IEEE half precision. */
@@ -151,14 +151,16 @@ public enum GgmlType {
 	 * sharing one power-of-two scale. A block is an exponent byte {@code e} (E8M0, biased by
 	 * {@value #MXFP4_SCALE_BIAS}) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
 	 * nibbles and the last 16 in the high nibbles; {@code x = fp4(q) 2^(e - 127)}, where
-	 * {@code fp4} is the E2M1 value of a code.
+	 * {@code fp4} is the E2M1 value of a code. Both factors are gathered on the device from tables
+	 * of the format's constants, which the codes and exponent bytes index.
 	 */
 	MXFP4(39, "MXFP4", 32, 17, List.of(
 			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
 			new Plane("qs", 32, (data, block, i) -> nibble(data, block + 1, i)))) {
 		@Override
 		public CollectionProducer dequantize(List<CollectionProducer> planes) {
-			return lookup(MXFP4_CODE_VALUES, planes.get(1)).multiply(lookup(MXFP4_SCALES, planes.get(0)));
+			return c(shape(planes.get(1)), c(MXFP4_CODE_VALUES), planes.get(1))
+					.multiply(c(shape(planes.get(0)), c(MXFP4_SCALES), planes.get(0)));
 		}
 	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */
@@ -290,24 +292,6 @@ public enum GgmlType {
 	public static String supportedNames() {
 		return Arrays.stream(values()).filter(GgmlType::isSupported)
 				.map(GgmlType::toString).collect(Collectors.joining(", "));
-	}
-
-	/**
-	 * Reads each of a plane's codes as the entry of a table of constants that the code indexes:
-	 * the values a type's codes or scale bytes denote. The table is a constant of the format, not
-	 * data of any tensor, so the lookup is a gather that runs on the device with the rest of the
-	 * dequantisation.
-	 *
-	 * @param table the value of each code
-	 * @param codes the codes, one per element
-	 * @return the values, one per element
-	 */
-	private static CollectionProducer lookup(double[] table, CollectionProducer codes) {
-		CollectionFeatures features = CollectionFeatures.getInstance();
-		int count = codes.getShape().getTotalSize();
-		return features.rows(features.shape(count, 1),
-				features.c(features.shape(table.length, 1), table),
-				codes.reshape(features.shape(count, 1))).reshape(features.shape(count));
 	}
 
 	/**

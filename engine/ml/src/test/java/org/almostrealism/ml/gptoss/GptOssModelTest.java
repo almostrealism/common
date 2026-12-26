@@ -16,7 +16,6 @@
 
 package org.almostrealism.ml.gptoss;
 
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -153,20 +152,18 @@ public class GptOssModelTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Runs the decoder over a sequence from position zero, one token at a time.
+	 * Runs the decoder over a sequence from position zero, one token at a time, feeding it the view of
+	 * the embedding table that its autoregressive driver feeds it.
 	 *
 	 * @param decoder the decoder
 	 * @param tokens  the sequence
 	 * @return each position's logits
 	 */
 	private double[][] run(GptOss decoder, int[] tokens) {
-		int dim = decoder.getConfig().dim;
 		double[][] logits = new double[tokens.length][];
 		for (int step = 0; step < tokens.length; step++) {
 			decoder.getPosition().fill(step);
-			PackedCollection input = new PackedCollection(shape(1, dim));
-			a(cp(input), cp(decoder.embedding(tokens[step]))).get().run();
-			logits[step] = decoder.getCompiledModel().forward(input).toArray();
+			logits[step] = decoder.getCompiledModel().forward(decoder.embedding(tokens[step])).toArray();
 		}
 
 		return logits;

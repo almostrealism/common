@@ -36,7 +36,7 @@ import java.util.List;
  * <p>The codes are split from their bytes on the device, by {@link #expand}, so the type's own
  * {@link GgmlType#dequantize} combines them with the scales: the format's arithmetic is that of
  * {@link GgmlType#MXFP4}, whichever arrangement the tensor was stored in. The tensor's shape is
- * that of the scales with the last axis widened to the {@value #BLOCK_SIZE} values of each
+ * that of the scales with the last axis widened to the {@link GgmlType#getBlockSize() 32} values of each
  * block.</p>
  *
  * <p>Like every {@link BlockQuantizedTensor}, the tensor holds its two collections as its planes
@@ -44,11 +44,8 @@ import java.util.List;
  * them is read, not destroyed.</p>
  */
 public class Mxfp4Tensor extends BlockQuantizedTensor {
-	/** The number of values that share one scale. */
-	public static final int BLOCK_SIZE = 32;
-
-	/** The number of bytes holding one block's codes. */
-	public static final int BLOCK_BYTES = BLOCK_SIZE / 2;
+	/** The number of bytes holding one block's codes, two to a byte. */
+	public static final int BLOCK_BYTES = GgmlType.MXFP4.getBlockSize() / 2;
 
 	/** The position of the codes among the type's planes. */
 	private static final int CODES = 1;
@@ -59,7 +56,7 @@ public class Mxfp4Tensor extends BlockQuantizedTensor {
 	 * @param blocks the packed codes, {@code [..., groups, 16]}
 	 * @param scales the scale exponents, {@code [..., groups]}
 	 * @throws IllegalArgumentException if the blocks are not the scales' shape with an axis of
-	 *                                  {@value #BLOCK_BYTES} bytes appended: a block of 16 bytes
+	 *                                  {@link #BLOCK_BYTES} bytes appended: a block of 16 bytes
 	 *                                  for each scale
 	 */
 	public Mxfp4Tensor(PackedCollection blocks, PackedCollection scales) {
@@ -77,7 +74,7 @@ public class Mxfp4Tensor extends BlockQuantizedTensor {
 	private static TraversalPolicy decodedShape(PackedCollection scales) {
 		TraversalPolicy scaleShape = scales.getShape();
 		int last = scaleShape.getDimensions() - 1;
-		return scaleShape.replaceDimension(last, scaleShape.length(last) * BLOCK_SIZE);
+		return scaleShape.replaceDimension(last, scaleShape.length(last) * GgmlType.MXFP4.getBlockSize());
 	}
 
 	/**

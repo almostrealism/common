@@ -985,19 +985,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates a dense layer factory whose weight matrix is the value of a producer, with no
-	 * bias, as {@link #dense(Producer, Producer, ComputeRequirement...)} with a null bias.
-	 *
-	 * @param weights      the producer of the weight matrix, of shape {@code [nodes, size]}
-	 * @param requirements optional compute requirements
-	 * @return a function that creates the dense layer for any input shape
-	 */
-	default Function<TraversalPolicy, CellularLayer> dense(Producer<PackedCollection> weights,
-														   ComputeRequirement... requirements) {
-		return dense(weights, null, requirements);
-	}
-
-	/**
 	 * Creates a dense layer factory whose weight matrix and bias are the values of producers:
 	 * the layer computes {@code weights @ input + biases} with whatever the producers yield when
 	 * the layer runs. They are operands, not parameters of the layer, so they are not registered

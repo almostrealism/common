@@ -57,7 +57,7 @@ import java.util.function.Supplier;
  * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it
  * is built and released when it is {@linkplain #destroy() destroyed}.</p>
  *
- * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
+ * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, PackedCollection, int, boolean)
  */
 public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 
@@ -73,22 +73,7 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	private PackedCollection gates;
 
 	/**
-	 * Creates the routing stage for an input of the given shape.
-	 *
-	 * @param inputShape  the input shape, whose total size is a whole number of router-width rows
-	 * @param router      the router weights, {@code [members, width]}
-	 * @param k           how many members each row is routed to
-	 * @param renormalize whether the gates are normalized over each row's chosen members only
-	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
-	 *                                  and the number of members
-	 */
-	public SequenceTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
-									boolean renormalize) {
-		this(inputShape, router, null, k, renormalize);
-	}
-
-	/**
-	 * Creates the routing stage for an input of the given shape, whose router adds a bias to every
+	 * Creates the routing stage for an input of the given shape. A router bias is added to every
 	 * member's score of every row.
 	 *
 	 * @param inputShape  the input shape, whose total size is a whole number of router-width rows

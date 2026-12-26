@@ -9,7 +9,7 @@
  *     attention sink per query head: a logit each head's softmax includes with no value attached
  *     (attention_sink and attend_with_sinks in attention.pdsl).
  *   - The layers alternate between attention over a sliding window of the last
- *     settings.sliding_window tokens (even layers) and attention over the whole sequence (odd
+ *     sliding_window tokens (even layers) and attention over the whole sequence (odd
  *     layers). A sliding-window layer is given key/value caches of settings.sliding_rows rows
  *     (the window, or seq_len when that is shorter), which cache_write treats as a ring, so it
  *     attends to exactly its window; a full layer's caches
