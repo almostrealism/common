@@ -222,8 +222,10 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         /**
          * Describes a job on a workstream. What the job does not name (a
          * {@code null} or empty value) defaults to the workstream's own
-         * repository and branch, or is unknown ({@code null}) when the
-         * workstream is not registered.
+         * repository and branch ({@link Workstream#repoFor},
+         * {@link Workstream#branchFor}), the same defaults the job itself is
+         * built with, or is unknown ({@code null}) when the workstream is not
+         * registered.
          *
          * @param workstreamId the workstream the job runs on
          * @param workstream   that workstream, or {@code null} when it is not registered
@@ -232,20 +234,21 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return the target
          */
         static Target of(String workstreamId, Workstream workstream, String repoUrl, String branch) {
-            return new Target(workstreamId, workstream,
-                    named(repoUrl, workstream == null ? null : workstream.getRepoUrl()),
-                    named(branch, workstream == null ? null : workstream.getDefaultBranch()));
+            if (workstream != null) {
+                return new Target(workstreamId, workstream, workstream.repoFor(repoUrl), workstream.branchFor(branch));
+            }
+            return new Target(workstreamId, null, unknownIfEmpty(repoUrl), unknownIfEmpty(branch));
         }
 
         /**
-         * Returns what a job names, or {@code fallback} when it names nothing.
+         * Returns what a job of an unregistered workstream names, or {@code null}
+         * (unknown) when it names nothing.
          *
-         * @param value    the value the job names, or {@code null} or empty
-         * @param fallback the workstream's own value, or {@code null}
-         * @return the value, or the fallback
+         * @param value the value the job names, or {@code null} or empty
+         * @return the value, or {@code null}
          */
-        private static String named(String value, String fallback) {
-            return value != null && !value.isEmpty() ? value : fallback;
+        private static String unknownIfEmpty(String value) {
+            return value == null || value.isEmpty() ? null : value;
         }
 
         /**

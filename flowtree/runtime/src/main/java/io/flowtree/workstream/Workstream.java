@@ -403,6 +403,30 @@ public class Workstream {
     }
 
     /**
+     * Returns the branch a job on this workstream commits to: the branch it
+     * names, or this workstream's {@link #getDefaultBranch() default} when it
+     * names none ({@code null} or empty).
+     *
+     * @param targetBranch the branch the job names, or {@code null} or empty
+     * @return the job's branch; {@code null} when neither is set
+     */
+    public String branchFor(String targetBranch) {
+        return targetBranch != null && !targetBranch.isEmpty() ? targetBranch : defaultBranch;
+    }
+
+    /**
+     * Returns the repository a job on this workstream checks out: the one it
+     * names, or this workstream's {@link #getRepoUrl() own} when it names none
+     * ({@code null} or empty).
+     *
+     * @param repoUrl the repository the job names, or {@code null} or empty
+     * @return the job's repository; {@code null} when neither is set
+     */
+    public String repoFor(String repoUrl) {
+        return repoUrl != null && !repoUrl.isEmpty() ? repoUrl : getRepoUrl();
+    }
+
+    /**
      * Returns the base branch used as the starting point when creating
      * a new target branch. Defaults to {@code "master"} if not set.
      */
@@ -865,7 +889,7 @@ public class Workstream {
         factory.setMaxTurns(maxTurns);
         factory.setMaxBudgetUsd(maxBudgetUsd);
 
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) {
             factory.setTargetBranch(branch);
             factory.setPushToOrigin(pushToOrigin);
@@ -896,7 +920,7 @@ public class Workstream {
      */
     public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) factory.setTargetBranch(branch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
         if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());

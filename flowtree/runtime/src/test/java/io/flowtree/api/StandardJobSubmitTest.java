@@ -444,7 +444,6 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         synchronized (concurrentReplies) {
             for (String reply : concurrentReplies) {
                 if (reply.contains("work is already in flight on it")
-                        || reply.contains("is being accepted at this moment")
                         || reply.contains("already being submitted")) {
                     refusal = reply;
                 }
