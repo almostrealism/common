@@ -28,7 +28,11 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ComputableProcessContext;
+import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Sum;
@@ -43,6 +47,7 @@ import org.almostrealism.algebra.computations.Switch;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionConcatenateComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.ReshapeProducer;
@@ -64,6 +69,7 @@ import org.junit.Test;
 
 import java.util.List;
 import java.util.OptionalInt;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -131,6 +137,78 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		Assert.assertTrue(limited.fitsArgumentLimit(29));
 		Assert.assertFalse(limited.fitsArgumentLimit(30));
 		Assert.assertFalse(limited.fitsArgumentLimit(Integer.MAX_VALUE));
+	}
+
+	/**
+	 * A kernel declares one argument for its output, one aggregate argument when any input is
+	 * folded, and the arguments of every input; a total past the limit, including one that would
+	 * overflow an {@code int}, does not fit.
+	 */
+	@Test(timeout = 10000)
+	public void inputArgumentsFitLimitWithOutputAndAggregate() {
+		Assert.assertTrue(MemoryDataArgumentMap.fitsArgumentLimit(List.of(), 1));
+		Assert.assertFalse(MemoryDataArgumentMap.fitsArgumentLimit(List.of(), 0));
+		Assert.assertTrue(MemoryDataArgumentMap.fitsArgumentLimit(List.of(0), 2));
+		Assert.assertFalse(MemoryDataArgumentMap.fitsArgumentLimit(List.of(0), 1));
+		Assert.assertTrue(MemoryDataArgumentMap.fitsArgumentLimit(List.of(0, 0, 1), 3));
+		Assert.assertFalse(MemoryDataArgumentMap.fitsArgumentLimit(List.of(0, 0, 1), 2));
+		Assert.assertTrue(MemoryDataArgumentMap.fitsArgumentLimit(List.of(1, 1, 1), 4));
+		Assert.assertFalse(MemoryDataArgumentMap.fitsArgumentLimit(List.of(1, 1, 1), 3));
+		Assert.assertFalse(MemoryDataArgumentMap.fitsArgumentLimit(
+				List.of(Integer.MAX_VALUE, Integer.MAX_VALUE), Integer.MAX_VALUE));
+	}
+
+	/**
+	 * Before compilation, a small input counts no standalone argument when it is folded, a large
+	 * input counts one, and a group of a concatenation, which optimization computes by a kernel of
+	 * its own, counts one although reading its members inline would take one for each.
+	 */
+	@Test(timeout = 30000)
+	public void inputArgumentsAreCountedBeforeCompilation() {
+		int large = PREPARATION_PROBE_SIZE;
+		try (PackedCollection small = new PackedCollection(SIZE);
+			 PackedCollection a = new PackedCollection(1, large);
+			 PackedCollection b = new PackedCollection(1, large);
+			 PackedCollection c = new PackedCollection(1, large)) {
+			ProcessContext ctx = ProcessContext.base((Process<?, ?>) cp(a));
+			Assert.assertEquals(MemoryDataArgumentMap.enableArgumentAggregation ? 0 : 1,
+					MemoryDataArgumentMap.getArgumentCount(ctx, cp(small), 29));
+			Assert.assertEquals(1, MemoryDataArgumentMap.getArgumentCount(ctx, cp(a), 29));
+
+			CollectionConcatenateComputation grouped = CollectionConcatenateComputation.create(
+					shape(3, large), 0, 3, cp(a), cp(b), cp(c));
+			Assert.assertEquals(List.of(1, 1), grouped.getArgumentCounts(ctx, 29));
+			Supplier<?> group = grouped.getInputs().get(1);
+			Assert.assertTrue(group instanceof CollectionConcatenateComputation g && g.isGroup());
+			Assert.assertEquals(1, MemoryDataArgumentMap.getArgumentCount(ctx, group, 29));
+			Assert.assertTrue(Computation.getArgumentBound(group, 29) > 1);
+		}
+	}
+
+	/**
+	 * Every context derived from the root context of an optimization pass reports the argument
+	 * limits the root was given, so a process deep in the graph is grouped for the same target.
+	 */
+	@Test(timeout = 10000)
+	public void derivedContextsShareTheArgumentLimitsOfThePass() {
+		try (PackedCollection value = new PackedCollection(SIZE)) {
+			CollectionProducer process = cp(value).add(1.0);
+			ProcessContext root = ProcessContext.base((Process<?, ?>) process, p -> OptionalInt.of(7));
+			Assert.assertEquals(OptionalInt.of(7), root.getArgumentLimit((Process<?, ?>) process));
+
+			ParallelProcessContext parallel = ParallelProcessContext.of(root);
+			Assert.assertEquals(OptionalInt.of(7), parallel.getArgumentLimit((Process<?, ?>) process));
+
+			ParallelProcessContext child = ParallelProcessContext.of(parallel, (ParallelProcess) process);
+			Assert.assertEquals(OptionalInt.of(7), child.getArgumentLimit((Process<?, ?>) process));
+
+			ComputableProcessContext computable = ComputableProcessContext.of(child, List.of());
+			Assert.assertEquals(OptionalInt.of(7), computable.getArgumentLimit((Process<?, ?>) process));
+
+			ProcessContext unlimited = ProcessContext.base((Process<?, ?>) process, p -> OptionalInt.empty());
+			Assert.assertEquals(OptionalInt.empty(),
+					ParallelProcessContext.of(unlimited).getArgumentLimit((Process<?, ?>) process));
+		}
 	}
 
 	/**

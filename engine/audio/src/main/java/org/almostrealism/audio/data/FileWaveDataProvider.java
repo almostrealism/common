@@ -27,12 +27,16 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A wave data provider that loads audio from files on the filesystem, in any
@@ -79,23 +83,32 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 */
 	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
+	/** The most paths {@link #headerVersions} holds a version for. */
+	private static final int HEADER_VERSIONS = 1 << 16;
+
 	/**
-	 * Advanced by every {@link #forget(String)}, whatever the path. A provider's
-	 * cached header is per instance, so it cannot be evicted the way the shared
-	 * caches are; instead each provider records the epoch its header was read
-	 * under and reads the header again once the epoch has moved. A forget of any
-	 * path therefore costs every provider one extra header probe, but nothing is
-	 * retained per forgotten path, so this state stays one counter however many
-	 * paths are forgotten over the life of the JVM.
+	 * The current version of the header of each recently probed path, keyed by
+	 * {@link #headerKey(String) the path in normalized absolute form} so every
+	 * spelling of a path shares one version. A provider's cached header is per
+	 * instance, so it cannot be evicted the way the shared caches are; instead each
+	 * provider remembers the version its header was read under and reads the
+	 * header again once that is no longer the path's version.
+	 *
+	 * <p>{@link #forget(String)} removes the forgotten path's version, so only
+	 * providers for that path probe again, and forgetting adds nothing. Probing
+	 * adds a version for a path that has none; once {@link #HEADER_VERSIONS}
+	 * paths have one, an arbitrary other path's version is dropped, which costs
+	 * that path's providers one extra probe and keeps this state bounded however
+	 * many paths are probed or forgotten.</p>
 	 */
-	private static final AtomicLong forgetEpoch = new AtomicLong();
+	private static final Map<String, Object> headerVersions = new ConcurrentHashMap<>();
 
 	/**
 	 * Cached stream properties (sample rate, frame count, channel count) paired
-	 * with the {@link #forgetEpoch} they were read under; lazily probed from the
-	 * file header without decoding samples. The pair is one immutable object held
-	 * in one volatile field, so a reader always sees a header together with the
-	 * epoch it was actually read under.
+	 * with the {@link #headerVersions version} they were read under; lazily probed
+	 * from the file header without decoding samples. The pair is one immutable
+	 * object held in one volatile field, so a reader always sees a header together
+	 * with the version it was actually read under.
 	 */
 	private volatile CachedHeader header;
 
@@ -203,25 +216,77 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		if (path == null) return;
 		identifiers.remove(path);
 		corruptFiles.removeIf(path::equals);
-		forgetEpoch.incrementAndGet();
+		headerVersions.remove(headerKey(path));
 		clearKey(path);
 	}
 
 	/**
-	 * Forgets everything this type has cached about a file, under both the path
-	 * it was given as and its absolute path. The caches are keyed by the path
-	 * string a provider was created with, and callers reach the same file through
-	 * either form ({@code new FileWaveDataProvider(file)} uses
-	 * {@link File#getPath()}, analysis by path usually the absolute one), so
-	 * forgetting only one form can leave the other reporting the old content.
+	 * Returns the key under which the header version of a path is kept: the path in
+	 * absolute, normalized form, so that {@code dir/./x.wav}, {@code dir/../dir/x.wav}
+	 * and the absolute path name one file. A path that cannot be parsed is its own key.
+	 *
+	 * @param path the file path
+	 * @return the key
+	 */
+	private static String headerKey(String path) {
+		try {
+			return Paths.get(path).toAbsolutePath().normalize().toString();
+		} catch (InvalidPathException e) {
+			return path;
+		}
+	}
+
+	/**
+	 * Returns the current header version of the path with the given key, adding one
+	 * when the path has none and dropping another path's version when that leaves
+	 * more than {@link #HEADER_VERSIONS} held.
+	 *
+	 * @param key the {@link #headerKey header key} of the path
+	 * @return the version
+	 */
+	private static Object headerVersion(String key) {
+		// Past HEADER_VERSIONS paths, eviction makes repeated sweeps re-probe unforgotten headers;
+		// tracked by the tracker task to replace the static path caches with a library-owned cache
+		Object version = headerVersions.get(key);
+		if (version != null) return version;
+
+		version = headerVersions.computeIfAbsent(key, k -> new Object());
+
+		Iterator<String> held = headerVersions.keySet().iterator();
+		while (headerVersions.size() > HEADER_VERSIONS && held.hasNext()) {
+			String other = held.next();
+			if (!other.equals(key)) headerVersions.remove(other);
+		}
+
+		return version;
+	}
+
+	/**
+	 * Forgets everything this type has cached about a file, under the path it was
+	 * given as, its absolute path and its canonical path. The caches are keyed by
+	 * the path string a provider was created with, and callers reach the same file
+	 * through any of these forms ({@code new FileWaveDataProvider(file)} uses
+	 * {@link File#getPath()}, analysis by path usually the absolute one, and a
+	 * library walk the canonical one), so forgetting only some forms can leave
+	 * another reporting the old content.
 	 *
 	 * @param file the file to forget; a null file is ignored
 	 * @see #forget(String)
 	 */
 	public static void forgetFile(File file) {
 		if (file == null) return;
-		forget(file.getPath());
-		forget(file.getAbsolutePath());
+
+		Set<String> spellings = new LinkedHashSet<>();
+		spellings.add(file.getPath());
+		spellings.add(file.getAbsolutePath());
+
+		try {
+			spellings.add(file.getCanonicalPath());
+		} catch (IOException e) {
+			// A path that cannot be resolved has no canonical form to have been cached under
+		}
+
+		spellings.forEach(FileWaveDataProvider::forget);
 	}
 
 	/**
@@ -271,8 +336,9 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/**
 	 * Returns the file's stream properties, probing the header (without decoding
 	 * samples) on first use with the decoder the file's extension selects, and
-	 * caching the result. The cached header is read again once any path has been
-	 * {@link #forget(String) forgotten} since it was read. The epoch is taken
+	 * caching the result. The cached header is read again once this provider's
+	 * path has been {@link #forget(String) forgotten} since it was read, under any
+	 * spelling; forgetting another path leaves it cached. The version is taken
 	 * before the probe and published with the header in one write, so a forget
 	 * racing the probe leaves the published pair stale and the next call reads it
 	 * again. A file that cannot be probed is recorded as corrupt.
@@ -282,13 +348,14 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
-		long epoch = forgetEpoch.get();
 		CachedHeader current = header;
+		String key = current == null ? headerKey(resourcePath) : current.key();
 
-		if (current == null || current.epoch() != epoch) {
+		if (current == null || headerVersions.get(key) != current.version()) {
+			Object version = headerVersion(key);
 			AudioFileHeader probed = readTracking(() -> AudioFileType.readHeader(new File(resourcePath)));
 			headerProbed();
-			current = new CachedHeader(probed, epoch);
+			current = new CachedHeader(probed, key, version);
 			header = current;
 		}
 
@@ -304,13 +371,14 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	protected void headerProbed() { }
 
 	/**
-	 * A probed header and the {@link #forgetEpoch} it was read under, published
-	 * together so neither can be observed without the other.
+	 * A probed header and the {@link #headerVersions version} it was read under,
+	 * published together so neither can be observed without the other.
 	 *
-	 * @param header the probed stream properties
-	 * @param epoch  the forget epoch read before the probe
+	 * @param header  the probed stream properties
+	 * @param key     the {@link #headerKey header key} of the probed path
+	 * @param version the path's header version taken before the probe
 	 */
-	private record CachedHeader(AudioFileHeader header, long epoch) { }
+	private record CachedHeader(AudioFileHeader header, String key, Object version) { }
 
 	/**
 	 * Loads the audio file and returns its audio data.

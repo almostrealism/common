@@ -24,6 +24,7 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.GitHubProxyHandler.BodyReader.InvalidRequestBodyException;
 import io.flowtree.github.GitHubWebhookEvent;
 import io.flowtree.github.GitHubWebhookSignature;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.NotifierRegistry.BranchResolution;
 import io.flowtree.slack.SlackEventDeduplicator;
@@ -34,8 +35,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BiFunction;
 
 /**
  * Receives GitHub webhook deliveries on {@code POST /api/github/webhook} and
@@ -66,7 +74,9 @@ import java.util.concurrent.TimeUnit;
  *       ignored and logged at debug level only, since a webhook configured on
  *       a repository sees every pull request, most of which no workstream
  *       owns.</li>
- *   <li>A merge also decides a {@link MergeArchiveOffer} for the workstream:
+ *   <li>A merge also decides a {@link MergeArchiveOffer} for the workstream,
+ *       which asks GitHub whether another pull request on its branch is still
+ *       open:
  *       the offer to archive it, or why none is made yet, is appended to the
  *       merge announcement and returned in the response body as
  *       {@code archiveOffer}. The handler never archives anything itself.</li>
@@ -89,6 +99,15 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
      * window is a day rather than the few minutes of an automatic retry.
      */
     public static final long DELIVERY_WINDOW_MILLIS = TimeUnit.HOURS.toMillis(24);
+
+    /**
+     * How long, in milliseconds, a merge's archive offer may spend listing the
+     * pull requests still open on the workstream's branch. Together with the
+     * tracker's own short deadline this keeps the reply inside GitHub's
+     * ten-second delivery window; a lookup that has not answered by then
+     * leaves the offer deferred.
+     */
+    static final long PULL_REQUEST_LOOKUP_MILLIS = 4000;
 
     /** Debug-level logger for deliveries that match no workstream. */
     private static final Logger DEBUG = LoggerFactory.getLogger(GitHubWebhookHandler.class);
@@ -179,6 +198,26 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
     private volatile TrackerService tracker;
 
     /**
+     * Lists a branch's pull requests by {@code (owner/repo, branch)};
+     * {@code null} until configured, which leaves every offer deferred.
+     */
+    private volatile BiFunction<String, String, List<PullRequest>> pullRequests;
+
+    /**
+     * Runs the pull-request lookups, so one that outlasts
+     * {@link #PULL_REQUEST_LOOKUP_MILLIS} can be abandoned without holding the
+     * delivery. An abandoned lookup is cancelled by interruption, which ends
+     * the GitHub exchange it is waiting on, so its thread is released at once
+     * rather than left blocked. Daemon threads, created on demand and released
+     * when idle.
+     */
+    private final ExecutorService lookups = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "merge-offer-pull-requests");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
      * Creates a handler with no secret; it refuses every delivery until
      * {@link #setSecret(String)} is called.
      *
@@ -222,6 +261,20 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
      */
     public void setTracker(TrackerService tracker) {
         this.tracker = tracker;
+    }
+
+    /**
+     * Sets how a merge's archive offer lists the pull requests of the
+     * workstream's branch, to learn whether another one is still open. Without
+     * one, whether a pull request is open cannot be known, so no offer is made.
+     *
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     as {@link io.flowtree.github.GitHubProxyHandler#listPullRequestsForBranch}
+     *                     does, returning {@code null} when GitHub could not be
+     *                     asked; or {@code null}
+     */
+    public void setPullRequests(BiFunction<String, String, List<PullRequest>> pullRequests) {
+        this.pullRequests = pullRequests;
     }
 
     /**
@@ -304,7 +357,7 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
                     eventType, event.action(), event.headBranch(), event.headRepoUrl());
             return new Delivery(Outcome.IGNORED, null);
         }
-        MergeArchiveOffer offer = event.isMerge() ? archiveOfferFor(workstreamId) : null;
+        MergeArchiveOffer offer = event.isMerge() ? archiveOfferFor(workstreamId, event.pullRequest()) : null;
         String offerText = offer == null ? null : offer.slackText();
         String message = offerText == null ? announcement : announcement + "\n" + offerText;
         boolean posted;
@@ -329,24 +382,28 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
 
     /**
      * Decides the archive offer for a workstream whose pull request merged.
-     * This runs inside the delivery, before GitHub is answered; the tracker
-     * lookup it may make is bounded by
-     * {@link TrackerService#openBacklogTasks}'s own short timeout so the reply
-     * still reaches GitHub within its ten-second delivery window. The offer is
+     * This runs inside the delivery, before GitHub is answered; the pull-request
+     * lookup it may make is bounded by {@link #PULL_REQUEST_LOOKUP_MILLIS} and
+     * the tracker lookup by {@link TrackerService#openBacklogTasks}'s own short
+     * timeout, so the reply still reaches GitHub within its ten-second delivery
+     * window. The offer is
      * an addition to the announcement, so a failure while deciding it (a job
      * store query that throws, for example) is logged and the merge is still
      * announced, without an offer, rather than losing the delivery.
      *
      * @param workstreamId the matched workstream
+     * @param merged       the pull request that merged, which the branch's
+     *                     listing may still show open for a moment and which is
+     *                     therefore never one of the others that defer the offer
      * @return the offer, or {@code null} when the workstream is no longer known
      *         or the offer could not be decided
      */
-    private MergeArchiveOffer archiveOfferFor(String workstreamId) {
+    private MergeArchiveOffer archiveOfferFor(String workstreamId, PullRequest merged) {
         Workstream workstream = notifiers.workstreamFor(workstreamId);
         if (workstream == null) return null;
         try {
             MergeArchiveOffer offer = MergeArchiveOffer.of(workstream,
-                    notifiers.getInFlightJobIds(workstreamId), tracker);
+                    notifiers.getInFlightJobIds(workstreamId), () -> openPullRequests(workstream, merged), tracker);
             if (offer.backlogError() != null) {
                 warn("Could not list linked backlog tasks for workstreamId=" + workstreamId
                         + ": linkedBacklogError=" + offer.backlogError());
@@ -355,6 +412,53 @@ public final class GitHubWebhookHandler implements ConsoleFeatures {
         } catch (RuntimeException e) {
             warn("Could not decide the archive offer for workstreamId=" + workstreamId
                     + "; announcing the merge without one", e);
+            return null;
+        }
+    }
+
+    /**
+     * Lists the pull requests other than {@code merged} still open on
+     * {@code workstream}'s branch, in its own and its dependent repositories,
+     * waiting at most {@link #PULL_REQUEST_LOOKUP_MILLIS}. The lister reports a
+     * repository GitHub could not be asked about by returning {@code null}, so
+     * an exception it throws is a defect rather than a failed lookup: it is
+     * rethrown, never read as a deferred offer, and {@link #archiveOfferFor}
+     * then announces the merge without an offer, as for any other failure to
+     * decide one.
+     *
+     * @param workstream the merged workstream
+     * @param merged     the pull request that merged, or {@code null}
+     * @return the open pull requests, or {@code null} when no lookup is
+     *         configured, or the lookup could not read a repository or
+     *         did not answer in time
+     */
+    private List<PullRequest> openPullRequests(Workstream workstream, PullRequest merged) {
+        BiFunction<String, String, List<PullRequest>> lister = pullRequests;
+        String id = workstream.getWorkstreamId();
+        if (lister == null) {
+            warn("No pull-request lookup is configured; not offering to archive workstreamId=" + id);
+            return null;
+        }
+        Future<List<PullRequest>> lookup = lookups.submit(() -> workstream.openPullRequests(lister));
+        try {
+            List<PullRequest> open = lookup.get(PULL_REQUEST_LOOKUP_MILLIS, TimeUnit.MILLISECONDS);
+            if (open == null) {
+                warn("Could not check the open pull requests of workstreamId=" + id);
+                return null;
+            }
+            return open.stream().filter(pr -> !pr.isSamePullRequest(merged)).toList();
+        } catch (TimeoutException e) {
+            lookup.cancel(true);
+            warn("Open pull requests of workstreamId=" + id + " not listed within "
+                    + PULL_REQUEST_LOOKUP_MILLIS + " ms");
+            return null;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error error) throw error;
+            if (e.getCause() instanceof RuntimeException defect) throw defect;
+            throw new IllegalStateException("Pull-request lookup failed for workstreamId=" + id, e.getCause());
+        } catch (InterruptedException e) {
+            lookup.cancel(true);
+            Thread.currentThread().interrupt();
             return null;
         }
     }

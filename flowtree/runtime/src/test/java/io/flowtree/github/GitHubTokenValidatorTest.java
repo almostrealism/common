@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.git.RepositoryUrl;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -25,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamConfig;
 
 import static org.junit.Assert.assertEquals;
@@ -193,7 +195,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromSshUrl() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo(
+				slugOf(
 						"git@github.com:almostrealism/common.git"));
 	}
 
@@ -203,17 +205,17 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromHttpsUrl() {
 		assertEquals("Plytrix/plytrix-platform",
-				GitHubTokenValidator.extractOwnerRepo(
+				slugOf(
 						"https://github.com/Plytrix/plytrix-platform.git"));
 	}
 
 	/**
-	 * Verifies that null and empty inputs to extractOwnerRepo return null without throwing.
+	 * Verifies that a null or empty repository URL yields no slug rather than throwing.
 	 */
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromNullReturnsNull() {
-		assertNull(GitHubTokenValidator.extractOwnerRepo(null));
-		assertNull(GitHubTokenValidator.extractOwnerRepo(""));
+		assertNull(slugOf(null));
+		assertNull(slugOf(""));
 	}
 
 	/**
@@ -377,11 +379,10 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that suffix-less GitHub SSH and HTTPS URLs, and unrecognised input,
-	 * yield the same slug as {@link GitHubProxyHandler#extractOwnerRepo(String)}.
-	 * (For a non-GitHub host the two diverge — this validator rejects it, see
-	 * {@link #extractOwnerRepoRejectsNonGitHubHost()} — but the proxy handler,
-	 * which only ever receives GitHub URLs, does not.)
+	 * Verifies that for suffix-less GitHub SSH and HTTPS URLs, and unrecognised
+	 * input, a workstream's slug is the one {@link RepositoryUrl#getGitHubSlug()}
+	 * derives from its repository URL: the validator and every other caller
+	 * share one parser.
 	 */
 	@Test(timeout = 10000)
 	public void extractOwnerRepoMatchesProxyHandlerForPlainForms() {
@@ -392,13 +393,14 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 		};
 
 		for (String url : urls) {
-			assertEquals(GitHubProxyHandler.extractOwnerRepo(url),
-					GitHubTokenValidator.extractOwnerRepo(url));
+			Workstream ws = new Workstream("ws-slug", "C-SLUG", "#slug");
+			ws.setRepoUrl(url);
+			assertEquals(slugOf(url), ws.getGitHubSlug());
 		}
 
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo("git@github.com:almostrealism/common"));
-		assertNull(GitHubTokenValidator.extractOwnerRepo("not-a-url"));
+				slugOf("git@github.com:almostrealism/common"));
+		assertNull(slugOf("not-a-url"));
 	}
 
 	/**
@@ -408,7 +410,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromSshSchemeUrl() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo("ssh://git@github.com/almostrealism/common.git"));
+				slugOf("ssh://git@github.com/almostrealism/common.git"));
 	}
 
 	/**
@@ -418,7 +420,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromCredentialedHttpsUrl() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo(
+				slugOf(
 						"https://x-access-token:secret@github.com/almostrealism/common.git"));
 	}
 
@@ -428,7 +430,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoFromUrlWithTrailingSlash() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo("https://github.com/almostrealism/common/"));
+				slugOf("https://github.com/almostrealism/common/"));
 	}
 
 	/**
@@ -437,8 +439,8 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void extractOwnerRepoRejectsNonGitHubHost() {
-		assertNull(GitHubTokenValidator.extractOwnerRepo("https://gitlab.com/acme/repo.git"));
-		assertNull(GitHubTokenValidator.extractOwnerRepo("git@gitlab.com:acme/repo.git"));
+		assertNull(slugOf("https://gitlab.com/acme/repo.git"));
+		assertNull(slugOf("git@gitlab.com:acme/repo.git"));
 	}
 
 	/**
@@ -447,7 +449,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void extractOwnerRepoRejectsLookAlikeGitHubHost() {
-		assertNull(GitHubTokenValidator.extractOwnerRepo("https://github.com.evil.example/acme/repo.git"));
+		assertNull(slugOf("https://github.com.evil.example/acme/repo.git"));
 	}
 
 	/**
@@ -457,7 +459,7 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoAcceptsUppercaseHost() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo("https://GITHUB.COM/almostrealism/common.git"));
+				slugOf("https://GITHUB.COM/almostrealism/common.git"));
 	}
 
 	/**
@@ -468,6 +470,17 @@ public class GitHubTokenValidatorTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void extractOwnerRepoAcceptsHostWithPort() {
 		assertEquals("almostrealism/common",
-				GitHubTokenValidator.extractOwnerRepo("https://github.com:443/almostrealism/common.git"));
+				slugOf("https://github.com:443/almostrealism/common.git"));
+	}
+
+	/**
+	 * Returns the {@code owner/repo} slug the validator reads for a configured
+	 * workstream's repository URL: {@link RepositoryUrl#getGitHubSlug()}.
+	 *
+	 * @param repoUrl the workstream's repository URL, may be {@code null}
+	 * @return the slug, or {@code null} when it is not a GitHub repository URL
+	 */
+	private static String slugOf(String repoUrl) {
+		return new RepositoryUrl(repoUrl).getGitHubSlug();
 	}
 }

@@ -29,10 +29,33 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SEAM_FILE="${SEAM_FILE:-${REPO_ROOT}/tools/ci/agent-e2e/seam.txt}"
 
-# Sources that make up the end-to-end suite. A new e2e test file belongs
+# shellcheck source=tools/ci/agent-e2e/test-sources.sh
+. "${REPO_ROOT}/tools/ci/agent-e2e/test-sources.sh"
+
+# Test classes that make up the end-to-end suite. A new e2e test class belongs
 # here; one that is not listed is not policed, so the list is part of the
-# guarantee rather than a convenience.
-DEFAULT_SOURCES="flowtree/runtime/src/test/java/io/flowtree/jobs/AgentJobEndToEndTest.java"
+# guarantee rather than a convenience. Classes are listed by name, not path,
+# and found in whichever module holds them (test-sources.sh), so the suite
+# moving out of flowtree/runtime with the coding-agent jobs needs no edit here.
+E2E_CLASSES="AgentJobEndToEndTest"
+
+# Prints the source path of each class in E2E_CLASSES, relative to the
+# repository root. A class found nowhere is printed as a path that does not
+# exist, so check_sources reports it missing and fails; a class found in more
+# than one place has every copy checked.
+resolve_sources() {
+    local cls paths
+    for cls in $E2E_CLASSES; do
+        paths="$(test_source_paths "$cls" "$REPO_ROOT")"
+        if [ -z "$paths" ]; then
+            printf '%s\n' "no-module-holds/${cls}.java"
+        else
+            printf '%s\n' "$paths"
+        fi
+    done
+}
+
+DEFAULT_SOURCES="$(resolve_sources)"
 
 die() { echo "::error::$*" >&2; exit 1; }
 
@@ -147,7 +170,7 @@ if [ "${1:-check}" = "selftest" ]; then
     fi
     echo "  accepts the real sources"
 
-    clean="$(printf '%s' "$DEFAULT_SOURCES" | awk '{print $1}')"
+    clean="$(printf '%s\n' "$DEFAULT_SOURCES" | head -1)"
     planted="${scratch}/Planted.java"
     cp "$clean" "$planted"
     printf '\n// planted by the seam selftest\n// import org.mockito.Mockito;\n' >> "$planted"
@@ -201,6 +224,25 @@ if [ "${1:-check}" = "selftest" ]; then
         die "SELFTEST FAILED: a missing source was treated as passing."
     fi
     echo "  flags a source that is missing"
+
+    # A listed class that no module holds must fail, not pass as an empty list.
+    if ( E2E_CLASSES="NoSuchEndToEndTest"; check_sources "$(resolve_sources)" ) >/dev/null 2>&1; then
+        die "SELFTEST FAILED: a listed end-to-end class that no module holds was treated as passing."
+    fi
+    echo "  flags a listed class that no module holds"
+
+    # The suite is found by class, so it is still policed after it moves to
+    # another module, and a copy under build output is never taken for it.
+    moved="${scratch}/moved"
+    mkdir -p "${moved}/flowtree/jobs/src/test/java/io/flowtree/jobs" \
+             "${moved}/flowtree/runtime/target/test-sources/src/test/java/io/flowtree/jobs"
+    cp "$clean" "${moved}/flowtree/jobs/src/test/java/io/flowtree/jobs/AgentJobEndToEndTest.java"
+    cp "$clean" "${moved}/flowtree/runtime/target/test-sources/src/test/java/io/flowtree/jobs/AgentJobEndToEndTest.java"
+    found="$(REPO_ROOT="$moved"; E2E_CLASSES="AgentJobEndToEndTest"; resolve_sources)"
+    if [ "$found" != "flowtree/jobs/src/test/java/io/flowtree/jobs/AgentJobEndToEndTest.java" ]; then
+        die "SELFTEST FAILED: the end-to-end suite moved to another module resolved to '${found}'."
+    fi
+    echo "  finds the suite in whichever module holds it"
 
     echo "::notice::Seam selftest passed"
     exit 0

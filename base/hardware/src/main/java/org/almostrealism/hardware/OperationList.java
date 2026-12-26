@@ -121,7 +121,13 @@ import java.util.stream.Stream;
  *       {@link Computation} or be an {@link OperationList} that is itself compilable</li>
  *   <li><strong>Compilation is enabled:</strong> Constructor parameter {@code enableCompilation} is true</li>
  *   <li><strong>Depth is within limits:</strong> Nested {@link OperationList} depth &lt;= {@code maxDepth} (default: 500)</li>
+ *   <li><strong>The list is not sequential:</strong> a list that {@link #subdivide()} produced at
+ *       a read-after-write boundary runs its segments one after another and is never compiled
+ *       as a whole, although each segment may still compile on its own</li>
  * </ol>
+ *
+ * <p>Being a computation is necessary but not sufficient for {@link #get()} to compile the list
+ * into one kernel: its members must also share one count ({@link #isUniformComputation()}).</p>
  *
  * <p><strong>Example - Non-Compilable List:</strong></p>
  * <pre>{@code
@@ -1240,27 +1246,18 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 		boolean match = IntStream.range(1, size()).anyMatch(i -> Countable.countLong(get(i - 1)) == Countable.countLong(get(i)));
 		if (!match) return optimizeAndSubdivide(context);
 
-		OperationList op = new OperationList(description, enableCompilation);
-		OperationList current = new OperationList(null, enableCompilation);
+		OperationSegments segments = new OperationSegments(enableCompilation);
 		long currentCount = -1;
 
-		for (int i = 0; i < size(); i++) {
-			Supplier<Runnable> o = get(i);
+		for (Supplier<Runnable> o : this) {
 			long count = Countable.countLong(o);
-
-			if (currentCount == -1 || currentCount == count) {
-				current.add(o);
-			} else {
-				op.add(current.size() == 1 ? current.get(0) : current);
-				current = new OperationList(null, enableCompilation);
-				current.add(o);
-			}
-
+			if (currentCount != -1 && currentCount != count) segments.startSegment();
+			segments.append(o);
 			currentCount = count;
 		}
 
-		if (current.size() > 0) op.add(current.size() == 1 ? current.get(0) : current);
-
+		OperationList op = new OperationList(description, enableCompilation);
+		op.addAll(segments.members());
 		return op.optimize(context);
 	}
 
@@ -1315,35 +1312,40 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	public ParallelProcess<Process<?, ?>, Runnable> subdivide() {
 		if (size() <= 1 || sequential) return this;
 
-		List<OperationList> segments = new ArrayList<>();
-		OperationList current = new OperationList(null, enableCompilation);
+		OperationSegments segments = new OperationSegments(enableCompilation);
 		MemoryRegionList written = new MemoryRegionList();
 
 		for (Supplier<Runnable> member : this) {
-			if (!current.isEmpty() && written.overlaps(MemoryRegionList.dependentReads(member))) {
+			if (!segments.isCurrentEmpty() && written.overlaps(MemoryRegionList.dependentReads(member))) {
 				if (enableSubdivisionLogging) {
 					log("subdividing " + describe() + " before " + OperationInfo.display(member));
 				}
 
-				segments.add(current);
-				current = new OperationList(null, enableCompilation);
+				segments.startSegment();
 				written.clear();
 			}
 
-			current.add(member);
+			segments.append(member);
 			written.include(MemoryRegionList.writes(member));
 		}
 
-		segments.add(current);
 		if (segments.size() == 1) return this;
 
 		OperationList op = new OperationList(description, enableCompilation);
 		op.sequential = true;
-		for (OperationList segment : segments) {
-			op.add(segment.size() == 1 ? segment.get(0) : segment);
-		}
-
+		op.addAll(segments.members());
 		return op;
+	}
+
+	/**
+	 * Returns the member that stands for this list inside another list, as when
+	 * {@link OperationSegments} regroups the members of a list: the only member of a list of
+	 * one, which needs no list around it, and otherwise this list itself.
+	 *
+	 * @return the member that represents this list
+	 */
+	Supplier<Runnable> asMember() {
+		return size() == 1 ? get(0) : this;
 	}
 
 	@Override

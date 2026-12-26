@@ -208,6 +208,27 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Destroying the connectome releases the tensors it loaded, which it owns, and destroying it a
+	 * second time releases nothing further and does not fail.
+	 */
+	@Test(timeout = 60000)
+	public void destroyReleasesLoadedTensors() throws IOException {
+		CellTypeConnectome connectome = CellTypeConnectome.load(writeValidDirectory());
+		List<PackedCollection> tensors = List.of(connectome.getWeights(),
+				connectome.getTypeSizes(), connectome.getOutSynapses());
+		for (PackedCollection tensor : tensors) {
+			Assert.assertFalse("A tensor was released before the connectome", tensor.isDestroyed());
+		}
+
+		connectome.destroy();
+		for (PackedCollection tensor : tensors) {
+			Assert.assertTrue("A loaded tensor was not released", tensor.isDestroyed());
+		}
+
+		connectome.destroy();
+	}
+
 	/** An unknown type name, including the empty name, is rejected, and the names are read-only. */
 	@Test(timeout = 60000)
 	public void rejectsUnknownTypeName() throws IOException {

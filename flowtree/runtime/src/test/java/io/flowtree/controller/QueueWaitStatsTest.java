@@ -180,6 +180,70 @@ public class QueueWaitStatsTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A job starting exactly at a window boundary is counted in the window that
+     * ends there and not in the one that starts there, whether its submission
+     * is recorded (a still-waiting wait up to the end) or not (an unknown wait).
+     */
+    @Test(timeout = 60000)
+    public void startAtBoundaryCountsInEndingWindowWithOrWithoutSubmission() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            submit(store, "known", "ws-1", T0.minus(hours(1)));
+            store.recordJobStarted("known", "ws-1", "known", T0);
+            store.recordJobStarted("nosub", "ws-1", "nosub", T0);
+            QueueWaitStats before = queueWait(store, T0.minus(hours(2)), T0, "ws-1");
+            QueueWaitStats after = queueWait(store, T0, TO, "ws-1");
+
+            assertEquals("known is still waiting at the end", 1, before.stillWaiting());
+            assertEquals(Long.valueOf(hours(1).toMillis()), before.maxMs());
+            assertEquals("nosub ends its wait at the end", 1, before.unknown());
+            assertEquals("partial:1/2", before.coverage());
+
+            assertEquals(0, after.count());
+            assertEquals(0, after.unknown());
+            assertEquals("full", after.coverage());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A job finishing after the window end with no recorded start is an unknown
+     * wait in every window from its submission to its finish, and in none
+     * after its finish; a job cancelled the same way is still waiting instead.
+     */
+    @Test(timeout = 60000)
+    public void unstartedFinishAfterWindowEndIsUnknownInEveryOverlappedWindow() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            submit(store, "done", "ws-1", T0.plus(hours(1)));
+            complete(store, "done", JobCompletionEvent.Status.SUCCESS, TO.plus(hours(1)));
+            submit(store, "atEnd", "ws-1", T0.plus(hours(2)));
+            complete(store, "atEnd", JobCompletionEvent.Status.FAILED, TO);
+            submit(store, "dropped", "ws-1", T0.plus(hours(3)));
+            complete(store, "dropped", JobCompletionEvent.Status.CANCELLED, TO.plus(hours(1)));
+
+            QueueWaitStats first = queueWait(store, T0, TO, "ws-1");
+            assertEquals("done, atEnd", 2, first.unknown());
+            assertEquals("dropped is still waiting at the end", 1, first.stillWaiting());
+            assertEquals(0, first.cancelledBeforeStart());
+            assertEquals(Long.valueOf(hours(3).toMillis()), first.maxMs());
+            assertEquals("partial:1/3", first.coverage());
+
+            QueueWaitStats second = queueWait(store, TO, TO.plus(hours(2)), "ws-1");
+            assertEquals("done only; atEnd finished at the window start", 1, second.unknown());
+            assertEquals(1, second.cancelledBeforeStart());
+            assertEquals(0, second.count());
+
+            QueueWaitStats third = queueWait(store, TO.plus(hours(2)), TO.plus(hours(4)), "ws-1");
+            assertEquals(0, third.unknown());
+            assertEquals(0, third.cancelledBeforeStart());
+        } finally {
+            store.close();
+        }
+    }
+
     /** A window ending in the future measures open waits up to now, not to the window end. */
     @Test(timeout = 60000)
     public void openWaitInFutureWindowIsMeasuredToNow() throws Exception {

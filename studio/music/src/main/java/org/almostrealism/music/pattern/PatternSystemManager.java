@@ -18,6 +18,7 @@ package org.almostrealism.music.pattern;
 
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -149,7 +150,8 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	/** The chromosomes providing genetic parameters, one per pattern. */
 	private final List<ProjectedChromosome> chromosomes;
 
-	/** The volume scaling collection. */
+	/** The volume scaling collection, allocated by {@link #init()} and owned by this manager. */
+	@Owned
 	private PackedCollection volume;
 
 	/**
@@ -541,25 +543,19 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	 * share one code path; the operation is idempotent, so a repeated teardown simply
 	 * finds an already-empty list.
 	 *
-	 * <p>Also releases the manager-owned {@link #volume} collection allocated by
-	 * {@link #init()} and nulls the reference, so a repeated teardown is safe and the
-	 * native memory backing it is freed deterministically rather than left for the
+	 * <p>Then releases the {@link Owned} fields, which is the {@link #volume} collection
+	 * allocated by {@link #init()}: the reference is cleared, so a repeated teardown is safe
+	 * and the native memory backing it is freed deterministically rather than left for the
 	 * garbage collector's reference queue.</p>
 	 *
-	 * <p>The pattern release and the volume release are independent, so they are
+	 * <p>The pattern release and the owned-field release are independent, so they are
 	 * aggregated with {@link Try#runAll(Iterable)}: the volume is freed even
 	 * when {@link #clear()} reports a teardown failure, and that original failure is the
 	 * one rethrown (with any volume-release failure attached as suppressed).</p>
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.super.destroy();
-		Try.runAll(List.of(this::clear, () -> {
-			if (volume != null) {
-				volume.destroy();
-				volume = null;
-			}
-		}));
+		Try.runAll(List.of(this::clear, Destroyable.super::destroy));
 	}
 
 	/**

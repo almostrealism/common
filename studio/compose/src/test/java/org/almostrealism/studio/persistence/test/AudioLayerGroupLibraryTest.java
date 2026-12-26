@@ -496,6 +496,43 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A source WAV rewritten in place with different audio, at a path whose
+	 * identity was read before the rewrite, is identified by the bytes it holds
+	 * when the group is saved. The member's {@code audio_ref}, the file written
+	 * to the library and the record analysed all name the new content, rather
+	 * than recording the new bytes under the identity cached for the old ones.
+	 */
+	@Test(timeout = 180000)
+	public void rewrittenSourceIsIdentifiedByItsCurrentContent() throws Exception {
+		File source = stagingWav("rewritten", 261.0);
+		String oldId = identifier(source);
+		stagingWav("rewritten", 392.0);
+		String newId = DigestUtils.md5Hex(Files.readAllBytes(source.toPath()));
+		Assert.assertNotEquals("The rewrite must change the content", oldId, newId);
+
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.setKey("rewritten-source")
+				.addLayers(audioLayer("take", newId))
+				.build();
+
+		Ctx ctx = open();
+		try {
+			Optional<String> key = ctx.coordinator.includeGroup(group,
+					byLayerId(Map.of("take", source)), null);
+			Assert.assertTrue("The save should succeed", key.isPresent());
+
+			assertSlimLayers(ctx.groupStore.get(key.get()), Map.of("take", newId));
+			File resolved = ctx.library.indexedFileFor(newId);
+			Assert.assertNotNull("The new content must be indexed under its own identifier", resolved);
+			Assert.assertEquals("The indexed file must hold the new content",
+					newId, DigestUtils.md5Hex(Files.readAllBytes(resolved.toPath())));
+			Assert.assertNull("The old content must not be recorded", ctx.library.indexedFileFor(oldId));
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
 	 * A target path that already exists is identified by the bytes it holds now,
 	 * not by an identity cached for an earlier file at that path. The path held
 	 * take A (and its identity was read), was then overwritten with take B, and
@@ -775,6 +812,40 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 			ctx.rescan();
 
 			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * When the file a claimed member resolves to is deleted on disk without the
+	 * library being told, the claims follow the member to the copy of its content
+	 * that remains, rather than going on naming the deleted file. The claims were
+	 * worked out (and cached) while the deleted file was still there, and nothing
+	 * re-indexes the library in between.
+	 */
+	@Test(timeout = 180000)
+	public void claimsFollowAMemberWhoseFileIsDeleted() throws Exception {
+		Ctx ctx = open();
+
+		try {
+			ctx.rescan();
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8));
+			File member = libraryRoot.resolve("Synth C3.wav").toFile();
+			Assert.assertTrue("The capture member is written to the library", member.isFile());
+
+			File copy = libraryRoot.resolve("Synth C3 copy.wav").toFile();
+			Files.copy(member.toPath(), copy.toPath());
+			Assert.assertEquals(identifier(member), ctx.library.indexFile(copy));
+
+			Assert.assertEquals("The member resolves to the file the capture wrote",
+					Set.of(member.getCanonicalPath()), ctx.coordinator.claimedPaths());
+
+			String copyPath = copy.getCanonicalPath();
+			Assert.assertTrue(member.delete());
+
+			Assert.assertEquals("The claims follow the member to its remaining copy",
+					Set.of(copyPath), ctx.coordinator.claimedPaths());
 		} finally {
 			ctx.close();
 		}

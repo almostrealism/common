@@ -39,7 +39,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -601,16 +600,13 @@ public class FlowTreeController implements ConsoleFeatures {
         // The controller runs zero worker nodes so the built-in relay Node is the
         // sole connection point. Jobs submitted to the controller queue are routed
         // to the relay Node and forwarded to connected agent Nodes for execution.
-        Properties flowtreeProps = new Properties();
-        flowtreeProps.setProperty("server.port", String.valueOf(flowtreePort));
-        flowtreeProps.setProperty("nodes.initial", "0");
-        flowtreeProps.setProperty("nodes.jobs.max", "100");
-        flowtreeProps.setProperty("group.thread.sleep", "2000");
-        flowtreeServer = new Server(flowtreeProps);
+        ControllerServerConfig serverConfig = ControllerServerConfig.fromEnvironment(flowtreePort);
+        flowtreeServer = new Server(serverConfig.toProperties());
         flowtreeServer.start();
         listener.setServer(flowtreeServer);
         listener.setConfigReloader(this::reloadConfig);
-        log("FlowTree server listening on port " + flowtreePort);
+        log("FlowTree server listening on port " + flowtreePort
+                + " (relay peer limit " + serverConfig.getRelayPeersMax() + ")");
 
         if (workspaceConnections.isEmpty()) {
             // Single-workspace (legacy) mode: use defaultConnection

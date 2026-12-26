@@ -772,7 +772,9 @@ public class SamplePackArchiveTest extends SamplePackArchiveTestBase {
 	 * An index entry that resolves, through a symlinked directory under the library
 	 * root, to a file outside the library is not trusted as a dedup hit: the archive
 	 * entry carrying the same content is imported inside the library instead of
-	 * being reported as already present.
+	 * being reported as already present. A walk of the library does not record such
+	 * a file, so the entry is made the way a caller can still make one, by indexing
+	 * that path directly.
 	 *
 	 * @throws Exception if the fixture or import fails
 	 */
@@ -794,6 +796,11 @@ public class SamplePackArchiveTest extends SamplePackArchiveTestBase {
 
 			String identity = DigestUtils.md5Hex(content);
 			library.indexFiles();
+			Assert.assertNull("a walk of the library does not index a file outside it",
+					library.indexedFileFor(identity));
+
+			// A caller can still index a path of its choosing, which here leads outside the root
+			library.indexFile(root.toPath().resolve("linked").resolve("external.wav").toFile());
 			File indexed = library.indexedFileFor(identity);
 			Assert.assertNotNull("the library indexes the file behind the symlink", indexed);
 			Assert.assertFalse("the indexed path lies outside the library root",

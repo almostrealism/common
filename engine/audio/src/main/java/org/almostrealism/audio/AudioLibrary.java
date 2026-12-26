@@ -40,7 +40,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -83,7 +82,6 @@ import java.util.stream.Stream;
  *
  * <h2>Internal Data Structures</h2>
  * <ul>
- *   <li><b>identifiers</b> map: key (file path) to identifier (MD5 hash)</li>
  *   <li><b>records</b>: the stored {@link WaveDetails}, in a store or a frequency-biased cache ({@link LibraryRecords})</li>
  *   <li><b>completeIdentifiers</b>: set of identifiers known to have complete data</li>
  * </ul>
@@ -139,13 +137,6 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/** Target sample rate for audio analysis. */
 	private final int sampleRate;
-
-	/**
-	 * Maps file path (key) to content identifier (MD5 hash).
-	 * <p>This mapping is built as files are processed and allows resolving
-	 * from a known file path to its content identifier.</p>
-	 */
-	private final Map<String, String> identifiers;
 
 	/** The authoritative record of which items are complete for the current model. */
 	private final CompleteIdentifierSet completeIdentifiers;
@@ -224,7 +215,6 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.files = new LibraryFiles(root);
 		this.sampleRate = sampleRate;
 		this.store = store;
-		this.identifiers = new HashMap<>();
 		this.completeIdentifiers = new CompleteIdentifierSet();
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
@@ -603,9 +593,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	public ContentGroups getContentGroups() { return files.getIndex(); }
 
 	/**
-	 * Returns how many times the index has been replaced, so anything derived from it
-	 * can tell whether it still holds by comparing against the generation it was derived
-	 * from, without being told the library changed.
+	 * Returns how many times what {@link #indexedFileFor} returns has changed, so anything
+	 * derived from it can tell whether it still holds by comparing against the generation it
+	 * was derived from, without being told the library changed. A looked-up file deleted on
+	 * disk counts; a change to {@link #getContentGroups()} alone does not.
 	 *
 	 * @return the current generation of the index
 	 */
@@ -1168,10 +1159,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the submitted job
 	 */
 	protected WaveDetailsJob submitJob(WaveDetailsJob job) {
-		if (job.getTarget() != null) {
-			identifiers.computeIfAbsent(job.getTarget().getKey(), k -> job.getTarget().getIdentifier());
-		}
-
 		return jobs.submit(job);
 	}
 

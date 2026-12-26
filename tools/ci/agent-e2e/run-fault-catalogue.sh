@@ -65,6 +65,9 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 FAULTS_DIR="${FAULTS_DIR:-${REPO_ROOT}/tools/ci/agent-e2e/faults}"
 
+# shellcheck source=tools/ci/agent-e2e/test-sources.sh
+. "${REPO_ROOT}/tools/ci/agent-e2e/test-sources.sh"
+
 # ── Verdict reader ──────────────────────────────────────────────────
 #
 # Prints, for each method named, one of: pass, failure, error, skipped,
@@ -97,6 +100,31 @@ for name in sorted(cases):
     if name not in methods:
         print("unclaimed %s" % name)
 PYEOF
+}
+
+# ── Where a catalogue class lives ───────────────────────────────────
+#
+# The module a fault runs in is not declared: it is the module whose
+# src/test/java holds the catalogue class. When the coding-agent jobs and
+# their tests move out of flowtree/runtime, the catalogue moves with them and
+# is still found, with no edit here. A class that is in no module, or in more
+# than one, is an error, never a guess.
+#
+# Prints the module path; returns 1 when the class is found nowhere and 2 when
+# it is found in more than one module. Takes a simple or fully qualified name.
+module_of_class() {
+    local cls="$1" root="${2:-$REPO_ROOT}" modules count source
+    modules="$(test_source_paths "$cls" "$root" \
+        | while IFS= read -r source; do module_of_test_source "$source"; done | sort -u)"
+    count="$(printf '%s' "$modules" | grep -c . || true)"
+    if [ "$count" -eq 0 ]; then
+        return 1
+    fi
+    if [ "$count" -gt 1 ]; then
+        printf '%s\n' "$modules" | tr '\n' ' '
+        return 2
+    fi
+    printf '%s' "$modules"
 }
 
 expect_value() {
@@ -152,6 +180,47 @@ unclaimed nobodyAsked"
     fi
     echo "  reads pass, failure, error, skipped and missing as distinct verdicts"
     echo "  reports a testcase no fault claimed"
+
+    # The module lookup, against a scratch repository: a class in one module
+    # resolves to it (by simple and by qualified name, and wherever that module
+    # sits), a missing class and an ambiguous one are both refused.
+    tree="${scratch}/tree"
+    mkdir -p "${tree}/flowtree/runtime/src/test/java/io/x" \
+             "${tree}/flowtree/jobs/src/test/java/io/y" \
+             "${tree}/flowtree/controller/src/test/java/io/z" \
+             "${tree}/flowtree/runtime/src/main/java/io/x"
+    touch "${tree}/flowtree/runtime/src/test/java/io/x/Moved.java" \
+          "${tree}/flowtree/jobs/src/test/java/io/y/Twice.java" \
+          "${tree}/flowtree/controller/src/test/java/io/z/Twice.java" \
+          "${tree}/flowtree/runtime/src/main/java/io/x/MainOnly.java" \
+          "${tree}/flowtree/runtime/src/test/java/io/x/NotMoved.java"
+    mkdir -p "${tree}/flowtree/runtime/target/test-classes/src/test/java/io/x"
+    touch "${tree}/flowtree/runtime/target/test-classes/src/test/java/io/x/Moved.java"
+    resolver_ok=1
+    [ "$(module_of_class Moved "$tree")" = "flowtree/runtime" ] || resolver_ok=0
+    [ "$(module_of_class io.x.Moved "$tree")" = "flowtree/runtime" ] || resolver_ok=0
+    module_of_class Absent "$tree" >/dev/null; [ "$?" -eq 1 ] || resolver_ok=0
+    module_of_class MainOnly "$tree" >/dev/null; [ "$?" -eq 1 ] || resolver_ok=0
+    module_of_class Twice "$tree" >/dev/null; [ "$?" -eq 2 ] || resolver_ok=0
+    module_of_class Moved.java "$tree" >/dev/null; [ "$?" -eq 1 ] || resolver_ok=0
+    # A qualified name is anchored at src/test/java: org.io.q.Qualified in
+    # another module is not io.q.Qualified, though both simple names match.
+    mkdir -p "${tree}/flowtree/runtime/src/test/java/io/q" \
+             "${tree}/flowtree/controller/src/test/java/org/io/q"
+    touch "${tree}/flowtree/runtime/src/test/java/io/q/Qualified.java" \
+          "${tree}/flowtree/controller/src/test/java/org/io/q/Qualified.java"
+    [ "$(module_of_class io.q.Qualified "$tree")" = "flowtree/runtime" ] || resolver_ok=0
+    [ "$(module_of_class org.io.q.Qualified "$tree")" = "flowtree/controller" ] || resolver_ok=0
+    module_of_class Qualified "$tree" >/dev/null; [ "$?" -eq 2 ] || resolver_ok=0
+    mv "${tree}/flowtree/runtime/src/test/java/io/x/Moved.java" \
+       "${tree}/flowtree/jobs/src/test/java/io/y/Moved.java"
+    [ "$(module_of_class Moved "$tree")" = "flowtree/jobs" ] || resolver_ok=0
+    if [ "$resolver_ok" -ne 1 ]; then
+        echo "::error::SELFTEST FAILED: the catalogue class was resolved to the wrong module, or a missing or ambiguous class was accepted."
+        exit 1
+    fi
+    echo "  finds the catalogue's module from its class, and follows the class when it moves"
+    echo "  refuses a class that is in no module or in more than one"
     echo "::notice::Fault-catalogue selftest passed"
     exit 0
 fi
@@ -247,16 +316,32 @@ for name in "${selected[@]}"; do
         continue
     fi
 
-    module="$(expect_value "$expect" module)" || module=""
+    declared_module="$(expect_value "$expect" module)" || declared_module=""
     test_class="$(expect_value "$expect" test)" || test_class=""
     method="$(expect_value "$expect" method)" || method=""
     outcome="$(expect_value "$expect" outcome)" || outcome="fail"
     [ -n "$outcome" ] || outcome="fail"
 
-    if [ -z "$module" ] || [ -z "$test_class" ] || [ -z "$method" ]; then
-        echo "FAULT ${name}: expect.txt must set module, test and method."
+    if [ -z "$test_class" ] || [ -z "$method" ]; then
+        echo "FAULT ${name}: expect.txt must set test and method."
         FAILURES=$((FAILURES + 1))
         continue
+    fi
+
+    module="$(module_of_class "$test_class")"
+    case "$?" in
+        0) ;;
+        2)  echo "FAULT ${name}: ${test_class} is a test class in more than one module (${module% })."
+            echo "  Name it by its fully qualified name in expect.txt."
+            FAILURES=$((FAILURES + 1))
+            continue ;;
+        *)  echo "FAULT ${name}: no module's src/test/java holds ${test_class}."
+            echo "  The catalogue class is gone or renamed; nothing can run for this fault."
+            FAILURES=$((FAILURES + 1))
+            continue ;;
+    esac
+    if [ -n "$declared_module" ] && [ "$declared_module" != "$module" ]; then
+        echo "::notice::FAULT ${name}: expect.txt names module ${declared_module}, but ${test_class} is in ${module}; running it there. The module key is no longer read."
     fi
 
     case "$outcome" in

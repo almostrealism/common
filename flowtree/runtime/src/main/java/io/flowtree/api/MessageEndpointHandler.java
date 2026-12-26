@@ -16,15 +16,16 @@
 
 package io.flowtree.api;
 
+import io.flowtree.jobs.MailboxMessage;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.MemoryService;
+import io.flowtree.github.GitHubProxyHandler;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
-import java.util.function.Function;
 import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamMailbox;
@@ -75,7 +76,7 @@ import org.almostrealism.io.JsonString;
  * @see FlowTreeApiEndpoint
  * @see WorkstreamMailbox
  */
-public final class MessageEndpointHandler {
+public final class MessageEndpointHandler implements ConsoleFeatures {
 
     /** Aggregates the per-workspace notifiers used to resolve message routing. */
     private final NotifierRegistry notifiers;
@@ -83,14 +84,10 @@ public final class MessageEndpointHandler {
     private final MailboxRegistry mailboxes;
     /** The ar-memory server; {@code null} or unconfigured disables memory storage. */
     private final MemoryService memory;
-    /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
-    private final Function<IHTTPSession, String> readBody;
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
-    /** Emits a warning line via the parent endpoint's logger. */
-    private final Consumer<String> warn;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
     /** Records the phase a job's harness reports, keyed by job id. */
     private final BiConsumer<String, String> phaseRecorder;
 
@@ -101,26 +98,21 @@ public final class MessageEndpointHandler {
      * @param mailboxes       the workstream conversation registry
      * @param memory          the ar-memory server, or {@code null} (or an
      *                        unconfigured one) to disable memory storage
-     * @param readBody        body reader supplied by the parent endpoint
-     * @param errorResponse   400-error response factory
-     * @param log             log line consumer
-     * @param warn            warn line consumer
+     * @param bodyReader      reads the request body of a session
+     * @param badRequest      builds the 400 response for a rejected request
      * @param phaseRecorder   receives {@code (jobId, phase)} when a message
      *                        carries a {@code phase} field
      */
     MessageEndpointHandler(NotifierRegistry notifiers, MailboxRegistry mailboxes,
                            MemoryService memory,
-                           Function<IHTTPSession, String> readBody,
-                           Function<String, Response> errorResponse,
-                           Consumer<String> log, Consumer<String> warn,
+                           GitHubProxyHandler.BodyReader bodyReader,
+                           GitHubProxyHandler.ErrorResponder badRequest,
                            BiConsumer<String, String> phaseRecorder) {
         this.notifiers = notifiers;
         this.mailboxes = mailboxes;
         this.memory = memory;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
-        this.log = log;
-        this.warn = warn;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
         this.phaseRecorder = phaseRecorder;
     }
 
@@ -136,14 +128,14 @@ public final class MessageEndpointHandler {
      * @return a JSON response
      */
     public Response handle(IHTTPSession session, String workstreamId, String jobId) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
 
         String text = JsonFieldExtractor.extractString(body, "text");
         if (text == null || text.isEmpty()) {
-            return errorResponse.apply("Missing required field: text");
+            return badRequest.respond("Missing required field: text");
         }
 
         String activity = JsonFieldExtractor.extractString(body, "activity");
@@ -151,7 +143,7 @@ public final class MessageEndpointHandler {
         Workstream workstream = targetNotifier != null
                 ? targetNotifier.getWorkstream(workstreamId) : null;
         if (workstream == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
 
         WorkstreamMailbox mailbox = mailboxes.mailboxFor(workstreamId);
@@ -159,14 +151,14 @@ public final class MessageEndpointHandler {
         WorkstreamMailbox.Dedupe dedupe = mailbox.appendIfNew(
                 text, senderOf(body, jobId), jobId, activity, messageId);
         if (!dedupe.appended()) {
-            log.accept("Duplicate message " + messageId + " for workstream " + workstreamId
+            log("Duplicate message " + messageId + " for workstream " + workstreamId
                     + " repeats seq " + dedupe.message().seq() + "; not posted again");
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json",
                     "{\"ok\":true,\"seq\":" + dedupe.message().seq() + ",\"duplicate\":true}");
         }
-        WorkstreamMailbox.Message delivered = dedupe.message();
+        MailboxMessage delivered = dedupe.message();
 
-        log.accept("Message [" + workstreamId + (jobId != null ? "/" + jobId : "") + "]: "
+        log("Message [" + workstreamId + (jobId != null ? "/" + jobId : "") + "]: "
                 + new SlackText(text).truncated(80));
 
         String phase = JsonFieldExtractor.extractString(body, "phase");
@@ -180,11 +172,11 @@ public final class MessageEndpointHandler {
         if (storeError != null) {
             if (isMemoryConfigured()) {
                 // Memory server is configured but storage failed — hard error
-                warn.accept("Failed to store message as memory: " + storeError);
-                return errorResponse.apply("Failed to store message: " + storeError);
+                warn("Failed to store message as memory: " + storeError);
+                return badRequest.respond("Failed to store message: " + storeError);
             }
             // Memory server not configured — warn but continue
-            log.accept("Message not archived (memory server not configured): " + storeError);
+            log("Message not archived (memory server not configured): " + storeError);
         }
 
         // Secondary: forward to notification channel (best-effort), unless the
@@ -196,14 +188,14 @@ public final class MessageEndpointHandler {
             if (threadTs != null) {
                 resultTs = targetNotifier.postMessageInThread(workstream.getChannelId(), text, threadTs);
             } else {
-                if (jobId != null) warn.accept("send_message_no_thread_ts workstream_id=" + workstreamId
+                if (jobId != null) warn("send_message_no_thread_ts workstream_id=" + workstreamId
                         + " job_id=" + jobId + " activity=" + (activity != null ? activity : ""));
                 resultTs = targetNotifier.postMessage(workstream.getChannelId(), text);
             }
         }
 
         if (resultTs == null && !silent) {
-            log.accept("Message received for workstream " + workstreamId
+            log("Message received for workstream " + workstreamId
                 + " but no notification channel is configured");
         }
 

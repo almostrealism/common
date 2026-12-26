@@ -22,8 +22,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.github.PullRequest;
-import io.flowtree.github.ReviewThread;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
@@ -356,8 +354,9 @@ public class BranchPullRequests implements ConsoleFeatures {
      * open pull requests ({@link ReviewThread#isWaiting()}), leaving out threads
      * opened by an account the agent is told never to answer (CodeRabbit), whose
      * only remedy is in the code. Whether a thread is answered is read from the
-     * {@link ReviewThread#AGENT_REPLY_MARKER} on its latest comment, never from
-     * who wrote it: agents and the owner share one login, so a thread the owner
+     * {@link ReviewThread#AGENT_REPLY_MARKER} on its latest comment, written by an
+     * account with write access ({@link ReviewThread#isAnswered()}), never from
+     * which login wrote it: agents and the owner share one login, so a thread the owner
      * opened, or followed up on, is waiting however many comments it has.
      * Which of them a job is held to depends on where the job committed, which
      * {@link JobWorkOutcome#unaddressedReviewFeedback} decides.

@@ -38,8 +38,12 @@ _COMMIT_READ_CONTEXT = re.compile(
 # reference to an existing commit is distinguished from an instruction to
 # create commits. Most patterns need no exemption because their wording is
 # already imperative.
+#
+# The commit-number pattern accepts at most six digits. Git abbreviates a hash
+# to at least seven characters, and a hash made only of decimal digits
+# ("see commit 4093218875") names an existing commit, not a planned one.
 _COMMIT_SEQUENCING_PATTERNS = [
-    (re.compile(r"\bcommit\s+\d+\b", re.IGNORECASE),
+    (re.compile(r"\bcommit\s+\d{1,6}\b", re.IGNORECASE),
      "commit-number phrase (e.g. \"Commit 1\", \"commit 2\")",
      _COMMIT_READ_CONTEXT),
     (re.compile(r"\bfirst\s+commit\b", re.IGNORECASE),

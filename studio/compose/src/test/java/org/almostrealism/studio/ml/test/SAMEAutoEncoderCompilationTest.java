@@ -18,18 +18,12 @@ package org.almostrealism.studio.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.ResamplingConfig;
-import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.ml.audio.PatchedPretransform;
 import org.almostrealism.ml.audio.SAMEAutoEncoder;
-import org.almostrealism.ml.audio.SoftNormBottleneck;
 import org.almostrealism.studio.ml.AudioComposer;
 import org.almostrealism.studio.ml.CompiledModelAutoEncoder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Random;
 
 /**
@@ -41,10 +35,7 @@ import java.util.Random;
 public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 
 	/** Audio channels of the small autoencoder. */
-	private static final int CHANNELS = 2;
-
-	/** Samples folded per frame by the pretransform. */
-	private static final int PATCH = 2;
+	private static final int CHANNELS = SAMEAutoEncoderTestFixture.CHANNELS;
 
 	/** Latent channels of the small autoencoder. */
 	private static final int LATENT = 3;
@@ -334,35 +325,13 @@ public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A small autoencoder over synthetic weights: a two-sample patch, stride-two resampling blocks
-	 * with two layers each, and a latent of the given width.
+	 * A small autoencoder over synthetic weights of the given latent width.
 	 *
 	 * @param latent the number of latent channels
 	 * @return the autoencoder
+	 * @see SAMEAutoEncoderTestFixture#autoencoder(int)
 	 */
 	private SAMEAutoEncoder smallAutoEncoder(int latent) {
-		ResamplingConfig encoder = new ResamplingConfig(4, 8, 2, 4, 2, 4, 2,
-				true, true, true, 2.0, 1, ResamplingConfig.AttentionWindow.CHUNKED);
-		ResamplingConfig decoder = new ResamplingConfig(8, 4, 2, 4, 2, 4, 2,
-				false, true, true, 2.0, 3, ResamplingConfig.AttentionWindow.CHUNKED);
-
-		Map<String, PackedCollection> w = new HashMap<>();
-		encoder.weightShapes("encoder.layers.0").forEach((key, dims) ->
-				w.put(key, new PackedCollection(shape(dims)).randnFill()));
-		decoder.weightShapes("decoder.layers.3").forEach((key, dims) ->
-				w.put(key, new PackedCollection(shape(dims)).randnFill()));
-
-		int dim = encoder.getOutChannels();
-		w.put("encoder.layers.2.weight", new PackedCollection(shape(latent, dim)).randnFill());
-		w.put("encoder.layers.2.bias", new PackedCollection(shape(latent)).randnFill());
-		w.put("decoder.layers.1.weight", new PackedCollection(shape(dim, latent)).randnFill());
-		w.put("decoder.layers.1.bias", new PackedCollection(shape(dim)).randnFill());
-		w.put("bottleneck.scaling_factor", new PackedCollection(shape(1, latent, 1)).randnFill());
-		w.put("bottleneck.bias", new PackedCollection(shape(1, latent, 1)).randnFill());
-		w.put("bottleneck.running_std", new PackedCollection(shape(1)).fill(1.5));
-
-		StateDictionary weights = new StateDictionary(w);
-		return new SAMEAutoEncoder(weights, new PatchedPretransform(CHANNELS, PATCH),
-				encoder, decoder, latent, new SoftNormBottleneck(weights, latent));
+		return new SAMEAutoEncoderTestFixture().autoencoder(latent);
 	}
 }

@@ -49,6 +49,28 @@ public class JobOptionOverridesTest extends TestSuiteBase {
         return factory;
     }
 
+    /**
+     * A body naming one phase switch changes only that switch: with every switch
+     * turned on first, turning {@code useTmux} off leaves the other seven on.
+     */
+    @Test(timeout = 30000)
+    public void namedPhaseSwitchChangesOnlyItself() {
+        CodingAgentJob.Factory factory = apply("{\"enforceOrganizationalPlacement\":true,"
+                + "\"objectOrientedReviewEnabled\":true,\"hpcDesignReviewEnabled\":true,"
+                + "\"retrospectiveEnabled\":true,\"falsificationEnabled\":true,\"collaborative\":true,"
+                + "\"useTmux\":true,\"reviewEnabled\":true}");
+        new JobOptionOverrides("{\"useTmux\":false}").applyTo(factory);
+
+        assertFalse(factory.isUseTmux());
+        assertTrue(factory.isEnforceOrganizationalPlacement());
+        assertTrue(factory.isObjectOrientedReviewEnabled());
+        assertTrue(factory.isHpcDesignReviewEnabled());
+        assertTrue(factory.isRetrospectiveEnabled());
+        assertTrue(factory.isFalsificationEnabled());
+        assertTrue(factory.isCollaborative());
+        assertTrue(factory.isReviewEnabled());
+    }
+
     /** Named switches reach the factory. */
     @Test(timeout = 30000)
     public void namedSwitchesAreApplied() {
