@@ -560,16 +560,14 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		layer.init(inputShape, Layer.ioTracking, true);
 
-		String mainName = name + " main";
-		BackPropagationCell mainBackward = new BackPropagationCell(mainName,
-				DefaultGradientPropagation.create(mainName, in -> operator.compose(in, p(auxInput))));
-		mainBackward.setForwardInput(layer::getInput);
+		DefaultGradientPropagation propagation =
+				DefaultGradientPropagation.create(name, in -> operator.compose(in, p(auxInput)));
+		if (auxInput != null && aux.getBackward() != null) {
+			propagation.addOperand(p(auxInput), aux.getBackward());
+		}
 
-		String auxName = name + " aux";
-		BackPropagationCell auxBackward = new BackPropagationCell(auxName,
-				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in)));
-		auxBackward.setForwardInput(auxInput);
-		auxBackward.setReceptor(aux.getBackward());
+		BackPropagationCell backward = new BackPropagationCell(name, propagation);
+		backward.setForwardInput(layer::getInput);
 
 		layer.setBackward(new LayerFeatures.LearningCell() {
 			@Override
@@ -581,15 +579,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
+				return BackwardPass.join(name + " pass", pass -> backward.push(input));
 			}
 
 			@Override
 			public void setReceptor(Receptor<PackedCollection> r) {
-				mainBackward.setReceptor(r);
+				backward.setReceptor(r);
 			}
 		});
 		return layer;

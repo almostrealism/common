@@ -46,18 +46,6 @@ import java.util.function.Function;
 public interface ActivationFeatures extends GeometryFeatures {
 
 	/**
-	 * When {@code true} (default), softmax uses {@code subtractIgnoreZero} and {@code expIgnoreZero}
-	 * to skip zero-padding tokens in the attention computation.
-	 */
-	boolean enableIgnoreZero = true;
-
-	/**
-	 * When {@code true} (default), the multi-dimensional softmax subtracts the per-row maximum
-	 * before exponentiating to improve numerical stability.
-	 */
-	boolean enableLogStability = true;
-
-	/**
 	 * Creates a layer with the specified properties.
 	 * This method must be implemented by classes that provide layer creation functionality.
 	 *
@@ -98,8 +86,9 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * <p>The softmax normalizes over the <em>whole</em> tensor: every element of the output
 	 * is non-negative and all of them together sum to 1, regardless of the rank of
 	 * {@code shape}. For per-row normalization use
-	 * {@link #softmax(TraversalPolicy, boolean, ComputeRequirement...)} or
-	 * {@link #logSoftmax(Producer)}.</p>
+	 * {@link #softmax2d(TraversalPolicy, ComputeRequirement...)} or
+	 * {@link #logSoftmax(Producer)}. The values are those of the framework's one softmax
+	 * computation, {@link #softmax(Producer)}.</p>
 	 *
 	 * @param shape the input/output shape
 	 * @return the softmax {@link CellularLayer}
@@ -107,69 +96,37 @@ public interface ActivationFeatures extends GeometryFeatures {
 	default CellularLayer softmax(TraversalPolicy shape) {
 		TraversalPolicy flat = shape(1, shape.getTotalSize());
 		return layer("softmax", shape, shape,
-				input -> logSoftmax(c(input).reshape(flat)).exp().reshape(shape));
+				input -> softmax(traverse(1, c(input).reshape(flat))).reshape(shape));
 	}
 
 	/**
-	 * Returns a factory that creates a softmax layer for any given input shape,
-	 * with optional max-subtraction for numerical stability.
+	 * Returns a factory that creates a {@link #softmax2d(TraversalPolicy, ComputeRequirement...)
+	 * per-row softmax layer} for any given input shape.
 	 *
-	 * @param subtractMax  when {@code true}, subtracts the per-row max before exponentiation
 	 * @param requirements optional compute requirements forwarded to the layer
 	 * @return a function from shape to a configured softmax {@link CellularLayer}
 	 */
-	default Function<TraversalPolicy, CellularLayer> softmax(boolean subtractMax, ComputeRequirement... requirements) {
-		return shape -> softmax(shape, subtractMax, requirements);
+	default Function<TraversalPolicy, CellularLayer> softmax2d(ComputeRequirement... requirements) {
+		return shape -> softmax2d(shape, requirements);
 	}
 
 	/**
-	 * Creates a 2-D softmax layer with an optional max-subtraction step for stability.
+	 * Creates a softmax layer that normalizes each row of the last axis on its own, by the
+	 * framework's one softmax computation, {@link #softmax(Producer)}.
 	 *
 	 * @param shape        the input/output shape; must have at least 2 dimensions
-	 * @param subtractMax  when {@code true}, subtracts the per-row max before exponentiation
 	 * @param requirements optional compute requirements
 	 * @return the softmax {@link CellularLayer}
 	 * @throws IllegalArgumentException if {@code shape} has fewer than 2 dimensions
 	 */
-	default CellularLayer softmax(TraversalPolicy shape, boolean subtractMax, ComputeRequirement... requirements) {
+	default CellularLayer softmax2d(TraversalPolicy shape, ComputeRequirement... requirements) {
 		if (shape.getDimensions() < 2) {
 			throw new IllegalArgumentException();
 		}
 
 		int axis = shape.getDimensions() - 1;
-		int seqLen = shape.length(axis);
-		double eps = 1e-5;
-
-		if (enableLogStability) {
-			return layer("softmax2d", shape, shape,
-					input -> logSoftmax(input).exp(), requirements);
-		} else {
-			return layer("softmax2d", shape, shape, input -> {
-				CollectionProducer o = traverse(axis, input);
-
-				if (subtractMax) {
-					if (enableIgnoreZero) {
-						o = o.max();
-						o = o.expand(seqLen);
-						o = traverse(axis + 1, input).subtractIgnoreZero(o);
-					} else {
-						o = o.max().add(eps);
-						o = o.expand(seqLen);
-						o = traverse(axis + 1, input).subtract(o);
-					}
-				}
-
-				o = o.expIgnoreZero().traverse(axis);
-
-				if (subtractMax && enableIgnoreZero) {
-					o = o.divide(o.sum().expand(seqLen));
-				} else {
-					o = o.divide(o.sum().add(eps).expand(seqLen));
-				}
-
-				return o;
-			}, requirements);
-		}
+		return layer("softmax2d", shape, shape,
+				input -> softmax(traverse(axis, input)), requirements);
 	}
 
 	/**
@@ -219,39 +176,6 @@ public interface ActivationFeatures extends GeometryFeatures {
 		return layer("logSoftmax", layerShape, layerShape, input ->
 						logSoftmax(c(input).reshape(rows)).reshape(layerShape),
 				requirements);
-	}
-
-	/**
-	 * Computes the log-softmax of {@code input} over its last axis, independently for every
-	 * position of the leading axes, in the numerically stable log-sum-exp form
-	 * {@code (x - m) - log(sum(exp(x - m)))} where {@code m} is the maximum of each row.
-	 *
-	 * <p>Subtracting the row maximum keeps every exponent at or below zero, so a single
-	 * large logit cannot overflow {@code exp} and a row of large negative logits cannot
-	 * underflow it to a zero sum. The subtracted maximum does not change the result, or its
-	 * gradient: the derivative through it is exactly zero, because the result is invariant
-	 * to any shift of a row. It is therefore held constant for differentiation
-	 * ({@link #stopGradient(Producer)}), so a backward pass neither selects the maximum nor
-	 * builds the terms through it that would cancel. The softmax is the {@code exp()} of this
-	 * producer.</p>
-	 *
-	 * @param input the logits; must have at least 2 dimensions
-	 * @return the log-softmax of each row of {@code input}, with the shape of {@code input}
-	 * @throws IllegalArgumentException if {@code input} has fewer than 2 dimensions
-	 */
-	default CollectionProducer logSoftmax(Producer<PackedCollection> input) {
-		TraversalPolicy shape = shape(input);
-		if (shape.getDimensions() < 2) {
-			throw new IllegalArgumentException("logSoftmax requires at least 2 dimensions, got " + shape);
-		}
-
-		int axis = shape.getDimensions() - 1;
-		int size = shape.length(axis);
-
-		CollectionProducer max = stopGradient(traverse(axis, input).max());
-		CollectionProducer stable = traverse(axis + 1, input).subtract(max.expand(size));
-		CollectionProducer logSum = stable.exp().traverse(axis).sum().log().expand(size);
-		return stable.subtract(logSum);
 	}
 
 	/**

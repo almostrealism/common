@@ -17,7 +17,6 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -350,8 +349,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 			double[] fusedGradient = gradientOfSize(recorded, SECTIONS * DIM * DIM);
 			double[] outputProjectionGradient = gradientOfSize(recorded, DIM * DIM);
 
-			Evaluable<PackedCollection> loss = multiply(cv(sequenceShape, 0), cv(sequenceShape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			String[] names = { "Q1", "K1", "K2", "V", "Q2" };
 			int sectionSize = DIM * DIM;
@@ -437,8 +435,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 		model.add(w.trained(ProjectionFactory.dense(), null,
 				vectors[0], vectors[1], vectors[2], vectors[3], lambdaInit));
 		try (CompiledModel compiled = model.compile(true, true)) {
-			Evaluable<PackedCollection> loss = multiply(cv(sequenceShape, 0), cv(sequenceShape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			double[][] numeric = new double[vectors.length][];
 			for (int i = 0; i < vectors.length; i++) {
@@ -508,8 +505,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 			List<double[]> analytic = gradientsOfSize(recorded, HEADS * lambdaDim);
 			assertEquals("one gradient per lambda vector", vectors.length, analytic.size());
 
-			Evaluable<PackedCollection> loss = multiply(cv(sequenceShape, 0), cv(sequenceShape, 1)).sum().get();
-			DoubleSupplier objective = () -> loss.evaluate(compiled.forward(input), outputGradient).toDouble();
+			DoubleSupplier objective = outputObjective(compiled, outputGradient, input);
 
 			String[] names = { "lambda q1", "lambda k1", "lambda q2", "lambda k2" };
 			for (int i = 0; i < vectors.length; i++) {

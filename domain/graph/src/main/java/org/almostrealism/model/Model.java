@@ -20,14 +20,19 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
+import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
+import org.almostrealism.layers.CapturedGradientCell;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
@@ -106,6 +111,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	private SequentialBlock blocks;
 	/** Auxiliary input blocks whose outputs are injected at specific points in the forward path. */
 	private List<Block> inputs;
+	/** The auxiliary inputs whose outputs layers read from memory; see {@link #captureInput(Block)}. */
+	@Owned private List<CapturedGradientCell> captures = new ArrayList<>();
 
 	/**
 	 * The parameter-update strategy installed on every block, {@link ParameterUpdate#excluding
@@ -113,7 +120,13 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 */
 	private ParameterUpdate<PackedCollection> parameterUpdate;
 
-	/** The weights training must leave unchanged, compared by identity; see {@link #freeze(Collection)}. */
+	/**
+	 * Every {@link #parameterUpdate} this model has created. Backward passes compiled before one was
+	 * replaced still use its memory, so all of them are kept until the model is destroyed.
+	 */
+	@Owned private List<ParameterUpdate<PackedCollection>> createdUpdates = new ArrayList<>();
+
+	/** The weights training must leave unchanged, each compared by identity; see {@link #freeze(Collection)}. */
 	private final Set<MemoryData> frozen = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	/** The number of times this model has been compiled; used to warn on repeated compilation. */
@@ -173,6 +186,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 */
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
 		this.parameterUpdate = update == null ? null : update.excluding(frozen);
+		if (parameterUpdate != null) createdUpdates.add(parameterUpdate);
+
 		blocks.setParameterUpdate(parameterUpdate);
 		inputs.forEach(b -> {
 			if (b instanceof Learning) {
@@ -185,9 +200,10 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Declares weights of this model that training must leave unchanged. The update this model
 	 * installs on its blocks is {@link ParameterUpdate#excluding(Collection) excluding} them,
 	 * whether it is installed before or after this call and however often it is replaced, so no
-	 * gradient is formed for them and they are never updated. Freezing a weight freezes every
-	 * view of it; freezing a view leaves the rest of the memory it views trainable. Freezing
-	 * takes effect for backward passes compiled after this call.
+	 * gradient is formed for them and they are never updated. What is frozen is the memory of the
+	 * weights, so a layer that reads it through any other view does not train it either. Freezing a
+	 * view leaves the rest of the memory it views trainable, including the rest of a weight that a
+	 * layer updates as a whole. Freezing takes effect for backward passes compiled after this call.
 	 *
 	 * @param weights the weights to freeze
 	 * @return this model for method chaining
@@ -317,6 +333,44 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
+	 * Adds an auxiliary input block whose output is captured in memory, for layers of the main chain
+	 * to read wherever they need it, as every block of a diffusion model reads the timestep embedding:
+	 *
+	 * <pre>{@code
+	 * CollectionProducer time = model.captureInput(timeEmbedding);
+	 * model.add(layer("scale", shape, shape, in -> c(in).multiply(time)));
+	 * }</pre>
+	 *
+	 * <p>The model writes the memory before the main chain runs, by an assignment of the block's
+	 * output that is part of the forward pass like any other operation. When it is trained, the
+	 * gradients of all the layers that read the memory are added up and sent back through the block,
+	 * so its weights train like those of the main chain. A block that merely writes its output
+	 * to memory, with {@link Block#andThen(org.almostrealism.graph.Receptor)}, receives no gradient
+	 * from the layers reading it, since nothing connects them to the block.</p>
+	 *
+	 * <p>Layers compute with the returned producer, and select any elements of it they need within that
+	 * computation. A layer that reads the memory through a separate view, or whose computation hides the
+	 * memory it reads, is refused when the model is compiled for training, since its gradient would be
+	 * incomplete. Other auxiliary inputs must not read the value, since they may run before the block.
+	 * The memory belongs to the model and is released by {@link #destroy()}.</p>
+	 *
+	 * @param b the auxiliary input block, complete, with no receptor for its output
+	 * @return a producer of the block's output, as captured in the current forward pass
+	 */
+	public CollectionProducer captureInput(Block b) {
+		addInput(b);
+
+		CapturedGradientCell capture =
+				new CapturedGradientCell("captured input " + inputs.size(), b.getOutputShape());
+		captures.add(capture);
+		capture.setReceptor(b.getBackward());
+		CollectionProducer value = capture.getValue();
+		Receptor<PackedCollection> write = output -> into(capture.getName(), output, value, false);
+		b.andThen(write);
+		return value;
+	}
+
+	/**
 	 * Creates and adds a new sequential block to this model.
 	 *
 	 * @return the new sequential block for adding layers
@@ -390,11 +444,19 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * Returns the backward cell for gradient propagation.
+	 * Returns the backward cell of this model. Each gradient of the model output pushed into it starts
+	 * a {@link BackwardPass}: the gradient is pushed through the main chain, and the gradients of the
+	 * {@link #captureInput(Block) captured inputs} its layers read are sent through the blocks that
+	 * produced them. The receptor of the cell is that of the main chain, which receives the gradient
+	 * of the main input.
 	 *
 	 * @return the backward cell
 	 */
-	public Cell<PackedCollection> backward() { return blocks.getBackward(); }
+	public Cell<PackedCollection> backward() {
+		Cell<PackedCollection> pass = Cell.of((outputGradient, chain) ->
+				BackwardPass.start("Model Backward", captures, p -> chain.push(outputGradient)));
+		return pass.andThen(blocks.getBackward());
+	}
 
 	/**
 	 * Records that this model has been compiled, warning when it is compiled more than once.
@@ -495,5 +557,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 			inputs.forEach(Block::destroy);
 			inputs = null;
 		}
+
+		Destroyable.super.destroy();
 	}
 }

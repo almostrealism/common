@@ -136,11 +136,7 @@ public class MemoryRegionList {
 	public boolean overlaps(MemoryRegionList other) {
 		for (MemoryData a : regions) {
 			for (MemoryData b : other.regions) {
-				if (a.getMem() == b.getMem() &&
-						a.getOffset() < b.getOffset() + b.getMemLength() &&
-						b.getOffset() < a.getOffset() + a.getMemLength()) {
-					return true;
-				}
+				if (a.overlaps(b)) return true;
 			}
 		}
 

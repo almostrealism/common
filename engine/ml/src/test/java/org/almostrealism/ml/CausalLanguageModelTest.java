@@ -19,7 +19,6 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
@@ -50,6 +49,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.DoubleSupplier;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
@@ -428,7 +428,7 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		compiled.forward(ids);
 		compiled.backward(outputGradient);
 
-		Evaluable<PackedCollection> loss = multiply(cv(shape(seq, vocab), 0), cv(shape(seq, vocab), 1)).sum().get();
+		DoubleSupplier objective = outputObjective(compiled, outputGradient, ids);
 		double eps = 5e-3;
 
 		for (String key : lm.getWeights().keySet()) {
@@ -439,8 +439,7 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 
 			double maxAbs = 0.0;
 			double maxDiff = 0.0;
-			double[] numeric = centralDifferences(weight, eps,
-					() -> loss.evaluate(compiled.forward(ids), outputGradient).toDouble());
+			double[] numeric = centralDifferences(weight, eps, objective);
 			for (int i = 0; i < numeric.length; i++) {
 				maxAbs = Math.max(maxAbs, Math.abs(numeric[i]));
 				maxDiff = Math.max(maxDiff, Math.abs(numeric[i] - analytic.toDouble(i)));
@@ -478,8 +477,7 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 		NextTokenDataset window = new NextTokenDataset(tokens, VOCAB, SEQ_LEN, SEQ_LEN, 1);
 		PackedCollection ids = window.iterator().next().getInput();
 		PackedCollection outputGradient = randn(shape(SEQ_LEN, VOCAB), 0.0, 1.0, new Random(4)).evaluate();
-		Evaluable<PackedCollection> loss = multiply(cv(shape(SEQ_LEN, VOCAB), 0), cv(shape(SEQ_LEN, VOCAB), 1))
-				.sum().get();
+		DoubleSupplier objective = outputObjective(compiled, outputGradient, ids);
 
 		try {
 			compiled.forward(ids);
@@ -499,9 +497,9 @@ public class CausalLanguageModelTest extends TestSuiteBase implements ModelTestF
 					double expected = cp(analytic.reshape(flat)).multiply(cp(direction)).sum().evaluate().toDouble();
 
 					a(p(weight.reshape(flat)), cp(original).add(cp(direction).multiply(eps))).get().run();
-					double up = loss.evaluate(compiled.forward(ids), outputGradient).toDouble();
+					double up = objective.getAsDouble();
 					a(p(weight.reshape(flat)), cp(original).subtract(cp(direction).multiply(eps))).get().run();
-					double down = loss.evaluate(compiled.forward(ids), outputGradient).toDouble();
+					double down = objective.getAsDouble();
 					weight.setFrom(0, original);
 					double numeric = (up - down) / (2 * eps);
 

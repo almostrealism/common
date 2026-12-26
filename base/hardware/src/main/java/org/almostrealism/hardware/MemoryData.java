@@ -450,8 +450,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 */
 	default MemoryData detachedView(Memory mem) {
 		MemoryData root = getRootDelegate();
-		int rootLength = root.getMemOrdering() == null ? root.getMemLength() : root.getDelegatedLength();
-		Bytes storage = new BytesView(mem, root.getOffset() + rootLength);
+		Bytes storage = new BytesView(mem, root.getOffset() + root.getDelegatedLength());
 		return new Bytes(getMemLength(), getAtomicMemLength(), storage, getOffset(), getMemOrdering());
 	}
 
@@ -788,6 +787,48 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		return getOffset() == other.getOffset()
 				&& getMemLength() == other.getMemLength()
 				&& Objects.equals(getMemOrdering(), other.getMemOrdering());
+	}
+
+	/**
+	 * Returns {@code true} if all the memory {@code other} occupies is memory this data occupies.
+	 * That is so when {@code other} is this data or a view of it at any depth, and also when it is a
+	 * view of the same {@link Memory} created in any other way, such as a different view of the
+	 * collection this data is itself a view of, that lies within this one.
+	 *
+	 * <p>The range each one occupies is the one {@link #overlaps(MemoryData)} compares, so data
+	 * that contains another also overlaps it. Data whose {@link #isRegularLayout() layout} repeats,
+	 * skips or permutes elements may not occupy all of that range, so the only data it is known to
+	 * contain is data that has the {@link #hasSameElements(MemoryData) same elements}, and the views
+	 * made from such data.</p>
+	 *
+	 * @param other the memory data to compare with
+	 * @return {@code true} only if no element of {@code other} is stored outside the memory of this data
+	 * @see #overlaps(MemoryData)
+	 */
+	default boolean contains(MemoryData other) {
+		for (MemoryData m = other; m != null; m = m.getDelegate()) {
+			if (hasSameElements(m)) return true;
+		}
+
+		return isRegularLayout() && getMem() != null && getMem() == other.getMem()
+				&& getOffset() <= other.getOffset()
+				&& other.getOffset() + other.getDelegatedLength() <= getOffset() + getDelegatedLength();
+	}
+
+	/**
+	 * Returns {@code true} if this data and {@code other} may have memory in common: they refer to
+	 * the same {@link Memory} and the ranges they occupy in it intersect. The range of each is its
+	 * {@link #getDelegatedLength() delegated length} from its {@link #getOffset() offset}, the
+	 * memory a view of it spans and the memory allocated for it, whatever its ordering.
+	 *
+	 * @param other the memory data to compare with
+	 * @return {@code false} only if writing to one cannot change the other
+	 * @see #contains(MemoryData)
+	 */
+	default boolean overlaps(MemoryData other) {
+		return getMem() != null && getMem() == other.getMem()
+				&& getOffset() < other.getOffset() + other.getDelegatedLength()
+				&& other.getOffset() < getOffset() + getDelegatedLength();
 	}
 
 	/**

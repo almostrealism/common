@@ -17,7 +17,6 @@
 package org.almostrealism.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
@@ -118,10 +117,7 @@ public class SequenceAttentionGradientTest extends TestSuiteBase implements Atte
 				.findFirst()
 				.orElseThrow(() -> new AssertionError("No gradient captured for the QKV weight"));
 
-		Evaluable<PackedCollection> loss = multiply(cv(inputShape, 0), cv(inputShape, 1)).sum().get();
-
-		double[] numeric = centralDifferences(qkv, EPS,
-				() -> loss.evaluate(compiled.forward(input), outputGradient).toDouble());
+		double[] numeric = centralDifferences(qkv, EPS, outputObjective(compiled, outputGradient, input));
 
 		String[] sliceNames = { "Q", "K", "V" };
 		for (int slice = 0; slice < 3; slice++) {

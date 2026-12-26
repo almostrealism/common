@@ -25,6 +25,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.Component;
 import org.almostrealism.layers.LayerFeatures;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -78,6 +80,9 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
 
+	/** The setup operations of this block itself, which run before those of its children. */
+	private final List<Supplier<Runnable>> setup;
+
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
 
@@ -108,6 +113,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	public SequentialBlock(TraversalPolicy inputShape) {
 		this.inputShape = inputShape;
 		this.blocks = new ArrayList<>();
+		this.setup = new ArrayList<>();
 
 		this.push = in -> {
 			OperationList op = new OperationList();
@@ -327,6 +333,10 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/**
 	 * Splits the current output into sub-blocks of the given shape, optionally keeping one in the main path.
+	 *
+	 * <p>The choice of main sub-block decides only what the next block added to this one receives. In
+	 * the backward pass every sub-block that delivers a gradient contributes to the gradient sent
+	 * upstream, whichever of them delivers its gradient first and whether or not the main one does.</p>
 	 *
 	 * @param subsetShape the shape of each sub-block; must evenly divide the current output shape
 	 * @param mainIndex   the zero-based index of the sub-block that remains in the main path,
@@ -589,10 +599,27 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * Adds an operation to the {@link #setup()} of this block, such as the initialization of weights
+	 * that were created for its children, which take existing weights and so do not initialize them.
+	 * The weights are then initialized with those of every other layer, when the model is set up,
+	 * rather than while its graph is being built.
+	 *
+	 * @param operation the operation to run, before the setup of the children
+	 */
+	public void addSetup(Supplier<Runnable> operation) {
+		setup.add(operation);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Runs the operations given to {@link #addSetup} and then the setup of every child block.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return blocks.stream().map(Block::setup).collect(OperationList.collector());
+		return Stream.concat(setup.stream(), blocks.stream().map(Block::setup))
+				.collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -704,7 +731,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * and exposes receptor set operations on the first child block. A child with no backward cell
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
-	 * whose first child has none is never reached, so the chain contributes no input gradient.</p>
+	 * whose first child has none is never reached, so the chain contributes no input gradient. A
+	 * gradient pushed while no {@link BackwardPass} is being built starts one.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
@@ -719,7 +747,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 					} else if (last.getBackward() == null) {
 						return new OperationList();
 					} else {
-						return last.getBackward().push(in);
+						return BackwardPass.join("SequentialBlock Backward",
+								pass -> last.getBackward().push(in));
 					}
 				}
 

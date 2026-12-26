@@ -21,6 +21,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
 
 import java.io.IOException;
@@ -206,22 +207,8 @@ public class PdslLoader {
 	}
 
 	/**
-	 * Build a {@link Block} from a named layer definition.
-	 *
-	 * @param program    the parsed PDSL program
-	 * @param layerName  the name of the layer to build
-	 * @param inputShape the input tensor shape
-	 * @param args       parameter bindings (name to value)
-	 * @return the constructed Block
-	 */
-	public Block buildLayer(PdslNode.Program program, String layerName,
-							TraversalPolicy inputShape, Map<String, Object> args) {
-		return buildLayer(program, layerName, inputShape, args, new ComputeRequirement[0]);
-	}
-
-	/**
-	 * Build a {@link Block} from a named layer definition, applying compute requirements
-	 * to every layer the definition constructs.
+	 * Build a {@link Block} from a named layer definition, applying the compute requirements,
+	 * if any are given, to every layer the definition constructs.
 	 *
 	 * @param program      the parsed PDSL program
 	 * @param layerName    the name of the layer to build
@@ -230,9 +217,9 @@ public class PdslLoader {
 	 * @param requirements compute requirements applied to every constructed layer
 	 * @return the constructed Block
 	 */
-	public Block buildLayer(PdslNode.Program program, String layerName,
-							TraversalPolicy inputShape, Map<String, Object> args,
-							ComputeRequirement... requirements) {
+	public SequentialBlock buildLayer(PdslNode.Program program, String layerName,
+									  TraversalPolicy inputShape, Map<String, Object> args,
+									  ComputeRequirement... requirements) {
 		PdslInterpreter interpreter = newInterpreter(program);
 		return interpreter.buildLayer(layerName, inputShape, args, requirements);
 	}
