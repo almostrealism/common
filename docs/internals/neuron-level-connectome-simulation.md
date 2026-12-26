@@ -612,8 +612,9 @@ shuffle's few active neurons fire faster on average (about 46 Hz) than the real 
 0 of 100 result is therefore specific to MN9 in the sense the question asked: shuffled brains do
 carry activity, but the real wiring is what routes the sugar input to the much larger population
 that includes MN9. This is a sample of two shuffles of each mode; the full 100 of each were not
-summarised. To repeat it with more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3, and the test fails when it is set lower;
-at about 130 s per run, more than about 8 exceeds the test's 40-minute timeout):
+summarised, and no run of the test's default of three of each is recorded here. To repeat it with
+more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3, and the test fails when it is
+set lower; at about 130 s per run, more than about 8 exceeds the test's 40-minute timeout):
 
 ```bash
 mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#shuffledActivityReport' \
@@ -636,7 +637,9 @@ simulations.
 seeds, the SHA-256 of the connectome tensors and of the reference manifest, the trials, steps and
 synapse weight, MN9's rate, the wall-clock seconds, the data contexts, the platform and the time. A
 run is read back from the ledger only when all of its identifying fields match; activation is
-recomputed from the rate. The full control is therefore resumable:
+recomputed from the rate. Those fields do not cover the neuron table, so before any shuffled rate is
+simulated or read back, the test requires every shuffle to list the same body id at every index as
+the real connectome. The full control is therefore resumable:
 
 1. Write the shuffles from `studio/bioscience/scripts`, in the environment of `requirements.txt`
    (Brian2 needs a NumPy that still has `ndarray.ptp`), with `<mode>` `weights` and `degree` and

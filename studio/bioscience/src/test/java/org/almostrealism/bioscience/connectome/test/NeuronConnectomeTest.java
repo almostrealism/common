@@ -371,6 +371,22 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 	}
 
 	/**
+	 * The body ids are those the conversion script gives the synthetic connectome, {@code 1000 + 7i}
+	 * for neuron {@code i}, in index order, and the array is a copy: writing to it changes nothing.
+	 */
+	@Test(timeout = 120000)
+	public void bodyIdsInIndexOrder() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			long[] expected = IntStream.range(0, 40).mapToLong(i -> 1000L + 7L * i).toArray();
+			long[] bodyIds = connectome.getBodyIds();
+			Assert.assertArrayEquals(expected, bodyIds);
+			bodyIds[0] = -1;
+			Assert.assertArrayEquals(expected, connectome.getBodyIds());
+			Assert.assertEquals(1000L, connectome.getBodyId(0));
+		}
+	}
+
+	/**
 	 * The checksum of a loaded connectome is the SHA-256 of its tensors file that the conversion
 	 * script recorded in {@code SHA256SUMS}.
 	 */

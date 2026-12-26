@@ -545,8 +545,8 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 * Returns the assignment of a value to every stimulated neuron of every replica, and of zero
 	 * to every other neuron, combined with a value of each neuron of each replica when one is
 	 * given. The combination is chosen by what the destination holds: Poisson rates add, while
-	 * the refractory-exemption mask takes the maximum so that a neuron driven both ways is still
-	 * exempt exactly once (a mask value of 2 would make its refractory period negative).
+	 * the refractory-exemption mask takes the maximum so that a neuron driven both ways still
+	 * holds 1, as every other driven neuron does.
 	 *
 	 * @param destination the {@code [replicas * N]} collection to write
 	 * @param value       the value of the neurons of a stimulated set

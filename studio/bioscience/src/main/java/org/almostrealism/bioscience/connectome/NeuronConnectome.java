@@ -350,6 +350,15 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	public long getBodyId(int index) { return bodyIds[index]; }
 
 	/**
+	 * Returns the body id of every neuron in index order, which {@link #getChecksum()}, a digest of
+	 * the tensors alone, does not cover: two connectomes give an index the same meaning only when
+	 * these agree.
+	 *
+	 * @return a copy of the body ids in the source dataset
+	 */
+	public long[] getBodyIds() { return bodyIds.clone(); }
+
+	/**
 	 * Returns the cell type of a neuron.
 	 *
 	 * @param index the neuron index
