@@ -64,6 +64,19 @@ public class ReciprocalProgramTests extends TestSuiteBase implements Compilation
 		Assert.assertNotEquals(quotient.getClass(), power(values).getClass());
 	}
 
+	/**
+	 * A divisor known to be zero when the graph is built is rejected, as for every quotient. A
+	 * zero held in a collection is only known when the kernel runs and is not rejected: the
+	 * quotient is built, and gives an infinity there, as {@link #edgeValues()} pins.
+	 */
+	@Test(timeout = 60000)
+	public void knownZeroDivisorIsRejected() {
+		Assert.assertThrows(UnsupportedOperationException.class, () -> reciprocal(c(0.0)));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> c(0.0).reciprocal());
+		Assert.assertEquals(CollectionQuotientComputation.class,
+				reciprocal(cp(pack(0.0, 2.0))).getClass());
+	}
+
 	/** Other constant exponents remain powers. */
 	@Test(timeout = 60000)
 	public void otherExponentsRemainPowers() {

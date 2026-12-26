@@ -1083,8 +1083,8 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * Returns the index of the largest element of this collection, read as one vector, found on
 	 * the device by {@link #indicesOfMax(io.almostrealism.relation.Producer, int) indicesOfMax}
-	 * with a count of one (the first of tied maxima; a {@code NaN} never displaces the current
-	 * maximum, so it is returned only when it is the first element). It returns an {@code int} for host control flow; compose {@code indexOfMax} instead.
+	 * with a count of one: the first of tied maxima, and a {@code NaN} only as the first element.
+	 * The {@code int} is for host control flow; a computation graph composes {@code indexOfMax}.
 	 *
 	 * @return the zero-based index of the maximum element (never empty: a collection has a size)
 	 */
