@@ -98,11 +98,11 @@ public class WindowStatsAggregatorTest extends TestSuiteBase {
         store.recordHeartbeat("C", T0.plus(Duration.ofHours(3)).plus(Duration.ofMinutes(30)), "n2");
 
         // D: submitted 4h before NOW, never started -> LOST.
-        store.recordJobSubmitted("D", "ws-2", "D", "sub", null, T0.plus(Duration.ofHours(2)));
+        store.recordJobSubmitted("D", "ws-2", "D", "sub", null, T0.plus(Duration.ofHours(2)), null, null);
 
         // E: submitted 30m before NOW, still within the lost threshold.
         store.recordJobSubmitted("E", "ws-2", "E", "sub", null,
-                T0.plus(Duration.ofHours(5)).plus(Duration.ofMinutes(30)));
+                T0.plus(Duration.ofHours(5)).plus(Duration.ofMinutes(30)), null, null);
 
         WindowQuery query = new WindowQuery(T0, NOW, null, SILENT);
         return store.getWindowStats(query, NOW, LOST);
@@ -262,10 +262,10 @@ public class WindowStatsAggregatorTest extends TestSuiteBase {
     public void cancelledBeforeStartIsNotStartedAndAccruesNoTime() throws Exception {
         JobStatsStore store = newStore();
         try {
-            store.recordJobSubmitted("P", "ws-1", "P", "sub", null, T0.plus(Duration.ofHours(1)));
+            store.recordJobSubmitted("P", "ws-1", "P", "sub", null, T0.plus(Duration.ofHours(1)), null, null);
             assertTrue(store.cancelIfInFlight("P", T0.plus(Duration.ofHours(3)), "withdrawn"));
 
-            store.recordJobSubmitted("R", "ws-1", "R", "sub", null, T0.plus(Duration.ofHours(1)));
+            store.recordJobSubmitted("R", "ws-1", "R", "sub", null, T0.plus(Duration.ofHours(1)), null, null);
             store.recordJobStarted("R", "ws-1", "R", "n1", T0.plus(Duration.ofHours(2)));
             assertTrue(store.cancelIfInFlight("R", T0.plus(Duration.ofHours(3)), "stopped"));
 

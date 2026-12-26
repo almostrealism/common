@@ -102,7 +102,7 @@ public class JobRunDetailsEndpointTest extends TestSuiteBase {
     /** A job with no prompt, staged files or turns on record omits the fields. */
     @Test(timeout = 30000)
     public void absentDetailsAreOmitted() throws Exception {
-        store.recordJobSubmitted("job-2", "ws-1", "queued", "someone", null, Instant.now());
+        store.recordJobSubmitted("job-2", "ws-1", "queued", "someone", null, Instant.now(), null, null);
 
         JsonNode job = get("/api/jobs/job-2");
         assertFalse(job.has("prompt"));

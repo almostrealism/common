@@ -143,10 +143,10 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		int features = MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE;
 		int half = features / 2;
 		double lowest = Math.pow(MaskedDiffusionConfig.MAX_PERIOD, -(half - 1.0) / half);
-		CollectionProducer ladder = expoFourierFrequencies(features, 1.0 / (2 * Math.PI), lowest / (2 * Math.PI));
+		CollectionProducer sinusoids = expoFourierFeatures(features, sigma, 1.0 / (2 * Math.PI), lowest / (2 * Math.PI));
 
 		String prefix = MaskedDiffusionConfig.SIGMA_MAP_PREFIX;
-		CollectionProducer embedded = siluMlp(fourierFeatures(config.batchSize, features, sigma, ladder),
+		CollectionProducer embedded = siluMlp(sinusoids,
 				weights.get(prefix + "0.weight"), weights.get(prefix + "0.bias"),
 				weights.get(prefix + "2.weight"), weights.get(prefix + "2.bias"));
 		return embedded.multiply(sigmoid(embedded));
