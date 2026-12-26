@@ -873,7 +873,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 												 PackedCollection filterCutoffs,
 												 PackedCollection volumeEnvelopes) {
 		CollectionProducer resampled2D =
-				chain.resample(batchedSource, ratios, null, null).reshape(shape(n, targetLength));
+				chain.resample(batchedSource, cp(ratios), null, null).reshape(shape(n, targetLength));
 		CollectionProducer voiced2D = chain.filterVolume(resampled2D, cp(filterCutoffs), cp(volumeEnvelopes));
 		return chain.reduceAligned(voiced2D);
 	}

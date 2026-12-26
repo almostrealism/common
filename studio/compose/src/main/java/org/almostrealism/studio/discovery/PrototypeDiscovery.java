@@ -177,7 +177,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			List<Audio.AudioLibraryData> libraryDataList = destination.load();
 			for (Audio.AudioLibraryData libraryData : libraryDataList) {
 				for (Map.Entry<String, Audio.WaveDetailData> entry : libraryData.getInfoMap().entrySet()) {
-					WaveDetails details = ProtobufWaveDetailsStore.decode(entry.getValue());
+					WaveDetails details = ProtobufWaveDetailsStore.decode(entry.getValue(), true);
 					if (hasFeatures(details)) {
 						allDetails.add(details);
 					}

@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence.test;
 
+import io.almostrealism.code.Precision;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.PackedCollection;
@@ -149,7 +150,7 @@ public class WaveDetailsSidecarTest extends TestSuiteBase {
 
 		long written = new File(tempDir, "sized-details.bin").length();
 		int withAudio = ProtobufWaveDetailsStore
-				.encode(detailsWithAudio("sized-details"), true)
+				.encode(detailsWithAudio("sized-details"), Precision.FP32)
 				.getSerializedSize();
 
 		Assert.assertTrue("A file of " + written + " bytes is not meaningfully "
@@ -166,7 +167,7 @@ public class WaveDetailsSidecarTest extends TestSuiteBase {
 	public void loadingAFileThatStillCarriesAudioDoesNotRetainIt() throws IOException {
 		File f = new File(tempDir, "legacy-details.bin");
 		try (FileOutputStream out = new FileOutputStream(f)) {
-			ProtobufWaveDetailsStore.encode(detailsWithAudio("legacy-details"), true)
+			ProtobufWaveDetailsStore.encode(detailsWithAudio("legacy-details"), Precision.FP32)
 					.writeTo(out);
 		}
 

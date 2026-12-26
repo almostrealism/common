@@ -94,7 +94,7 @@ public class WaveDetailsRankTest extends TestSuiteBase {
 		Assert.assertTrue("encoded data should carry the rank", encoded.hasRank());
 		Assert.assertEquals(3.5, encoded.getRank(), 0.0);
 
-		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded, true);
 		Assert.assertTrue(decoded.hasRank());
 		Assert.assertEquals(3.5, decoded.getRank(), 0.0);
 	}
@@ -107,7 +107,7 @@ public class WaveDetailsRankTest extends TestSuiteBase {
 		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertFalse("absent rank should not be encoded", encoded.hasRank());
 
-		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded, true);
 		Assert.assertFalse(decoded.hasRank());
 		Assert.assertNull(decoded.getRank());
 	}

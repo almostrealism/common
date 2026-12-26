@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence;
 
+import io.almostrealism.code.Precision;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
@@ -198,7 +199,7 @@ public class WaveDetailsOutputLine implements OutputLine, CodeFeatures, ConsoleF
 			details.setSilent(silence[batch]);
 
 			// TODO  Do not store audio for silent batches?
-			data.add(ProtobufWaveDetailsStore.encode(details, true));
+			data.add(ProtobufWaveDetailsStore.encode(details, Precision.FP32));
 		}
 
 		executor.submit(() -> data.forEach(consumer));

@@ -192,7 +192,7 @@ public class KeyPitchSystemGeneralityTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(4, 4, 2, 4, 4, 4, 2), proto.getScale().getIntervalsList());
 		Assert.assertEquals("quarter-major", proto.getScale().getName());
 
-		MusicalKey decoded = ProtobufWaveDetailsStore.decode(encoded).getComputedKey();
+		MusicalKey decoded = ProtobufWaveDetailsStore.decode(encoded, true).getComputedKey();
 		Assert.assertEquals(key, decoded);
 		Assert.assertSame(QuarterToneSystem.INSTANCE, decoded.system());
 		Assert.assertEquals(17, decoded.tonicClass());

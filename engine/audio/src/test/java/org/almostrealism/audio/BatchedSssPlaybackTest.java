@@ -104,14 +104,16 @@ public class BatchedSssPlaybackTest extends BatchedSssTestBase {
 
 		// ── Per-note reference (the path real playback takes today). ──
 		PackedCollection expected = new PackedCollection(WINDOW_WIDTH);
+		BatchedSignalChainFactory singleNote = new BatchedSignalChainFactory(
+				1, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
 		for (int n = 0; n < N; n++) {
 			CollectionProducer merged = null;
 			for (int l = 0; l < LAYERS; l++) {
-				// The reference resamples note by note with a host scalar while the
-				// batched path reads the collection, so it takes the ratio from there.
+				// The reference resamples note by note while the batched path reads the
+				// collection, so it takes the ratio from there.
 				PackedCollection resampled =
-						renderer.getSignalChain().resample(sourceByLayerNote[l][n],
-										cp(ratios[l].get(n, shape(1))))
+						singleNote.resample(sourceByLayerNote[l][n],
+										cp(ratios[l].get(n, shape(1))), null, null)
 								.get().evaluate();
 				CollectionProducer shaped =
 						cp(resampled).multiply(cp(layerCurves[l].traverse(1).get(n)));

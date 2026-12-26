@@ -188,7 +188,7 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 		String prefix = new File(tempDir, "nofeatures").getAbsolutePath();
 		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
 		for (String id : List.of("empty-1", "empty-2")) {
-			data.putInfo(id, ProtobufWaveDetailsStore.encode(withoutFeatures(id), false));
+			data.putInfo(id, ProtobufWaveDetailsStore.encode(withoutFeatures(id), null));
 		}
 		new LibraryDestination(prefix).save(data.build());
 
@@ -198,7 +198,7 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 				2, persisted.get(0).getInfoCount());
 		for (Audio.WaveDetailData record : persisted.get(0).getInfoMap().values()) {
 			Assert.assertNull("persisted records should decode without feature data",
-					ProtobufWaveDetailsStore.decode(record).getFeatureData());
+					ProtobufWaveDetailsStore.decode(record, true).getFeatureData());
 		}
 
 		new PrototypeDiscovery(prefix, null, 5, false).run();

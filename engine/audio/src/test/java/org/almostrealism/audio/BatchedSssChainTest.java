@@ -80,7 +80,7 @@ public class BatchedSssChainTest extends TestSuiteBase
 	 * sequential per-note reference voiced rows (sum of resample × per-layer
 	 * envelope over layers → lowPass(cutoff) → × volume).
 	 */
-	private Workload buildWorkload(BatchedPatternRenderer renderer) {
+	private Workload buildWorkload() {
 		Workload w = new Workload();
 		w.voiced = new PackedCollection(shape(N, TARGET_LENGTH));
 		Random rng = new Random(7L);
@@ -122,12 +122,14 @@ public class BatchedSssChainTest extends TestSuiteBase
 		}
 
 		// Per-note reference: Σ_layer resample × perLayerEnv → lowPass → × volume.
+		BatchedSignalChainFactory singleNote = new BatchedSignalChainFactory(
+				1, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
 		for (int n = 0; n < N; n++) {
 			CollectionProducer merged = null;
 			for (int l = 0; l < LAYERS; l++) {
 				PackedCollection resampled =
-						renderer.getSignalChain().resample(sourceByLayerNote[l][n],
-								cp(w.ratios[l].get(n, shape(1))))
+						singleNote.resample(sourceByLayerNote[l][n],
+								cp(w.ratios[l].get(n, shape(1))), null, null)
 								.get().evaluate();
 				CollectionProducer layer = cp(resampled)
 						.multiply(cp(w.layerEnvelopes[l].get(n, shape(TARGET_LENGTH))));
@@ -157,7 +159,7 @@ public class BatchedSssChainTest extends TestSuiteBase
 	public void testSssAcousticEquivalence() {
 		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
 				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
-		Workload w = buildWorkload(renderer);
+		Workload w = buildWorkload();
 
 		// The aligned reference is the sum over notes, which is one row of ones
 		// against the per-note voiced rows.
@@ -182,7 +184,7 @@ public class BatchedSssChainTest extends TestSuiteBase
 	public void testSssPlacedAcousticEquivalence() {
 		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
 				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
-		Workload w = buildWorkload(renderer);
+		Workload w = buildWorkload();
 
 		int windowWidth = 1536;
 		PackedCollection destOffsets = pack(0.0, 256.0, 512.0, 700.0);

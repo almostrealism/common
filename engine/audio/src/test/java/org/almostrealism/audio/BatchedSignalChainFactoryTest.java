@@ -124,7 +124,7 @@ public class BatchedSignalChainFactoryTest extends TestSuiteBase implements Temp
 
 		BatchedSignalChainFactory chain = new BatchedSignalChainFactory(notes, sourceLength, targetLength,
 				OutputLine.sampleRate, 2);
-		PackedCollection out = chain.resample(source, ratios, null, null).evaluate();
+		PackedCollection out = chain.resample(source, cp(ratios), null, null).evaluate();
 
 		for (int note = 0; note < notes; note++) {
 			Assert.assertEquals("first frame of note " + note,

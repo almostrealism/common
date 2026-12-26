@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence.test;
 
+import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveData;
@@ -225,7 +226,7 @@ public class FrequencyLayoutUpgradeTest extends TestSuiteBase {
 		details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 
 		WaveDetails decoded = ProtobufWaveDetailsStore.decode(
-				ProtobufWaveDetailsStore.encode(details, true), false);
+				ProtobufWaveDetailsStore.encode(details, Precision.FP32), false);
 		Assert.assertEquals(WaveDetails.FREQUENCY_LAYOUT_VERSION, decoded.getFreqLayoutVersion());
 		Assert.assertTrue(decoded.isFrequencyLayoutCurrent());
 	}

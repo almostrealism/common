@@ -141,7 +141,7 @@ public class SimilarityVersionTest extends TestSuiteBase {
 		Assert.assertEquals(WaveDetailsFactory.SIMILARITY_VERSION,
 				data.getFeatureSets(0).getSimilarityVersion());
 
-		WaveDetails decoded = ProtobufWaveDetailsStore.decode(data);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(data, true);
 		Assert.assertEquals(Map.of("b", STALE_SCORE), decoded.getFeatures(MODEL).getSimilarities());
 		Assert.assertEquals(Map.of("b", STALE_SCORE), decoded.getLegacySimilarities());
 	}
@@ -149,12 +149,12 @@ public class SimilarityVersionTest extends TestSuiteBase {
 	/** A record with no similarity version, or another version, loads without its scores. */
 	@Test(timeout = 60000)
 	public void otherVersionScoresAreDiscardedOnDecode() {
-		assertNoScores(ProtobufWaveDetailsStore.decode(oldRuleRecord(detailsWithScores("a", "b"))));
+		assertNoScores(ProtobufWaveDetailsStore.decode(oldRuleRecord(detailsWithScores("a", "b")), true));
 
 		Audio.WaveDetailData future = ProtobufWaveDetailsStore.encode(detailsWithScores("a", "b"), null)
 				.toBuilder().setSimilarityVersion(WaveDetailsFactory.SIMILARITY_VERSION + 1).build();
 		Assert.assertTrue("legacy scores of another version are discarded",
-				ProtobufWaveDetailsStore.decode(future).getLegacySimilarities().isEmpty());
+				ProtobufWaveDetailsStore.decode(future, true).getLegacySimilarities().isEmpty());
 	}
 
 	/**

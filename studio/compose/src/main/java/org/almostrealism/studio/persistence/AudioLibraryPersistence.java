@@ -17,6 +17,7 @@
 package org.almostrealism.studio.persistence;
 
 import com.google.protobuf.MessageLite;
+import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveData;
@@ -173,7 +174,7 @@ public class AudioLibraryPersistence {
 		}
 
 		try (FileOutputStream out = new FileOutputStream(f)) {
-			ProtobufWaveDetailsStore.encode(details, false).writeTo(out);
+			ProtobufWaveDetailsStore.encode(details, null).writeTo(out);
 		}
 	}
 
@@ -196,7 +197,7 @@ public class AudioLibraryPersistence {
 		WaveDetails details;
 
 		try (FileInputStream in = new FileInputStream(source)) {
-			details = ProtobufWaveDetailsStore.decode(Audio.WaveDetailData.newBuilder().mergeFrom(in).build());
+			details = ProtobufWaveDetailsStore.decode(Audio.WaveDetailData.newBuilder().mergeFrom(in).build(), true);
 		}
 
 		details.releaseData();
@@ -269,7 +270,8 @@ public class AudioLibraryPersistence {
 			return;
 		}
 
-		writeBatches("entries", details.stream().map(d -> ProtobufWaveDetailsStore.encode(d, includeAudio)).iterator(),
+		Precision audioPrecision = includeAudio ? Precision.FP32 : null;
+		writeBatches("entries", details.stream().map(d -> ProtobufWaveDetailsStore.encode(d, audioPrecision)).iterator(),
 				(data, d) -> data.putInfo(d.getIdentifier(), d), lastBatch, out);
 	}
 
@@ -701,7 +703,7 @@ public class AudioLibraryPersistence {
 				Audio.AudioLibraryData data = Audio.AudioLibraryData.newBuilder().mergeFrom(input).build();
 				Audio.WaveDetailData d = data.getInfoMap().get(identifier);
 				if (d != null) {
-					return ProtobufWaveDetailsStore.decode(d);
+					return ProtobufWaveDetailsStore.decode(d, true);
 				}
 			} finally {
 				input.close();

@@ -212,12 +212,12 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	public WaveDetails get(String identifier) {
 		Audio.WaveDetailData data = diskStore.get(identifier);
 		if (data == null) return null;
-		return decode(data);
+		return decode(data, true);
 	}
 
 	@Override
 	public void put(String identifier, WaveDetails details) {
-		Audio.WaveDetailData data = encode(details, false);
+		Audio.WaveDetailData data = encode(details, null);
 		synchronized (writeLock) {
 			clearValidatedModel();
 			diskStore.put(identifier, data);
@@ -226,7 +226,7 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 
 	@Override
 	public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) {
-		Audio.WaveDetailData data = encode(details, false);
+		Audio.WaveDetailData data = encode(details, null);
 		synchronized (writeLock) {
 			// The embedding is pooled from the active model's features
 			setEmbeddingModel(details.getActiveModelIdentifier());
@@ -889,17 +889,6 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	}
 
 	/**
-	 * Encodes a {@link WaveDetails} to its protobuf representation, optionally embedding raw audio.
-	 *
-	 * @param details      the wave details to encode
-	 * @param includeAudio if {@code true}, raw PCM audio is embedded using FP32 precision
-	 * @return the serialized protobuf message
-	 */
-	public static Audio.WaveDetailData encode(WaveDetails details, boolean includeAudio) {
-		return encode(details, includeAudio ? Precision.FP32 : null);
-	}
-
-	/**
 	 * Encodes a {@link WaveDetails} into a protobuf {@link Audio.WaveDetailData},
 	 * including raw audio data only when {@code audioPrecision} is non-null.
 	 *
@@ -997,17 +986,6 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	private static WaveTags decodeTagSet(Audio.TagSet tagSet) {
 		return new WaveTags(new TagModelVersion(tagSet.getModelIdentifier(),
 				tagSet.getVocabularyVersion()), tagSet.getTagsMap());
-	}
-
-	/**
-	 * Decodes a protobuf {@link Audio.WaveDetailData} into a {@link WaveDetails},
-	 * including all similarity data.
-	 *
-	 * @param data the protobuf data to decode
-	 * @return the decoded {@link WaveDetails}
-	 */
-	public static WaveDetails decode(Audio.WaveDetailData data) {
-		return decode(data, true);
 	}
 
 	/**

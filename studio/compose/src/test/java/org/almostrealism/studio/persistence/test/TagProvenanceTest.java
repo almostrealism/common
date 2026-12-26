@@ -192,19 +192,19 @@ public class TagProvenanceTest extends TestSuiteBase {
 	public void tagsSurviveRoundTrip() {
 		WaveDetails details = taggedItem("round-0");
 
-		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, false);
+		Audio.WaveDetailData encoded = ProtobufWaveDetailsStore.encode(details, null);
 		Assert.assertEquals("every tag set is written", 3, encoded.getTagSetsCount());
 		Assert.assertEquals("feature sets are unaffected", 1, encoded.getFeatureSetsCount());
 
-		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded);
+		WaveDetails decoded = ProtobufWaveDetailsStore.decode(encoded, true);
 		assertSameTags("encode/decode", details, decoded);
 		Assert.assertNotNull("feature set survives beside tags", decoded.getFeatures(FEATURE_MODEL));
 
 		WaveDetails untagged = new WaveDetails("plain", SAMPLE_RATE);
 		untagged.setFreqData(new PackedCollection(1));
-		Audio.WaveDetailData plain = ProtobufWaveDetailsStore.encode(untagged, false);
+		Audio.WaveDetailData plain = ProtobufWaveDetailsStore.encode(untagged, null);
 		Assert.assertEquals("an untagged item writes no tag sets", 0, plain.getTagSetsCount());
-		Assert.assertTrue(ProtobufWaveDetailsStore.decode(plain).getTagModelVersions().isEmpty());
+		Assert.assertTrue(ProtobufWaveDetailsStore.decode(plain, true).getTagModelVersions().isEmpty());
 
 		File storeDir = tempDir.resolve("store-round").toFile();
 		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir);
@@ -238,7 +238,7 @@ public class TagProvenanceTest extends TestSuiteBase {
 		details.putTags(new WaveTags(legacy, Map.of("kick", 0.5)));
 
 		WaveDetails decoded =
-				ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, false));
+				ProtobufWaveDetailsStore.decode(ProtobufWaveDetailsStore.encode(details, null), true);
 		Assert.assertEquals("the exact provenance survives decode",
 				Set.of(legacy), decoded.getTagModelVersions());
 		Assert.assertEquals(Map.of("kick", 0.5), decoded.getTags(legacy).getTags());
