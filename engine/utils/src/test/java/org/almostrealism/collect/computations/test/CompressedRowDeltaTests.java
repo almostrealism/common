@@ -641,6 +641,34 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 	}
 
 	/**
+	 * The Jacobian-vector product is shaped like the output whatever ordering the target carries,
+	 * so a zero entry tangent is answered with zeros of the product's shape, and the tangent of
+	 * {@code floor(A·x) + A·x} is that of {@code A·x} alone.
+	 */
+	@Test(timeout = 120000)
+	public void entryTangentOfStepFunction() {
+		Sparse sparse = fixed();
+		int count = COLUMNS.length;
+		PackedCollection x = pattern(sparse.cols, 1, 5);
+		PackedCollection tangent = pattern(count, 5, 8);
+		CollectionProducer entries = cp(sparse.matrix(pattern(count, 3, 7)));
+		CollectionProducer product = matmul(entries, cp(x));
+
+		CollectionProducer zero = product.delta(entries, ReduceAxis.IN, zeros(shape(count)));
+		CollectionProducer sum = floor(product).add(product).delta(entries, ReduceAxis.IN, cp(tangent));
+		assertEquals(shape(product).getTotalSize(), shape(zero).getTotalSize());
+		assertEquals(sparse.rows, shape(sum).getTotalSize());
+
+		double[] expected = sparse.product(host(tangent), host(x), 1);
+		for (ComputeRequirement backend : backends()) {
+			assertValues("zero entry tangent on " + backend, new double[sparse.rows],
+					evaluate(zero, backend).toArray(0, sparse.rows));
+			assertValues("summed entry tangent on " + backend, expected,
+					evaluate(sum, backend).toArray(0, sparse.rows));
+		}
+	}
+
+	/**
 	 * The entry tangent of a matrix that stores no entries is its single unused element, the same
 	 * padding as its entry gradient. The Jacobian-vector product with that tangent is still the
 	 * reduced segmented product, not the general Jacobian, and it is zero in every row because the

@@ -109,23 +109,23 @@ It is four kinds of operation, each a global synchronization per the step contra
 1. **Restore**: row `t` of the trajectory into the state, row `t` of the drive recording into the
    drive.
 2. **Parameter and drive VJPs**: each trained parameter's accumulator gains
-   `F.delta(θ, OUT, λ)`; row `t` of the drive gradient is written by a
-   `CollectionSlotUpdateComputation`.
+   `F.delta(θ, OUT, λ)`; row `t` of the drive gradient is written by
+   `CollectionFeatures.withRow`, the row write that pairs with the `rows` gather.
 3. **State VJP**: `λNext = F.delta(r, OUT, λ)`, a coupled read of `λ` (through `Wᵀ`), so into a
    separate buffer.
 4. **Copy back**: `λ = λNext`.
 
 The adjoint builds its own runner, `TemporalAdjoint.runner(dt, profile)`, over a step counter
 the adjoint owns. Its setup, which the runner runs before the first step and again after every
-reset, zeroes `λ`, the accumulators and the drive gradient and writes the recorded `r_T` into the
-state, so the first injection reads it whatever happened to the borrowed system since the forward.
-The runner has one boundary input, the **readout injection** at interval `k`, which adds
-`h.delta(r, OUT, G_j)` to `λ` with `j = (T − m)/k − 1`. It is due before adjoint steps
-`0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`. It reads
-row `⌊t/k⌋` of the loss gradient at the forward time `t = T − 1 − m`, gathered directly from that
-buffer. Whenever the injection is due `t = (j + 1)k − 1`, so the quotient lies `1/k` below the next
-row and truncates to `j` even when a fast-math compile rounds it (at FP32, for horizons below 2²³
-steps).
+reset, zeroes `λ`, the accumulators and the drive gradient, sets a readout row counter to `T/k − 1`
+and writes the recorded `r_T` into the state, so the first injection reads it whatever happened to
+the borrowed system since the forward. The runner has one boundary input, the **readout
+injection** at interval `k`, which adds `h.delta(r, OUT, G_j)` to `λ` with `j = (T − m)/k − 1`. It
+is due before adjoint steps `0, k, 2k, ...`, which are exactly the forward times that are positive
+multiples of `k`, so successive injections read rows `T/k − 1, ..., 0` in turn. The row is gathered
+directly from the loss gradient at the counter, which each injection then decrements, as a
+recording advances its sample index; no division of the step counter is involved, so the row is
+exact whatever rounding the backend applies.
 
 After `run(T)` the accumulators hold `∂L/∂θ`, `λ` holds `∂L/∂r_0`, the drive gradient holds
 `∂L/∂u_t` for every `t`, and the state holds `r_0`. The model then copies `λ` out and applies the

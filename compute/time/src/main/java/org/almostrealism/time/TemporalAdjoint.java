@@ -27,7 +27,6 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 
@@ -90,8 +89,9 @@ import java.util.function.Supplier;
  * <p>The setup, run by the runner before the first step of a sweep and again after a reset, puts
  * the system and the adjoint in the state a sweep starts from: it writes the recorded final state
  * {@code r_T} into the system's state, whatever happened to the (borrowed) system since the
- * forward, and zeroes {@code λ}, the accumulators and the drive gradient. The adjoint owns
- * {@code λ}, {@code λNext}, the accumulators and its step counter; {@link #destroy()} releases all
+ * forward, sets the readout row counter to the last row of the loss gradient, and zeroes
+ * {@code λ}, the accumulators and the drive gradient. The adjoint owns {@code λ}, {@code λNext},
+ * the accumulators, its step counter and its readout row counter; {@link #destroy()} releases all
  * of them. It borrows the system, the
  * trajectory, drive and final-state buffers, the readout, the loss gradient, the drive gradient
  * and the targets, and releases none of them. A runner it builds belongs to the caller, who
@@ -136,6 +136,10 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 	/** The step counter of the runners this adjoint builds, holding {@code m}. */
 	@Owned
 	private PackedCollection step;
+
+	/** The row of {@link #lossGradient} the next readout injection reads. */
+	@Owned
+	private PackedCollection readoutRow;
 
 	/** The adjoint state {@code λ}. */
 	@Owned
@@ -199,6 +203,7 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		requireStateReadout();
 
 		this.step = new PackedCollection(1);
+		this.readoutRow = new PackedCollection(1);
 		this.lambda = new PackedCollection(system.getState().getShape());
 		this.lambdaNext = new PackedCollection(system.getState().getShape());
 
@@ -286,6 +291,7 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		PackedCollection state = system.getState();
 		OperationList setup = new OperationList("Temporal Adjoint Setup");
 		setup.add(a("adjointRestoreFinalState", cp(state), cp(finalState).reshape(state.getShape())));
+		setup.add(a("resetReadoutRow", cp(readoutRow), c((double) (steps / readoutInterval - 1))));
 		setup.add(a("zeroAdjoint", cp(lambda), zeros(lambda.getShape())));
 		for (PackedCollection acc : accumulators) {
 			setup.add(a("zeroAccumulator", cp(acc), zeros(acc.getShape())));
@@ -320,9 +326,7 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 		CollectionProducer driveVjp = next.delta(cp(drive), ReduceAxis.OUT, cp(lambda))
 				.reshape(shape(driveSize));
 		tick.add(a("adjointDriveGradient", cp(driveGradient),
-				new CollectionSlotUpdateComputation(driveGradient.getShape(), 1,
-						steps * driveSize, driveSize, driveSize,
-						cp(driveGradient), driveVjp, forwardTime())));
+				withRow(cp(driveGradient), forwardTime(), driveVjp)));
 
 		tick.add(a("adjointStateGradient", cp(lambdaNext),
 				next.delta(cp(state), ReduceAxis.OUT, cp(lambda))));
@@ -332,26 +336,26 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 
 	/**
 	 * Returns the readout injection: {@code λ += h.delta(r, OUT, G_j)} with
-	 * {@code j = (T − m)/k − 1}.
+	 * {@code j = (T − m)/k − 1}, followed by the advance of the readout row counter.
 	 *
-	 * <p>Readout {@code j} is recorded at the end of the forward steps {@code jk, ..., (j + 1)k − 1},
-	 * so the readout that follows step {@code t} is row {@code ⌊t/k⌋} of the loss gradient, and
-	 * that row is gathered from the loss gradient itself. The gather truncates the quotient. The
-	 * injection is only due when {@code t = (j + 1)k − 1}, where the quotient is
-	 * {@code j + (k − 1)/k}: for {@code k = 1} it is {@code t} exactly, and otherwise it is
-	 * {@code 1/k} short of the next row, so a rounded quotient still selects row {@code j}: for
-	 * every {@code t} the step counter can hold exactly when the division is correctly rounded,
-	 * and for the lower half of that range (2<sup>23</sup> steps at FP32) when a fast-math compile
-	 * multiplies by the reciprocal of {@code k} instead.</p>
+	 * <p>The injection is due before adjoint steps {@code m = 0, k, 2k, ...}, so the rows it reads
+	 * are {@code T/k − 1, T/k − 2, ..., 0}, one per injection, in that order. The row is therefore
+	 * not derived from the step counter by a division: a device counter, set to {@code T/k − 1} by
+	 * {@link #setup()}, selects it, and each injection decrements the counter after reading it, as
+	 * a recording advances its sample index. The row is exact for every horizon the step counter
+	 * can count, whatever rounding the backend applies.</p>
 	 *
-	 * @return the injection operation
+	 * @return the injection and the counter advance
 	 */
 	protected Supplier<Runnable> readoutInjection() {
-		CollectionProducer row = forwardTime().divide(readoutInterval);
 		CollectionProducer gradient = rows(shape(1, shape(readout).getTotalSize()),
-				cp(lossGradient), row).reshape(shape(readout));
-		return a("adjointReadoutInjection", cp(lambda),
-				cp(lambda).add(readout.delta(cp(system.getState()), ReduceAxis.OUT, gradient)));
+				cp(lossGradient), cp(readoutRow)).reshape(shape(readout));
+
+		OperationList injection = new OperationList("Temporal Adjoint Readout Injection");
+		injection.add(a("adjointReadoutInjection", cp(lambda),
+				cp(lambda).add(readout.delta(cp(system.getState()), ReduceAxis.OUT, gradient))));
+		injection.add(a("adjointReadoutRowAdvance", cp(readoutRow), cp(readoutRow).subtract(c(1.0))));
+		return injection;
 	}
 
 	/**

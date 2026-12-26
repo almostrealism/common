@@ -29,7 +29,6 @@ import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
@@ -701,11 +700,10 @@ public class SimulationRunner extends TemporalRunner {
 	 *
 	 * <p>The recording owns a buffer of shape {@code (capacity, width)}, where {@code width} is
 	 * the size of the recorded producer, and a device-resident sample index. One write is a
-	 * single compiled operation list: a {@link CollectionSlotUpdateComputation} that replaces row
-	 * {@code index} (a position with a stride of {@code width}) of the buffer with the recorded
-	 * values, assigned back over the buffer, then an advance of the index. Each output element of
-	 * the slot update reads only its own element of the buffer, so writing the buffer in the
-	 * kernel that reads it is safe. The cost of a write is proportional to
+	 * single compiled operation list: a {@link CollectionFeatures#withRow row write} that replaces
+	 * row {@code index} of the buffer with the recorded values, assigned back over the buffer,
+	 * then an advance of the index. Each output element of the row write reads only its own
+	 * element of the buffer, so writing the buffer in the kernel that reads it is safe. The cost of a write is proportional to
 	 * {@code capacity * width}.</p>
 	 */
 	public static class Recording implements Destroyable {
@@ -755,8 +753,7 @@ public class SimulationRunner extends TemporalRunner {
 
 			OperationList op = new OperationList("Simulation Recording", false);
 			op.add(f.a("Record Simulation Sample", f.cp(buffer),
-					new CollectionSlotUpdateComputation(buffer.getShape(), 1, capacity * width, width, width,
-							f.cp(buffer), selected, f.cp(index))));
+					f.withRow(f.cp(buffer), f.cp(index), selected)));
 			op.add(f.a("Advance Recording Index", f.cp(index), f.add(f.cp(index), f.c(1.0))));
 
 			OperationList reset = new OperationList("Reset Recording Index", false);

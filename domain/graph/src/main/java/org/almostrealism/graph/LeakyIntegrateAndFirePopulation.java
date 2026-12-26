@@ -22,7 +22,6 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.CounterRandom;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
@@ -284,10 +283,7 @@ public class LeakyIntegrateAndFirePopulation implements LayerFeatures, Destroyab
 						multiply(subtract(c(1.0), cp(spikes)),
 								rectify(subtract(cp(refractory), c(1.0)))))));
 
-		op.add(into("lif-ring-write",
-				new CollectionSlotUpdateComputation(shape(rows, count), 1, rows * count, count, count,
-						cp(ring), cp(spikes), cp(writeIndex)),
-				cp(ring), false));
+		op.add(into("lif-ring-write", withRow(cp(ring), cp(writeIndex), cp(spikes)), cp(ring), false));
 
 		op.add(a(cp(writeIndex), mod(add(cp(writeIndex), c(1.0)), c((double) rows))));
 

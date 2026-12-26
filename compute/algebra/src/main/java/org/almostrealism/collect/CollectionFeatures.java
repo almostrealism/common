@@ -31,6 +31,7 @@ import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
 import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
@@ -647,6 +648,40 @@ public interface CollectionFeatures extends GradientFeatures {
 		shape(collection).requireIntegerAddressable("rows");
 
 		return new CollectionRowGatherComputation(shape, collection, rowIndex);
+	}
+
+	/**
+	 * Returns {@code collection} with one whole row replaced: the write that pairs with
+	 * {@link #rows(TraversalPolicy, Producer, Producer)}. The collection is laid out as consecutive
+	 * rows of the size of {@code row}, and the row at position {@code rowIndex} is replaced by the
+	 * values of {@code row}; every other element passes through unchanged.
+	 *
+	 * <p>The row offset is formed on integers inside the kernel, from the row index and the row
+	 * length, so it is exact for collections with more elements than single precision can count.
+	 * Each output element reads only its own element of the collection, so the result may be
+	 * assigned back over the collection in the kernel that reads it, which is how a recording, a
+	 * ring buffer or a cache writes one row per step.</p>
+	 *
+	 * @param collection the collection to update, laid out as consecutive rows
+	 * @param rowIndex   the producer of the position of the row to replace, one value
+	 * @param row        the producer of the replacement row
+	 * @return a computation of the collection, in its shape, with the row replaced
+	 * @throws IllegalArgumentException if the collection does not hold a whole number of rows, or
+	 *                                  has more than {@link Integer#MAX_VALUE} elements
+	 */
+	default CollectionProducer withRow(Producer<PackedCollection> collection,
+									   Producer<PackedCollection> rowIndex,
+									   Producer<PackedCollection> row) {
+		TraversalPolicy shape = shape(collection).requireIntegerAddressable("withRow");
+		int total = shape.getTotalSize();
+		int width = shape(row).getTotalSize();
+		if (width <= 0 || total % width != 0) {
+			throw new IllegalArgumentException("A collection of shape " + shape
+					+ " does not hold whole rows of " + width + " values");
+		}
+
+		return new CollectionSlotUpdateComputation(shape, 1, total, width, width,
+				collection, row, rowIndex);
 	}
 
 	/**
