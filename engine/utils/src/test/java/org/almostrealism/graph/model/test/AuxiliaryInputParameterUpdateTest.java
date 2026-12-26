@@ -175,6 +175,67 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * Branch points nested inside a branch, none of whose main flows any consumer reads, still pass
+	 * every gradient to the weight before them. The auxiliary input {@code a = W c} is read on one
+	 * branch directly and on a second branch that is itself read only through two branches of its
+	 * own, so the main chain computes {@code out = x * a * a * a} and
+	 * {@code dL/dW[i][j] = 3 g[i] x[i] a[i]^2 c[j]}. Completing the outer branch point must first
+	 * complete the inner sequence, last branch point first, or the inner gradients would be lost.
+	 * A second pass gives the same gradient, so nothing of the first remains accumulated.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void nestedBranchPointsReadOnlyThroughBranchesReleaseTheirGradients() {
+		TraversalPolicy shape = shape(SIZE);
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		SequentialBlock projection = new SequentialBlock(shape);
+		model.addInput(projection);
+
+		Random random = new Random(61);
+		PackedCollection weights = randn(shape(SIZE, SIZE), 0.0, 1.0, random).evaluate();
+		projection.add(dense(weights));
+
+		SequentialBlock inner = projection.branch();
+		SequentialBlock main = model.sequential();
+		main.add(compose("outer", projection.branch(), (in, other) -> multiply(in, other)));
+		main.add(compose("innerFirst", inner.branch(), (in, other) -> multiply(in, other)));
+		main.add(compose("innerSecond", inner.branch(), (in, other) -> multiply(in, other)));
+
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection c = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+
+		CompiledModel compiled = model.compile(true, true);
+		try {
+			for (int pass = 0; pass < 2; pass++) {
+				compiled.forward(x, c);
+				compiled.backward(g);
+				Assert.assertEquals("recorded gradients", 1, captured.size());
+
+				double maxAbs = 0.0;
+				for (int i = 0; i < SIZE; i++) {
+					double projected = 0.0;
+					for (int j = 0; j < SIZE; j++) {
+						projected += weights.toDouble(i * SIZE + j) * c.toDouble(j);
+					}
+
+					for (int j = 0; j < SIZE; j++) {
+						double expected = 3 * g.toDouble(i) * x.toDouble(i)
+								* projected * projected * c.toDouble(j);
+						maxAbs = Math.max(maxAbs, Math.abs(expected));
+						Assert.assertEquals("pass " + pass + " dL/dW[" + i + "][" + j + "]", expected,
+								captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
+					}
+				}
+
+				Assert.assertTrue("gradient is trivially zero", maxAbs > 1e-3);
+			}
+		} finally {
+			compiled.destroy();
+		}
+	}
+
+	/**
 	 * A {@link BranchBlock} compiled for inference only never builds a backward pass, so it never
 	 * allocates the gradient accumulation buffer that only the backward pass reads. The forward pass
 	 * still runs and the block destroys cleanly even though the buffer was never created.
