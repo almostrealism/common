@@ -146,8 +146,9 @@ public interface MemoryDataFeatures {
 	 * optimization, and neither can expose what a {@link Supplier} does. A copy through
 	 * {@link Assignment} batches with the surrounding work in the backend's command stream. Between
 	 * existing collections it is performed by the compute context; otherwise it is a kernel, and
-	 * copies of equal length between {@link Supplier}s share one. It is the intended end state; {@link MemoryDataCopy} stays available as the
-	 * fallback, selected by disabling this setting, until both are removed. The two are not
+	 * copies of equal length between {@link Supplier}s share one. It is the intended end state;
+	 * {@link MemoryDataCopy} stays available as the fallback, selected by disabling this setting,
+	 * until both are removed. The two are not
 	 * interchangeable for every caller: an {@link Assignment} writes its whole destination, so
 	 * a copy into only the first part of a longer target {@link Producer} works through
 	 * {@link MemoryDataCopy} alone, and is rejected while this setting is on.</p>
