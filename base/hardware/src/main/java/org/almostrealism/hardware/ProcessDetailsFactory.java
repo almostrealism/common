@@ -434,12 +434,16 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return This factory instance for chaining
 	 */
 	public ProcessDetailsFactory init(MemoryBank output, Object args[]) {
-		prepare(output, args);
+		prepare(prepared, output, args);
 		return this;
 	}
 
 	/**
-	 * Prepares (or reuses) the argument snapshot for the given output and arguments.
+	 * Prepares the argument snapshot for the given output and arguments starting from
+	 * {@code existing}, normally the most recently {@link #prepared} one. {@code existing} is
+	 * reused when it matches them, and otherwise supplies the evaluables and constant values the
+	 * new snapshot carries over. A carried constant value that has been
+	 * {@link MemoryData#isDestroyed() destroyed} since it was evaluated is evaluated again.
 	 *
 	 * <p>The snapshot is built entirely in local state and only published to
 	 * {@link #prepared} once every argument slot has been resolved. A failure
@@ -454,27 +458,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * again. An operation evaluated into a different destination on every invocation would
 	 * otherwise allocate a new copy of each constant argument every time.</p>
 	 *
-	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
-	 * @param args Positional arguments passed at evaluation time
-	 * @return The fully prepared argument snapshot for this combination of output and arguments
-	 */
-	protected PreparedArguments prepare(MemoryBank output, Object args[]) {
-		return prepare(prepared, output, args);
-	}
-
-	/**
-	 * Prepares the argument snapshot for the given output and arguments starting from
-	 * {@code existing}, which is reused when it matches them and otherwise supplies the
-	 * evaluables and constant values the new snapshot carries over; see
-	 * {@link #prepare(MemoryBank, Object[])}. A carried constant value that has been
-	 * {@link MemoryData#isDestroyed() destroyed} since it was evaluated is evaluated again.
-	 *
 	 * @param existing the snapshot to start from, or {@code null} to resolve every argument
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
 	 * @return The fully prepared argument snapshot for this combination of output and arguments
 	 */
-	private PreparedArguments prepare(PreparedArguments existing, MemoryBank output, Object args[]) {
+	protected PreparedArguments prepare(PreparedArguments existing, MemoryBank output, Object args[]) {
 		if (existing != null && existing.matches(output, args)) {
 			// The prepared snapshot is already valid and does not need to be rebuilt
 			return existing;
@@ -772,7 +761,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the fully configured process details ready for execution
 	 */
 	public AcceleratedProcessDetails construct(MemoryBank output, Object args[], Semaphore dependsOn) {
-		return construct(prepare(output, args), dependsOn);
+		return construct(prepare(prepared, output, args), dependsOn);
 	}
 
 	/**
