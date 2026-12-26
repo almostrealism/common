@@ -144,8 +144,15 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * spelling the literal has. A program that {@link Scope#containsNonFiniteLiteral() contains
 	 * one} is therefore compiled with this pragma, so the literal keeps its IEEE-754 value.
 	 * Every other kernel keeps fast math.</p>
+	 *
+	 * <p>The Metal compiler of the current macOS release honors this pragma:
+	 * {@code NonFiniteKernelConstantTest} passes on the Metal backend with it, and its infinity
+	 * and not-a-number cases read {@code 0.0} without it, so that test is the check that a
+	 * compiler still honors it. The oldest compiler that does is not established. One that does
+	 * not recognize the pragma may ignore it with only a warning, so disabling fast math through
+	 * the compile options of the library-creation call in {@code MTL.cpp} would not depend on
+	 * pragma support.</p>
 	 */
-	// TODO(review): confirm which Metal compilers honor this pragma; one that ignores it keeps fast math silently
 	private static final String SAFE_MATH_PRAGMA = "#pragma METAL fp math_mode(safe)\n";
 
 	/** The primary Metal device used for kernel compilation and execution. */
