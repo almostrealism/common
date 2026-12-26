@@ -15,6 +15,8 @@
  */
 
 package org.almostrealism.music.notes;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.almostrealism.audio.notes.NoteAudioProvider;
 
 import org.almostrealism.audio.data.DelegateWaveDataProvider;
@@ -33,8 +35,12 @@ import java.util.Collection;
  * {@link WaveDataProvider} and {@link org.almostrealism.audio.notes.NoteAudioProvider}
  * instances into nodes suitable for use in the note audio tree.</p>
  *
+ * <p>What this node reports as a {@link PathResource} is derived from its name, so it
+ * is not part of the node's JSON form.</p>
+ *
  * @see NoteAudioNode
  */
+@JsonIgnoreProperties({"resourcePath", "resourceName", "realPath"})
 public class AudioProviderNode implements NoteAudioNode, PathResource {
 	/** Human-readable name of this node, typically derived from the provider key. */
 	private String name;

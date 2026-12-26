@@ -16,9 +16,11 @@
 
 package org.almostrealism.music.notes.test;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.audio.data.DelegateWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.music.notes.AudioProviderNode;
+import org.almostrealism.music.notes.NoteAudioNode;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Rule;
@@ -51,6 +53,26 @@ public class AudioProviderNodeTest extends TestSuiteBase {
 		Assert.assertTrue(slice.isDelegate());
 		Assert.assertEquals(file.getPath(), slice.getResourcePath());
 		Assert.assertEquals("kick.wav", slice.getResourceName());
+	}
+
+	/**
+	 * What a node derives from its name is not written to its JSON form, so a mapper
+	 * that rejects unknown properties reads back what it wrote.
+	 */
+	@Test(timeout = 30000)
+	public void derivedPathIsNotPartOfTheJson() throws IOException {
+		AudioProviderNode node = new AudioProviderNode();
+		node.setName("/samples/kick.wav");
+		node.setIdentifier("kick");
+
+		ObjectMapper mapper = new ObjectMapper();
+		String json = mapper.writeValueAsString(node);
+		Assert.assertFalse(json, json.contains("resource"));
+		Assert.assertFalse(json, json.contains("realPath"));
+
+		NoteAudioNode read = mapper.readValue(json, NoteAudioNode.class);
+		Assert.assertEquals("/samples/kick.wav", read.getName());
+		Assert.assertEquals("kick", read.getIdentifier());
 	}
 
 	/** A node that has not been given a name reports no file. */
