@@ -422,6 +422,65 @@ public class PdslTraceTest extends TestSuiteBase {
 		return null;
 	}
 
+	/**
+	 * Outside any statement, {@link PdslTrace#recordCount()} counts the top-level built records and
+	 * {@link PdslTrace#discardRecordsSince(int)} drops exactly the records after the mark, keeping
+	 * the earlier ones; a mark at or past the end, or a repeated discard, changes nothing.
+	 */
+	@Test(timeout = 120000)
+	public void discardRecordsSinceTopLevel() {
+		PdslTrace trace = traceSwiglu();
+		List<PdslTrace.BlockRecord> before = new ArrayList<>(trace.getBuilt());
+		Assert.assertEquals("record count is the top-level built count", 3, trace.recordCount());
+
+		trace.discardRecordsSince(3);
+		trace.discardRecordsSince(10);
+		Assert.assertEquals("a mark at or past the end discards nothing", 3, trace.recordCount());
+
+		trace.discardRecordsSince(1);
+		Assert.assertEquals("records after the mark are discarded", 1, trace.getBuilt().size());
+		Assert.assertSame("the record before the mark is kept", before.get(0), trace.getBuilt().get(0));
+
+		trace.discardRecordsSince(1);
+		Assert.assertEquals("a repeated discard changes nothing", 1, trace.recordCount());
+
+		trace.discardRecordsSince(0);
+		Assert.assertTrue("a zero mark discards every record", trace.getBuilt().isEmpty());
+	}
+
+	/**
+	 * Inside a statement, {@link PdslTrace#recordCount()} and
+	 * {@link PdslTrace#discardRecordsSince(int)} act on that statement's child records, not on the
+	 * top-level built stage: discarding an abandoned nested record leaves the statement with nothing
+	 * to report, so it adds no record, and the top-level records are untouched.
+	 */
+	@Test(timeout = 120000)
+	public void discardRecordsSinceWithinStatement() {
+		PdslTrace trace = traceSwiglu();
+		PdslNode.Statement statement = trace.getBuilt().get(0).getNode();
+
+		trace.enterStatement();
+		int mark = trace.recordCount();
+		Assert.assertEquals("a new statement starts with no child records", 0, mark);
+
+		trace.enterStatement();
+		trace.recordWeight(shape(DIM));
+		trace.exitStatement(statement, List.of());
+		Assert.assertEquals("the nested statement is a child record", 1, trace.recordCount());
+		Assert.assertEquals("the top level is unaffected while a statement is open",
+				3, trace.getBuilt().size());
+
+		trace.discardRecordsSince(mark);
+		Assert.assertEquals("the abandoned child record is discarded", 0, trace.recordCount());
+		Assert.assertEquals("discarding inside a statement leaves the top level intact",
+				3, trace.getBuilt().size());
+
+		trace.exitStatement(statement, List.of());
+		Assert.assertFalse("no statement remains open", trace.inStatement());
+		Assert.assertEquals("a statement left with nothing to report adds no record",
+				3, trace.getBuilt().size());
+	}
+
 	/** Records a traced build of {@code swiglu_ffn} and returns the trace. */
 	private PdslTrace traceSwiglu() {
 		PdslTrace trace = new PdslTrace();

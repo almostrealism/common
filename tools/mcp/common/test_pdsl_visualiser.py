@@ -7,6 +7,10 @@ page and its entry module pull in the shared shell (``envelope.js``,
 drives ``envelope.js``: a small driver module imports the real sources and
 prints a JSON summary the test asserts on. Rendering needs a WebGL context and
 stays a manual step (``docs/visualise/pdsl/README.md``).
+
+The embed-mode tests drive ``embed.js`` the same way, over a minimal DOM stand-in
+and a recording viewer: an envelope handed in by the host renders its built plane
+only, the developer chrome is absent, and an attr update rewrites labels in place.
 """
 
 import json
@@ -92,6 +96,122 @@ console.log(JSON.stringify({
   stepsUnknownStage: stepsFor(['source', 'tokens', 'parse'], { stage: 'weird' }),
 }));
 """ % (_PDSL.as_uri(), _PDSL.as_uri())
+
+
+_EMBED_RUNNER = r"""
+import { readFile } from 'node:fs/promises';
+const pdsl = process.argv[2];
+const fixture = process.argv[3];
+
+// A minimal DOM stand-in: text only. Setting innerHTML throws, so any markup path fails the run.
+const created = [];
+function element(tag, doc) {
+  const node = {
+    tagName: tag.toUpperCase(), className: '', hidden: false, children: [], ownerDocument: doc,
+    _text: '',
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; },
+    set textContent(value) { this.children = []; this._text = String(value); },
+    set innerHTML(value) { throw new Error('innerHTML was used'); },
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren(...items) { this.children = items; },
+  };
+  return node;
+}
+function makeDocument(ids) {
+  const doc = { events: [], byId: {} };
+  doc.createElement = (tag) => { const e = element(tag, doc); created.push(e.tagName); return e; };
+  doc.getElementById = (id) => doc.byId[id] ?? null;
+  doc.dispatchEvent = (event) => { doc.events.push(event.type); return true; };
+  for (const id of ids) doc.byId[id] = Object.assign(element('div', doc), { id });
+  doc.byId['embed-canvas'] && (doc.byId['embed-canvas'].getContext = () => null);
+  return doc;
+}
+
+let fetches = 0;
+globalThis.fetch = () => { fetches++; throw new Error('the embed mode fetched'); };
+
+// A viewer that records what it is asked to draw.
+const calls = { setNodes: [], setEdges: [], setRegions: [], setFocus: [], frame: 0, refreshLabels: 0 };
+let viewerOptions = null;
+const recordingViewer = (canvas, options) => {
+  viewerOptions = options;
+  return {
+    available: true, reason: '',
+    setGroups() {}, onPick() {}, flyTo() {}, clearFocus() {}, dispose() {},
+    setNodes(nodes) { calls.setNodes.push(nodes.map((n) => n.id)); },
+    setEdges(edges) { calls.setEdges.push(edges.map((e) => [e.from, e.to])); },
+    setRegions(regions) { calls.setRegions.push(regions.map((r) => r.id)); },
+    setFocus(id, ids) { calls.setFocus.push([id, [...ids]]); },
+    frame() { calls.frame++; },
+    refreshLabels() { calls.refreshLabels++; },
+  };
+};
+
+const { createEmbed, GLOBAL_NAME, READY_EVENT } = await import(pdsl + '/embed.js');
+const text = await readFile(fixture, 'utf8');
+const data = JSON.parse(text);
+const built = data.nodes.filter((n) => n.group === 'built').map((n) => n.id);
+const otherStages = data.nodes.filter((n) => n.group !== 'built').map((n) => n.id);
+
+// The host labels the first block and leaves the second with its kind.
+const hosted = JSON.parse(text);
+const first = hosted.nodes.find((n) => n.id === built[0]);
+first.attrs.label = 'Channel 1 <b>bold</b>';
+first.attrs.note = 'Effects on';
+
+const doc = makeDocument(['canvas', 'labels', 'list', 'notice']);
+const parts = { canvas: doc.byId.canvas, labels: doc.byId.labels, list: doc.byId.list, notice: doc.byId.notice };
+const embed = createEmbed(parts, { createViewer: recordingViewer });
+const shown = embed.load(hosted);
+const viewerLabel = viewerOptions.labelOf(first);
+hosted.nodes.find((n) => n.id === built[0]).attrs.label = 'changed by the host after load';
+const rowsBefore = parts.list.children;
+const before = {
+  first: embed.labelOf(built[0]), second: embed.labelOf(built[1]),
+  viewerLabel,
+  listText: rowsBefore.map((row) => row.children.map((span) => span.textContent)),
+  listClass: parts.list.className, notice: parts.notice.textContent,
+};
+
+const update = embed.updateAttrs(JSON.stringify({
+  [built[1]]: { label: 'Channel 2', note: 'Reverb on' },
+  [built[0]]: { note: '' },
+  [otherStages[0]]: { label: 'not shown' },
+  __proto__: { polluted: 'yes' },
+}));
+const pollution = JSON.parse('{"' + built[1] + '": {"__proto__": {"polluted": "yes"}}}');
+embed.updateAttrs(pollution);
+const after = {
+  first: embed.labelOf(built[0]), second: embed.labelOf(built[1]),
+  sameRows: parts.list.children.every((row, i) => row === rowsBefore[i]),
+  listText: parts.list.children.map((row) => row.children.map((span) => span.textContent)),
+  polluted: ({}).polluted ?? null,
+  otherStage: embed.labelOf(otherStages[0]),
+};
+
+let rejected = null;
+try { embed.load('{"schema": "something else"}'); } catch (error) { rejected = error.message; }
+const kept = embed.labelOf(built[1]);
+
+// The page entry point: publish on a document that has the embed page's elements.
+const page = makeDocument(['embed-canvas', 'labels', 'blocks', 'notice']);
+globalThis.document = page;
+await import(pdsl + '/embed.js?page');
+const api = globalThis[GLOBAL_NAME];
+const pageShown = api.load(text);
+const pageResult = {
+  published: typeof api.load === 'function' && Object.isFrozen(api),
+  events: page.events, readyEvent: READY_EVENT, shown: pageShown,
+  listClass: page.byId.blocks.className, notice: page.byId.notice.textContent,
+  rows: page.byId.blocks.children.length,
+};
+
+console.log(JSON.stringify({
+  built, otherStages, shown, calls, before, update, after, rejected, kept, fetches,
+  created: [...new Set(created)], page: pageResult,
+  labelCap: viewerOptions.labelCap === Infinity,
+}));
+"""
 
 
 class TestWiring(unittest.TestCase):
@@ -227,6 +347,122 @@ class TestTraceLogicUnderNode(unittest.TestCase):
     def test_steps_fall_back_to_all_stages_for_an_unknown_failing_stage(self):
         self.assertEqual(self._run()["stepsUnknownStage"],
                          ["source", "tokens", "parse", "error"])
+
+
+class TestEmbedWiring(unittest.TestCase):
+    """The embed page carries the built plane and none of the developer chrome."""
+
+    def test_embed_page_links_styles_and_entry_module(self):
+        html = (_PDSL / "embed.html").read_text(encoding="utf-8")
+        self.assertIn('href="../shared/chrome.css"', html)
+        self.assertIn('href="embed.css"', html)
+        self.assertIn('src="embed.js"', html)
+
+    def test_embed_page_hides_the_developer_chrome(self):
+        html = (_PDSL / "embed.html").read_text(encoding="utf-8")
+        for chrome in ('id="picker"', 'id="file"', 'id="search"', 'id="source"', 'id="stepper"',
+                       'id="outline"', 'id="details"', 'id="breadcrumb"', 'id="legend"',
+                       "<header", "<aside"):
+            self.assertNotIn(chrome, html, chrome)
+
+    def test_embed_module_loads_nothing_on_its_own(self):
+        embed = (_PDSL / "embed.js").read_text(encoding="utf-8")
+        for module in ("chrome.js", "source-panel.js", "stepper.js", "details.js", "app.js"):
+            self.assertNotIn(f"/{module}'", embed, module)
+        for forbidden in ("fetch(", "FileReader", "XMLHttpRequest", "location", "innerHTML",
+                          "insertAdjacentHTML", "eval(", "new Function", "import("):
+            self.assertNotIn(forbidden, embed, forbidden)
+
+    def test_standalone_page_does_not_load_the_embed_mode(self):
+        self.assertNotIn("embed", (_PDSL / "index.html").read_text(encoding="utf-8"))
+        self.assertNotIn("embed", (_PDSL / "app.js").read_text(encoding="utf-8"))
+
+
+@unittest.skipIf(_NODE is None, "node is not installed; the Node run is optional")
+class TestEmbedUnderNode(unittest.TestCase):
+    """``embed.js`` over a DOM stand-in: host-supplied envelope, built plane only, attrs in place."""
+
+    out = None
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.mkdtemp(prefix="pdsl-visualiser-embed-")
+        try:
+            runner = os.path.join(tmp, "embed.mjs")
+            with open(runner, "w") as handle:
+                handle.write(_EMBED_RUNNER)
+            result = subprocess.run([_NODE, runner, _PDSL.as_uri(), str(_SWIGLU)],
+                                    capture_output=True, text=True, timeout=120, check=False)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+        cls.out = json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_an_envelope_handed_in_by_the_host_renders_the_built_plane(self):
+        out = self.out
+        self.assertTrue(out["built"])
+        self.assertEqual(out["shown"], len(out["built"]))
+        self.assertEqual(out["calls"]["setNodes"], [out["built"]])
+        self.assertEqual(out["calls"]["setRegions"], [["built"]])
+        self.assertEqual(out["calls"]["setFocus"], [[None, out["built"]]])
+        self.assertEqual(len(out["before"]["listText"]), len(out["built"]))
+        self.assertTrue(out["labelCap"])
+
+    def test_no_other_stage_is_drawn(self):
+        out = self.out
+        built = set(out["built"])
+        for edge in out["calls"]["setEdges"][0]:
+            self.assertIn(edge[0], built)
+            self.assertIn(edge[1], built)
+        self.assertTrue(out["otherStages"])
+        self.assertIsNone(out["after"]["otherStage"])
+
+    def test_labels_and_notes_come_from_the_attrs(self):
+        before = self.out["before"]
+        self.assertEqual(before["first"], {"label": "Channel 1 <b>bold</b>", "note": "Effects on"})
+        self.assertEqual(before["second"]["note"], "")
+        self.assertEqual(before["second"]["label"], "ProductStatement")
+        self.assertEqual(before["viewerLabel"], "Channel 1 <b>bold</b>\nEffects on")
+        self.assertEqual(before["listText"][0], ["Channel 1 <b>bold</b>", "Effects on"])
+
+    def test_host_text_is_inserted_as_text(self):
+        # The DOM stand-in throws on innerHTML; the markup survives verbatim as text,
+        # and the only elements created are the list rows and their spans.
+        self.assertEqual(sorted(self.out["created"]), ["LI", "SPAN"])
+
+    def test_an_attr_update_changes_labels_without_a_reload(self):
+        out = self.out
+        self.assertEqual(out["update"]["updated"], 2)
+        self.assertEqual(out["update"]["unknown"], [out["otherStages"][0]])
+        self.assertEqual(out["after"]["second"], {"label": "Channel 2", "note": "Reverb on"})
+        self.assertEqual(out["after"]["first"], {"label": "Channel 1 <b>bold</b>", "note": ""})
+        self.assertEqual(out["after"]["listText"][1], ["Channel 2", "Reverb on"])
+        self.assertTrue(out["after"]["sameRows"], "the list rows were rebuilt")
+        self.assertEqual(len(out["calls"]["setNodes"]), 1, "the layout was rebuilt")
+        self.assertEqual(out["calls"]["frame"], 1, "the camera was moved")
+        self.assertEqual(out["calls"]["refreshLabels"], 2)
+
+    def test_the_host_copy_is_not_shared_and_updates_cannot_pollute_prototypes(self):
+        self.assertEqual(self.out["before"]["first"]["label"], "Channel 1 <b>bold</b>")
+        self.assertIsNone(self.out["after"]["polluted"])
+
+    def test_an_invalid_envelope_is_rejected_and_the_plane_kept(self):
+        self.assertIsNotNone(self.out["rejected"])
+        self.assertEqual(self.out["kept"]["label"], "Channel 2")
+
+    def test_the_embed_mode_never_fetches(self):
+        self.assertEqual(self.out["fetches"], 0)
+
+    def test_the_page_publishes_the_documented_entry_point(self):
+        page = self.out["page"]
+        self.assertTrue(page["published"])
+        self.assertEqual(page["events"], [page["readyEvent"]])
+        self.assertEqual(page["shown"], len(self.out["built"]))
+        self.assertEqual(page["rows"], len(self.out["built"]))
+        # No WebGL2 in the stand-in: the inert viewer is used and the list is shown instead.
+        self.assertEqual(page["listClass"], "embed-list")
+        self.assertIn("listed instead", page["notice"])
 
 
 if __name__ == "__main__":

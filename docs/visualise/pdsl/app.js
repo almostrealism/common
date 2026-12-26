@@ -15,7 +15,7 @@
 import { Envelope } from '../shared/envelope.js';
 import { createViewer } from '../shared/viewer.js';
 import { createChrome } from '../shared/chrome.js';
-import { Trace } from './trace.js';
+import { Trace, stageRegions } from './trace.js';
 import { TRACE_GLYPHS, sizeOf, edgeStyle, groupColour } from './glyphs.js';
 import { createSourcePanel } from './source-panel.js';
 import { createStepper } from './stepper.js';
@@ -150,26 +150,6 @@ function show(parts, trace, deep, hasUrl) {
 
   state.dispose = () => { listeners.abort(); viewer.dispose(); };
   applyDeepLink(parts, trace, select, stepper, deep);
-}
-
-/** The translucent stage planes drawn behind the glyphs (S4). */
-function stageRegions(envelope) {
-  const byStage = new Map();
-  for (const node of envelope.data.nodes) {
-    const box = byStage.get(node.group) ?? { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
-    for (let axis = 0; axis < 3; axis++) {
-      box.min[axis] = Math.min(box.min[axis], node.position[axis]);
-      box.max[axis] = Math.max(box.max[axis], node.position[axis]);
-    }
-    byStage.set(node.group, box);
-  }
-  const regions = [];
-  for (const [stageId, box] of byStage) {
-    const group = envelope.groups.get(stageId);
-    regions.push({ id: stageId, label: group?.label ?? stageId, kind: stageId,
-      min: box.min.map((v) => v - 4), max: box.max.map((v) => v + 4) });
-  }
-  return regions;
 }
 
 /** Apply the deep-link state: a selection wins over a stage; an unknown id is reported. */

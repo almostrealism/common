@@ -198,12 +198,13 @@ public final class MixdownRoutingResolver {
 	 * Returns why the mixdown cannot render a routing for a channel selection, or
 	 * {@code null} when it can: the PDSL mixdown must be switched on (the Java mixdown is
 	 * not built from a routing document, so a routing would be silently ignored) and must
-	 * support the selection.
+	 * support the selection. This is the {@link MixdownRoutingCheck#CAPABILITY} check, and the
+	 * one test of whether a mixdown is built from a routing document at all.
 	 *
 	 * @param channels the channel selection
 	 * @return the violation, or {@code null}
 	 */
-	private static String capabilityViolation(List<Integer> channels) {
+	public static String capabilityViolation(List<Integer> channels) {
 		if (!MixdownManager.enablePdslMixdown) {
 			return "the PDSL mixdown is disabled (AR_PDSL_MIXDOWN), so no routing document is used";
 		}
@@ -290,18 +291,39 @@ public final class MixdownRoutingResolver {
 			return fail(routing, MixdownRoutingCheck.CONTRACT, violation);
 		}
 
+		try {
+			dryRun(loader, program, layerName, inputShape, argsFactory);
+		} catch (Exception e) {
+			return fail(routing, MixdownRoutingCheck.BUILD, describe(e));
+		}
+
+		return MixdownRoutingResolution.accepted(routing, program);
+	}
+
+	/**
+	 * Builds a mixdown layer without compiling or running it, then releases the built block and
+	 * the argument map it was built from. This is the {@link MixdownRoutingCheck#BUILD} check
+	 * and, with a loader that records a {@link org.almostrealism.dsl.PdslTrace}, the build a
+	 * {@link MixdownTrace} shows.
+	 *
+	 * @param loader      the loader to build with
+	 * @param program     the parsed program that declares the layer
+	 * @param layerName   the layer to build
+	 * @param inputShape  the layer's input shape
+	 * @param argsFactory produces the layer's argument map, freshly allocated for this build
+	 * @throws RuntimeException if the argument map or the layer cannot be built
+	 */
+	public static void dryRun(PdslLoader loader, PdslNode.Program program, String layerName,
+							  TraversalPolicy inputShape,
+							  Function<String, Map<String, Object>> argsFactory) {
 		Map<String, Object> args = null;
 		Block block = null;
 		try {
 			args = argsFactory.apply(layerName);
 			block = loader.buildLayer(program, layerName, inputShape, args);
-		} catch (Exception e) {
-			return fail(routing, MixdownRoutingCheck.BUILD, describe(e));
 		} finally {
 			releaseDryRun(args, block);
 		}
-
-		return MixdownRoutingResolution.accepted(routing, program);
 	}
 
 	/**

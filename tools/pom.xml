@@ -90,4 +90,29 @@
 			<version>11.1.1</version>
 		</dependency>
 	</dependencies>
+
+	<build>
+		<resources>
+			<resource>
+				<directory>src/main/resources</directory>
+			</resource>
+			<!--
+			The visualiser's static files, copied unchanged (no filtering, no JavaScript build step)
+			from the docs tree, which stays their only copy, to visualise/{shared,pdsl,schema}/ on
+			this artifact's class path, so an application that embeds the visualiser can serve them
+			from its class path. This is in addition to serving docs/ locally, which is unchanged.
+			See docs/visualise/README.md, "Class-path resources".
+			-->
+			<resource>
+				<directory>${project.basedir}/../docs/visualise</directory>
+				<targetPath>visualise</targetPath>
+				<filtering>false</filtering>
+				<includes>
+					<include>shared/**</include>
+					<include>pdsl/**</include>
+					<include>schema/**</include>
+				</includes>
+			</resource>
+		</resources>
+	</build>
 </project>

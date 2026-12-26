@@ -1004,19 +1004,24 @@ public class MixdownManagerPdslAdapter
 	}
 
 	/**
+	 * Returns whether the supplied layer sends a channel to the reverb bus: it has one, the
+	 * diagnostic {@link #reverbSend} trim is open, and the reverb channels include the channel.
+	 */
+	public boolean isReverbSend(int channel) {
+		return efx != null && reverbSend > 0.0 && manager.getReverbChannels().contains(channel);
+	}
+
+	/**
 	 * Produces the shape-{@code [1]} per-channel reverb send level, mirroring the
-	 * {@code reverbFactor} in {@link MixdownManager#createEfx}: a channel sends to the reverb
-	 * bus only if it is in {@link MixdownManager#getReverbChannels()}, scaled by the reverb
-	 * automation gene and {@link MixdownManager#reverbLevel}; all other channels send zero. The
-	 * mutable {@link #reverbSend} trim is folded in so diagnostics can disable the bus.
+	 * {@code reverbFactor} in {@link MixdownManager#createEfx}: the reverb automation gene scaled
+	 * by {@link MixdownManager#reverbLevel} and the {@link #reverbSend} trim, or zero for a
+	 * channel that is not a {@link #isReverbSend reverb send}.
 	 *
 	 * @param channel the source channel index
 	 * @return the per-channel reverb send producer
 	 */
 	private Producer<PackedCollection> reverbSendProducer(int channel) {
-		if (reverbSend <= 0.0 || !manager.getReverbChannels().contains(channel)) {
-			return c(0.0);
-		}
+		if (!isReverbSend(channel)) return c(0.0);
 		Producer<PackedCollection> value = manager.getAutomationManager().getAggregatedValue(
 				manager.getReverbAutomation().valueAt(channel),
 				p(manager.getReverbAdjustmentScale()), 0.0);
@@ -1137,6 +1142,15 @@ public class MixdownManagerPdslAdapter
 	}
 
 	/**
+	 * Returns whether the supplied layer sends a channel through the effects.
+	 * {@link EfxManager#apply} passes a channel outside its wet channels through untouched, so
+	 * that channel's wet level is zero, silencing its filter, automation and echo.
+	 */
+	public boolean isEffectsSend(int channel) {
+		return efx != null && efx.getWetChannels().contains(channel);
+	}
+
+	/**
 	 * Produces a shape-{@code [1]} per-channel efx wet-level multiplier
 	 * ({@code delayLevels[ch,0]}).
 	 *
@@ -1144,13 +1158,8 @@ public class MixdownManagerPdslAdapter
 	 * @return wet-level producer
 	 */
 	private Producer<PackedCollection> efxWetLevelProducer(int channel) {
-		if (!efx.getWetChannels().contains(channel)) {
-			// EfxManager.apply passes non-wet channels through untouched — no echo branch
-			// at all — so their wet level is zero, which silences the whole apply chain
-			// (filter, automation, echo) for that channel.
-			return c(0.0);
-		}
-		return efx.getDelayLevels().valueAt(channel, 0).getResultant(c(1.0));
+		return isEffectsSend(channel) ?
+				efx.getDelayLevels().valueAt(channel, 0).getResultant(c(1.0)) : c(0.0);
 	}
 
 	/**
