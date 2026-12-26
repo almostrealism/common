@@ -226,7 +226,7 @@ installed on the host (a launchd daemon on macOS, a systemd unit on Linux) and
 configured with a typed list of **Nodes**. A native Node runs jobs in the
 Server's own process on the host; a `docker` or `colima` Node starts one
 container per job from the agent worker image, whose entrypoint runs a single
-`CodingAgentJobWorker` and exits. There is no Server inside a container. Every
+`JobWorker` and exits. There is no Server inside a container. Every
 Node takes part in routing and relay exactly as before, each with its own
 labels, and the Server connects outbound to the controller on port 7766
 (`FLOWTREE_ROOT_HOST`).
@@ -406,7 +406,7 @@ Servers discover each other through explicit connection (host + port) or through
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
 | `NodeKind` | A Node's kind (`native`, `docker`, `colima` or `account`); constructs the matching `Node` subtype |
 | `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context, account) read from `nodes.<i>.*` |
-| `WorkerProcessNode` | A `Node` that runs each job in a separate `CodingAgentJobWorker` process: launch, output, cancellation and silence guard |
+| `WorkerProcessNode` | A `Node` that runs each job in a separate `JobWorker` process: launch, output, cancellation and silence guard |
 | `DockerNode` | A `WorkerProcessNode` that runs each job in a fresh Docker container for isolation |
 | `AccountNode` | A `WorkerProcessNode` that runs each job on the host as another account, through `sudo` |
 | `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
@@ -476,7 +476,7 @@ flowtree/
   agent/                    # Agent worker image + host Server installers
     Dockerfile              # Worker image: one container per job for docker/colima Nodes
     docker-compose.yml      # Builds the worker image (defines no long-running agent)
-    entrypoint.sh           # Image entrypoint: runs one CodingAgentJobWorker
+    entrypoint.sh           # Image entrypoint: runs one JobWorker
     macos/                  # Native macOS host Server (launchd service)
       install.sh
       run.sh

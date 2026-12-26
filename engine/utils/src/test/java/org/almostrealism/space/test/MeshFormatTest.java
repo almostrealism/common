@@ -20,6 +20,7 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.color.ShadableSurface;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
+import org.almostrealism.space.MeshSource;
 import org.almostrealism.space.Scene;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.space.format.GtsResource;
@@ -151,6 +152,82 @@ public class MeshFormatTest extends TestSuiteBase implements GridIndexFeatures {
 				+ "f 1 3 4 2\n";
 
 		assertSquare(new ObjResource.MeshReader().transcode(new ObjResource(stream(obj))).getMesh());
+	}
+
+	/**
+	 * Reading GTS into an initial mesh that has a mesh source still offsets the triangle indices
+	 * past its existing vertices. The initial mesh holds one vertex, so the square's corners land
+	 * at indices 1 to 4 and its triangles (0, 1, 2) and (0, 2, 3) become (1, 2, 3) and (1, 3, 4).
+	 */
+	@Test(timeout = 60000)
+	public void gtsInitialMeshWithSourceOffset() throws IOException {
+		GtsResource gts = new GtsResource.MeshTranscoder().transcode(new MeshResource(square()));
+
+		Mesh initial = new Mesh();
+		initial.addVector(new Vector(9, 9, 9));
+		initial.setMeshSource(new MeshSource() { });
+
+		GtsResource.MeshReader reader = new GtsResource.MeshReader();
+		reader.setInitialMesh(initial);
+		Mesh mesh = reader.transcode(gts).getMesh();
+
+		Assert.assertEquals(1 + SQUARE.length, mesh.countNodes());
+
+		// getTriangleData() hides the data of a mesh with a source, so ask for it explicitly
+		int[][] t = mesh.getTriangleData(true);
+		Assert.assertEquals(SQUARE_TRIANGLES.length, t.length);
+
+		for (int i = 0; i < t.length; i++) {
+			Set<Integer> expected = new HashSet<>();
+			for (int corner : SQUARE_TRIANGLES[i]) expected.add(corner + 1);
+			Assert.assertEquals("triangle " + i, expected, corners(t[i]));
+		}
+	}
+
+	/**
+	 * A negative OBJ face index counts back from the last vertex read: after the four corners of
+	 * the square, -4 is the first corner (index 0) and -1 the last (index 3), so the faces
+	 * {@code f -4 -3 -2} and {@code f -4 -2 -1} are the square's triangles (0, 1, 2) and (0, 2, 3).
+	 */
+	@Test(timeout = 60000)
+	public void objNegativeIndicesCountBack() throws IOException {
+		String obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+				+ "f -4 -3 -2\n"
+				+ "f -4/1 -2/1 -1/1\n";
+
+		assertSquare(new ObjResource.MeshReader().transcode(new ObjResource(stream(obj))).getMesh());
+	}
+
+	/**
+	 * OBJ indices start at 1, so a face that refers to vertex 0 is invalid and is skipped,
+	 * leaving only the valid face (1, 2, 3), which is the square's first triangle (0, 1, 2).
+	 */
+	@Test(timeout = 60000)
+	public void objZeroIndexIsSkipped() throws IOException {
+		String obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+				+ "f 0 1 2\n"
+				+ "f 1 2 3\n";
+
+		Mesh mesh = new ObjResource.MeshReader().transcode(new ObjResource(stream(obj))).getMesh();
+		int[][] t = mesh.getTriangleData();
+		Assert.assertEquals(1, t.length);
+		Assert.assertEquals(corners(SQUARE_TRIANGLES[0]), corners(t[0]));
+	}
+
+	/**
+	 * A face that refers to a vertex past the last one in the file is skipped, leaving only
+	 * the valid face (1, 2, 3), which is the square's first triangle (0, 1, 2).
+	 */
+	@Test(timeout = 60000)
+	public void objIndexPastLastVertexIsSkipped() throws IOException {
+		String obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+				+ "f 1 2 99\n"
+				+ "f 1 2 3\n";
+
+		Mesh mesh = new ObjResource.MeshReader().transcode(new ObjResource(stream(obj))).getMesh();
+		int[][] t = mesh.getTriangleData();
+		Assert.assertEquals(1, t.length);
+		Assert.assertEquals(corners(SQUARE_TRIANGLES[0]), corners(t[0]));
 	}
 
 	/** An ASCII PLY header, vertex list and face list are read into vertex data. */

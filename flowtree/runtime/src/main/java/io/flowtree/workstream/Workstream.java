@@ -20,7 +20,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.ShellCommandJob;
@@ -272,7 +272,7 @@ public class Workstream {
     /**
      * Listener-side dormancy flag for the completion-listener wake-up
      * cascade. When {@code true}, the {@link
-     * io.flowtree.jobs.CompletionListenerFanout} drops every wake-up
+     * io.flowtree.controller.CompletionListenerFanout} drops every wake-up
      * it would otherwise submit to this workstream. The flag is the
      * listener's own declaration that it has reached a stable HOLD
      * state and does not want to be woken until something materially

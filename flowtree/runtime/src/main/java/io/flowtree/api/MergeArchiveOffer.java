@@ -19,7 +19,7 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.SlackText;
 import io.flowtree.tracker.TrackerService;
 import io.flowtree.tracker.TrackerService.TaskHeadline;
@@ -210,7 +210,7 @@ public record MergeArchiveOffer(String workstreamId, Disposition disposition, St
             }
             if (!openPullRequests.isEmpty()) {
                 text.append(':');
-                for (PullRequest pr : openPullRequests) text.append("\n• ").append(pr.slackLink());
+                for (PullRequest pr : openPullRequests) text.append("\n• ").append(SlackText.linkTo(pr));
                 return text.append("\nArchive it once they are merged or closed.").toString();
             }
             return text.append(". Archive it once none is open.").toString();

@@ -25,8 +25,7 @@ import java.util.List;
 import java.util.Set;
 
 import io.flowtree.msg.NodeProxy;
-import io.flowtree.node.JobCustody;
-import io.flowtree.node.JobCustodyTest;
+import io.flowtree.node.NodeGroupFixture;
 import io.flowtree.node.NodeGroup;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -267,7 +266,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Records {@code count} jobs requiring {@link JobCustodyTest#LINUX}, named
+	 * Records {@code count} jobs requiring {@link NodeGroupFixture#LINUX}, named
 	 * {@code prefix-0} onwards, all submitted at {@code submittedAt}.
 	 *
 	 * @param store       the store
@@ -278,7 +277,7 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 	private static void submitBurst(JobStatsStore store, String prefix, int count, Instant submittedAt) {
 		for (int i = 0; i < count; i++) {
 			store.recordJobSubmitted(prefix + "-" + i, "ws-burst", "burst job " + i,
-					"cadence", JobCustodyTest.LINUX, submittedAt);
+					"cadence", NodeGroupFixture.LINUX, submittedAt);
 		}
 	}
 
@@ -295,18 +294,18 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		submitBurst(store, "burst", 10, now.minus(Duration.ofHours(5)));
 
-		NodeGroup group = JobCustodyTest.newGroup();
+		NodeGroup group = NodeGroupFixture.newGroup();
 		try {
-			NodeProxy worker = JobCustodyTest.connectPeer(group, 2001,
-					JobCustodyTest.linuxWorker(false, Set.of("long-running")));
-			for (int i = 0; i < 10; i++) JobCustodyTest.queueJob(group, "burst-" + i);
+			NodeProxy worker = NodeGroupFixture.connectPeer(group, 2001,
+					NodeGroupFixture.linuxWorker(false, Set.of("long-running")));
+			for (int i = 0; i < 10; i++) NodeGroupFixture.queueJob(group, "burst-" + i);
 
 			LostJobRecovery scanner = locatingScanner(store, group);
 			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
 			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(5))).isEmpty());
 			Assert.assertTrue("nothing waiting its turn is escalated", alerts.isEmpty());
 
-			worker.setStatus(JobCustodyTest.linuxWorker(true, Set.of()));
+			worker.setStatus(NodeGroupFixture.linuxWorker(true, Set.of()));
 			Assert.assertEquals(10, scanner.scanOnce(now.plus(Duration.ofMinutes(10))).size());
 			Assert.assertTrue(alerts.get(0).contains("not dispatching it"));
 			Assert.assertTrue("the escalation records the controller's view of the workers",
@@ -328,10 +327,10 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		submitBurst(store, "burst", 8, now.minus(Duration.ofMinutes(20)));
 
-		NodeGroup group = JobCustodyTest.newGroup();
+		NodeGroup group = NodeGroupFixture.newGroup();
 		try {
-			JobCustodyTest.connectPeer(group, 2001, JobCustodyTest.linuxWorker(false, Set.of("other")));
-			for (int i = 0; i < 7; i++) JobCustodyTest.queueJob(group, "burst-" + i);
+			NodeGroupFixture.connectPeer(group, 2001, NodeGroupFixture.linuxWorker(false, Set.of("other")));
+			for (int i = 0; i < 7; i++) NodeGroupFixture.queueJob(group, "burst-" + i);
 
 			LostJobRecovery scanner = locatingScanner(store, group);
 			Assert.assertTrue("one sighting is not enough: the job may be between queues",
@@ -355,22 +354,22 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-relayed", "ws-1", "relayed", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+				NodeGroupFixture.LINUX, now.minus(Duration.ofMinutes(15)));
 		store.recordJobSubmitted("job-between", "ws-2", "between queues", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(15)));
+				NodeGroupFixture.LINUX, now.minus(Duration.ofMinutes(15)));
 
-		NodeGroup group = JobCustodyTest.newGroup();
+		NodeGroup group = NodeGroupFixture.newGroup();
 		try {
-			NodeProxy worker = JobCustodyTest.connectPeer(group, 2001,
-					JobCustodyTest.linuxWorker(false, Set.of("job-relayed")));
+			NodeProxy worker = NodeGroupFixture.connectPeer(group, 2001,
+					NodeGroupFixture.linuxWorker(false, Set.of("job-relayed")));
 			group.getHandOffs().record("job-relayed", worker, Instant.now());
 
 			LostJobRecovery scanner = locatingScanner(store, group);
 			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
 
 			group.removeServer(worker);
-			JobCustodyTest.connectPeer(group, 2002, JobCustodyTest.linuxWorker(false, Set.of()));
-			JobCustodyTest.queueJob(group, "job-between");
+			NodeGroupFixture.connectPeer(group, 2002, NodeGroupFixture.linuxWorker(false, Set.of()));
+			NodeGroupFixture.queueJob(group, "job-between");
 			Assert.assertTrue(scanner.scanOnce(now.plus(Duration.ofMinutes(5))).isEmpty());
 			Assert.assertEquals(List.of("job-relayed"),
 					scanner.scanOnce(now.plus(Duration.ofMinutes(10))));
@@ -390,14 +389,14 @@ public class LostJobRecoveryTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant now = Instant.parse("2026-11-05T12:00:00Z");
 		store.recordJobSubmitted("job-kept", "ws-1", "still with a worker", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofHours(6)));
+				NodeGroupFixture.LINUX, now.minus(Duration.ofHours(6)));
 		store.recordJobSubmitted("job-gone", "ws-2", "not re-dispatched", "alice",
-				JobCustodyTest.LINUX, now.minus(Duration.ofMinutes(30)));
+				NodeGroupFixture.LINUX, now.minus(Duration.ofMinutes(30)));
 
-		NodeGroup restarted = JobCustodyTest.newGroup();
+		NodeGroup restarted = NodeGroupFixture.newGroup();
 		try {
-			JobCustodyTest.connectPeer(restarted, 2001,
-					JobCustodyTest.linuxWorker(false, Set.of("job-kept")));
+			NodeGroupFixture.connectPeer(restarted, 2001,
+					NodeGroupFixture.linuxWorker(false, Set.of("job-kept")));
 
 			LostJobRecovery scanner = locatingScanner(store, restarted);
 			Assert.assertTrue(scanner.scanOnce(now).isEmpty());
