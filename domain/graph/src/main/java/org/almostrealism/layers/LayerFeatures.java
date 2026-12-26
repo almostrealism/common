@@ -160,7 +160,8 @@ import java.util.function.Supplier;
  * @see org.almostrealism.model.Model
  * @author Michael Murray
  */
-public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures {
+public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures,
+		ResidualConvolutionFeatures, CouplingFlowFeatures {
 
 	/**
 	 * When {@code false} (default), composite operations (e.g., accumulation, product) are always

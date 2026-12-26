@@ -158,7 +158,7 @@ public class PullRequestEventHandlerTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant event = Instant.parse("2026-11-01T17:40:00Z");
 		store.recordJobSubmitted("job-queued", WORKSTREAM, "waiting for a worker",
-				"ci", null, event.minus(Duration.ofMinutes(10)));
+				"ci", null, event.minus(Duration.ofMinutes(10)), null, null);
 
 		List<String> cancelled = newHandler(store)
 				.cancelInFlightJobs(REPO, BRANCH, "124", false, event);
@@ -185,7 +185,7 @@ public class PullRequestEventHandlerTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant event = Instant.parse("2026-11-01T17:40:00Z");
 		store.recordJobSubmitted("job-followup", WORKSTREAM, "owner's follow-up",
-				"owner", null, event.plus(Duration.ofMinutes(5)));
+				"owner", null, event.plus(Duration.ofMinutes(5)), null, null);
 
 		List<String> cancelled = newHandler(store)
 				.cancelInFlightJobs(REPO, BRANCH, "123", true, event);
@@ -207,7 +207,7 @@ public class PullRequestEventHandlerTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant event = Instant.parse("2026-11-01T17:40:00Z");
 		store.recordJobSubmitted("job-late-start", WORKSTREAM, "picked up late",
-				"ci", null, event.minus(Duration.ofMinutes(5)));
+				"ci", null, event.minus(Duration.ofMinutes(5)), null, null);
 		store.recordJobStarted("job-late-start", WORKSTREAM, "picked up late",
 				event.plus(Duration.ofMinutes(2)));
 
@@ -234,10 +234,10 @@ public class PullRequestEventHandlerTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant event = Instant.parse("2026-11-01T17:40:00Z");
 		store.recordJobSubmitted("job-old", WORKSTREAM, "before", "ci", null,
-				event.minus(Duration.ofHours(2)));
+				event.minus(Duration.ofHours(2)), null, null);
 		store.recordJobStarted("job-old", WORKSTREAM, "before", event.minus(Duration.ofHours(1)));
 		store.recordJobSubmitted("job-new", WORKSTREAM, "after", "owner", null,
-				event.plus(Duration.ofMinutes(1)));
+				event.plus(Duration.ofMinutes(1)), null, null);
 		store.recordJobStarted("job-new", WORKSTREAM, "after", event.plus(Duration.ofMinutes(3)));
 
 		List<String> cancelled = newHandler(store)
@@ -431,7 +431,7 @@ public class PullRequestEventHandlerTest extends TestSuiteBase {
 		JobStatsStore store = newStore();
 		Instant event = Instant.parse("2026-11-01T17:40:00Z");
 		store.recordJobSubmitted("job-queued", WORKSTREAM, "waiting for a worker",
-				"ci", null, event.minus(Duration.ofMinutes(10)));
+				"ci", null, event.minus(Duration.ofMinutes(10)), null, null);
 
 		List<String> cancelled = newHandler(store, null)
 				.cancelInFlightJobs(REPO, BRANCH, "902", true, event);

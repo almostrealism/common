@@ -24,7 +24,10 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
+import org.almostrealism.collect.computations.CollectionRowChoiceComputation;
 import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.collect.computations.CollectionRowSelectionComputation;
+import org.almostrealism.collect.computations.GroupedRowGatherComputation;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -132,7 +135,7 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 			List<Process<?, ?>> isolated = isolated(optimized);
 			long selections = isolated.stream()
 					.map(p -> p.getChildren().iterator().next())
-					.filter(p -> p instanceof CollectionRowGatherComputation g && g.isSelection())
+					.filter(p -> p instanceof CollectionRowSelectionComputation)
 					.count();
 			Assert.assertTrue(selections > 1);
 			Assert.assertEquals((long) selections * SIZE, materializedValues(isolated));
@@ -192,13 +195,13 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 			CollectionProducer gather = rows(shape(chosen.length, rowLength),
 					reshape(shape(2 * INPUTS, rowLength), concat(0, producers(inputs))), p(index));
 			Assert.assertTrue(((CollectionRowGatherComputation) gather)
-					.grouped(ProcessContext.base((Process<?, ?>) gather), LIMIT).isChoice());
+					.grouped(ProcessContext.base((Process<?, ?>) gather), LIMIT) instanceof CollectionRowChoiceComputation);
 			Process<?, ?> optimized = optimize(gather);
 
 			List<Process<?, ?>> isolated = isolated(optimized);
 			long selections = isolated.stream()
 					.map(p -> p.getChildren().iterator().next())
-					.filter(p -> p instanceof CollectionRowGatherComputation g && g.isSelection())
+					.filter(p -> p instanceof CollectionRowSelectionComputation)
 					.count();
 			Assert.assertTrue(selections > 1);
 
@@ -242,11 +245,11 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 			Assert.assertSame(plain, plain.grouped(ProcessContext.base(plain), LIMIT));
 
 			CollectionRowGatherComputation many = (CollectionRowGatherComputation) gather(concat(0, all), position, SIZE);
-			Assert.assertFalse(many.isSelection() || many.isChoice());
+			Assert.assertFalse(many instanceof GroupedRowGatherComputation);
 			CollectionRowGatherComputation choice = many.grouped(ProcessContext.base(many), LIMIT);
 			Assert.assertNotSame(many, choice);
-			Assert.assertTrue(choice.isChoice());
-			Assert.assertFalse(choice.isSelection());
+			Assert.assertTrue(choice instanceof CollectionRowChoiceComputation);
+			Assert.assertFalse(choice instanceof CollectionRowSelectionComputation);
 			Assert.assertSame(choice, choice.grouped(ProcessContext.base(choice), LIMIT));
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
@@ -266,7 +269,7 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 			CollectionRowGatherComputation many = (CollectionRowGatherComputation)
 					gather(concat(0, producers(inputs)), position, SIZE);
 			CollectionRowGatherComputation choice = many.grouped(ProcessContext.base(many), LIMIT);
-			Assert.assertTrue(choice.isChoice());
+			Assert.assertTrue(choice instanceof CollectionRowChoiceComputation);
 
 			List<String> signatures = new ArrayList<>();
 			signatures.add(many.signature());
@@ -276,7 +279,7 @@ public class ConcatenatedRowGatherTests extends TestSuiteBase implements Allocat
 			List<?> selections = selected.getInputs().subList(1, selected.getInputs().size());
 			Assert.assertTrue(selections.size() > 1);
 			for (Object selection : selections) {
-				Assert.assertTrue(((CollectionRowGatherComputation) selection).isSelection());
+				Assert.assertTrue(selection instanceof CollectionRowSelectionComputation);
 				signatures.add(((CollectionRowGatherComputation) selection).signature());
 			}
 

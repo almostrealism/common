@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.Pair;
@@ -70,7 +71,8 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	/** The downstream receptor that receives the current time value on each tick. */
 	private Receptor r;
 
-	/** A {@link Pair} holding the current frame counter and step size. */
+	/** A {@link Pair} holding the current frame counter and step size, created and released by this cell. */
+	@Owned
 	private Pair time;
 
 	/** Producer for the initial frame value, used when the counter is first reset. */
@@ -79,7 +81,11 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	/** Producer for the loop duration; when set, the counter wraps at this value. */
 	private Producer<PackedCollection> loopDuration;
 
-	/** Collection of conditional reset values; each entry triggers a reset when the frame matches. */
+	/**
+	 * Collection of conditional reset values; each entry triggers a reset when the frame matches.
+	 * Created and released by this cell.
+	 */
+	@Owned
 	private PackedCollection resets;
 
 	/**
@@ -284,19 +290,5 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	 */
 	public Producer<PackedCollection> time(double sampleRate) {
 		return divide(frame(), c(sampleRate));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the time and reset collections used by this cell.</p>
-	 */
-	@Override
-	public void destroy() {
-		Destroyable.super.destroy();
-		if (time != null) time.destroy();
-		if (resets != null) resets.destroy();
-		time = null;
-		resets = null;
 	}
 }

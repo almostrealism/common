@@ -36,7 +36,7 @@ import java.util.Set;
  *
  * <ul>
  *   <li><strong>Named</strong> — {@code cl}, {@code mtl}, {@code cuda}, {@code native},
- *       {@code cpu}, {@code gpu}. The caller stated which backend they want, so
+ *       {@code java}, {@code cpu}, {@code gpu}. The caller stated which backend they want, so
  *       a backend that then fails to initialize is a failure of the request.
  *       {@link #isRequired(ComputeRequirement)} reports true for these.</li>
  *   <li><strong>Wildcard</strong> — {@code *} expands to the backends the
@@ -163,8 +163,12 @@ public class DriverSelection {
 	 * Parses an {@code AR_HARDWARE_DRIVER} value.
 	 *
 	 * <p>The value is a comma-separated list of {@code cl}, {@code mtl}, {@code cuda},
-	 * {@code native}, {@code cpu}, {@code gpu}, and {@code *}. Case is ignored
+	 * {@code native}, {@code java}, {@code cpu}, {@code gpu}, and {@code *}. Case is ignored
 	 * and surrounding whitespace is trimmed.</p>
+	 *
+	 * <p>{@code java} selects the pure-Java backend, which interprets each delivered scope on
+	 * host threads and needs no native compiler, library or device. It is only ever selected by
+	 * name: the wildcard never contributes it, so it is never a default.</p>
 	 *
 	 * <p>Backends accumulate in the order encountered, and one contributed more
 	 * than once — by being named and then reached again through the wildcard —
@@ -199,6 +203,9 @@ public class DriverSelection {
 			} else if ("native".equalsIgnoreCase(driver)) {
 				requirements.add(ComputeRequirement.JNI);
 				required.add(ComputeRequirement.JNI);
+			} else if ("java".equalsIgnoreCase(driver)) {
+				requirements.add(ComputeRequirement.JAVA);
+				required.add(ComputeRequirement.JAVA);
 			} else if ("cpu".equalsIgnoreCase(driver)) {
 				requirements.add(ComputeRequirement.CPU);
 				required.add(ComputeRequirement.CPU);
