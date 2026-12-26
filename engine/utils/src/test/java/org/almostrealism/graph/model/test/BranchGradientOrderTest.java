@@ -275,7 +275,7 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 		Runnable operation = accumulationPass(cell).get();
 
 		for (int run = 0; run < 2; run++) {
-			cell.setCachedValue(pack(100.0, 200.0, 300.0));
+			a("stale", p(cell.getCachedValue().each()), p(pack(100.0, 200.0, 300.0))).get().run();
 			operation.run();
 			Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0 }, sum.toArray(), 1e-6);
 		}

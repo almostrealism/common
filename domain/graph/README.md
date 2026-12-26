@@ -122,32 +122,16 @@ pending = compiled.submitForward(pending, nextInput);  // ordered after the para
 ```java
 import org.almostrealism.graph.*;
 
-// Stateful cell (maintains internal state)
-public class CustomCell extends CachedStateCell<PackedCollection<?>> {
+// Stateful cell: keeps the largest positive value pushed since the last tick
+public class PeakCell extends CollectionCachedStateCell {
+    // Describe the update as a computation; nothing is evaluated here
     @Override
-    public Supplier<Runnable> setup() {
-        // Initialize state
-        return () -> () -> {
-            getCached().setMem(0, initialValue);
-        };
+    public Supplier<Runnable> push(Producer<PackedCollection> protein) {
+        return assign(p(getCachedValue()), max(p(getCachedValue()), protein));
     }
 
-    @Override
-    public Supplier<Runnable> push(Producer<PackedCollection<?>> protein) {
-        // Process input and update state
-        return () -> () -> {
-            double value = protein.get().evaluate().toDouble(0);
-            getCached().setMem(0, transform(value));
-        };
-    }
-
-    @Override
-    public Supplier<Runnable> tick() {
-        // Propagate state to output
-        return () -> () -> {
-            getOutput().setMem(0, getCached().toDouble(0));
-        };
-    }
+    // The inherited tick() sends the cached value to the receptor and resets it,
+    // and the inherited setup() resets the state
 }
 ```
 

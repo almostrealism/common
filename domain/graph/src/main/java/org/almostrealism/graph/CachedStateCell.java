@@ -17,7 +17,6 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.hardware.OperationList;
@@ -74,7 +73,7 @@ import java.util.function.Supplier;
  */
 public abstract class CachedStateCell<T> extends FilteredCell<T> implements Factor<T>, Source<T>, Temporal {
 	/** Allocates the values of this cell. */
-	private final Evaluable<T> blank;
+	private final Supplier<T> blank;
 
 	/** The buffer that accumulates pushed values between ticks, or null until it is first used. */
 	private T cachedValue;
@@ -89,20 +88,13 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * Creates a new CachedStateCell with blank values for the cache and output, each of which is
 	 * allocated when it is first used.
 	 *
-	 * @param blank an evaluable that produces a new blank/empty value of type T each time
+	 * @param blank allocates a new blank/empty value of type T each time
 	 */
-	public CachedStateCell(Evaluable<T> blank) {
+	public CachedStateCell(Supplier<T> blank) {
 		super(null);
 		this.blank = blank;
 		setFilter(this);
 	}
-
-	/**
-	 * Sets the cached value by executing an assignment operation.
-	 *
-	 * @param v the value to assign to the cache
-	 */
-	public void setCachedValue(T v) { assign(p(getCachedValue()), p(v)).get().run(); }
 
 	/**
 	 * Returns the current cached value, allocating it if this is its first use.
@@ -110,7 +102,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * @return the cached value that will be transferred to output on the next tick
 	 */
 	public synchronized T getCachedValue() {
-		if (cachedValue == null) cachedValue = blank.evaluate();
+		if (cachedValue == null) cachedValue = blank.get();
 		return cachedValue;
 	}
 
@@ -120,7 +112,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * @return the output value that is propagated downstream
 	 */
 	protected synchronized T getOutputValue() {
-		if (outValue == null) outValue = blank.evaluate();
+		if (outValue == null) outValue = blank.get();
 		return outValue;
 	}
 

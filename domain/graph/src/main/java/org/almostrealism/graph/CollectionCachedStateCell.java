@@ -51,7 +51,7 @@ public class CollectionCachedStateCell extends CachedStateCell<PackedCollection>
 	 * @param shape the shape of the value the cell holds
 	 */
 	public CollectionCachedStateCell(TraversalPolicy shape) {
-		super(PackedCollection.blank(shape).get());
+		super(() -> new PackedCollection(shape));
 	}
 
 	/**
