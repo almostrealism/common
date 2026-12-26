@@ -24,7 +24,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.persist.assets.GgmlType;
-import org.almostrealism.persist.assets.Mxfp4Tensor;
 import org.almostrealism.persist.assets.test.GgufTestFile;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -400,7 +399,7 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 	private static double decode(double[] blocks, double[] scales, int index) {
 		int block = index / GgmlType.MXFP4.getBlockSize();
 		int k = index % GgmlType.MXFP4.getBlockSize();
-		int packed = (int) blocks[block * Mxfp4Tensor.BLOCK_BYTES + k / 2];
+		int packed = (int) blocks[block * GgmlType.MXFP4_BLOCK_BYTES + k / 2];
 		int code = k % 2 == 0 ? packed & 0xF : packed >> 4;
 		return FP4[code] * Math.pow(2.0, scales[block] - 127);
 	}

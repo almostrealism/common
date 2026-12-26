@@ -19,9 +19,11 @@ package org.almostrealism.ml.gptoss;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.Model;
+import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.GgmlType;
-import org.almostrealism.persist.assets.Mxfp4Tensor;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -95,8 +97,8 @@ public class GptOssSyntheticCheckpoint implements CollectionFeatures {
 				int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 				String name = prefix + "mlp.experts." + projection;
 				put(name + "_blocks", randomExperts
-						? bytes(0, 256, shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES)
-						: zero(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
+						? bytes(0, 256, shape.length(0), shape.length(1), groups, GgmlType.MXFP4_BLOCK_BYTES)
+						: zero(shape.length(0), shape.length(1), groups, GgmlType.MXFP4_BLOCK_BYTES));
 				put(name + "_scales", randomExperts
 						? bytes(122, 126, shape.length(0), shape.length(1), groups)
 						: zero(shape.length(0), shape.length(1), groups));
@@ -151,6 +153,33 @@ public class GptOssSyntheticCheckpoint implements CollectionFeatures {
 	 */
 	public StateDictionary toStateDictionary() {
 		return new StateDictionary(tensors);
+	}
+
+	/**
+	 * Returns a model of one decoder layer, {@code gpt_oss_block} of {@code /pdsl/gpt_oss.pdsl}
+	 * (the definition the full decoder repeats for every layer), over a layer of a checkpoint of
+	 * this configuration. The layer's setup is part of the model's, so compiling the model
+	 * decodes its experts.
+	 *
+	 * @param block    the layer's weights, a group of the decoded checkpoint
+	 * @param rows     the number of key/value cache rows
+	 * @param rope     the rotary table every layer shares
+	 * @param position the single-element collection holding the current position
+	 * @return the uncompiled model, {@code [1, dim]} to {@code [1, dim]}
+	 */
+	public Model blockModel(WeightGroup block, int rows, PackedCollection rope, PackedCollection position) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("settings", config.toPdslSettings());
+		args.put("block", block);
+		args.put("rows", rows);
+		args.put("rope", rope);
+		args.put("position", p(position));
+
+		PdslLoader loader = new PdslLoader();
+		Model model = new Model(shape(1, config.dim)).addSetup(block);
+		model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
+				"gpt_oss_block", shape(1, config.dim), args));
+		return model;
 	}
 
 	/**

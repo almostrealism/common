@@ -18,7 +18,6 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
@@ -31,8 +30,6 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * Records the cost of one gpt-oss decoder layer at the sizes of gpt-oss-20b, on synthetic weights
@@ -86,17 +83,7 @@ public class GptOssBlockProfileTest extends TestSuiteBase implements RotationFea
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers.1");
-				Map<String, Object> args = new HashMap<>();
-				args.put("settings", config.toPdslSettings());
-				args.put("block", block);
-				args.put("rows", config.seqLen);
-				args.put("rope", rope);
-				args.put("position", p(position));
-
-				PdslLoader loader = new PdslLoader();
-				Model model = new Model(shape(1, config.dim)).addSetup(block);
-				model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
-						"gpt_oss_block", shape(1, config.dim), args));
+				Model model = synthetic.blockModel(block, config.seqLen, rope, position);
 
 				long start = System.nanoTime();
 				compiled = model.compile(false, profile);

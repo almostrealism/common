@@ -151,29 +151,35 @@ public enum GgmlType implements CollectionFeatures {
 	 * sharing one power-of-two scale. A block is an exponent byte {@code e} (E8M0, biased by
 	 * {@value #MXFP4_SCALE_BIAS}) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
 	 * nibbles and the last 16 in the high nibbles; {@code x = fp4(q) 2^(e - 127)}, where
-	 * {@code fp4} is the E2M1 value of a code. Both factors are gathered on the device from tables
-	 * of the format's constants, which the codes and exponent bytes index.
+	 * {@code fp4} is the E2M1 value of a code.
+	 *
+	 * <p>The E2M1 value is computed on the device from the code: the low three bits {@code m}
+	 * give the magnitude, {@code m / 2} for {@code m <= 4}, {@code m - 2} for {@code m} of 5 and
+	 * 6, and 6 for {@code m = 7}, each exact; the high bit is the sign. The scale factor is
+	 * gathered on the device from a table of the format's 256 powers of two, which the exponent
+	 * bytes index.</p>
 	 */
 	MXFP4(39, "MXFP4", 32, 17, List.of(
 			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
 			new Plane("qs", 32, (data, block, i) -> nibble(data, block + 1, i)))) {
 		@Override
 		public CollectionProducer dequantize(List<CollectionProducer> planes) {
-			return c(shape(planes.get(1)), c(MXFP4_CODE_VALUES), planes.get(1))
+			CollectionProducer code = planes.get(1);
+			CollectionProducer m = code.mod(8.0);
+			CollectionProducer magnitude = lessThan(m, c(4.0), m.multiply(0.5),
+					lessThan(m, c(6.0), m.subtract(2.0), c(6.0), true), true);
+			return lessThan(code, c(8.0), magnitude, magnitude.minus())
 					.multiply(c(shape(planes.get(0)), c(MXFP4_SCALES), planes.get(0)));
 		}
 	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */
 	NVFP4(40, "NVFP4", 64, 36, List.of());
 
+	/** The number of bytes holding the codes of one {@link #MXFP4} block, two codes to a byte. */
+	public static final int MXFP4_BLOCK_BYTES = 16;
+
 	/** The exponent bias of an MXFP4 scale byte. */
 	public static final int MXFP4_SCALE_BIAS = 127;
-
-	/** The value of each 4-bit E2M1 code of {@link #MXFP4}, by code. */
-	private static final double[] MXFP4_CODE_VALUES = {
-			0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-			-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0
-	};
 
 	/**
 	 * The factor of each {@link #MXFP4} scale byte, {@code 2^(e - 127)} by {@code e}. A table

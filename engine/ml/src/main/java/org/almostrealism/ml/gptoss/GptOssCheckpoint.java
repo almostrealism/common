@@ -21,7 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.GgmlType;
-import org.almostrealism.persist.assets.Mxfp4Tensor;
+import org.almostrealism.persist.assets.BlockQuantizedTensor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,7 +37,7 @@ import java.util.function.Supplier;
  *
  * <p>Every published name is kept except the six that hold a layer's experts as stacked tensors,
  * {@code model.layers.<i>.mlp.experts.gate_up_proj_blocks}, {@code _scales} and {@code _bias} and
- * the same three of {@code down_proj}. The blocks and scales are MXFP4 ({@link Mxfp4Tensor}); they
+ * the same three of {@code down_proj}. The blocks and scales are MXFP4 ({@link BlockQuantizedTensor#mxfp4}); they
  * are decoded on the device, once per layer, into tensors this checkpoint owns,
  * {@code [experts, 2 * hidden, dim]} and {@code [experts, dim, hidden]}. Each expert {@code e} is
  * then a group of four views, in place, of its rows of those tensors and of the stacked biases:</p>
@@ -166,10 +166,10 @@ public class GptOssCheckpoint extends StateDictionary {
 		TraversalPolicy shape = destination.getShape();
 		int groups = shape.length(2) / GgmlType.MXFP4.getBlockSize();
 		PackedCollection blocks = published.require(name + "_blocks",
-				new TraversalPolicy(shape.length(0), shape.length(1), groups, Mxfp4Tensor.BLOCK_BYTES));
+				new TraversalPolicy(shape.length(0), shape.length(1), groups, GgmlType.MXFP4_BLOCK_BYTES));
 		PackedCollection scales = published.require(name + "_scales",
 				new TraversalPolicy(shape.length(0), shape.length(1), groups));
-		return new Mxfp4Tensor(blocks, scales).decodeTo("decode " + name, destination);
+		return BlockQuantizedTensor.mxfp4(blocks, scales).decodeTo("decode " + name, destination);
 	}
 
 	/**

@@ -377,6 +377,42 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link BlockQuantizedTensor#decodeTo} writes nothing until its operation runs, then writes
+	 * the dequantised values into the destination; a destination of another shape, even one with
+	 * the same number of elements, is rejected when the operation is built.
+	 */
+	@Test(timeout = 120000)
+	public void decodeToWritesDequantisedValues() throws IOException {
+		ByteBuffer data = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) data.put((byte) i);
+
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32 }, data.array());
+		try (PackedCollection destination = new PackedCollection(32);
+			 PackedCollection misshapen = new PackedCollection(4, 8)) {
+			BlockQuantizedTensor tensor = weights.getQuantized("w");
+			destination.fill(-1.0);
+
+			Runnable decode = tensor.decodeTo("decode w", destination).get();
+			Assert.assertEquals(-1.0, destination.toDouble(5), 0.0);
+
+			decode.run();
+			double[] values = destination.toArray();
+			for (int i = 0; i < 32; i++) {
+				Assert.assertEquals("element " + i, 0.5 * i, values[i], 0.0);
+			}
+
+			try {
+				tensor.decodeTo("decode w", misshapen);
+				Assert.fail("accepted a destination of shape " + misshapen.getShape());
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("decode w"));
+			}
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
 	 * The key set behaves the same whether or not the dictionary holds a quantised tensor: it is
 	 * sorted, it cannot remove weights from the dictionary, and it is a snapshot that does not grow
 	 * when a weight is added afterwards.

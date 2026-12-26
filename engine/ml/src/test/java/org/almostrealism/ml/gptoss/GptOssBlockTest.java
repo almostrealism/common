@@ -18,20 +18,16 @@ package org.almostrealism.ml.gptoss;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.GgmlType;
-import org.almostrealism.persist.assets.Mxfp4Tensor;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Random;
 
 /**
@@ -259,7 +255,7 @@ public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
 			String name = prefix() + "mlp.experts." + projection;
 			TraversalPolicy shape = config.expertProjectionShape(projection);
 			synthetic.put(name + "_blocks", synthetic.zero(config.experts, shape.length(1),
-					shape.length(2) / GgmlType.MXFP4.getBlockSize(), Mxfp4Tensor.BLOCK_BYTES));
+					shape.length(2) / GgmlType.MXFP4.getBlockSize(), GgmlType.MXFP4_BLOCK_BYTES));
 			synthetic.put(name + "_bias", synthetic.zero(config.experts, shape.length(1)));
 		}
 	}
@@ -301,17 +297,7 @@ public class GptOssBlockTest extends TestSuiteBase implements RotationFeatures {
 			CompiledModel compiled = null;
 			try {
 				WeightGroup block = checkpoint.group("model.layers." + LAYER);
-				Map<String, Object> args = new HashMap<>();
-				args.put("settings", config.toPdslSettings());
-				args.put("block", block);
-				args.put("rows", rows);
-				args.put("rope", rope);
-				args.put("position", p(position));
-
-				PdslLoader loader = new PdslLoader();
-				Model model = new Model(shape(1, config.dim)).addSetup(block);
-				model.add(loader.buildLayer(loader.parseResource("/pdsl/gpt_oss.pdsl"),
-						"gpt_oss_block", shape(1, config.dim), args));
+				Model model = synthetic.blockModel(block, rows, rope, position);
 				compiled = model.compile(false);
 
 				for (int step = 0; step < STEPS; step++) {
