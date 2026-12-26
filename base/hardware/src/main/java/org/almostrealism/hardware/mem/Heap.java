@@ -438,6 +438,31 @@ public class Heap {
 	}
 
 	/**
+	 * Evaluates a {@link Supplier} with no default heap on the current thread and returns the
+	 * result, restoring the previous default afterwards.
+	 *
+	 * <p>This is for work whose results belong to an owner that outlives the active stage: memory
+	 * allocated or {@link #addCreatedMemory registered} while a heap is the default belongs to its
+	 * stage and is destroyed when the stage exits, whoever still holds it. A cache that keeps
+	 * values across invocations, possibly on other threads, evaluates them here so that it alone
+	 * decides when they are destroyed.</p>
+	 *
+	 * @param <T> the return type of the supplier
+	 * @param r the supplier to evaluate outside any heap
+	 * @return the value produced by the supplier
+	 */
+	public static <T> T unstaged(Supplier<T> r) {
+		Heap old = defaultHeap.get();
+		defaultHeap.remove();
+
+		try {
+			return r.get();
+		} finally {
+			defaultHeap.set(old);
+		}
+	}
+
+	/**
 	 * Pushes a new stage onto the stage stack.
 	 *
 	 * <p>Creates a new {@link HeapStage} of size {@link #stageSize} and pushes it onto

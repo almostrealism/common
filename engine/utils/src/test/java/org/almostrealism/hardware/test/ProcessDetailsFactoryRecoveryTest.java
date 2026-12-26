@@ -27,6 +27,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestFeatures;
@@ -302,6 +303,72 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			failing.forEach(value -> assertTrue("every retired constant must be destroyed", value.isDestroyed()));
 		} finally {
 			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * A constant evaluated while a {@link Heap} stage is active, by an evaluable that provides
+	 * no destination and so registers the result it allocates with the active stage, is still
+	 * owned by the factory alone: the exit of the stage does not destroy it, and a later
+	 * invocation binds it rather than reporting it as destroyed by code that does not own it.
+	 */
+	@Test(timeout = 120000)
+	public void constantEvaluatedInHeapStageOutlivesTheStage() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<MemoryData> evaluated = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<AcceleratedProcessDetails> details = new ArrayList<>();
+		Heap heap = new Heap(4 * size);
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							ConstantCopy copy = Heap.addCreatedMemory(
+									new ConstantCopy((MemoryData) evaluable.evaluate(args), false));
+							evaluated.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			PackedCollection output = output(outputs, size);
+			heap.use(() -> Heap.stage(() -> factory.init(output, new Object[0])));
+			assertTrue("the operation reads no argument through its evaluator", !evaluated.isEmpty());
+			evaluated.forEach(value -> Assert.assertFalse("the exit of the stage destroyed a cached constant",
+					value.isDestroyed()));
+
+			List<MemoryData> cached = new ArrayList<>(evaluated);
+			details.add(factory.construct());
+			Assert.assertSame(output, details.get(0).getOutputArgument());
+			cached.forEach(value -> Assert.assertFalse("a constant bound by an invocation in flight was destroyed",
+					value.isDestroyed()));
+		} finally {
+			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			factory.releaseConstants();
+			heap.destroy();
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
 			b.destroy();

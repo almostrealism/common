@@ -531,24 +531,28 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * Evaluates the value of a constant argument, which this factory then owns. The value is
 	 * evaluated into a destination created here when the evaluable provides one
-	 * ({@link Evaluable#createDestinationFor(Object...)}): an evaluation that allocates its own
-	 * output registers it with the active {@link Heap} stage, whose exit would destroy a value
-	 * that later invocations, possibly on other threads, still bind.
+	 * ({@link Evaluable#createDestinationFor(Object...)}), and in either case
+	 * {@link Heap#unstaged outside any heap}: memory allocated or registered while a
+	 * {@link Heap} is the default belongs to its stage, whose exit would destroy a value that
+	 * later invocations, possibly on other threads, still bind.
 	 *
 	 * @param evaluable the evaluable of the constant argument
 	 * @param args      the positional arguments of the invocation being prepared
 	 * @return the value
 	 */
 	private static MemoryData evaluateConstant(Evaluable<?> evaluable, Object args[]) {
-		MemoryData destination = (MemoryData) evaluable.createDestinationFor(args);
-		if (destination == null) return (MemoryData) evaluable.evaluate(args);
+		// TODO(review): confirm factories of operations built per stage are destroyed, else unstaged constants outlive the stage
+		return Heap.unstaged(() -> {
+			MemoryData destination = (MemoryData) evaluable.createDestinationFor(args);
+			if (destination == null) return (MemoryData) evaluable.evaluate(args);
 
-		try {
-			return (MemoryData) evaluable.into(destination).evaluate(args);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, destination::destroy);
-			throw e;
-		}
+			try {
+				return (MemoryData) evaluable.into(destination).evaluate(args);
+			} catch (RuntimeException | Error e) {
+				Try.runAfterFailure(e, destination::destroy);
+				throw e;
+			}
+		});
 	}
 
 	/**
@@ -887,9 +891,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * when their completion settles or when their dispatch will never be issued; a construction
 	 * that fails ends it at once. A snapshot whose values were
 	 * {@link #releaseConstants() released}, or that holds a value a release destroyed before
-	 * the invocation began, is prepared again once, from its evaluables; nothing the new preparation evaluates can be released before
-	 * the invocation ends. A value destroyed by anything other than a release is reported
-	 * (see {@link CachedConstants#holdsAll}).</p>
+	 * the invocation began, is prepared again once, from its evaluables; nothing the new
+	 * preparation evaluates can be released before the invocation ends. A value destroyed by
+	 * anything other than a release is reported (see {@link CachedConstants#holdsAll}), and
+	 * {@link #evaluateConstant} keeps every value it evaluates out of any {@link Heap} stage.</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
