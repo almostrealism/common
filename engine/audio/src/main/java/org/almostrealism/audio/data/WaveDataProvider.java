@@ -90,6 +90,42 @@ public interface WaveDataProvider extends AudioDataProvider, Supplier<WaveData>,
 	String getKey();
 
 	/**
+	 * Returns the path of the audio file whose whole content this provider supplies,
+	 * as a {@link PathResource} does.
+	 *
+	 * <p>A provider whose audio is not one whole file (generated audio, or a
+	 * {@link #getDelegate() slice} of another provider) has no such path. Unlike
+	 * {@link #getKey()}, which every provider has, this is never a key made up for
+	 * audio that is not a file.</p>
+	 *
+	 * @return the file's path, or {@code null} if this provider does not supply one whole file
+	 */
+	default String getResourcePath() {
+		return null;
+	}
+
+	/**
+	 * Returns the provider this one supplies a slice of, when its audio is a
+	 * range of frames taken from another provider's audio. The range starts at
+	 * {@link #getDelegateOffset()} and is {@link #getCountLong()} frames long.
+	 *
+	 * @return the provider sliced, or {@code null} if this provider is not a slice of another
+	 */
+	default WaveDataProvider getDelegate() {
+		return null;
+	}
+
+	/**
+	 * Returns the frame of the {@link #getDelegate() delegate}'s audio at which
+	 * this provider's audio starts.
+	 *
+	 * @return the starting frame within the delegate, or 0 if this provider is not a slice
+	 */
+	default int getDelegateOffset() {
+		return 0;
+	}
+
+	/**
 	 * Returns the number of frames for the given playback rate and target sample rate.
 	 * If the provider's sample rate matches {@code sampleRate}, delegates to
 	 * {@link #getCount(double)}; otherwise adjusts the playback rate to account for resampling.
