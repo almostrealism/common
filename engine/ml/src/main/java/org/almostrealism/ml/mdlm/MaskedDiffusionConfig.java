@@ -20,7 +20,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerConfig;
 
@@ -48,8 +47,7 @@ import java.util.Random;
  * @see MaskedDiffusionLanguageModel
  * @see MaskedDiffusionSamplingStrategy
  */
-// TODO(review): drop the redundant "implements RotationFeatures"; TransformerConfig implements it on this branch.
-public class MaskedDiffusionConfig extends TransformerConfig implements RotationFeatures {
+public class MaskedDiffusionConfig extends TransformerConfig {
 	/** Width of the sinusoidal noise-level features the conditioning embedder reads. */
 	public static final int FREQUENCY_EMBEDDING_SIZE = 256;
 
