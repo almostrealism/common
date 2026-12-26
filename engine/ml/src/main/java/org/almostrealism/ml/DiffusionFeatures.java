@@ -173,7 +173,9 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * followed by the sines when {@code flip} is set: the timestep embedding of the latent
 	 * diffusion U-Nets of image and audio diffusion models. A {@code scale} other than one lets
 	 * a caller that holds the timestep as a fraction of the training schedule embed it as the
-	 * step index the model was trained on.</p>
+	 * step index the model was trained on. It is the {@link #sinusoidalPositions(Producer, int,
+	 * boolean, double, double, double) sinusoidal table} of the timesteps, the one a Transformer's
+	 * position table is built from.</p>
 	 *
 	 * @param inputCount Output embedding dimension, which must be even (uses inputCount/2 frequencies)
 	 * @param flip Whether the cosines come first
@@ -190,12 +192,6 @@ public interface DiffusionFeatures extends LayerFeatures {
 			throw new IllegalArgumentException("Timestep embeddings require an even width, not " + inputCount);
 		}
 
-		// The projection multiplies its frequencies by 2 pi, which these do not include
-		int half = inputCount / 2;
-		double lowest = Math.pow(maxPeriod, -(half - 1.0) / (half - downscaleFreqShift));
-		CollectionProducer frequencies =
-				expoFourierFrequencies(inputCount, 1.0 / (2.0 * Math.PI), lowest / (2.0 * Math.PI)).multiply(scale);
-
 		return input -> {
 			TraversalPolicy inputShape = shape(input);
 			if (inputShape.getDimensions() > 2
@@ -204,46 +200,38 @@ public interface DiffusionFeatures extends LayerFeatures {
 						+ inputShape);
 			}
 
-			int batch = inputShape.getTotalSize();
-			return fourierFeatures(batch, inputCount, c(input).reshape(batch, 1), frequencies, flip);
+			return sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
 		};
 	}
 
 	/**
 	 * Builds the Fourier feature projection over a frequency matrix supplied as a producer: the
 	 * arguments {@code 2 * pi * input * frequencies^T}, {@code [batchSize, outFeatures / 2]}, and then
-	 * their cosines and sines side by side, the cosines first or the sines first. The frequencies may
-	 * be learned weights or a computed ladder, such as the geometric one of the sinusoidal timestep
-	 * embedding of {@link #timesteps(int, boolean, double, double, double)}, so every sinusoidal feature
-	 * of a scalar is this one computation.
+	 * their cosines followed by their sines. The frequencies may be learned weights or a computed
+	 * ladder such as that of {@link #expoFourierFrequencies}.
 	 *
 	 * @param batchSize    batch dimension
 	 * @param outFeatures  number of output features; must be even for sin/cos pairs
 	 * @param input        the scalar input producer of shape {@code [batchSize, inFeatures]}
 	 * @param frequencies  the projection matrix producer of shape {@code [outFeatures/2, inFeatures]}
-	 * @param cosinesFirst whether the cosines precede the sines
 	 * @return a producer of the Fourier feature projection, {@code [batchSize, outFeatures]}
 	 * @throws IllegalArgumentException if {@code outFeatures} is odd
 	 */
 	default CollectionProducer fourierFeatures(int batchSize, int outFeatures,
 											   Producer<PackedCollection> input,
-											   Producer<PackedCollection> frequencies,
-											   boolean cosinesFirst) {
+											   Producer<PackedCollection> frequencies) {
 		if (outFeatures % 2 != 0) {
 			throw new IllegalArgumentException("Output features must be even for Fourier features");
 		}
 
 		CollectionProducer f = multiply(c(2.0 * Math.PI), matmul(c(input), c(frequencies).transpose(1)));
-		TraversalPolicy shape = shape(batchSize, outFeatures);
-		return cosinesFirst ? concat(shape, cos(f), sin(f)) : concat(shape, sin(f), cos(f));
+		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
 	}
 
 	/**
 	 * The geometric frequency ladder every fixed Fourier feature projection uses: {@code outFeatures / 2}
 	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, stored as a
-	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly. The ladder
-	 * descends when {@code minFreq} is the larger of the two, as that of
-	 * {@link #timesteps(int, boolean, double, double, double)} does.
+	 * {@code [outFeatures / 2, 1]} matrix so it can drive {@link #fourierFeatures} directly.
 	 *
 	 * @param outFeatures number of output features (even)
 	 * @param minFreq     first frequency

@@ -370,7 +370,7 @@ public class LatentDiffusionUNet extends CompiledDiffusionModel implements UNetF
 		int positions = shape.length(2) * shape.length(3);
 		int contextDim = config.getCrossAttentionDim();
 		int contextLength = config.getContextLength();
-		int inner = 4 * channels;
+		int inner = config.getFeedForwardInnerDim(channels);
 		String block = prefix + ".transformer_blocks.0";
 
 		Block transformerBlock = crossAttentionTransformerBlock(BATCH, positions, contextLength,

@@ -372,9 +372,10 @@ public class LatentDiffusionUNetWeightFixture implements CodeFeatures {
 
 		attention(block + ".attn1", channels, channels);
 		attention(block + ".attn2", channels, config.getCrossAttentionDim());
-		put(block + ".ff.net.0.proj.weight", 8 * channels, channels);
-		put(block + ".ff.net.0.proj.bias", 8 * channels);
-		put(block + ".ff.net.2.weight", channels, 4 * channels);
+		int inner = config.getFeedForwardInnerDim(channels);
+		put(block + ".ff.net.0.proj.weight", 2 * inner, channels);
+		put(block + ".ff.net.0.proj.bias", 2 * inner);
+		put(block + ".ff.net.2.weight", channels, inner);
 		put(block + ".ff.net.2.bias", channels);
 
 		put(prefix + ".proj_out.weight", channels, channels);

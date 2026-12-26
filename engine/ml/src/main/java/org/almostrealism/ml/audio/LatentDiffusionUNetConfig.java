@@ -313,6 +313,16 @@ public final class LatentDiffusionUNetConfig {
 	 */
 	public int getTimeEmbedDim() { return 4 * blockOutChannels[0]; }
 
+	/**
+	 * The inner width of the feed-forward of a spatial transformer over {@code channels} features:
+	 * four times those channels, as the published architecture fixes it. The fused projection into
+	 * the gated unit is twice this wide.
+	 *
+	 * @param channels the features of the spatial transformer
+	 * @return the feed-forward inner width
+	 */
+	public int getFeedForwardInnerDim(int channels) { return 4 * channels; }
+
 	@Override
 	public String toString() {
 		return "LatentDiffusionUNetConfig[channels=" + Arrays.toString(blockOutChannels)

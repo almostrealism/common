@@ -29,7 +29,6 @@ import org.almostrealism.model.Model;
 
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -75,9 +74,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/** The weights, keyed as the extraction script writes them. */
 	private final StateDictionary weights;
 
-	/** Keys of {@link #weights} not yet consumed by the model build. */
-	private final Set<String> unusedWeights;
-
 	/** Token ids of the current prompt, shape {@code [batch, maxLength]}; a leaf of the graph. */
 	private final PackedCollection tokenIds;
 
@@ -111,7 +107,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public T5GemmaEncoder(T5GemmaConfig config, StateDictionary weights) {
 		this.config = config;
 		this.weights = weights;
-		this.unusedWeights = new HashSet<>(weights.keySet());
 		this.tokenIds = new PackedCollection(shape(BATCH, config.getMaxLength()));
 		this.tokenIds.clear();
 		this.attentionMask = new PackedCollection(shape(BATCH, config.getMaxLength()));
@@ -201,8 +196,9 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public Block block() {
 		if (encoder == null) {
 			encoder = buildEncoder();
-			if (!unusedWeights.isEmpty()) {
-				throw new IllegalStateException("Weights not consumed by the encoder: " + unusedWeights);
+			Set<String> unused = weights.unreadKeys();
+			if (!unused.isEmpty()) {
+				throw new IllegalStateException("Weights not consumed by the encoder: " + unused);
 			}
 		}
 
@@ -420,7 +416,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 					+ " but " + expected + " was expected");
 		}
 
-		unusedWeights.remove(key);
+		weights.markRead(key);
 		return value;
 	}
 

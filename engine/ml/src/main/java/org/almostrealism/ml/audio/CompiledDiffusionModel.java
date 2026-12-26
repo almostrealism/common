@@ -24,7 +24,6 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.HashSet;
 import java.util.Set;
 
 /**
@@ -45,9 +44,6 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	/** The weights, or {@code null} for a network whose weights are freshly allocated. */
 	private final StateDictionary stateDictionary;
 
-	/** The weights of {@link #stateDictionary} the network has not read yet. */
-	private final Set<String> unusedWeights;
-
 	/** The assembled network, built on first use and released after its compiled form. */
 	@Owned(order = 1)
 	private Model model;
@@ -66,7 +62,6 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	 */
 	protected CompiledDiffusionModel(StateDictionary stateDictionary) {
 		this.stateDictionary = stateDictionary;
-		this.unusedWeights = stateDictionary == null ? new HashSet<>() : new HashSet<>(stateDictionary.keySet());
 	}
 
 	/**
@@ -192,8 +187,8 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	public OperationProfile getProfile() { return profile; }
 
 	/**
-	 * Reads a weight from the dictionary, checking that it holds the shape the network expects, and
-	 * records that the network uses it. Without a dictionary the weight is freshly allocated.
+	 * Reads a weight from the dictionary, which checks that it holds the shape the network expects and
+	 * records that it was read. Without a dictionary the weight is freshly allocated.
 	 *
 	 * @param key      the weight's name
 	 * @param expected the shape the network expects
@@ -206,9 +201,7 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 			return new PackedCollection(expected);
 		}
 
-		PackedCollection weight = stateDictionary.require(key, expected);
-		markWeightUsed(key);
-		return weight;
+		return stateDictionary.require(key, expected);
 	}
 
 	/**
@@ -225,25 +218,33 @@ public abstract class CompiledDiffusionModel implements DiffusionModel {
 	}
 
 	/**
-	 * Records that the network uses the named weight of the dictionary, for a weight it read other
-	 * than through {@link #weight(String, TraversalPolicy)}.
+	 * Records in the dictionary that the network accounts for the named weight, one it read other
+	 * than through {@link #weight(String, TraversalPolicy)} or one its configuration leaves out.
+	 * Without a dictionary there is nothing to account for.
 	 *
 	 * @param key the weight's name
+	 * @see StateDictionary#markRead(String)
 	 */
 	protected void markWeightUsed(String key) {
-		unusedWeights.remove(key);
+		if (stateDictionary != null) {
+			stateDictionary.markRead(key);
+		}
 	}
 
 	/**
-	 * Checks that the network read every weight of the dictionary.
+	 * Checks that the network read every weight of the dictionary, as the dictionary's
+	 * {@link StateDictionary#unreadKeys() unread keys} report.
 	 *
 	 * @throws IllegalArgumentException naming a weight the network did not use
 	 */
 	protected void validateWeights() {
-		unusedWeights.stream().sorted().findFirst().ifPresent(key -> {
-			throw new IllegalArgumentException(unusedWeights.size()
-					+ " weights were not used by the model, such as " + key);
-		});
+		if (stateDictionary == null) return;
+
+		Set<String> unused = stateDictionary.unreadKeys();
+		if (!unused.isEmpty()) {
+			throw new IllegalArgumentException(unused.size()
+					+ " weights were not used by the model, such as " + unused.iterator().next());
+		}
 	}
 
 	/**

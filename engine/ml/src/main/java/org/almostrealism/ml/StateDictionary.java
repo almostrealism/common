@@ -59,6 +59,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -133,6 +134,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * read them, so they are released with the dictionary in {@link #destroy()}.
 	 */
 	private final List<BlockQuantizedTensor> replacedQuantized = new ArrayList<>();
+
+	/**
+	 * The names of the weights a model built from this dictionary has read through
+	 * {@link #require(String, TraversalPolicy)} or accounted for with {@link #markRead(String)}, so
+	 * that {@link #unreadKeys()} can report a checkpoint tensor no part of the model uses.
+	 */
+	private final Set<String> readKeys = ConcurrentHashMap.newKeySet();
 
 	/** The metadata of the GGUF file the weights were read from, or {@code null} if none. */
 	private GgufMetadata metadata;
@@ -589,6 +597,46 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 						", not " + expected);
 			}
 		});
+	}
+
+	/**
+	 * Returns the weight with the given name viewed in the shape a reader expects of it, as
+	 * {@link WeightGroup#require(String, TraversalPolicy)} does, and records that it was read, so
+	 * that {@link #unreadKeys()} no longer reports it.
+	 *
+	 * @param key      the weight's name
+	 * @param expected the shape the reader expects
+	 * @return the weight, viewed in {@code expected}
+	 * @throws IllegalArgumentException if there is no weight named {@code key}, or it has another shape
+	 */
+	@Override
+	public PackedCollection require(String key, TraversalPolicy expected) {
+		PackedCollection weight = WeightGroup.super.require(key, expected);
+		markRead(key);
+		return weight;
+	}
+
+	/**
+	 * Records that a model built from this dictionary accounts for the named weight: one it read
+	 * other than through {@link #require(String, TraversalPolicy)}, or one the checkpoint carries
+	 * for a feature the model's configuration leaves out.
+	 *
+	 * @param key the weight's name
+	 */
+	public void markRead(String key) {
+		readKeys.add(key);
+	}
+
+	/**
+	 * Returns the names of the weights no reader has read or {@link #markRead(String) accounted for}:
+	 * after a model is built from this dictionary, the checkpoint tensors the model does not use.
+	 *
+	 * @return an unmodifiable, sorted snapshot of the unread weight names
+	 */
+	public Set<String> unreadKeys() {
+		Set<String> unread = new TreeSet<>(keySet());
+		unread.removeAll(readKeys);
+		return java.util.Collections.unmodifiableSet(unread);
 	}
 
 	/**

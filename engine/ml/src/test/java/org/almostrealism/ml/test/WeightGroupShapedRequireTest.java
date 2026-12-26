@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Checks {@link org.almostrealism.model.WeightGroup#require(String, io.almostrealism.collect.TraversalPolicy)}
@@ -97,6 +98,37 @@ public class WeightGroupShapedRequireTest extends TestSuiteBase {
 					Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("conv.weight"));
 				}
 			}
+		}
+	}
+
+	/**
+	 * {@link StateDictionary#unreadKeys()} reports every weight until it is read through
+	 * {@link StateDictionary#require(String, TraversalPolicy)} or accounted for with
+	 * {@link StateDictionary#markRead(String)}, and a failed read does not count as a read.
+	 */
+	@Test(timeout = 60000)
+	public void unreadKeysReportsWeightsNotYetRead() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv.weight", integers(0, 12).reshape(shape(4, 3)).evaluate());
+		weights.put("conv.bias", integers(0, 4).evaluate());
+		weights.put("extra.weight", integers(0, 2).evaluate());
+
+		try (StateDictionary dictionary = new StateDictionary(weights)) {
+			Assert.assertEquals(3, dictionary.unreadKeys().size());
+
+			try {
+				dictionary.require("conv.weight", shape(3, 4));
+				Assert.fail("a [4, 3] weight was read as [3, 4]");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(dictionary.unreadKeys().contains("conv.weight"));
+			}
+
+			dictionary.require("conv.weight", shape(4, 3, 1, 1));
+			Assert.assertFalse(dictionary.unreadKeys().contains("conv.weight"));
+			Assert.assertEquals(2, dictionary.unreadKeys().size());
+
+			dictionary.markRead("conv.bias");
+			Assert.assertEquals(Set.of("extra.weight"), dictionary.unreadKeys());
 		}
 	}
 
