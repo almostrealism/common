@@ -176,6 +176,12 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 */
 	private int eliteCount = 0;
 
+	/**
+	 * The size {@link #iterate()} keeps the population at, for this optimizer only;
+	 * {@code 0} (the default) means the shared {@link #popSize}.
+	 */
+	private int targetPopulationSize = 0;
+
 	/** Function that constructs a new population from a list of genomes. */
 	private Function<List<Genome<G>>, Population> children;
 
@@ -284,7 +290,8 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * </p>
 	 * <p>
 	 * The count is clamped at use to what the generation can actually carry: no
-	 * more than the population holds and no more than {@link #popSize}. A count that
+	 * more than the population holds and no more than the
+	 * {@link #getTargetPopulationSize() target size}. A count that
 	 * exceeds the population leaves no room for children or fresh genomes, so the
 	 * whole next generation is the carried elites. A count of {@code 0} disables
 	 * elitism. Elitism does not skip fitness evaluation: {@link #iterate()} still
@@ -302,6 +309,34 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 		}
 
 		this.eliteCount = eliteCount;
+	}
+
+	/**
+	 * Returns the size {@link #iterate()} keeps the population at: the size set with
+	 * {@link #setTargetPopulationSize(int)}, or the shared {@link #popSize} when none was set.
+	 *
+	 * @return the target population size
+	 */
+	public int getTargetPopulationSize() {
+		return targetPopulationSize > 0 ? targetPopulationSize : popSize;
+	}
+
+	/**
+	 * Sets the size {@link #iterate()} keeps this optimizer's population at, in place of the
+	 * shared {@link #popSize}. Each generation is bred up to this size and any shortfall is
+	 * filled with fresh genomes, so a population neither dwindles (breeding yields fewer
+	 * children than parents) nor grows to the shared default. A caller evolving a population
+	 * whose size a person chose passes that size here.
+	 *
+	 * @param size the size to keep the population at; {@code 0} restores the shared {@link #popSize}
+	 * @throws IllegalArgumentException if {@code size} is negative
+	 */
+	public void setTargetPopulationSize(int size) {
+		if (size < 0) {
+			throw new IllegalArgumentException("size must not be negative (was " + size + ")");
+		}
+
+		this.targetPopulationSize = size;
 	}
 
 	/**
@@ -442,7 +477,8 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * <ol>
 	 *   <li>If breeding is enabled, carries the top {@link #getEliteCount() elite}
 	 *       genomes unchanged, then creates offspring from the current population</li>
-	 *   <li>Fills remaining population slots with fresh random genomes</li>
+	 *   <li>Fills remaining population slots, up to the
+	 *       {@link #getTargetPopulationSize() target size}, with fresh random genomes</li>
 	 *   <li>Evaluates fitness of all genomes</li>
 	 *   <li>Sorts population by fitness score</li>
 	 * </ol>
@@ -461,7 +497,8 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * are simply its leading members by initial order, carried as they stand (no
 	 * genome has a score yet, so none is sidelined). Children then fill the slots
 	 * after the elites (rather than, as without elitism, replacing the whole
-	 * population) and fresh genomes fill any remainder up to {@link #popSize}. This
+	 * population) and fresh genomes fill any remainder up to the
+	 * {@link #getTargetPopulationSize() target size}. This
 	 * guarantees the best genomes, once evaluated, are never discarded by a
 	 * generation. A bred child whose signature matches a carried elite is a clone and
 	 * is dropped by {@link #breed}, so an elite is never duplicated by a child (which
@@ -485,12 +522,13 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 		List<Genome<G>> sorted = population.getGenomes();
 
 		if (enableBreeding) {
-			int eliteN = Math.max(0, Math.min(eliteCount, Math.min(sorted.size(), popSize)));
+			int targetSize = getTargetPopulationSize();
+			int eliteN = Math.max(0, Math.min(eliteCount, Math.min(sorted.size(), targetSize)));
 
 			// Seed the breeding list with the elites so breed() dedups children against
 			// them too (see iterate() javadoc); breedLimit then bounds the whole list.
 			List<Genome<G>> genomes = new ArrayList<>(sorted.subList(0, eliteN));
-			int breedLimit = eliteN > 0 ? Math.min(eliteN + maxChildren, popSize) : maxChildren;
+			int breedLimit = eliteN > 0 ? Math.min(eliteN + maxChildren, targetSize) : Math.min(maxChildren, targetSize);
 
 			// Mate in order of health
 			Iterator<Genome<G>> itr = sorted.iterator();
@@ -537,7 +575,7 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 			// Elites lead the list, children follow; breeding was bounded to the free slots.
 			this.population.getGenomes().addAll(genomes);
 
-			int add = popSize - this.population.getGenomes().size();
+			int add = targetSize - this.population.getGenomes().size();
 			Supplier<Genome<G>> fresh = add > 0 ? getGenerator() : null;
 
 			if (fresh != null) {
