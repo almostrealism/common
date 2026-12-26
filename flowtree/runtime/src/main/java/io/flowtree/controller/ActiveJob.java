@@ -18,6 +18,9 @@ package io.flowtree.controller;
 
 import io.flowtree.JsonFieldExtractor;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -48,6 +51,25 @@ public record ActiveJob(String jobId, String workstreamId, Instant startedAt,
 
     /** Derived state of a {@code STARTED} job silent longer than the silence threshold. */
     public static final String UNRESPONSIVE = "UNRESPONSIVE";
+
+    /**
+     * Reads an active job from the current row of a {@code job_timing} result set.
+     *
+     * @param rs the result set, positioned on a row
+     * @return the active job
+     * @throws SQLException when a column cannot be read
+     */
+    static ActiveJob fromRow(ResultSet rs) throws SQLException {
+        Timestamp started = rs.getTimestamp("started_at");
+        Timestamp beat = rs.getTimestamp("heartbeat_at");
+        return new ActiveJob(
+                rs.getString("job_id"),
+                rs.getString("workstream_id"),
+                started == null ? null : started.toInstant(),
+                beat == null ? null : beat.toInstant(),
+                rs.getString("description"),
+                rs.getString("node"));
+    }
 
     /**
      * Returns how long the job has been running.
