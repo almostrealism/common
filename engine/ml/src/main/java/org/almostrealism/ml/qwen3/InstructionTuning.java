@@ -31,6 +31,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
+import org.almostrealism.optimize.TrainingProgress;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
 
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -152,6 +154,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** Whether the caller has asked the work in progress to stop; see {@link #setCancellation}. */
 	private BooleanSupplier cancellation = () -> false;
 
+	/** What is told of each finished epoch of training, or null; see {@link #setProgressCallback}. */
+	private Consumer<TrainingProgress> progress;
+
 	/**
 	 * Prepares the tuning of a captioner's decoder.
 	 *
@@ -229,6 +234,20 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	public void setCancellation(BooleanSupplier cancellation) {
 		this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
 		if (optimizer != null) optimizer.setCancellation(cancellation);
+	}
+
+	/**
+	 * Sets what {@link #train} tells at the end of each epoch: the {@link ModelOptimizer}'s
+	 * {@link ModelOptimizer#setProgressCallback progress}, given once the epoch's work has finished
+	 * and before any decision to stop, so that the adapters can be {@link #save saved} as that epoch
+	 * left them. A caller that keeps every epoch this way trains in one run, which is the same
+	 * computation as a run without the callback.
+	 *
+	 * @param progress told of each finished epoch, or null for none
+	 */
+	public void setProgressCallback(Consumer<TrainingProgress> progress) {
+		this.progress = progress;
+		if (optimizer != null) optimizer.setProgressCallback(progress);
 	}
 
 	/**
@@ -338,7 +357,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Trains the adapters over cached examples for a number of epochs: a run of the
-	 * {@link ModelOptimizer}, one Adam step per example.
+	 * {@link ModelOptimizer}, one Adam step per example. The
+	 * {@link #setProgressCallback progress callback}, if any, is told of each epoch as it finishes.
 	 *
 	 * @param examples the cached training examples
 	 * @param epochs   the most passes over the examples
@@ -479,6 +499,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			optimizer.setLossFunction(new MaskedTokenCrossEntropy());
 			optimizer.setLogFrequency(1);
 			optimizer.setCancellation(cancellation);
+			optimizer.setProgressCallback(progress);
 		}
 
 		return optimizer;
