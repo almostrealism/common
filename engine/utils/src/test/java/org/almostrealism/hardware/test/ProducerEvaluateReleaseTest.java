@@ -18,6 +18,7 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -25,6 +26,7 @@ import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.List;
@@ -32,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
@@ -172,6 +175,43 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		} finally {
 			heap.destroy();
 		}
+	}
+
+	/**
+	 * The evaluable a producer compiles to is {@link Memoizing}, which is what lets
+	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)} release its constants, and
+	 * releasing it explicitly, twice, leaves it usable.
+	 */
+	@Test(timeout = 120000)
+	public void compiledEvaluableIsMemoizing() {
+		CollectionProducer producer = constantExpression(shape(ROWS, COLUMNS));
+		Evaluable<? extends PackedCollection> held = Process.optimized(producer).get();
+		assertTrue("a compiled evaluable must be Memoizing", held instanceof Memoizing);
+
+		assertExpectedAndDestroy(held.evaluate());
+		Assert.assertSame(held, Memoizing.release(held));
+		Memoizing.release(held);
+		assertExpectedAndDestroy(held.evaluate());
+	}
+
+	/**
+	 * {@link Memoizing#release(Object)} releases a {@link Memoizing} object exactly once per call,
+	 * returns its argument unchanged, and ignores {@code null} and objects that do not memoize.
+	 */
+	@Test(timeout = 10000)
+	public void releaseAppliesOnlyToMemoizingObjects() {
+		AtomicInteger releases = new AtomicInteger();
+		Memoizing memoizing = releases::incrementAndGet;
+		Object other = new Object();
+
+		Assert.assertNull(Memoizing.release(null));
+		Assert.assertSame(other, Memoizing.release(other));
+		assertEquals(0, releases.get());
+
+		Assert.assertSame(memoizing, Memoizing.release(memoizing));
+		assertEquals(1, releases.get());
+		Memoizing.release(memoizing);
+		assertEquals(2, releases.get());
 	}
 
 	/**

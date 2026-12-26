@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.mem.Heap;
 
@@ -165,12 +166,12 @@ class PreparedArguments {
 
 	/**
 	 * Asks the evaluable of every slot this snapshot resolved by evaluating a constant
-	 * (see {@link #getConstant(int)}) to {@link Evaluable#releaseCachedValues() release}
-	 * what it cached while producing that value.
+	 * (see {@link #getConstant(int)}) to {@link Memoizing#releaseCachedValues() release}
+	 * what it cached while producing that value, if it is {@link Memoizing}.
 	 */
 	protected void releaseConstantEvaluables() {
 		for (int i = 0; i < kernelArgEvaluables.length; i++) {
-			if (getConstant(i) != null) kernelArgEvaluables[i].releaseCachedValues();
+			if (getConstant(i) != null) Memoizing.release(kernelArgEvaluables[i]);
 		}
 	}
 }

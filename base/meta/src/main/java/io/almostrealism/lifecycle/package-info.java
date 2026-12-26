@@ -18,7 +18,7 @@
  * Foundational lifecycle interfaces for resource management and object state control.
  *
  * <p>This package provides the core lifecycle contracts used throughout the AR framework
- * to manage object state transitions, resource allocation, and cleanup. Three interfaces
+ * to manage object state transitions, resource allocation, and cleanup. Four interfaces
  * cover the primary lifecycle concerns:</p>
  *
  * <ul>
@@ -30,6 +30,9 @@
  *   <li>{@link io.almostrealism.lifecycle.Setup} — for objects that require a one-time
  *       setup phase before entering normal operation, supplying a {@link java.lang.Runnable}
  *       that executes the initialization logic.</li>
+ *   <li>{@link io.almostrealism.lifecycle.Memoizing} — for objects that keep the results of
+ *       work they have done so later requests can skip it, and can release those results
+ *       without ending their useful life (a weaker relative of {@code Destroyable}).</li>
  * </ul>
  *
  * <p>These interfaces have no external dependencies and form the absolute foundation of

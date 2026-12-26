@@ -21,6 +21,7 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.Execution;
 import io.almostrealism.code.OperationAdapter;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
@@ -173,7 +174,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @see AcceleratedProcessDetails
  */
 public abstract class AcceleratedOperation<T extends MemoryData> extends OperationAdapter<T>
-							implements Runnable, Submittable, ScopeLifecycle, Countable, Aggregatable, HardwareFeatures {
+							implements Runnable, Submittable, ScopeLifecycle, Countable, Aggregatable, Memoizing, HardwareFeatures {
 
 	/** Console for logging accelerated operation events. */
 	public static Console console = Computation.console.child();
@@ -672,10 +673,9 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * Releases the values of constant arguments that this operation's
 	 * {@link ProcessDetailsFactory} evaluated and cached, which nothing else would release
 	 * before this operation is destroyed; see {@link ProcessDetailsFactory#releaseConstants()}.
-	 * The operation remains usable, and its next invocation evaluates them again. This is the
-	 * implementation of {@link io.almostrealism.relation.Evaluable#releaseCachedValues()} for
-	 * the subclasses that are evaluables.
+	 * The operation remains usable, and its next invocation evaluates them again.
 	 */
+	@Override
 	public void releaseCachedValues() {
 		ProcessDetailsFactory factory = detailsFactory;
 		if (factory != null) factory.releaseConstants();

@@ -18,6 +18,7 @@ package io.almostrealism.relation;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 
 import java.util.Collection;
 import java.util.List;
@@ -123,8 +124,8 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * the graph even if no isolation target is present, so the result is not
 	 * guaranteed to be identical to the unoptimized path.</p>
 	 *
-	 * <p>This is a single evaluation: once the result has been produced, the
-	 * {@link Evaluable#releaseCachedValues() values the evaluable cached} for later
+	 * <p>This is a single evaluation: once the result has been produced, if the evaluable is
+	 * {@link Memoizing}, the {@link Memoizing#releaseCachedValues() values it cached} for later
 	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
 	 * would release them. The result itself is not released. For repeated evaluations, hold
 	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
@@ -144,7 +145,7 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 		try {
 			return evaluable.evaluate(args);
 		} finally {
-			evaluable.releaseCachedValues();
+			Memoizing.release(evaluable);
 		}
 	}
 

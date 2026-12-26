@@ -255,7 +255,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * device-completion pool and needs the {@link AcceleratedProcessDetails} monitor, which
 	 * another thread already holds while synchronously awaiting that same device completion, so
 	 * the completion can never be delivered. See
-	 * {@link AcceleratedProcessDetails#releaseCompletionLeases()} for the full lock-ordering
+	 * {@link AcceleratedProcessDetails#releaseDestinationLeases()} for the full lock-ordering
 	 * hazard. Re-enable (set {@code AR_HARDWARE_DESTINATION_REUSE=enabled}) only once the leasing
 	 * no longer participates in that lock.</p>
 	 */
@@ -868,10 +868,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * <p>The constant values the snapshot binds are kept from being destroyed until the
 	 * invocation finishes (see {@link CachedConstants}): the invocation {@link
 	 * CachedConstants#begin() begins} before anything is bound, {@link
-	 * CachedConstants.Invocation#bind binds} the values of the snapshot it settles on, and the
-	 * action that ends it is registered with the details as a {@link AcceleratedProcessDetails#addCompletionLease
-	 * completion lease}, which runs when their completion settles, and as a handler for a
-	 * dispatch that is never issued; a construction that fails runs it at once. A snapshot
+	 * CachedConstants.Invocation#bind binds} the values of the snapshot it settles on, and is
+	 * then {@link AcceleratedProcessDetails#readConstants owned} by the details, which end it
+	 * when their completion settles or when their dispatch will never be issued; a construction
+	 * that fails ends it at once. A snapshot
 	 * holding a value that was destroyed before the invocation began, by a release or by
 	 * anything else, is prepared again once, from its evaluables; nothing the new preparation
 	 * evaluates can be released before the invocation ends.</p>
@@ -890,7 +890,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			PreparedArguments bound = constants.holdsAll(prepared.getConstants()) ? prepared
 					: prepare(prepared.withoutConstants(), prepared.output, prepared.args);
 			invocation.bind(bound.getConstants());
-			return construct(bound, invocation::end, dependsOn);
+			return construct(bound, invocation, dependsOn);
 		} catch (RuntimeException | Error e) {
 			invocation.end();
 			throw e;
@@ -902,14 +902,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * invocation holds; the body of {@link #construct(PreparedArguments, Semaphore)}.
 	 *
 	 * @param prepared the argument snapshot to construct from
-	 * @param end the action that ends the invocation begun with {@link CachedConstants#begin()},
-	 *            which may be run more than once and acts only the first time,
-	 *            or {@code null} when the snapshot binds no constant value
+	 * @param invocation the invocation begun with {@link CachedConstants#begin()} and bound to
+	 *                   the snapshot's constant values, which the details take ownership of,
+	 *                   or {@code null} when the snapshot binds no constant value
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
 	 */
-	private AcceleratedProcessDetails construct(PreparedArguments prepared, Runnable end,
+	private AcceleratedProcessDetails construct(PreparedArguments prepared,
+												CachedConstants.Invocation invocation,
 												Semaphore dependsOn) {
 		Evaluable kernelArgEvaluables[] = prepared.kernelArgEvaluables;
 		MemoryData kernelArgs[] = new MemoryData[arguments.size()];
@@ -926,10 +927,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
 											outputArgIndex, outputOffset, replacements.get(), executor);
 
-		if (end != null) {
-			details.addCompletionLease(end);
-			details.whenReadyFailed(failure -> end.run());
-		}
+		if (invocation != null) details.readConstants(invocation);
 
 		// First pass: determine which arguments are evaluated ahead of dispatch
 		boolean[] evaluateAhead = new boolean[arguments.size()];
@@ -1026,7 +1024,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		}
 
 		if (leases != null) {
-			leases.forEach(details::addCompletionLease);
+			leases.forEach(details::addDestinationLease);
 		}
 
 		/*
@@ -1283,8 +1281,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Releases the values of constant arguments this factory evaluated and cached, so that the
 	 * next invocation evaluates them again. The prepared snapshot is replaced by one that keeps
 	 * the {@link Evaluable} of every argument, so nothing is resolved or compiled again; only
-	 * the constant values are. The evaluables of those constant arguments are asked to
-	 * {@link Evaluable#releaseCachedValues() release} what they cached in turn, since they were
+	 * the constant values are. The evaluables of those constant arguments that are
+	 * {@link io.almostrealism.lifecycle.Memoizing} are asked to
+	 * {@link io.almostrealism.lifecycle.Memoizing#releaseCachedValues() release} what they
+	 * cached in turn, since they were
 	 * evaluated only to produce the values released here. The output and the other arguments of
 	 * an invocation are not owned by this factory and are left alone.
 	 *

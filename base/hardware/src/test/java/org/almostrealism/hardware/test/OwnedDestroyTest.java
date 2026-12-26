@@ -548,7 +548,7 @@ public class OwnedDestroyTest {
 		Assert.assertTrue(details.hasResources());
 
 		IllegalStateException leaseFailure = new IllegalStateException("lease failed");
-		details.addCompletionLease(() -> { throw leaseFailure; });
+		details.addDestinationLease(() -> { throw leaseFailure; });
 
 		try {
 			details.destroy();
@@ -582,7 +582,7 @@ public class OwnedDestroyTest {
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(
 				new Object[0], 0, new MemoryReplacementManager(null, null, null), Runnable::run);
 		details.createTemporaryDestination(evaluable, 4);
-		details.addCompletionLease(() -> details.createTemporaryDestination(evaluable, 8));
+		details.addDestinationLease(() -> details.createTemporaryDestination(evaluable, 8));
 
 		details.destroy();
 
