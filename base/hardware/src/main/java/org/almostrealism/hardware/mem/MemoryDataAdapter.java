@@ -650,7 +650,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		if (cached == null) {
 			MemoryData.super.reallocate(provider);
 		} else {
-			cached.memory().getProvider().setMem(cached.memory(), 0, this.mem, 0, getDelegatedLength());
+			cached.memory().set(0, this.mem, 0, getDelegatedLength());
 			replaceMemory(cached.memory(), cached.length());
 		}
 	}
