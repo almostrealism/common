@@ -223,6 +223,15 @@ public class MaskedDiffusionSamplingStrategy implements SamplingStrategy, LayerF
 	}
 
 	/**
+	 * The clean sequence the logits imply: every masked position takes its most probable token, which
+	 * is the noise removal, whatever the noise level.
+	 */
+	@Override
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return step(x, modelOutput, t, c(0.0), null);
+	}
+
+	/**
 	 * The noise level of every entry of a {@code (batch, seqLen, vocabSize)} tensor.
 	 *
 	 * @param shape the tensor shape

@@ -451,7 +451,9 @@ public class DiffusionSampler implements CodeFeatures {
 					PackedCollection unconditional =
 							model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
 					checkNan(unconditional, "unconditional output at step " + step);
-					prediction = guidance.guide(x, elementTimes(currentTimes, chunks), conditional, unconditional);
+					CollectionProducer denoised = strategy.cleanSample(cp(x), cp(conditional),
+							elementTimes(currentTimes, chunks));
+					prediction = guidance.guide(denoised, conditional, unconditional);
 				}
 				modelTotal += System.currentTimeMillis() - start;
 

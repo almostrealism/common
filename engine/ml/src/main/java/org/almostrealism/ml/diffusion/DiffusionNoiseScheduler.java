@@ -83,12 +83,6 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	/** Cumulative product of alphas, representing signal retention at each timestep. */
 	private final PackedCollection alphasCumprod;
 
-	/** Precomputed square root of {@link #alphasCumprod} for efficient forward diffusion. */
-	private final PackedCollection sqrtAlphasCumprod;
-
-	/** Precomputed square root of {@code (1 - alphasCumprod)} for efficient forward diffusion. */
-	private final PackedCollection sqrtOneMinusAlphasCumprod;
-
 	/**
 	 * Creates a noise scheduler with cosine schedule.
 	 *
@@ -124,7 +118,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param betaStart The beta of the first timestep (unused for the cosine schedule)
 	 * @param betaEnd The beta of the last timestep (unused for the cosine schedule)
 	 * @param random Random number generator
-	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code [0, 1)}
+	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code (0, 1)}
 	 */
 	public DiffusionNoiseScheduler(int numSteps, BetaSchedule schedule,
 								   double betaStart, double betaEnd, Random random) {
@@ -134,14 +128,9 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 
 		this.alphasCumprod = new PackedCollection(numSteps);
 		this.alphas = new PackedCollection(numSteps);
-		this.sqrtAlphasCumprod = new PackedCollection(numSteps);
-		this.sqrtOneMinusAlphasCumprod = new PackedCollection(numSteps);
 
 		schedule.alphasCumprod(numSteps, betaStart, betaEnd).into(alphasCumprod).evaluate();
 		schedule.alphas(numSteps, betaStart, betaEnd).into(alphas).evaluate();
-
-		sqrt(cp(alphasCumprod)).into(sqrtAlphasCumprod).evaluate();
-		sqrt(c(1.0).subtract(cp(alphasCumprod))).into(sqrtOneMinusAlphasCumprod).evaluate();
 	}
 
 	/**
@@ -191,12 +180,30 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * @param x0 Clean sample
 	 * @param noise Gaussian noise (same shape as x0)
 	 * @param t Timestep index, one value for the whole sample or one per element of it; the
-	 *          schedule values are looked up from it on the device
+	 *          schedule values are looked up from it on the device, where an index beyond either end
+	 *          of the schedule reads the value at that end
 	 * @return Producer for the noisy sample at timestep t
 	 */
 	public CollectionProducer addNoise(PackedCollection x0, PackedCollection noise, CollectionProducer t) {
-		return cp(x0).multiply(scheduleAt(cp(sqrtAlphasCumprod), t))
-				.add(cp(noise).multiply(scheduleAt(cp(sqrtOneMinusAlphasCumprod), t)));
+		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		return cp(x0).multiply(sqrt(alphaBar)).add(cp(noise).multiply(sqrt(c(1.0).subtract(alphaBar))));
+	}
+
+	/**
+	 * The estimate of the clean sample that a model output of the given {@link PredictionType}
+	 * implies at the given timestep. It is not bounded, unlike the estimate {@link #step} and
+	 * {@link #stepDDIM} denoise with.
+	 *
+	 * @param xt Current noisy sample
+	 * @param modelOutput The model's prediction, interpreted according to {@code prediction}
+	 * @param t Current timestep index, one value for the whole sample or one per element of it
+	 * @param prediction What the model output represents
+	 * @return Producer for the clean-sample estimate
+	 */
+	public CollectionProducer cleanSample(CollectionProducer xt, CollectionProducer modelOutput,
+										  CollectionProducer t, PredictionType prediction) {
+		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
+		return prediction.cleanSample(xt, modelOutput, sqrt(alphaBar), sqrt(c(1.0).subtract(alphaBar)));
 	}
 
 	/**
@@ -219,7 +226,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 								   CollectionProducer t, CollectionProducer noise) {
 		CollectionProducer alpha = scheduleAt(cp(alphas), t);
 		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
-		CollectionProducer alphaBarPrev = scheduleAt(previousAlphasCumprod(), t);
+		CollectionProducer alphaBarPrev = scheduleAt(schedule.previousAlphasCumprod(cp(alphasCumprod)), t);
 
 		CollectionProducer beta = c(1.0).subtract(alpha);
 		CollectionProducer variance = c(1.0).subtract(alphaBar);
@@ -229,9 +236,7 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		CollectionProducer coef1 = sqrt(alphaBarPrev).multiply(beta).divide(variance);
 		CollectionProducer coef2 = sqrt(alpha).multiply(variancePrev).divide(variance);
 
-		CollectionProducer x0Pred = PredictionType.EPSILON.cleanSample(xt, predictedNoise,
-				scheduleAt(cp(sqrtAlphasCumprod), t), scheduleAt(cp(sqrtOneMinusAlphasCumprod), t));
-		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
+		CollectionProducer x0Clamped = bound(cleanSample(xt, predictedNoise, t, PredictionType.EPSILON), -10.0, 10.0);
 		CollectionProducer mean = x0Clamped.multiply(coef1).add(xt.multiply(coef2));
 
 		if (noise == null) return mean;
@@ -267,7 +272,8 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	 * <p>The timesteps are producers, of one value for the whole sample or of one value per
 	 * element of it, and the schedule values are looked up from them on the device, so a step
 	 * in which every element has its own timestep is the same computation as one in which all
-	 * share a timestep.</p>
+	 * share a timestep. {@code alphaBar[tPrev]} is read as entry {@code tPrev + 1} of
+	 * {@link BetaSchedule#previousAlphasCumprod}, whose entry zero is the one of the final step.</p>
 	 *
 	 * @param xt Current noisy sample
 	 * @param modelOutput The model's prediction, interpreted according to {@code prediction}
@@ -289,14 +295,12 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 		}
 
 		CollectionProducer alphaBar = scheduleAt(cp(alphasCumprod), t);
-		CollectionProducer alphaBarPrev = scheduleAt(previousAlphasCumprod(), tPrev.add(c(1.0)));
+		CollectionProducer alphaBarPrev = scheduleAt(
+				schedule.previousAlphasCumprod(cp(alphasCumprod)), tPrev.add(c(1.0)));
 
-		CollectionProducer signal = scheduleAt(cp(sqrtAlphasCumprod), t);
-		CollectionProducer noiseLevel = scheduleAt(cp(sqrtOneMinusAlphasCumprod), t);
-		CollectionProducer x0Pred = prediction.cleanSample(xt, modelOutput, signal, noiseLevel);
-		CollectionProducer epsPred = prediction.noise(xt, modelOutput, signal, noiseLevel);
-
-		CollectionProducer x0Clamped = bound(x0Pred, -10.0, 10.0);
+		CollectionProducer x0Clamped = bound(cleanSample(xt, modelOutput, t, prediction), -10.0, 10.0);
+		CollectionProducer epsPred = prediction.noise(xt, modelOutput,
+				sqrt(alphaBar), sqrt(c(1.0).subtract(alphaBar)));
 		CollectionProducer direction = c(1.0).subtract(alphaBarPrev);
 		CollectionProducer sigma = eta <= 0 ? null : sqrt(direction.divide(c(1.0).subtract(alphaBar)))
 				.multiply(sqrt(c(1.0).subtract(alphaBar.divide(alphaBarPrev)))).multiply(c(eta));
@@ -313,27 +317,16 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 
 	/**
 	 * The values of a schedule at the given timestep indices, looked up on the device. The
-	 * gather reads only indices inside the schedule, so a negative index reads the first
-	 * timestep; that value is only ever used for an element the step leaves unchanged.
+	 * gather itself does not check its indices, so they are bounded to the schedule here: an index
+	 * beyond either end reads the value at that end. A DDIM step looks up such an index only for an
+	 * element it leaves unchanged, one already finished or one waiting at the last timestep.
 	 *
 	 * @param schedule one value per training timestep
 	 * @param t the timestep indices
 	 * @return a producer of the schedule values, in the shape of {@code t}
 	 */
 	private CollectionProducer scheduleAt(CollectionProducer schedule, CollectionProducer t) {
-		return c(shape(t), schedule, max(t, c(0.0)));
-	}
-
-	/**
-	 * The cumulative alpha of the timestep before each training timestep: {@code alphaBar[t - 1]}
-	 * at index {@code t}, with the fixed boundary value one at index zero, which is the cumulative
-	 * alpha before the first step (no noise). Index {@code t + 1} of it is therefore
-	 * {@code alphaBar[t]} for every {@code t >= -1}, the final-step marker included.
-	 *
-	 * @return a producer of the {@code numSteps} previous cumulative alphas
-	 */
-	private CollectionProducer previousAlphasCumprod() {
-		return schedule.previousAlphasCumprod(cp(alphasCumprod));
+		return c(shape(t), schedule, bound(t, 0.0, numSteps - 1));
 	}
 
 	/**

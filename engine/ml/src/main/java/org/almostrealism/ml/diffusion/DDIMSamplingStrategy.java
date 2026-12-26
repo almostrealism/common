@@ -128,6 +128,12 @@ public class DDIMSamplingStrategy implements SamplingStrategy, CodeFeatures {
 		return scheduler.stepDDIM(x, modelOutput, timestepIndex(t), timestepIndex(tPrev), eta, noise, prediction);
 	}
 
+	/** The estimate of the scheduler at the training timestep the time stands for, for this prediction type. */
+	@Override
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return scheduler.cleanSample(x, modelOutput, timestepIndex(t), prediction);
+	}
+
 	/**
 	 * The training timestep index a normalized time stands for: the time times the number of
 	 * training timesteps, rounded to the nearest integer.

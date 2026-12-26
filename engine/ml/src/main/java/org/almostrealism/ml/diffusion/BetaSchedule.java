@@ -86,20 +86,22 @@ public enum BetaSchedule implements CodeFeatures {
 	 * @param betaStart the beta of the first timestep (ignored by {@link #COSINE})
 	 * @param betaEnd the beta of the last timestep (ignored by {@link #COSINE})
 	 * @return a producer of the {@code steps} alphas
-	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code [0, 1)}
+	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code (0, 1)}
 	 */
 	public abstract CollectionProducer alphas(int steps, double betaStart, double betaEnd);
 
 	/**
-	 * Checks an endpoint of a beta schedule.
+	 * Checks an endpoint of a beta schedule. A beta of zero is refused because it leaves the first
+	 * timestep without noise ({@code alphaBar[0] = 1}), and the posterior of a step from there
+	 * divides by {@code 1 - alphaBar[0]}.
 	 *
 	 * @param beta the start or end beta
 	 * @return the beta
-	 * @throws IllegalArgumentException if the beta is outside {@code [0, 1)}
+	 * @throws IllegalArgumentException if the beta is outside {@code (0, 1)}
 	 */
 	protected double requireBeta(double beta) {
-		if (!(beta >= 0.0 && beta < 1.0)) {
-			throw new IllegalArgumentException("Beta schedule endpoints must lie in [0, 1), was " + beta);
+		if (!(beta > 0.0 && beta < 1.0)) {
+			throw new IllegalArgumentException("Beta schedule endpoints must lie in (0, 1), was " + beta);
 		}
 
 		return beta;
@@ -113,7 +115,7 @@ public enum BetaSchedule implements CodeFeatures {
 	 * @param betaStart the beta of the first timestep (ignored by {@link #COSINE})
 	 * @param betaEnd the beta of the last timestep (ignored by {@link #COSINE})
 	 * @return a producer of the {@code steps} cumulative alphas
-	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code [0, 1)}
+	 * @throws IllegalArgumentException if a beta schedule's start or end is outside {@code (0, 1)}
 	 */
 	public CollectionProducer alphasCumprod(int steps, double betaStart, double betaEnd) {
 		return cumulativeProduct(alphas(steps, betaStart, betaEnd), false);

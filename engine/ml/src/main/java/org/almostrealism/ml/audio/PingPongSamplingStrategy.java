@@ -122,10 +122,16 @@ public class PingPongSamplingStrategy implements SamplingStrategy, CodeFeatures 
 	@Override
 	public CollectionProducer step(CollectionProducer x, CollectionProducer modelOutput,
 								   CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise) {
-		CollectionProducer denoised = x.subtract(modelOutput.multiply(t));
+		CollectionProducer denoised = cleanSample(x, modelOutput, t);
 		if (noise == null) return denoised;
 
 		return denoised.multiply(c(1.0).subtract(tPrev)).add(noise.multiply(tPrev));
+	}
+
+	/** The rectified-flow estimate {@code x - t * modelOutput}. */
+	@Override
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return x.subtract(modelOutput.multiply(t));
 	}
 
 	@Override

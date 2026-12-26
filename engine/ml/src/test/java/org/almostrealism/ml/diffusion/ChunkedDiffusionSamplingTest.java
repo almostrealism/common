@@ -312,6 +312,41 @@ public class ChunkedDiffusionSamplingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The sampler projects guidance against the clean estimate of its strategy. With a DDIM model that
+	 * predicts the clean sample, the single step of a one-step run returns the guided prediction
+	 * itself, {@code d_c + orthogonal(d_c - d_u, d_c)} at a scale of two, where the test model
+	 * predicts {@code d_c = RATE * x + 1} and {@code d_u = 2 * x}.
+	 */
+	@Test(timeout = 120000)
+	public void projectedGuidanceUsesTheStrategyEstimate() {
+		PackedCollection output = new PackedCollection(LATENT);
+		DiffusionModel model = (x, t, crossAttnCond, globalCond) ->
+				(crossAttnCond == null ? cp(x).multiply(RATE).add(c(1.0)) : cp(x).multiply(2.0))
+						.into(output).evaluate();
+		DDIMSamplingStrategy strategy = new DDIMSamplingStrategy(new DiffusionNoiseScheduler(1000, new Random(1)),
+				0.0, PredictionType.SAMPLE, TimestepSpacing.LINSPACE, 0);
+		double[] result = new DiffusionSampler(model, strategy, 1000, LATENT)
+				.setNumInferenceSteps(1).setVerbose(false)
+				.setGuidance(new ClassifierFreeGuidance(2.0), new PackedCollection(1), null)
+				.sample(37L, null, null).toArray();
+		double[] x = strategy.sampleInitialNoise(LATENT.extent(), new Random(37L)).toArray();
+
+		double normSq = 0.0;
+		double dot = 0.0;
+		for (double value : x) {
+			double conditional = RATE * value + 1.0;
+			normSq += conditional * conditional;
+			dot += (conditional - 2.0 * value) * conditional;
+		}
+
+		for (int i = 0; i < x.length; i++) {
+			double conditional = RATE * x[i] + 1.0;
+			double orthogonal = conditional - 2.0 * x[i] - dot / normSq * conditional;
+			assertEquals("element " + i, conditional + orthogonal, result[i], 1e-4);
+		}
+	}
+
+	/**
 	 * DDIM's times are fractions of its scheduler's training timesteps, so the timesteps it samples
 	 * do not depend on the step count the sampler was given.
 	 */

@@ -89,6 +89,12 @@ public class FlowMatchingEulerSamplingStrategy implements SamplingStrategy, Code
 		return x.add(modelOutput.multiply(tPrev.subtract(t)));
 	}
 
+	/** The sample reached by following the velocity all the way to the clean time. */
+	@Override
+	public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t) {
+		return step(x, modelOutput, t, c(cleanTime), null);
+	}
+
 	/** Euler integration is deterministic. */
 	@Override
 	public boolean usesNoise() {

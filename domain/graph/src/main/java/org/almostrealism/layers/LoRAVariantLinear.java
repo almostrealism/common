@@ -37,9 +37,9 @@ import java.util.Random;
  * {@link LowRankAdapter#adapt(CollectionProducer) adapted weight} is the weight of the forward
  * pass: built in the computation graph on every forward pass, in the factor layout an adapter
  * checkpoint holds, so the weight trained here is the one a checkpoint applies at inference, and
- * {@code getAdapter().adapt(getBaseWeights())} is the trained weight to deploy as a plain dense
- * layer. The output is {@code V @ x + bias}, with the
- * base bias, which is not adapted.</p>
+ * {@code getAdapter().adapt(cp(getBaseWeights()))} is a producer of the trained weight, for deploying
+ * it as a plain dense layer. The output is {@code V @ x + bias}, with the base bias, which is not
+ * adapted.</p>
  *
  * <p>The factors are initialized by the layer's {@link #setup() setup} operation, which runs when
  * the model holding the layer is compiled or reset, as for {@link LayerFeatures#dense dense} layers;
@@ -48,9 +48,10 @@ import java.util.Random;
  * (the up projection, or the LoRA-XS core, starts at zero), and each magnitude starts at
  * {@linkplain LowRankAdapter#rowDivisors the norm} the forward pass divides it by, computed by the same
  * graph, so every rescaling factor is one. The forms without a column magnitude reproduce the
- * base output bit for bit; a column norm recomputed inside the forward kernel may round
- * differently, by a unit in its last place, which moves the output by a few units of
- * single-precision rounding.</p>
+ * base output bit for bit, as every form does on a backend with strict arithmetic. The setup and
+ * forward kernels write the column norm as the same expression, but the forward kernel divides by
+ * it in place, and a backend that compiles with fast math (Metal) may round that division
+ * differently, which moves the output by a few units of single-precision rounding.</p>
  *
  * <p>Only the adapter's own trained factors are among this layer's {@link #getWeights() weights}:
  * the down and up projections (or the core alone, for LoRA-XS) and the magnitudes. Its backward

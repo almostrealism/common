@@ -98,6 +98,18 @@ public interface SamplingStrategy {
 							CollectionProducer t, CollectionProducer tPrev, CollectionProducer noise);
 
 	/**
+	 * The estimate of the clean sample that a model output implies at the time {@code t}. Only the
+	 * strategy knows its process and what its model predicts, so anything that needs the estimate,
+	 * such as {@link ClassifierFreeGuidance}, obtains it here instead of assuming a parametrization.
+	 *
+	 * @param x Current noisy sample
+	 * @param modelOutput Model's prediction for {@code x}
+	 * @param t The current time, one value or one per element of {@code x}
+	 * @return Producer for the clean-sample estimate, in the shape of {@code x}
+	 */
+	CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput, CollectionProducer t);
+
+	/**
 	 * Whether {@link #step} consumes the noise it is given. The sampler samples noise for a step
 	 * only when the strategy uses it; a deterministic strategy returns false and is passed none.
 	 *

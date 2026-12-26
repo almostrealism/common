@@ -958,6 +958,8 @@ Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via
   `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
+  The projection uses the clean-sample estimate of the sampling strategy
+  (`SamplingStrategy#cleanSample`), so it holds for any prediction type.
   It lives with the other domain-neutral diffusion types (`DiffusionModel`, `DiffusionSampler`,
   `SamplingStrategy`, `DDIMSamplingStrategy`, `FlowMatchingEulerSamplingStrategy`,
   `DiffusionNoiseScheduler`) in

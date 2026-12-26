@@ -300,6 +300,12 @@ public class DiffusionSamplerTest extends TestSuiteBase {
 		}
 
 		@Override
+		public CollectionProducer cleanSample(CollectionProducer x, CollectionProducer modelOutput,
+											  CollectionProducer t) {
+			return delegate.cleanSample(x, modelOutput, t);
+		}
+
+		@Override
 		public PackedCollection sampleInitialNoise(int[] shape, Random random) {
 			return delegate.sampleInitialNoise(shape, random);
 		}

@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.diffusion;
 
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -259,13 +260,14 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 	}
 
 	/**
-	 * Beta endpoints outside {@code [0, 1)} are rejected, as is an inference step count larger than
+	 * Beta endpoints outside {@code (0, 1)} are rejected (a zero beta would leave the first timestep
+	 * without noise, where the posterior is undefined), as is an inference step count larger than
 	 * the training step count for the leading and trailing spacings; the linspace spacing accepts
 	 * such a count and repeats timesteps.
 	 */
 	@Test(timeout = 120000)
 	public void scheduleBoundsAreRejected() {
-		double[][] endpoints = { { -0.1, 0.01 }, { 0.001, 1.0 }, { Double.NaN, 0.01 } };
+		double[][] endpoints = { { -0.1, 0.01 }, { 0.0, 0.01 }, { 0.001, 1.0 }, { Double.NaN, 0.01 } };
 		for (double[] ends : endpoints) {
 			try {
 				BetaSchedule.LINEAR.alphas(10, ends[0], ends[1]);
@@ -287,6 +289,33 @@ public class DiffusionNoiseSchedulerTests extends TestSuiteBase {
 		}
 
 		Assert.assertArrayEquals(new int[] { 1, 1, 0, 0 }, TimestepSpacing.LINSPACE.timesteps(2, 4));
+	}
+
+	/**
+	 * A timestep index beyond either end of the schedule reads the value at that end, never memory
+	 * outside the schedule: one step past the last timestep is what a DDIM step looks up for an
+	 * element waiting at the last timestep. That element is returned unchanged.
+	 */
+	@Test(timeout = 120000)
+	public void indicesBeyondTheScheduleReadItsEnds() {
+		int steps = 4;
+		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(steps, new Random(1));
+		PackedCollection one = new PackedCollection(shape(6)).fill(1.0);
+		PackedCollection zero = new PackedCollection(shape(6));
+
+		double[] signal = scheduler.addNoise(one, zero, c(shape(6), -1, 0, 1, 3, 4, 9)).evaluate().toArray();
+		int[] nearest = { 0, 0, 1, 3, 3, 3 };
+		for (int i = 0; i < nearest.length; i++) {
+			Assert.assertEquals("element " + i,
+					Math.sqrt(scheduler.getAlphaCumprod(nearest[i])), signal[i], 1e-5);
+		}
+
+		CollectionProducer last = c(shape(6), 3, 3, 3, 3, 3, 3);
+		for (double eta : new double[] { 0.0, 1.0 }) {
+			double[] waiting = scheduler.stepDDIM(cp(one), cp(one), last, last, eta, cp(one),
+					PredictionType.EPSILON).evaluate().toArray();
+			Assert.assertArrayEquals("eta=" + eta, one.toArray(), waiting, 0.0);
+		}
 	}
 
 	/**
