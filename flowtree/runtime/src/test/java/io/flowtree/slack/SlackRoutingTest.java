@@ -243,7 +243,7 @@ public class SlackRoutingTest extends TestSuiteBase {
     public void testFindWorkstreamByBranch() {
         SlackNotifier notifier = new SlackNotifier(null);
 
-        Workstream ws1 = new Workstream("ws-rings", "C_RINGS", "#rings");
+        Workstream ws1 = new Workstream("ws-app", "C_APP", "#app");
         ws1.setDefaultBranch("feature/new-decoder");
 
         Workstream ws2 = new Workstream("ws-common", "C_COMMON", "#common");
@@ -278,10 +278,10 @@ public class SlackRoutingTest extends TestSuiteBase {
         wsCommon.setRepoUrl("git@github.com:almostrealism/common.git");
         notifier.registerWorkstream(wsCommon);
 
-        Workstream wsRings = new Workstream("C_RINGS", "#w-audio-prototypes-rings");
-        wsRings.setDefaultBranch("feature/audio-prototypes");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        notifier.registerWorkstream(wsRings);
+        Workstream wsApp = new Workstream("C_APP", "#w-audio-prototypes-app");
+        wsApp.setDefaultBranch("feature/audio-prototypes");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -308,7 +308,7 @@ public class SlackRoutingTest extends TestSuiteBase {
             assertTrue("Error should name the branch involved",
                     error.contains("feature/audio-prototypes"));
             assertTrue("Error should mention both repositories",
-                    error.contains("common") && error.contains("ringsdesktop"));
+                    error.contains("common") && error.contains("downstream-app"));
         } finally {
             endpoint.stop();
         }
@@ -326,10 +326,10 @@ public class SlackRoutingTest extends TestSuiteBase {
         wsCommon.setRepoUrl("git@github.com:almostrealism/common.git");
         notifier.registerWorkstream(wsCommon);
 
-        Workstream wsRings = new Workstream("C_RINGS", "#w-audio-prototypes-rings");
-        wsRings.setDefaultBranch("feature/audio-prototypes");
-        wsRings.setRepoUrl("git@github.com:almostrealism/ringsdesktop.git");
-        notifier.registerWorkstream(wsRings);
+        Workstream wsApp = new Workstream("C_APP", "#w-audio-prototypes-app");
+        wsApp.setDefaultBranch("feature/audio-prototypes");
+        wsApp.setRepoUrl("git@github.com:almostrealism/downstream-app.git");
+        notifier.registerWorkstream(wsApp);
 
         FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
         endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
@@ -380,7 +380,7 @@ public class SlackRoutingTest extends TestSuiteBase {
             int port = endpoint.getListeningPort();
             String body = "{\"prompt\":\"Do something\","
                     + "\"targetBranch\":\"feature/audio-prototypes\","
-                    + "\"repoUrl\":\"git@github.com:almostrealism/ringsdesktop.git\"}";
+                    + "\"repoUrl\":\"git@github.com:almostrealism/downstream-app.git\"}";
 
             HttpURLConnection conn = (HttpURLConnection) new URL(
                     "http://localhost:" + port + "/api/submit").openConnection();
