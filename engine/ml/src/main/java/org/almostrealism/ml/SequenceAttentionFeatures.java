@@ -906,18 +906,15 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
 				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
 
-		CollectionProducer mask = null;
+		CollectionProducer mask = zeros(scoresShape);
 		if (right < scoresShape.length(keyAxis) - 1) {
-			mask = greaterThan(keyIndex, right == 0 ? queryIndex : queryIndex.add(c(right)),
-					c(-MASKED_LOGIT_PENALTY), c(0.0));
+			mask = mask.add(greaterThan(keyIndex, queryIndex.add(c(right)), c(-MASKED_LOGIT_PENALTY), c(0.0)));
 		}
 		if (left < scoresShape.length(queryAxis) - 1) {
-			CollectionProducer beforeWindow = greaterThan(queryIndex, left == 0 ? keyIndex : keyIndex.add(c(left)),
-					c(-MASKED_LOGIT_PENALTY), c(0.0));
-			mask = mask == null ? beforeWindow : mask.add(beforeWindow);
+			mask = mask.add(greaterThan(queryIndex, keyIndex.add(c(left)), c(-MASKED_LOGIT_PENALTY), c(0.0)));
 		}
 
-		return mask == null ? zeros(scoresShape) : mask;
+		return mask;
 	}
 
 	/**

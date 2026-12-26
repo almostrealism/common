@@ -581,7 +581,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		shapes.forEach((key, expected) -> {
 			PackedCollection weight = weights.get(key);
 			if (weight == null) {
-				throw new IllegalArgumentException("Missing weight " + key);
+				throw new IllegalArgumentException("Missing weight " + key + " of shape " + expected);
 			}
 
 			if (!Arrays.equals(expected.extent(), weight.getShape().extent())) {

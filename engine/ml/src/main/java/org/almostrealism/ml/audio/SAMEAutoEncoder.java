@@ -26,7 +26,6 @@ import org.almostrealism.ml.TransformerResamplingFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightGroup;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -235,7 +234,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * The parameters this autoencoder's own stages read from a checkpoint, mapped from the key to the
 	 * tensor shape: both resampling blocks and the latent projections with their biases. The
 	 * {@link Bottleneck} is given to the autoencoder already built, so its parameters are its own and
-	 * are not listed. The structure alone determines the map.
+	 * are not listed (see {@link SoftNormBottleneck#weightShapes(int)} for the released ones). The
+	 * structure alone determines the map.
 	 *
 	 * @return weight key to shape, insertion-ordered
 	 */
@@ -420,8 +420,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * {@code weight} of the given shape and, when the checkpoint stores one, {@code bias}, as
 	 * {@link #weightShapes()} lists them. The projection itself is the {@code channel_projection} layer
 	 * that {@value #AUTOENCODER_ASSET} calls, and its dense layer rejects a weight whose row width is
-	 * not the input's channel count. This method checks the checkpoint as it is loaded, naming the key
-	 * and the shape {@link #weightShapes()} gives it when the tensor stored there has another shape.
+	 * not the input's channel count. {@link StateDictionary#requireShapes(Map)} checks the weight here,
+	 * before the layer is built. The bias is not required, since a checkpoint may store none.
 	 *
 	 * @param key      weight key prefix
 	 * @param expected the weight shape, {@code [out, in]}
@@ -430,11 +430,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 *                                  {@code expected}
 	 */
 	private WeightGroup latentProjection(String key, TraversalPolicy expected) {
-		PackedCollection weight = weights.get(key + ".weight");
-		if (weight == null || !Arrays.equals(weight.getShape().extent(), expected.extent())) {
-			throw new IllegalArgumentException(key + ".weight must have shape " + expected);
-		}
-
+		weights.requireShapes(Map.of(key + ".weight", expected));
 		return weights.group(key);
 	}
 

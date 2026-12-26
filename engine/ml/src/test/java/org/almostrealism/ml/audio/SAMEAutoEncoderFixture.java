@@ -26,6 +26,7 @@ import org.almostrealism.ml.StateDictionary;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Builds a small {@link SAMEAutoEncoder} over synthetic weights: two audio channels folded two
@@ -70,6 +71,20 @@ public class SAMEAutoEncoderFixture implements CodeFeatures {
 	 */
 	public SAMEAutoEncoderFixture(boolean sliding) {
 		this.sliding = sliding;
+	}
+
+	/**
+	 * A released autoencoder over the zero-filled parameters of its bottleneck and no other weight, for
+	 * reading its manifest and its alignment, neither of which needs a checkpoint.
+	 *
+	 * @param release the factory of the release, {@link SAMEAutoEncoder#small} or {@link SAMEAutoEncoder#large}
+	 * @return the autoencoder
+	 */
+	public static SAMEAutoEncoder unloaded(Function<StateDictionary, SAMEAutoEncoder> release) {
+		Map<String, PackedCollection> bottleneck = new HashMap<>();
+		SoftNormBottleneck.weightShapes(SAMEAutoEncoder.LATENT_DIM)
+				.forEach((key, shape) -> bottleneck.put(key, new PackedCollection(shape)));
+		return release.apply(new StateDictionary(bottleneck));
 	}
 
 	/**

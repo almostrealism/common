@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Countable;
@@ -38,6 +39,7 @@ import org.almostrealism.model.DefaultBlock;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.Random;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -1301,10 +1303,11 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param axis         the axis the factors index (never the batch axis)
 	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
 	 * @param requirements optional compute requirements
-	 * @return the constructed scaling {@link CellularLayer}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         the factors are the constant one
 	 */
-	default CellularLayer scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
-								ComputeRequirement... requirements) {
+	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
+						ComputeRequirement... requirements) {
 		return scale(shape, axis, factors, Collections.emptyList(), requirements);
 	}
 
@@ -1323,16 +1326,25 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * it the factors are captured as a constant and the re-parameterization never trains. Passing an
 	 * empty list reproduces the weightless overload exactly.</p>
 	 *
+	 * <p>Factors {@link Algebraic#getConstant(Object) known to be the constant} one change nothing, so
+	 * without weights the result is a pass-through that builds no operation of its own.</p>
+	 *
 	 * @param shape        the input and output shape, whose first axis is the batch
 	 * @param axis         the axis the factors index (never the batch axis)
 	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
 	 * @param weights      the collections {@code factors} is built from, registered as the layer's
 	 *                     learnable parameters (empty for the weightless behaviour)
 	 * @param requirements optional compute requirements
-	 * @return the constructed scaling {@link CellularLayer}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         the factors are the constant one and there are no {@code weights}
 	 */
-	default CellularLayer scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
-								List<PackedCollection> weights, ComputeRequirement... requirements) {
+	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
+						List<PackedCollection> weights, ComputeRequirement... requirements) {
+		OptionalDouble constant = Algebraic.getConstant(broadcast(shape, axis, factors));
+		if (weights.isEmpty() && constant.isPresent() && constant.getAsDouble() == 1.0) {
+			return passThrough(shape);
+		}
+
 		return layer("scaleAlongAxis", shape, shape,
 				input -> c(input).multiply(broadcast(shape, axis, factors)), weights, requirements);
 	}

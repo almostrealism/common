@@ -23,6 +23,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.model.Block;
@@ -34,6 +35,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -491,6 +493,40 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		TraversalPolicy maps = shape(1, 2, 3, 4);
 		CollectionProducer map = cp(new PackedCollection(maps));
 		Assert.assertSame(map, map.multiply(broadcast(maps, 1, constant(shape(1, 2), 1.0))));
+	}
+
+	/**
+	 * A per-axis scale by the constant one is a pass-through: it hands on the very producer it is given,
+	 * so differential attention with a lambda of one builds the operations of one that subtracts its
+	 * second map whole. A scale by any other constant, or one with a weight to train, computes.
+	 */
+	@Test(timeout = 60000)
+	public void constantOneAxisScaleIsAPassThrough() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		CollectionProducer ones = constant(shape(1, 2), 1.0);
+		Producer<PackedCollection> map = cp(new PackedCollection(maps));
+
+		Assert.assertSame(map, forwarded(scale(maps, 1, ones), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, 1, constant(shape(1, 2), 0.5)), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, 1, ones, List.of(PackedCollection.of(1.0))), map));
+	}
+
+	/**
+	 * The producer a block hands to its receptor when {@code input} is pushed to it.
+	 *
+	 * @param block the block
+	 * @param input the input
+	 * @return the output producer
+	 */
+	private Producer<PackedCollection> forwarded(Block block, Producer<PackedCollection> input) {
+		List<Producer<PackedCollection>> received = new ArrayList<>();
+		block.getForward().setReceptor(output -> {
+			received.add(output);
+			return new OperationList();
+		});
+		block.getForward().push(input);
+		assertEquals(1, received.size());
+		return received.get(0);
 	}
 
 	/** A window extending a negative number of positions before the query is rejected. */

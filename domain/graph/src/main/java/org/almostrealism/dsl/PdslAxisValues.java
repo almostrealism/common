@@ -33,9 +33,11 @@ import org.almostrealism.collect.CollectionProducer;
  * {@code [batch, length(axis)]}, so values of a matching count but another layout, transposed or
  * flat, would silently be paired with the wrong batch entries and positions. A stage therefore
  * obtains its values through {@link #forInput(TraversalPolicy)}, which hands them out only once
- * they are checked against the input the stage is placed on and rejects any other layout. A
- * primitive creates the values with {@link PdslPrimitiveContext#toAxisValues}, which normalizes
- * the argument the way every tensor argument is normalized.</p>
+ * they are checked against the input the stage is placed on and rejects any other layout. A single
+ * value has no layout to misread and is shared by every batch entry and position, the scalar
+ * broadcast that every declared {@code producer([shape])} parameter accepts. A primitive creates
+ * the values with {@link PdslPrimitiveContext#toAxisValues}, which normalizes the argument the way
+ * every tensor argument is normalized.</p>
  */
 public final class PdslAxisValues {
 
@@ -64,10 +66,11 @@ public final class PdslAxisValues {
 	/**
 	 * Returns the values for the input of the stage they are placed on, once they are checked
 	 * against it: the axis must be a non-batch axis of the input, and the values must be exactly
-	 * {@code [batch, length(axis)]}, one per batch entry and position of the axis.
+	 * {@code [batch, length(axis)]}, one per batch entry and position of the axis. A single value is
+	 * repeated for every batch entry and position; a constant stays a constant.
 	 *
 	 * @param inputShape the stage's input shape
-	 * @return the values, normalized to a producer
+	 * @return the values, {@code [batch, length(axis)]}, normalized to a producer
 	 * @throws PdslParseException if the axis or the shape of the values does not fit the input
 	 */
 	public CollectionProducer forInput(TraversalPolicy inputShape) {
@@ -77,6 +80,12 @@ public final class PdslAxisValues {
 		}
 
 		TraversalPolicy valueShape = values.getShape();
+		if (valueShape.getTotalSizeLong() == 1) {
+			int batch = inputShape.length(0);
+			int length = inputShape.length(axis);
+			return values.reshape(1).repeat(batch * length).reshape(batch, length);
+		}
+
 		if (valueShape.getDimensions() != 2
 				|| valueShape.length(0) != inputShape.length(0)
 				|| valueShape.length(1) != inputShape.length(axis)) {

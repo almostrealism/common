@@ -453,7 +453,7 @@ means neither the code nor a test settles it.
 | `sin` | `sin()` | preserved; applies sine element-wise | `PdslBuiltins.callTrigonometric` (`layer` around `sin`) | input: passes (the sine producer defines its own derivative) |
 | `snake` | `snake(alpha, beta)` | `[batch, ch, len]` preserved; `alpha`, `beta` `[ch]` | `ActivationFeatures.snake` | input: passes; `alpha`, `beta`: **constant**. They are copied into pre-broadcast tensors at build time and not registered as weights, so they do not train despite the "learnable" name. |
 | `scale` | `scale(f)` | preserved; `f` normalized to shape `[1]` (number, collection or producer) | `LayerFeatures.layer` around `multiply` | input: passes; `f`: **constant**. Under vectorized `for each channel`, `scale(bank[channel])` takes a `[channels]` bank. |
-| `scale` | `scale(factors, axis)`, `scale(factors, axis, w1, ..., wN)` | preserved; `factors` `[batch, length(axis)]`, one factor per batch entry and position along `axis` (a 0 masks a position) | `LayerFeatures.scale(shape, axis, factors, weights)` | input: passes; `factors`: constant, **except** that the non-null `w1..wN` it was computed from are registered weights and train (`DifferentialAttentionAssetTest.theLearnedLambdaReceivesItsGradient`) |
+| `scale` | `scale(factors, axis)`, `scale(factors, axis, w1, ..., wN)` | preserved; `factors` `[batch, length(axis)]`, one factor per batch entry and position along `axis` (a 0 masks a position); a pass-through when `factors` is the constant 1 and no weight is given | `LayerFeatures.scale(shape, axis, factors, weights)` | input: passes; `factors`: constant, **except** that the non-null `w1..wN` it was computed from are registered weights and train (`DifferentialAttentionAssetTest.theLearnedLambdaReceivesItsGradient`) |
 | `add` | `add(t)` (a collection or producer) | preserved; `t`'s shape must be the input's trailing axes, and `t` is added to every block of them: a `[13, 1280]` position table to each chunk of a `[chunks, 13, 1280]` input | `LayerFeatures.addBroadcast` | input: passes; `t`: **constant** |
 | `modulate` | `modulate(factors, offsets, axis)` | preserved; `factors` and `offsets` each `[batch, length(axis)]`: every element is multiplied by the factor of its batch entry and position along `axis` and has that position's offset added, `factor * x + offset`, across the other non-batch axes. Along axis 2 of a `[batch, seq_len, dim]` activation this is the feature-wise affine (FiLM) modulation of adaptive layer normalization | `LayerFeatures.modulate(shape, axis, factors, offsets)` | input: passes, times the factors (`ModulatePrimitiveTest.axisModulationPassesTheGradientTimesItsFactors`); `factors`, `offsets`: constant |
 
@@ -523,7 +523,8 @@ PdslLoader loader = new PdslLoader(MyPrimitives::registerWith);
   one value per batch entry and position of an axis of the stage input, such as the mask of
   `key_mask`: it returns a `PdslAxisValues`, whose `forInput(inputShape)` hands the values to the
   stage only once they are exactly `[batch, length(axis)]` for that input, so a transposed or flat
-  tensor of the right count is rejected rather than reshaped by the broadcast. The along-axis
+  tensor of the right count is rejected rather than reshaped by the broadcast. A single value is
+  shared by every batch entry and position. The along-axis
   built-ins (`scale(factors, axis)`, `modulate`) check their values the same way.
   `channels()`, `signalSize()` and `setChannels(int)` read and update the
   multi-channel environment. The static `toInt`, `toInts` and `toDouble` are the shared numeric

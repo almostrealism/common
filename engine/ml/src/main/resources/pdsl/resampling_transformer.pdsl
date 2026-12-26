@@ -30,12 +30,11 @@
  *             dynamic_tanh(pre_norm)          tanh-squashed, scaled, shifted
  *             dense(to_qkv)                   Q1 K1 V Q2 K2 side by side  [chunks, chunk_len, 5 * dim]
  *             reshape                         one dim-wide section each   [chunks, chunk_len, 5, dim]
- *             accum_blocks:
+ *             differential_maps               lambda = 1: the second map is subtracted whole
  *               attention_map_qk_dyt(Q1 = 0, K1 = 1, V = 2, window)       [chunks, heads, chunk_len, head_dim]
  *               attention_map_qk_dyt(Q2 = 3, K2 = 4, V = 2, window)       [chunks, heads, chunk_len, head_dim]
- *                 scale(-1)                   negated, so that the sum subtracts it
- *             merge_heads                     map1 - map2, heads joined   [chunks, chunk_len, dim]
- *             dense(to_out)                   the output projection       [chunks, chunk_len, dim]
+ *               merge_heads                   map1 - map2, heads joined   [chunks, chunk_len, dim]
+ *               dense(to_out)                 the output projection       [chunks, chunk_len, dim]
  *   accum   x = x + gated feed-forward of x
  *             dynamic_tanh(ff_norm)                                       [chunks, chunk_len, dim]
  *             glu_feed_forward:
@@ -77,25 +76,20 @@ layer resampling_transformer_layer(chunks: int, chunk_len: int, heads: int, head
         dynamic_tanh(weights.pre_norm.alpha, weights.pre_norm.gamma, weights.pre_norm.beta)
         dense(self_attn.to_qkv.weight)
         reshape([chunks, chunk_len, 5, heads * head_dim])
-        accum_blocks(
-            {
-                attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 0, 1, 2,
-                                     self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
-                                     self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
-                                     weights.rope.inv_freq, every_position, every_key,
-                                     window, block, halo)
-            },
-            {
-                attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 3, 4, 2,
-                                     self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
-                                     self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
-                                     weights.rope.inv_freq, every_position, every_key,
-                                     window, block, halo)
-                scale(-1)
-            }
+        differential_maps(
+            chunks, chunk_len, heads, head_dim,
+            attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 0, 1, 2,
+                                 self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
+                                 self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
+                                 weights.rope.inv_freq, every_position, every_key,
+                                 window, block, halo),
+            attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 3, 4, 2,
+                                 self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
+                                 self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
+                                 weights.rope.inv_freq, every_position, every_key,
+                                 window, block, halo),
+            dense(self_attn.to_out.weight), 1, null, null, null, null
         )
-        merge_heads(chunks, chunk_len, heads, head_dim)
-        dense(self_attn.to_out.weight)
     }
 
     // Residual gated feed-forward.

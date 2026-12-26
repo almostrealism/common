@@ -19,7 +19,6 @@ package org.almostrealism.ml.audio;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.ResamplingConfig;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -63,9 +62,6 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 	/** Context tokens: the padded prompt plus the duration token. */
 	private static final int COND_SEQ_LEN = 257;
 
-	/** Latent channels of both released autoencoders. */
-	private static final int LATENT_DIM = 256;
-
 	/** Column names of the rows {@link #measure} returns. */
 	private static final String HEADER =
 			"stage | build+compile+first run ms | second run ms | kernels | tracked before MB"
@@ -83,10 +79,8 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 		List<String> failures = new ArrayList<>();
 		MemoryPeakSampler sampler = new MemoryPeakSampler().start();
 		try {
-			measureDecode("SAME-S decode", SAMEAutoEncoder.smallEncoderConfig(), SAMEAutoEncoder.smallDecoderConfig(),
-					SAMEAutoEncoder::small, sampler, rows, failures);
-			measureDecode("SAME-L decode", SAMEAutoEncoder.largeEncoderConfig(), SAMEAutoEncoder.largeDecoderConfig(),
-					SAMEAutoEncoder::large, sampler, rows, failures);
+			measureDecode("SAME-S decode", SAMEAutoEncoder::small, sampler, rows, failures);
+			measureDecode("SAME-L decode", SAMEAutoEncoder::large, sampler, rows, failures);
 			measureStep("small DiT step", StableAudio3.smallTransformer(COND_DIM, COND_SEQ_LEN), sampler, rows, failures);
 			measureStep("medium DiT step", StableAudio3.mediumTransformer(COND_DIM, COND_SEQ_LEN), sampler, rows, failures);
 		} finally {
@@ -102,23 +96,15 @@ public class StableAudio3MediumMeasurementTest extends TestSuiteBase {
 	 * Measures compiling and running an autoencoder's decoder for the clip.
 	 *
 	 * @param stage    the name of the stage
-	 * @param encoder  the encoder resampling configuration
-	 * @param decoder  the decoder resampling configuration
 	 * @param factory  builds the released autoencoder from its weights
 	 * @param sampler  the memory sampler
 	 * @param rows     the table to add the stage's row to
 	 * @param failures the failures to add the stage's failure to
 	 */
-	private void measureDecode(String stage, ResamplingConfig encoder, ResamplingConfig decoder,
-							   Function<StateDictionary, SAMEAutoEncoder> factory, MemoryPeakSampler sampler,
-							   List<String> rows, List<String> failures) {
-		Map<String, TraversalPolicy> shapes = new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
-				new PatchedPretransform(2, 256), encoder, decoder, LATENT_DIM,
-				new SoftNormBottleneck(LATENT_DIM, new PackedCollection(shape(1, LATENT_DIM, 1)),
-						new PackedCollection(shape(1, LATENT_DIM, 1)))).weightShapes();
-		shapes.put("bottleneck.scaling_factor", new TraversalPolicy(1, LATENT_DIM, 1));
-		shapes.put("bottleneck.bias", new TraversalPolicy(1, LATENT_DIM, 1));
-		shapes.put("bottleneck.running_std", new TraversalPolicy(1));
+	private void measureDecode(String stage, Function<StateDictionary, SAMEAutoEncoder> factory,
+							   MemoryPeakSampler sampler, List<String> rows, List<String> failures) {
+		Map<String, TraversalPolicy> shapes = SAMEAutoEncoderFixture.unloaded(factory).weightShapes();
+		shapes.putAll(SoftNormBottleneck.weightShapes(SAMEAutoEncoder.LATENT_DIM));
 
 		measure(stage, shapes, sampler, rows, failures, weights -> {
 			Block block = factory.apply(weights).decoder(1, LATENT_LEN);

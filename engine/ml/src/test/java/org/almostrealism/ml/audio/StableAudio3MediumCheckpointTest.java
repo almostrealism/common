@@ -80,7 +80,7 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void autoencoderReadsThePublishedTensors() {
-		Map<String, TraversalPolicy> actual = largeAutoencoder().weightShapes();
+		Map<String, TraversalPolicy> actual = SAMEAutoEncoderFixture.unloaded(SAMEAutoEncoder::large).weightShapes();
 		assertSameManifest(publishedAutoencoder(), actual);
 
 		Map<String, TraversalPolicy> decoder = new LinkedHashMap<>();
@@ -283,24 +283,10 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void mediumMaximumIsTheAlignedPublishedDuration() {
-		SAMEAutoEncoder autoencoder = largeAutoencoder();
+		SAMEAutoEncoder autoencoder = SAMEAutoEncoderFixture.unloaded(SAMEAutoEncoder::large);
 		assertEquals(StableAudio3.MEDIUM_MAX_SAMPLES,
 				autoencoder.alignedAudioLength(StableAudio3.SAMPLE_RATE, 380.0));
 		assertEquals(StableAudio3.MEDIUM_MAX_SAMPLES, autoencoder.alignedAudioLength(StableAudio3.MEDIUM_MAX_SAMPLES));
-	}
-
-	/**
-	 * A SAME-L autoencoder over an empty state dictionary, for reading its manifest and alignment.
-	 *
-	 * @return the autoencoder
-	 */
-	private SAMEAutoEncoder largeAutoencoder() {
-		int latent = SAMEAutoEncoder.LATENT_DIM;
-		return new SAMEAutoEncoder(new StateDictionary(new HashMap<>()),
-				new PatchedPretransform(2, 256), SAMEAutoEncoder.largeEncoderConfig(),
-				SAMEAutoEncoder.largeDecoderConfig(), latent,
-				new SoftNormBottleneck(latent, new PackedCollection(shape(1, latent, 1)),
-						new PackedCollection(shape(1, latent, 1))));
 	}
 
 	/**
