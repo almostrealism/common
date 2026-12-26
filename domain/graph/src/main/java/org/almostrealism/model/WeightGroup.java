@@ -16,14 +16,18 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * A set of named weight tensors organized by a dotted naming hierarchy, such as the weights of a
@@ -37,8 +41,24 @@ import java.util.List;
  *
  * <p>This is the contract a model description reads its weights through, independent of where they
  * came from or how they are stored.</p>
+ *
+ * <p>A group whose tensors are computed on the device from what was stored (decoded from an
+ * encoded checkpoint format, for example) fills them in its {@link #setup()}. A {@link Model}
+ * built over the group runs that setup as part of its own, so the tensors are filled when the
+ * model is compiled, before any forward pass reads them.</p>
  */
-public interface WeightGroup extends CollectionFeatures {
+public interface WeightGroup extends CollectionFeatures, Setup {
+
+	/**
+	 * Returns the operations that fill this group's computed tensors. A group whose tensors are
+	 * all stored as they are read has none, which is the default.
+	 *
+	 * @return the setup operations
+	 */
+	@Override
+	default Supplier<Runnable> setup() {
+		return new OperationList("weight group setup");
+	}
 
 	/**
 	 * Returns the weight with the given name.
@@ -58,6 +78,20 @@ public interface WeightGroup extends CollectionFeatures {
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
 	 */
 	PackedCollection require(String key);
+
+	/**
+	 * Returns the weight with the given name, requiring it to have a given shape: a checkpoint's
+	 * published shape, for example, before its contents are read in a particular layout.
+	 *
+	 * @param key      the weight's name within this group
+	 * @param expected the shape it must have
+	 * @return the weight
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}, or it has
+	 *                                  another shape
+	 */
+	default PackedCollection require(String key, TraversalPolicy expected) {
+		return Shape.requireShape(key, require(key), expected);
+	}
 
 	/**
 	 * Returns the values of the weight with the given name as a {@link CollectionProducer}, the
@@ -108,6 +142,25 @@ public interface WeightGroup extends CollectionFeatures {
 			throw new IllegalArgumentException("Cannot " + operation + ": the group has no members");
 		}
 		return members.get(0);
+	}
+
+	/**
+	 * Returns the member at a position of {@link #members()}: for a checkpoint's
+	 * {@code model.layers}, member {@code i} is layer {@code i}. This is how a model that treats
+	 * its layers differently by position, such as one alternating two kinds of attention, reads
+	 * the weights of a particular layer.
+	 *
+	 * @param index the member's position, from zero
+	 * @return the weights under that member
+	 * @throws IllegalArgumentException if the group has no member at {@code index}
+	 */
+	default WeightGroup member(int index) {
+		List<String> members = members();
+		if (index < 0 || index >= members.size()) {
+			throw new IllegalArgumentException("No member " + index + " in a group of "
+					+ members.size() + " members");
+		}
+		return group(members.get(index));
 	}
 
 	/**

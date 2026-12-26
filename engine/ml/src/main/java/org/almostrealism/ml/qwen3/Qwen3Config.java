@@ -223,10 +223,11 @@ public class Qwen3Config extends TransformerConfig {
 	 * its residual stream — need not. This method therefore does not re-impose that division; it
 	 * checks the grouped-query-attention grouping and that the counts and sizes are positive.
 	 *
+	 * @return this configuration
 	 * @throws IllegalStateException if {@code kvHeadCount} does not divide {@code headCount}, or if a
 	 *                               count or size is not positive
 	 */
-	public void validate() {
+	public Qwen3Config validate() {
 		if (headCount % kvHeadCount != 0) {
 			throw new IllegalStateException(
 				String.format("headCount (%d) must be divisible by kvHeadCount (%d)",
@@ -239,6 +240,8 @@ public class Qwen3Config extends TransformerConfig {
 		if (vocabSize <= 0 || seqLen <= 0) {
 			throw new IllegalStateException("Vocabulary size and sequence length must be positive");
 		}
+
+		return this;
 	}
 
 	/**

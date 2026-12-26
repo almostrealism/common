@@ -131,6 +131,34 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * MXFP4: two blocks of 32 E2M1 codes, each block an exponent byte {@code e} followed by 16
+	 * bytes holding the first 16 codes in their low nibbles and the last 16 in their high nibbles;
+	 * {@code x = fp4(q) 2^(e - 127)}.
+	 */
+	@Test(timeout = 120000)
+	public void mxfp4() throws IOException {
+		double[] fp4 = { 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+				-0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0 };
+		int[] e = { 127, 129 };
+		int[] q = new int[64];
+		for (int i = 0; i < 64; i++) q[i] = (i * 7) % 16;
+
+		ByteBuffer data = GgufTestFile.le(34);
+		for (int b = 0; b < 2; b++) {
+			data.put((byte) e[b]);
+			for (int j = 0; j < 16; j++) data.put((byte) (q[b * 32 + j] | (q[b * 32 + j + 16] << 4)));
+		}
+
+		StateDictionary weights = load(GgmlType.MXFP4, new long[] { 64 }, data.array());
+		double[] x = assertValues(weights, i -> fp4[q[i]] * Math.pow(2.0, e[i / 32] - 127));
+
+		Assert.assertEquals(6.0, x[1], 0.0);     // code 7 = 6.0, scale 2^0
+		Assert.assertEquals(-4.0, x[2], 0.0);    // code 14 = -4.0, scale 2^0
+		Assert.assertEquals(24.0, x[33], 0.0);   // code 231 % 16 = 7 = 6.0, scale 2^2
+		weights.destroy();
+	}
+
+	/**
 	 * Q4_1: one block of 32 4-bit codes with a half-precision scale and minimum;
 	 * {@code x = d q + m}.
 	 */
@@ -346,6 +374,42 @@ public class GgufQuantizationTest extends TestSuiteBase {
 
 		weights.destroy();
 		Assert.assertNull("the replaced quantised tensor was not released", original.getPlanes());
+	}
+
+	/**
+	 * {@link BlockQuantizedTensor#decodeTo} writes nothing until its operation runs, then writes
+	 * the dequantised values into the destination; a destination of another shape, even one with
+	 * the same number of elements, is rejected when the operation is built.
+	 */
+	@Test(timeout = 120000)
+	public void decodeToWritesDequantisedValues() throws IOException {
+		ByteBuffer data = GgufTestFile.le(34).put(GgufTestFile.f16(0.5f));
+		for (int i = 0; i < 32; i++) data.put((byte) i);
+
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32 }, data.array());
+		try (PackedCollection destination = new PackedCollection(32);
+			 PackedCollection misshapen = new PackedCollection(4, 8)) {
+			BlockQuantizedTensor tensor = weights.getQuantized("w");
+			destination.fill(-1.0);
+
+			Runnable decode = tensor.decodeTo("decode w", destination).get();
+			Assert.assertEquals(-1.0, destination.toDouble(5), 0.0);
+
+			decode.run();
+			double[] values = destination.toArray();
+			for (int i = 0; i < 32; i++) {
+				Assert.assertEquals("element " + i, 0.5 * i, values[i], 0.0);
+			}
+
+			try {
+				tensor.decodeTo("decode w", misshapen);
+				Assert.fail("accepted a destination of shape " + misshapen.getShape());
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("decode w"));
+			}
+		} finally {
+			weights.destroy();
+		}
 	}
 
 	/**

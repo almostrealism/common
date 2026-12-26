@@ -1,0 +1,38 @@
+/**
+ * Fixtures for top_k_router with a bias: a mixture whose experts are each one dense projection,
+ * routed to two of its members by a router with a bias, with a null bias, with none, or with a
+ * number where the bias belongs.
+ *
+ * Arguments:
+ *   router   the router weights, [experts, dim]
+ *   bias     the router bias, [experts]
+ *   experts  a group with one member per expert, each holding a [dim, dim] weight w
+ */
+
+/** Two experts chosen by router scores with a bias added. */
+layer biased(router: weight, bias: weight, experts: checkpoint) {
+    mixture experts as e by top_k_router(router, bias, 2, true) {
+        dense(e.w)
+    }
+}
+
+/** Two experts chosen by a router whose bias is null, which is no bias. */
+layer null_bias(router: weight, experts: checkpoint) {
+    mixture experts as e by top_k_router(router, null, 2, true) {
+        dense(e.w)
+    }
+}
+
+/** Two experts chosen by a router with no bias. */
+layer unbiased(router: weight, experts: checkpoint) {
+    mixture experts as e by top_k_router(router, 2, true) {
+        dense(e.w)
+    }
+}
+
+/** A number where the bias belongs, which is rejected. */
+layer scalar_bias(router: weight, experts: checkpoint) {
+    mixture experts as e by top_k_router(router, 3.0, 2, true) {
+        dense(e.w)
+    }
+}

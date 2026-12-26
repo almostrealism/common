@@ -8,8 +8,12 @@
  * only binds the flat checkpoint tensors and loads this model, so there is one definition of the
  * structure and it is here.
  *
- * Llama 2 is a multi-head (not grouped-query) pre-norm transformer with no projection biases and
- * no QK-norm, so each layer is the plain `transformer` layer of transformer.pdsl. It differs from
+ * Llama 2 is a pre-norm transformer with no projection biases and no QK-norm, so each layer is the
+ * plain `transformer` layer of transformer.pdsl. The smaller checkpoints are multi-head
+ * (kv_heads == heads); the larger ones use grouped-query attention, with kv_heads < heads key and
+ * value heads each serving heads / kv_heads query heads. The key and value projections are
+ * therefore kv_heads * head_size rows tall, and the attention layer repeats each key/value head
+ * for its group before writing the caches. It differs from
  * the Qwen decoders (qwen2.pdsl / qwen3.pdsl) only in how the checkpoint stores the weights: the
  * llama2.c format holds each weight as a single tensor with a leading layer axis, so this model
  * takes those flat tensors and slices each layer's view with range(...) inside a `for` loop,
@@ -23,9 +27,11 @@
  * value caches are allocated fresh by zeros(...) and persist across forward passes.
  *
  * Arguments:
- *   settings   dim, hidden_dim, layers, heads and seq_len of the checkpoint
+ *   settings   dim, hidden_dim, layers, heads, kv_heads and seq_len of the checkpoint
  *   rms_att    per-layer pre-attention RMSNorm scales            [layers, dim]
- *   wq wk wv wo  per-layer attention projections                 [layers, dim, dim]
+ *   wq wo      per-layer query and output projections            [layers, dim, dim]
+ *   wk wv      per-layer key and value projections               [layers, kv_dim, dim]
+ *              where kv_dim = kv_heads * (dim / heads)
  *   rms_ffn    per-layer pre-feed-forward RMSNorm scales         [layers, dim]
  *   w1 w3      per-layer SwiGLU gate and up projections          [layers, hidden_dim, dim]
  *   w2         per-layer SwiGLU down projection                  [layers, dim, hidden_dim]
@@ -51,12 +57,15 @@ model llama2(settings: model_settings,
              rms_final: weight, freq_cis: weight, wcls: weight,
              position: scalar) {
     // One pre-norm transformer layer per checkpoint layer, over its range(...) view of each tensor.
+    let head_size = settings.dim / settings.heads
+    let kv_dim = settings.kv_heads * head_size
+
     for i in 0..settings.layers {
-        transformer(settings.heads, settings.heads, settings.dim / settings.heads,
+        transformer(settings.heads, settings.kv_heads, head_size,
                     range(rms_att, [settings.dim], i * settings.dim),
                     range(wq, [settings.dim, settings.dim], i * settings.dim * settings.dim),
-                    range(wk, [settings.dim, settings.dim], i * settings.dim * settings.dim),
-                    range(wv, [settings.dim, settings.dim], i * settings.dim * settings.dim),
+                    range(wk, [kv_dim, settings.dim], i * kv_dim * settings.dim),
+                    range(wv, [kv_dim, settings.dim], i * kv_dim * settings.dim),
                     range(wo, [settings.dim, settings.dim], i * settings.dim * settings.dim),
                     null, null, null,
                     freq_cis, position,

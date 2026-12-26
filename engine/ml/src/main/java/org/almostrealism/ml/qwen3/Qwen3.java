@@ -1,26 +1,16 @@
 package org.almostrealism.ml.qwen3;
 
-import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.error.Try;
-import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
-import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.AutoregressiveModel;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.ml.StateDictionary;
-import org.almostrealism.dsl.PdslLoader;
-import org.almostrealism.model.CompiledModel;
-import org.almostrealism.model.Model;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -81,7 +71,7 @@ import java.util.function.Consumer;
  * @see AttentionFeatures
  * @author Michael Murray
  */
-public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
+public class Qwen3 extends CheckpointDecoder<Qwen3Config> {
 	static {
 		// Disable off-heap memory allocation for simplicity
 		System.setProperty("AR_HARDWARE_OFF_HEAP_SIZE", "0");
@@ -90,26 +80,11 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		System.setProperty("AR_GRAPH_PROPAGATION_WARNINGS", "disabled");
 	}
 
-	/** Model hyperparameters, either explicitly provided or inferred from weight shapes. */
-	private Qwen3Config config;
-
-	/** Weight tensors loaded from the protobuf checkpoint directory. */
-	private StateDictionary stateDict;
-
 	/** Byte-level BPE tokenizer specific to the Qwen3 vocabulary. */
-	private Qwen3Tokenizer tokenizer;
-
-	/** The autoregressive inference model managing the generation loop. */
-	private AutoregressiveModel<Integer> model;
+	private final Qwen3Tokenizer tokenizer;
 
 	/** Performance profile node for tracking per-operation execution times. */
-	private OperationProfileNode profile;
-
-	/** The compiled transformer model ready for forward-pass execution. */
-	private CompiledModel compiledModel;
-
-	/** A single-element collection holding the current generation position index. */
-	private PackedCollection position;
+	private final OperationProfileNode profile;
 
 	/**
 	 * Main entry point for running Qwen3 from command line.
@@ -160,36 +135,22 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * @throws IOException If weight or tokenizer loading fails
 	 */
 	public Qwen3(String weightsDirectory, String tokenizerPath, Qwen3Config config) throws IOException {
-		long start = System.currentTimeMillis();
+		this(new StateDictionary(weightsDirectory), tokenizerPath, config);
+	}
 
-		// Load state dictionary
-		log("Loading weights from: " + weightsDirectory);
-		this.stateDict = new StateDictionary(weightsDirectory);
-
-		// Infer or validate config
-		if (config == null) {
-			log("Inferring configuration from weight shapes...");
-			config = inferConfigFromWeights(stateDict);
-		}
-		this.config = config;
-		log("Config: " + config);
-		config.validate();
-
-		log("Loaded weights in " + (System.currentTimeMillis() - start) + "ms");
-
-		// Load tokenizer if provided
-		if (tokenizerPath != null) {
-			this.tokenizer = new Qwen3Tokenizer(tokenizerPath);
-			log("Loaded tokenizer with " + tokenizer.getVocabSize() + " tokens");
-		} else {
-			warn("No tokenizer provided. Model can only run with token IDs.");
-			this.tokenizer = null;
-		}
-
-		// Create the model with profiling
-		profile = new OperationProfileNode("qwen3");
-		model = model(profile);
-		log("Model initialized");
+	/**
+	 * Creates the model over loaded weights, resolving its configuration and its tokenizer.
+	 *
+	 * @param stateDict     the loaded weights
+	 * @param tokenizerPath Path to tokenizer files (or null to skip)
+	 * @param config        Explicit configuration (or null to infer from weights)
+	 * @throws IOException If tokenizer loading fails
+	 */
+	private Qwen3(StateDictionary stateDict, String tokenizerPath, Qwen3Config config) throws IOException {
+		this((config == null ? inferConfigFromWeights(stateDict) : config).validate(), stateDict,
+				tokenizerPath == null ? null : new Qwen3Tokenizer(tokenizerPath));
+		log("Model initialized with " + this.config);
+		if (tokenizer == null) warn("No tokenizer provided. Model can only run with token IDs.");
 	}
 
 	/**
@@ -248,11 +209,22 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * @param tokenizer Tokenizer instance
 	 */
 	public Qwen3(Qwen3Config config, StateDictionary stateDict, Qwen3Tokenizer tokenizer) {
-		this.config = config;
-		this.stateDict = stateDict;
+		this(config, stateDict, tokenizer, new OperationProfileNode("qwen3"));
+	}
+
+	/**
+	 * Builds and compiles the model, recording its operations in a profile it keeps.
+	 *
+	 * @param config    Model configuration
+	 * @param stateDict StateDictionary containing model weights
+	 * @param tokenizer Tokenizer instance
+	 * @param profile   the profile {@link #getProfile()} returns
+	 */
+	private Qwen3(Qwen3Config config, StateDictionary stateDict, Qwen3Tokenizer tokenizer,
+				  OperationProfileNode profile) {
+		super(config, stateDict, profile);
 		this.tokenizer = tokenizer;
-		this.profile = new OperationProfileNode("qwen3");
-		this.model = model(profile);
+		this.profile = profile;
 	}
 
 	/**
@@ -273,110 +245,21 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		return profile;
 	}
 
-	/**
-	 * Returns the model configuration hyperparameters.
-	 *
-	 * @return the Qwen3 configuration
-	 */
-	public Qwen3Config getConfig() {
-		return config;
-	}
-
-	/**
-	 * Sets the sampling temperature for token selection.
-	 *
-	 * @param temperature 0.0 for greedy decoding; higher values increase randomness
-	 */
-	public void setTemperature(double temperature) {
-		model.setTemperature(temperature);
-	}
-
-	/**
-	 * For testing: Get the autoregressive model to access internals.
-	 */
-	public AutoregressiveModel<Integer> getAutoregressiveModel() {
-		return model;
-	}
-
-	/**
-	 * For testing: Get the token embeddings.
-	 */
+	/** Returns the {@code [vocab, dim]} table of token embeddings. @return the embedding table */
 	public PackedCollection getTokenEmbeddings() {
-		return stateDict.get("model.embed_tokens.weight");
+		return weights.require(EMBEDDINGS);
 	}
 
 	/**
-	 * For testing: Get the compiled model to inspect raw logits.
-	 */
-	public CompiledModel getCompiledModel() {
-		return compiledModel;
-	}
-
-	/**
-	 * For testing: Get the position collection to manually control position.
-	 */
-	public PackedCollection getPosition() {
-		return position;
-	}
-
-	/**
-	 * Build the transformer from the PDSL model file the configuration
-	 * {@link Qwen3Config#pdslModel names}: {@code /pdsl/qwen3.pdsl} for a checkpoint with QK-norm
-	 * weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) for one without, and
-	 * {@code /pdsl/qwen3_moe.pdsl} for a {@link Qwen3MoeConfig mixture of experts}. The file
-	 * describes everything from the token's embedding to the vocabulary logits: every decoder
-	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint, the configuration and the position, compiles the result, and
-	 * looks up each token's embedding row as the model's input.
+	 * Returns the PDSL model the configuration {@link Qwen3Config#pdslModel names}:
+	 * {@code qwen3} for a checkpoint with QK-norm weights, {@code qwen2} (Qwen2 and Qwen2.5) for
+	 * one without, and {@code qwen3_moe} for a {@link Qwen3MoeConfig mixture of experts}.
 	 *
-	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}. If building or compiling the transformer fails, they
-	 * are released here before the failure is rethrown, because a constructor that fails leaves
-	 * no instance for a caller to destroy; a failure to release them is attached to it as
-	 * suppressed.</p>
-	 *
-	 * @param profile Operation profile for performance tracking
-	 * @param requirements Compute requirements for hardware acceleration
-	 * @return Autoregressive model ready for inference
+	 * @return the model's name
 	 */
-	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
-		String modelName = config.pdslModel(stateDict);
-
-		// Placeholder for the index of the current step (position in sequence)
-		this.position = new PackedCollection(1);
-
-		try {
-			Map<String, Object> args = new HashMap<>();
-			args.put("settings", config.toPdslSettings());
-			args.put("position", p(position));
-
-			PdslLoader loader = new PdslLoader();
-			Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
-					modelName, shape(1, config.dim), stateDict, args, requirements);
-
-			// Compile the transformer and store for testing
-			this.compiledModel = transformer.compile(false, profile);
-
-			return AutoregressiveModel.of(compiledModel, position, this::embedding);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e,
-					() -> Destroyable.destroy(compiledModel),
-					() -> Destroyable.destroy(position));
-			compiledModel = null;
-			position = null;
-			throw e;
-		}
-	}
-
-	/**
-	 * Returns the input the decoder is fed at the current position for a token: the token's row
-	 * of {@code model.embed_tokens.weight}. A model whose prompts carry other inputs in place of
-	 * some tokens, such as encoded audio, overrides this.
-	 *
-	 * @param token the token fed at the current position
-	 * @return the {@code [1, dim]} input
-	 */
-	protected PackedCollection embedding(int token) {
-		return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+	@Override
+	protected String modelName() {
+		return config.pdslModel(weights);
 	}
 
 	/**
@@ -425,21 +308,6 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 						t -> Arrays.stream(stop).anyMatch(s -> s == t))
 				.stream().mapToInt(Integer::intValue).toArray();
 	}
-
-	/**
-	 * Releases the generator, together with the compiled transformer and position it was built
-	 * with; every release is attempted even when an earlier one fails. The
-	 * {@link StateDictionary} and tokenizer are not released. This instance cannot generate
-	 * afterwards; a repeated call is harmless.
-	 */
-	@Override
-	public void destroy() {
-		Try.runAll(List.<Runnable>of(
-				() -> Destroyable.destroy(model),
-				() -> Destroyable.destroy(compiledModel),
-				() -> Destroyable.destroy(position)));
-	}
-
 
 	/**
 	 * Run autoregressive generation for the specified number of steps.

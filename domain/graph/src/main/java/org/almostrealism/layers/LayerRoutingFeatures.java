@@ -252,19 +252,22 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	/**
 	 * Creates the routing stage of a sparse mixture of experts, a {@link TopKRoutingBlock} that owns
 	 * the {@code chosen} and {@code gates} collections the later stages read its decision from. See
-	 * {@link TopKRoutingBlock} for the scoring, selection and gate computation.
+	 * {@link TopKRoutingBlock} for the scoring, selection and gate computation. The router is a linear
+	 * layer: each member's score is {@code router @ input}, plus that member's entry of {@code bias}
+	 * when the router has one.
 	 *
 	 * @param inputShape   the input shape, whose total size is the router's input width
 	 * @param router       the router weights, {@code [members, width]}
+	 * @param bias         the router bias, {@code [members]}, or {@code null} for none
 	 * @param k            how many members each input is routed to
 	 * @param renormalize  whether the gates are normalized over the chosen members only
 	 * @return the routing stage
 	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
 	 *                                  and the number of members
 	 */
-	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
-										 boolean renormalize) {
-		return new TopKRoutingBlock(inputShape, router, k, renormalize);
+	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router,
+										 PackedCollection bias, int k, boolean renormalize) {
+		return new TopKRoutingBlock(inputShape, router, bias, k, renormalize);
 	}
 
 	/**
@@ -272,10 +275,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * {@link SequenceTopKRoutingBlock} that routes each router-width row of its input to that row's own
 	 * {@code k} members and owns the {@code [members, rows]} gates the members' gate stages read. See
 	 * {@link SequenceTopKRoutingBlock} for the scoring, selection and gate computation, and for how a
-	 * mixture applies its members grouped by member after it.
+	 * mixture applies its members grouped by member after it. A router bias is added to every row's
+	 * scores.
 	 *
 	 * @param inputShape   the input shape, a whole number of router-width rows
 	 * @param router       the router weights, {@code [members, width]}
+	 * @param bias         the router bias, {@code [members]}, or {@code null} for none
 	 * @param k            how many members each row is routed to
 	 * @param renormalize  whether the gates are normalized over each row's chosen members only
 	 * @return the routing stage
@@ -283,8 +288,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 *                                  and the number of members
 	 */
 	default SequenceTopKRoutingBlock sequenceTopKRouting(TraversalPolicy inputShape, PackedCollection router,
-														 int k, boolean renormalize) {
-		return new SequenceTopKRoutingBlock(inputShape, router, k, renormalize);
+														 PackedCollection bias, int k, boolean renormalize) {
+		return new SequenceTopKRoutingBlock(inputShape, router, bias, k, renormalize);
 	}
 
 	/**

@@ -26,6 +26,7 @@ import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.Asset;
 import org.almostrealism.persist.assets.AssetGroup;
 import org.almostrealism.persist.assets.AssetGroupInfo;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.persist.assets.BlockQuantizedTensor;
 import org.almostrealism.hardware.mem.FileMapping;
 import org.almostrealism.persist.assets.CollectionDataMemoryProvider;
@@ -54,11 +55,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -147,6 +150,14 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private final boolean owning;
 
 	/**
+	 * The operation that fills each weight whose values are computed on the device rather than
+	 * loaded, by the weight's name: a member's rows of a tensor decoded from an encoded checkpoint
+	 * format, for example. Several weights may share one operation; {@link #setup()} runs each
+	 * operation once. A {@link #group} keeps the operations of the weights it holds.
+	 */
+	private Map<String, Supplier<Runnable>> computations = new HashMap<>();
+
+	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
 	 *
 	 * @param weightsDirectory Directory containing protobuf weight files
@@ -189,7 +200,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), new HashMap<>(), null, true);
+		this(weights, new HashMap<>(), new HashMap<>(), null, new HashMap<>(), true);
 	}
 
 	/**
@@ -201,17 +212,35 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param sourceEncodings the integer source encoding of each entry that has one
 	 * @param quantized       the weights held in a block-quantised form
 	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
+	 * @param computations    the operation filling each entry computed on the device
 	 * @param owning          whether this dictionary owns the tensors' native memory
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
 							Map<String, NumberSystem> sourceEncodings,
 							Map<String, BlockQuantizedTensor> quantized,
-							GgufMetadata metadata, boolean owning) {
+							GgufMetadata metadata,
+							Map<String, Supplier<Runnable>> computations, boolean owning) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.quantized = quantized;
 		this.metadata = metadata;
+		this.computations = computations;
 		this.owning = owning;
+	}
+
+	/**
+	 * Creates a non-owning dictionary over the weights of a view, such as a {@link #restructured}
+	 * one: the base of a checkpoint that presents a family's published tensors in the layout its
+	 * model reads. Like the view, it copies no tensor, and destroying it releases none of the
+	 * view's tensors; a subclass releases what it allocated itself. The maps are copied, so
+	 * destroying this dictionary leaves the source's entries in place.
+	 *
+	 * @param view the dictionary whose weights, encodings, quantised tensors, metadata and
+	 *             computations this one presents
+	 */
+	protected StateDictionary(StateDictionary view) {
+		this(new HashMap<>(view.weights), new HashMap<>(view.sourceEncodings),
+				new HashMap<>(view.quantized), view.metadata, new HashMap<>(view.computations), false);
 	}
 
 	/**
@@ -608,18 +637,42 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, PackedCollection> members = new HashMap<>();
 		Map<String, NumberSystem> memberEncodings = new HashMap<>();
 		Map<String, BlockQuantizedTensor> memberQuantized = new HashMap<>();
+		Map<String, Supplier<Runnable>> memberComputations = new HashMap<>();
 		weights.forEach((key, weight) -> {
 			if (key.startsWith(prefix)) {
 				String member = key.substring(prefix.length());
 				members.put(member, weight);
 				NumberSystem encoding = sourceEncodings.get(key);
 				if (encoding != null) memberEncodings.put(member, encoding);
+				Supplier<Runnable> computation = computations.get(key);
+				if (computation != null) memberComputations.put(member, computation);
 			}
 		});
 		quantized.forEach((key, tensor) -> {
 			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
 		});
-		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false);
+
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata,
+				memberComputations, false);
+	}
+
+	/**
+	 * Returns the operations that fill this dictionary's computed weights (those a
+	 * {@link #restructured} view added with an operation), each operation once. A {@link #group}
+	 * has the operations of the weights it holds, so a model built over a group fills exactly
+	 * those weights when it is compiled.
+	 *
+	 * @return the setup operations; empty when every weight is loaded as it is read
+	 */
+	@Override
+	public Supplier<Runnable> setup() {
+		OperationList setup = new OperationList("state dictionary setup");
+		Set<Supplier<Runnable>> distinct = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+		computations.keySet().stream().sorted()
+				.map(computations::get)
+				.filter(distinct::add)
+				.forEach(setup::add);
+		return setup;
 	}
 
 	/**
@@ -656,16 +709,94 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			}
 		}
 
-		Map<String, PackedCollection> overlaid = new HashMap<>(weights);
-		overlaid.keySet().removeAll(replacements.keySet());
-		overlaid.putAll(replacements.weights);
-		Map<String, BlockQuantizedTensor> overlaidQuantized = new HashMap<>(quantized);
-		overlaidQuantized.keySet().removeAll(replacements.keySet());
-		overlaidQuantized.putAll(replacements.quantized);
+		return view(Set.of(), replacements.weights, replacements.quantized,
+				replacements.sourceEncodings, replacements.computations);
+	}
+
+	/**
+	 * Returns this dictionary with some weights taken out and others put in under new names: the
+	 * layout a model reads, when a checkpoint publishes the same tensors in another one. A checkpoint
+	 * that stores every expert of a layer as one stacked (and perhaps quantized) tensor, for example,
+	 * is read by a mixture as a group of numbered members; the stacked tensors are removed and each
+	 * member's rows of their decoded form are added under the member's names.
+	 *
+	 * <p>An added weight whose values are computed on the device, such as a decoded member, comes
+	 * with the operation that fills it in {@code fills}. The view's {@link #setup()}, and
+	 * the setup of every {@link #group} of it, runs the operations of the weights it holds, so a
+	 * model built over the view, or over any group of it, fills them when it is compiled.</p>
+	 *
+	 * <p>The result is a non-owning view like an {@link #overlay}: it copies no tensor and destroying
+	 * it releases nothing. This dictionary keeps owning its tensors, the caller keeps owning the
+	 * added ones, and both must outlive every model built from the view.</p>
+	 *
+	 * @param removed  the names of this dictionary's weights the view leaves out, whichever form
+	 *                 they are held in
+	 * @param added    the weights the view adds, by name
+	 * @param fills    the operation that fills each added weight computed on the device, by the
+	 *                 weight's name; several weights may share one operation
+	 * @return the restructured dictionary
+	 * @throws IllegalArgumentException if a removed name is not a weight of this dictionary, an
+	 *                                  added name is one this dictionary keeps, or a computation
+	 *                                  names a weight that is not added
+	 */
+	public StateDictionary restructured(Set<String> removed, Map<String, PackedCollection> added,
+										Map<String, Supplier<Runnable>> fills) {
+		for (String key : removed) {
+			shapeOf(key);
+		}
+
+		for (String key : added.keySet()) {
+			if (containsKey(key) && !removed.contains(key)) {
+				throw new IllegalArgumentException("Cannot add " + key + ": the dictionary already holds it");
+			}
+		}
+
+		for (String key : fills.keySet()) {
+			if (!added.containsKey(key)) {
+				throw new IllegalArgumentException("Cannot compute " + key + ": it is not an added weight");
+			}
+		}
+
+		return view(removed, added, Map.of(), Map.of(), fills);
+	}
+
+	/**
+	 * Builds the non-owning view of {@link #overlay} and {@link #restructured}: this dictionary's
+	 * weights without {@code removed}, with {@code added} and {@code addedQuantized} put in (each
+	 * replacing a weight of the same name in either form), and the source encodings and
+	 * computations of the removed and added names replaced by {@code addedEncodings} and
+	 * {@code addedComputations}. The arguments are not checked; the public methods check them first.
+	 *
+	 * @param removed           the names the view leaves out
+	 * @param added             the weights the view adds or replaces, by name
+	 * @param addedQuantized    the block-quantised weights the view adds or replaces, by name
+	 * @param addedEncodings    the source encodings of the added weights that have one
+	 * @param addedComputations the operations filling the added weights that are computed
+	 * @return the view
+	 */
+	private StateDictionary view(Set<String> removed, Map<String, PackedCollection> added,
+								 Map<String, BlockQuantizedTensor> addedQuantized,
+								 Map<String, NumberSystem> addedEncodings,
+								 Map<String, Supplier<Runnable>> addedComputations) {
+		Set<String> replaced = new TreeSet<>(removed);
+		replaced.addAll(added.keySet());
+		replaced.addAll(addedQuantized.keySet());
+
+		Map<String, PackedCollection> viewed = new HashMap<>(weights);
+		viewed.keySet().removeAll(replaced);
+		viewed.putAll(added);
+		Map<String, BlockQuantizedTensor> viewedQuantized = new HashMap<>(quantized);
+		viewedQuantized.keySet().removeAll(replaced);
+		viewedQuantized.putAll(addedQuantized);
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
-		encodings.keySet().removeAll(replacements.keySet());
-		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false);
+		encodings.keySet().removeAll(replaced);
+		encodings.putAll(addedEncodings);
+		Map<String, Supplier<Runnable>> viewedComputations = new HashMap<>(computations);
+		viewedComputations.keySet().removeAll(replaced);
+		viewedComputations.putAll(addedComputations);
+
+		return new StateDictionary(viewed, encodings, viewedQuantized, metadata,
+				viewedComputations, false);
 	}
 
 	/**

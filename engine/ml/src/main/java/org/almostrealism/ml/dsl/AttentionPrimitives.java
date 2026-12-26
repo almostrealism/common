@@ -43,7 +43,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
  * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask}) and of rotary position
  * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
- * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
+ * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}, whose seven-argument form
+ * is YaRN's), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
  * registers these primitives whenever this module is on the classpath.</p>
@@ -391,12 +392,30 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * frequency pairs, as {@link RotationFeatures#computeRopeFreqs} defines it. The result is the
 	 * {@code freq_cis} table that {@code rope_rotation} reads.
 	 *
-	 * @param args the base {@code theta}, the head size and the sequence length
+	 * <p>The YaRN form {@code rope_freqs(theta, head_size, seq_len, factor, original_context,
+	 * beta_fast, beta_slow)} builds the table of YaRN context extension in the same layout: the YaRN
+	 * inverse frequencies, with every {@code [cos, sin]} pair multiplied by YaRN's attention scaling,
+	 * as {@link RotationFeatures#computeYarnRopeFreqs} defines them.</p>
+	 *
+	 * @param args the base {@code theta}, the head size and the sequence length; in the YaRN form
+	 *             followed by the extension factor, the original context length and the two YaRN
+	 *             turn thresholds
 	 * @param ctx  the call context
 	 * @return the frequency table producer, shape {@code [seq_len, head_size / 2, 2]}
+	 * @throws PdslParseException if neither form's argument count is given
 	 */
 	private CollectionProducer ropeFreqs(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("rope_freqs", args, 3, "theta, head_size, seq_len");
+		if (args.size() == 7) {
+			return computeYarnRopeFreqs(toInt(args.get(2)), toInt(args.get(1)), toDouble(args.get(0)),
+					toDouble(args.get(3)), toInt(args.get(4)), toDouble(args.get(5)), toDouble(args.get(6)));
+		}
+
+		if (args.size() != 3) {
+			throw new PdslParseException("rope_freqs() expects 3 arguments (theta, head_size, seq_len)"
+					+ " or 7 arguments (theta, head_size, seq_len, factor, original_context, beta_fast,"
+					+ " beta_slow), got " + args.size());
+		}
+
 		return RotationFeatures.computeRopeFreqs(
 				toDouble(args.get(0)), toInt(args.get(1)), toInt(args.get(2)));
 	}

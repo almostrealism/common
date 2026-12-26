@@ -231,3 +231,76 @@ layer attention_mra(heads: int, kv_heads: int, head_size: int,
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
 }
+
+/**
+ * Scores, weights and context for one rotated query, with one learned attention sink per head:
+ * [heads, head_size] -> [1, heads * head_size].
+ *
+ * A sink is an extra logit each head's softmax includes but no value is attached to. The weights
+ * of the real keys are softmax([scores, sink]) with the sink's own weight dropped, so they sum to
+ * less than one and a head can attend to nothing when no key scores well against the sink
+ * (gpt-oss). rows is the number of key/value cache rows, the width of the scores.
+ *
+ *   attention_scores   q_h · k_h[s] for every cached row s          [heads, rows]
+ *   scale              1 / sqrt(d_k)                                [heads, rows]
+ *   causal_mask        -10000 on every column after `position`      [heads, rows]
+ *   concat_input       head h's sink appended as column `rows`      [heads, rows + 1]
+ *   softmax            per-head weights over the keys and the sink  [heads, rows + 1]
+ *   slice              the keys' weights, without the sink's        [heads, rows]
+ *   weighted_values    sum over s of w[h, s] · v_h[s]               [1, heads * head_size]
+ */
+layer attend_with_sinks(heads: int, head_size: int, rows: int, position: scalar,
+                        sinks: weight, key_cache: weight, value_cache: weight) {
+    attention_scores(key_cache)
+    scale(1 / sqrt(head_size))
+    causal_mask(position)
+    concat_input(range(sinks, [heads, 1], 0), 1)
+    softmax()
+    slice([heads, rows], 0, 0)
+    weighted_values(value_cache)
+}
+
+/**
+ * Grouped-query attention with projection biases on every projection, including the output, and
+ * one attention sink per head (gpt-oss): [1, dim] -> [1, dim].
+ *
+ * As `attention`, with attend_with_sinks in place of attend and a bias on dense(wo). The caches
+ * are [rows, heads * head_size]: a model gives a layer that attends over the whole sequence
+ * seq_len rows, and a sliding-window layer as many rows as its window. cache_write addresses row
+ * position mod rows, so a window-sized cache is a ring that always holds the last `rows` tokens,
+ * and causal_mask(position) masks no column once position >= rows: the layer attends to exactly
+ * the tokens of its window, each at the absolute position it was rotated at.
+ *
+ *   rmsnorm                          [1, dim]
+ *   keys:   dense(wk, bk) → rotate_heads → repeat_each → cache_write
+ *   values: dense(wv, bv) → reshape → repeat_each → cache_write
+ *   dense(wq, bq) → rotate_heads     [heads, head_size]
+ *   attend_with_sinks                [1, heads * head_size]
+ *   dense(wo, bo)                    [1, dim]
+ */
+layer attention_sink(heads: int, kv_heads: int, head_size: int, rows: int,
+                     rms_att_weight: weight,
+                     wq: weight, wk: weight, wv: weight, wo: weight,
+                     bq: weight, bk: weight, bv: weight, bo: weight, sinks: weight,
+                     freq_cis: weight, position: scalar, epsilon: float,
+                     key_cache: weight, value_cache: weight) {
+    rmsnorm(rms_att_weight, epsilon)
+
+    branch keys {
+        dense(wk, bk)
+        rotate_heads(kv_heads, head_size, freq_cis, position)
+        repeat_each(heads / kv_heads)
+        cache_write(key_cache, position)
+    }
+    branch values {
+        dense(wv, bv)
+        reshape([kv_heads, head_size])
+        repeat_each(heads / kv_heads)
+        cache_write(value_cache, position)
+    }
+
+    dense(wq, bq)
+    rotate_heads(heads, head_size, freq_cis, position)
+    attend_with_sinks(heads, head_size, rows, position, sinks, key_cache, value_cache)
+    dense(wo, bo)
+}

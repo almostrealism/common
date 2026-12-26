@@ -169,7 +169,8 @@ public class TransformerConfig {
 	 * derived head size (see {@link #derivedHeadSize(int, int)}) requires that division.
 	 *
 	 * @throws IllegalArgumentException if any size other than {@link #layerCount} is not positive,
-	 *                                  or if {@link #layerCount} is negative
+	 *                                  if {@link #layerCount} is negative, or if the query heads
+	 *                                  do not divide evenly into groups, one per key/value head
 	 */
 	private void validate() {
 		if (dim <= 0 || hiddenDim <= 0 || headCount <= 0 || kvHeadCount <= 0 || vocabSize <= 0 || seqLen <= 0) {
@@ -185,13 +186,33 @@ public class TransformerConfig {
 		if (headSize <= 0) {
 			throw new IllegalArgumentException("headSize must be positive, not " + headSize);
 		}
+
+		if (headCount % kvHeadCount != 0) {
+			throw new IllegalArgumentException(headCount + " query heads cannot be grouped evenly over "
+					+ kvHeadCount + " key/value heads");
+		}
+	}
+
+	/**
+	 * Requires a mixture of experts to choose at least one expert for each token, and no more than
+	 * it has.
+	 *
+	 * @param expertsPerToken number of experts chosen for each token
+	 * @param experts         number of experts in each layer
+	 * @throws IllegalArgumentException if that many cannot be chosen
+	 */
+	protected static void requireExpertChoice(int expertsPerToken, int experts) {
+		if (expertsPerToken <= 0 || expertsPerToken > experts) {
+			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
+					+ experts + " experts");
+		}
 	}
 
 	/**
 	 * Returns this configuration as the {@code settings} argument of a PDSL model, which reads
 	 * each entry as {@code settings.<name>}: {@code dim}, {@code hidden_dim}, {@code layers},
-	 * {@code heads}, {@code kv_heads}, {@code vocab_size} and {@code seq_len}. Subclasses add
-	 * the entries of their own architecture.
+	 * {@code heads}, {@code kv_heads}, {@code head_size}, {@code vocab_size} and {@code seq_len}.
+	 * Subclasses add the entries of their own architecture.
 	 *
 	 * @return a mutable map from PDSL entry name to value
 	 */
@@ -202,6 +223,7 @@ public class TransformerConfig {
 		config.put("layers", layerCount);
 		config.put("heads", headCount);
 		config.put("kv_heads", kvHeadCount);
+		config.put("head_size", headSize);
 		config.put("vocab_size", vocabSize);
 		config.put("seq_len", seqLen);
 		return config;

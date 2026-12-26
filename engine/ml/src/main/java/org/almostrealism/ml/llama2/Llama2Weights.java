@@ -48,10 +48,14 @@ public class Llama2Weights implements CodeFeatures {
 	/** Query projection weights (layer, dim, dim). */
 	public final PackedCollection wq;
 
-	/** Key projection weights (layer, dim, dim). */
+	/**
+	 * Key projection weights (layer, kv_heads * head_size, dim): one row per element of each
+	 * key/value head, which is {@code dim} rows only when the checkpoint is multi-head
+	 * (kv_heads == heads) and fewer for a grouped-query checkpoint.
+	 */
 	public final PackedCollection wk;
 
-	/** Value projection weights (layer, dim, dim). */
+	/** Value projection weights (layer, kv_heads * head_size, dim), sized as {@link #wk}. */
 	public final PackedCollection wv;
 
 	/** Output projection weights (layer, dim, dim). */
@@ -88,9 +92,10 @@ public class Llama2Weights implements CodeFeatures {
 		this.tokenEmbeddings = stage(shape(config.vocabSize, config.dim), buffer);
 		this.rmsAttWeights = stage(shape(config.layerCount, config.dim), buffer);
 
+		int kvDim = config.kvHeadCount * config.headSize;
 		this.wq = stage(shape(config.layerCount, config.dim, config.dim), buffer);
-		this.wk = stage(shape(config.layerCount, config.dim, config.dim), buffer);
-		this.wv = stage(shape(config.layerCount, config.dim, config.dim), buffer);
+		this.wk = stage(shape(config.layerCount, kvDim, config.dim), buffer);
+		this.wv = stage(shape(config.layerCount, kvDim, config.dim), buffer);
 		this.wo = stage(shape(config.layerCount, config.dim, config.dim), buffer);
 
 		this.rmsFfn = stage(shape(config.layerCount, config.dim), buffer);
