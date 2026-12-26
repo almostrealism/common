@@ -348,7 +348,8 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 *
 	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention the chunk is
 	 * each batch entry's whole segmented sequence, one attention batch element, and every layer
-	 * restricts each position to its {@link ResamplingConfig#getAttentionWindow(int) window}; the layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
+	 * restricts each position to its {@link ResamplingConfig#getAttentionWindow(int) window}; the
+	 * layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
 	 *
 	 * <p>When {@link ResamplingConfig#isChunkMidpointShift()} is set, the first half of the layers run
 	 * on the standard contiguous chunks and the second half run on chunks shifted by half the effective
@@ -426,10 +427,11 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * attention geometry, the layer's group of {@code weights} (from which every stage reads its tensors
 	 * by their path), the groups of the two feed-forward projections, which sit at numeric module indices
 	 * a PDSL field path cannot name, an all-ones mask for the attention maps, since the chunks carry no
-	 * padding, the window of each position and the gate of the feed-forward. With
-	 * {@link ResamplingConfig.AttentionWindow#CHUNKED chunked} attention the window spans the chunk, so
-	 * it masks nothing; with {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention it
-	 * is the configured window. Both are {@link ResamplingConfig#getAttentionWindow(int)}. The gate is {@code sin(pi x)} (the asset's
+	 * padding, the window of each position and the gate of the feed-forward. The window is
+	 * {@link ResamplingConfig#getAttentionWindow(int)}: with
+	 * {@link ResamplingConfig.AttentionWindow#CHUNKED chunked} attention it spans the chunk, so it masks
+	 * nothing; with {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention it is the
+	 * configured window. The gate is {@code sin(pi x)} (the asset's
 	 * {@value #SINE_GATE_LAYER}) for the layers {@link ResamplingConfig#isSinusoidal(int)} selects and
 	 * SiLU for every other.</p>
 	 *

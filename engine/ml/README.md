@@ -944,13 +944,13 @@ adapter type and `alpha` in the file's `lora_config` metadata) for the types `lo
 `dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
 (`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
 `LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
-overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+overlaid with the adapted weights; use `DiffusionTransformerConfig.KEY_ROOT` for the `dit`
 weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
 store only their core, so their `U`/`V` bases must be supplied separately.
 
 ```java
 AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
-StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+StateDictionary adapted = adapters.applyTo(transformerWeights, DiffusionTransformerConfig.KEY_ROOT);
 // build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
 ```
 

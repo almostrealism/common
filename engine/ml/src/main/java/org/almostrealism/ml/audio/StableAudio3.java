@@ -85,17 +85,10 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 	public static final double LOG_SNR_END = 2.0;
 
 	/**
-	 * The prefix of the released transformer weight names in front of the module names of an
-	 * adapter checkpoint, for {@link org.almostrealism.ml.AdapterCheckpoint#applyTo}: the reference
-	 * code names the transformer's modules relative to the diffusion model, as in
-	 * {@code transformer.layers.0.self_attn.to_qkv}.
-	 */
-	public static final String TRANSFORMER_ADAPTER_PREFIX = "model.model.";
-
-	/**
 	 * The prefix of the released conditioner weight names in front of the module names of an
 	 * adapter checkpoint, which the reference code names relative to the conditioner, as in
-	 * {@code conditioners.seconds_total.embedder.embedding.1}.
+	 * {@code conditioners.seconds_total.embedder.embedding.1}. The transformer's counterpart is
+	 * {@link DiffusionTransformerConfig#KEY_ROOT}.
 	 */
 	public static final String CONDITIONER_ADAPTER_PREFIX = "conditioner.";
 

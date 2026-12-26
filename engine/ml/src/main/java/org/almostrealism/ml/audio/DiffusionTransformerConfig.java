@@ -44,8 +44,13 @@ import java.util.stream.Collectors;
  */
 public final class DiffusionTransformerConfig {
 
-	/** Prefix of the key of every parameter the released checkpoints hold for the transformer. */
-	static final String KEY_ROOT = "model.model.";
+	/**
+	 * Prefix of the key of every parameter the released checkpoints hold for the transformer. The
+	 * reference code names the transformer's modules relative to it (as in
+	 * {@code transformer.layers.0.self_attn.to_qkv}), so it is also the prefix to give
+	 * {@link org.almostrealism.ml.AdapterCheckpoint#applyTo} for an adapter of the transformer.
+	 */
+	public static final String KEY_ROOT = "model.model.";
 
 	/** Prefix of the keys of the transformer stack's parameters. */
 	static final String TRANSFORMER_KEY = KEY_ROOT + "transformer.";

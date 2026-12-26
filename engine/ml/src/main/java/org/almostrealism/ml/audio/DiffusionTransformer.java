@@ -695,20 +695,19 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		boolean hasCrossAttention = config.getCondTokenDim() > 0 && condEmbed != null;
 
-		// When cross-attention is disabled, mark those weight keys (of either normalization family)
-		// as expected-unused so that validateWeights() does not reject them
+		// When cross-attention is disabled, mark those weight keys as expected-unused so that
+		// validateWeights() does not reject them
 		if (!hasCrossAttention) {
 			for (int i = 0; i < config.getDepth(); i++) {
-				unusedWeights.remove(layerKey(i, CROSS_ATTEND_NORM + ".gamma"));
-				unusedWeights.remove(layerKey(i, CROSS_ATTEND_NORM + ".beta"));
-				unusedWeights.remove(layerKey(i, CROSS_ATTN + TO_Q));
-				unusedWeights.remove(layerKey(i, CROSS_ATTN + TO_KV));
-				unusedWeights.remove(layerKey(i, CROSS_ATTN + TO_OUT));
+				String crossAttention = layerKey(i, CROSS_ATTN);
+				unusedWeights.remove(config.normScaleKey(layerKey(i, CROSS_ATTEND_NORM)));
+				unusedWeights.remove(config.normShiftKey(layerKey(i, CROSS_ATTEND_NORM)));
+				unusedWeights.remove(crossAttention + TO_Q);
+				unusedWeights.remove(crossAttention + TO_KV);
+				unusedWeights.remove(crossAttention + TO_OUT);
 				for (String norm : new String[] {Q_NORM, K_NORM}) {
-					String prefix = layerKey(i, CROSS_ATTN + norm);
-					unusedWeights.remove(prefix + ".weight");
-					unusedWeights.remove(prefix + ".bias");
-					unusedWeights.remove(prefix + ".gamma");
+					unusedWeights.remove(config.queryKeyNormScaleKey(crossAttention + norm));
+					unusedWeights.remove(config.queryKeyNormShiftKey(crossAttention + norm));
 				}
 			}
 		}

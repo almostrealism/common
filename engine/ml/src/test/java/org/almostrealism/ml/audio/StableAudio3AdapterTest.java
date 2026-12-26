@@ -46,7 +46,7 @@ import java.util.Random;
  * the weights of a small synthetic transformer of the released layout with {@link AdapterCheckpoint}.
  *
  * <p>Module names relative to the diffusion model reach the transformer's weights through
- * {@link StableAudio3#TRANSFORMER_ADAPTER_PREFIX} and those relative to the conditioner reach the
+ * {@link DiffusionTransformerConfig#KEY_ROOT} and those relative to the conditioner reach the
  * conditioner's through {@link StableAudio3#CONDITIONER_ADAPTER_PREFIX}; LoRA and LoRA-XS weights
  * match a factorized reference forward pass that never forms the delta; the DoRA and BoRA
  * magnitudes are the lengths of the adapted rows or columns; every other weight is the base's own
@@ -125,8 +125,8 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 			Map<String, double[]> before = new HashMap<>();
 			for (String key : dit.keySet()) before.put(key, dit.get(key).toArray());
 
-			StateDictionary overlay = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
-			String qkv = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + QKV + ".weight";
+			StateDictionary overlay = adapters.applyTo(dit, DiffusionTransformerConfig.KEY_ROOT);
+			String qkv = DiffusionTransformerConfig.KEY_ROOT + QKV + ".weight";
 			assertEquals(LowRankAdapter.Type.LORA, adapters.getAdapters().get(QKV).getType());
 			Assert.assertEquals(dit.keySet(), overlay.keySet());
 			for (String key : dit.keySet()) {
@@ -200,8 +200,8 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, "lora-xs", ALPHA, bases);
 		try {
 			assertEquals(LowRankAdapter.Type.LORA_XS, adapters.getAdapters().get(FF).getType());
-			String key = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + FF + ".weight";
-			StateDictionary overlay = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+			String key = DiffusionTransformerConfig.KEY_ROOT + FF + ".weight";
+			StateDictionary overlay = adapters.applyTo(dit, DiffusionTransformerConfig.KEY_ROOT);
 			PackedCollection u = cp(basisWeights.get(FF + ".weight.U")).subset(shape(DIM, RANK), 0, 0).evaluate();
 			PackedCollection vt = cp(basisWeights.get(FF + ".weight.V")).subset(shape(4 * DIM, RANK), 0, 0)
 					.transpose().reshape(shape(RANK, 4 * DIM)).evaluate();
@@ -277,7 +277,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary file = new StateDictionary(lowRankFactors("transformer.layers.7.self_attn.to_qkv", DIM, 3 * DIM));
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, "lora", ALPHA, null);
 		try {
-			assertRefused(() -> adapters.applyTo(base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX), "No adapter module");
+			assertRefused(() -> adapters.applyTo(base, DiffusionTransformerConfig.KEY_ROOT), "No adapter module");
 		} finally {
 			adapters.destroy();
 			file.destroy();
@@ -330,7 +330,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 					log(module + " " + adapter.getType() + " rank " + adapter.getRank() + " alpha " + adapter.getAlpha()));
 			assertTrue("the checkpoint holds no adapters", !adapters.getAdapters().isEmpty());
 
-			StateDictionary overlay = adapters.applyTo(base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+			StateDictionary overlay = adapters.applyTo(base, DiffusionTransformerConfig.KEY_ROOT);
 			int adapted = countAdapted(base, overlay);
 			boolean conditionerAdapted = adapters.getAdapters().keySet().stream()
 					.anyMatch(module -> conditioner.containsKey(StableAudio3.CONDITIONER_ADAPTER_PREFIX + module + ".weight"));
@@ -417,8 +417,8 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary file = new StateDictionary(factors);
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, type, ALPHA, null);
 		try {
-			String key = StableAudio3.TRANSFORMER_ADAPTER_PREFIX + module + ".weight";
-			PackedCollection adapted = adapters.applyTo(dit, StableAudio3.TRANSFORMER_ADAPTER_PREFIX).get(key);
+			String key = DiffusionTransformerConfig.KEY_ROOT + module + ".weight";
+			PackedCollection adapted = adapters.applyTo(dit, DiffusionTransformerConfig.KEY_ROOT).get(key);
 			int out = adapted.getShape().length(0);
 			int in = adapted.getShape().length(1);
 			CollectionProducer matrix = rows ? cp(adapted.reshape(shape(out, in)))
@@ -473,7 +473,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary base = new StateDictionary(new DiffusionTransformerWeightFixture().weights(config()));
 		Map<String, PackedCollection> factors = new HashMap<>();
 		for (String module : new String[] {QKV, OUT, CROSS_Q}) {
-			int out = base.get(StableAudio3.TRANSFORMER_ADAPTER_PREFIX + module + ".weight").getShape().length(0);
+			int out = base.get(DiffusionTransformerConfig.KEY_ROOT + module + ".weight").getShape().length(0);
 			put(factors, module + PART + "lora_A", RANK, DIM);
 			factors.put(module + PART + "lora_B",
 					cp(new PackedCollection(shape(out, RANK)).randnFill(random)).multiply(upScale).evaluate());
@@ -482,7 +482,7 @@ public class StableAudio3AdapterTest extends StableAudio3TestBase {
 		StateDictionary file = new StateDictionary(factors);
 		AdapterCheckpoint adapters = new AdapterCheckpoint(file, "lora", ALPHA, null);
 		try {
-			return output(adapters.applyTo(base, StableAudio3.TRANSFORMER_ADAPTER_PREFIX));
+			return output(adapters.applyTo(base, DiffusionTransformerConfig.KEY_ROOT));
 		} finally {
 			adapters.destroy();
 			file.destroy();
