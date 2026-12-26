@@ -119,6 +119,28 @@ public class MixdownRoutingState implements ConsoleFeatures {
 	}
 
 	/**
+	 * Gives the scene a routing that has already been checked and passed, together with the
+	 * outcome of that check, in one step: the source becomes the resolution's routing and the
+	 * resolution is recorded as for {@link #record(MixdownRoutingResolution)}, under the
+	 * lock {@link #setSource} and {@link #record} take, so no recording can come between
+	 * them. A routing that failed its check is never adopted, so the state never holds a routing that is known not to work. Use
+	 * {@code AudioSceneRealtimeRunner.checkRouting} to produce the resolution without changing
+	 * the scene.
+	 *
+	 * @param resolution the passed check of the routing to use
+	 * @return true when the routing was adopted, false when the resolution was {@code null}
+	 *         or a fallback (in which case nothing changed)
+	 */
+	public boolean adopt(MixdownRoutingResolution resolution) {
+		if (resolution == null || resolution.isFallback()) return false;
+
+		synchronized (lock) {
+			setSource(resolution.getRequested());
+			return record(resolution);
+		}
+	}
+
+	/**
 	 * Adds a listener told whenever the recorded outcome changes.
 	 *
 	 * @param listener the listener
