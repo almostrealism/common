@@ -23,9 +23,11 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
+import io.almostrealism.uml.Signature;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.OptionalLong;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -167,13 +169,19 @@ import java.util.function.Supplier;
  * @see Evaluable
  */
 public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicProducer<T>
-		implements ComputableParallelProcess<Process<?, ?>, Evaluable<? extends T>> {
+		implements ComputableParallelProcess<Process<?, ?>, Evaluable<? extends T>>, Signature {
 
 	/** Operation metadata for profiling and debugging. */
 	private final OperationMetadata metadata;
 
 	/** Factory for creating output memory banks for batch operations. */
 	private final IntFunction<MemoryBank<T>> destination;
+
+	/**
+	 * The number of elements of the produced memory that a computation reading it traverses, if
+	 * one was declared at construction; empty for a producer that declares nothing about its memory.
+	 */
+	private final OptionalLong count;
 
 	/**
 	 * Creates a producer from a simple supplier (no argument dependency).
@@ -184,6 +192,23 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 */
 	public DynamicProducerForMemoryData(Supplier<T> supplier) {
 		this((Object args[]) -> supplier.get());
+	}
+
+	/**
+	 * Creates a producer from a simple supplier whose memory holds {@code count} elements that a
+	 * computation reading it traverses one at a time, such as an {@link
+	 * org.almostrealism.hardware.computations.Assignment} that copies them with one kernel thread
+	 * per element. The supplier is called each time {@code evaluate()} is invoked, so the memory
+	 * it supplies may change from one evaluation to the next; every memory it supplies must hold
+	 * at least {@code count} elements, and an evaluation that is supplied less fails with an
+	 * {@link IllegalArgumentException}.
+	 *
+	 * @param supplier Function that produces the {@link MemoryData} result
+	 * @param count    the number of elements, at least 1
+	 * @throws IllegalArgumentException if {@code count} is less than 1
+	 */
+	public DynamicProducerForMemoryData(Supplier<T> supplier, long count) {
+		this(args -> supplier.get(), null, OptionalLong.of(count));
 	}
 
 	/**
@@ -226,8 +251,29 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
 	 */
 	public DynamicProducerForMemoryData(Function<Object[], T> function, IntFunction<MemoryBank<T>> destination) {
+		this(function, destination, OptionalLong.empty());
+	}
+
+	/**
+	 * Creates a producer from an argument-dependent function with destination factory support,
+	 * whose memory holds {@code count} elements that a computation reading it traverses, when a
+	 * count is declared.
+	 *
+	 * @param function    Function mapping evaluation arguments to {@link MemoryData}
+	 * @param destination Factory for creating output {@link MemoryBank}s (may be null)
+	 * @param count       the declared number of elements, at least 1, or empty if none is declared
+	 * @throws IllegalArgumentException if a declared {@code count} is less than 1
+	 */
+	private DynamicProducerForMemoryData(Function<Object[], T> function,
+										 IntFunction<MemoryBank<T>> destination, OptionalLong count) {
 		super(function);
 		this.destination = destination;
+
+		if (count.isPresent() && count.getAsLong() < 1) {
+			throw new IllegalArgumentException("count must be at least 1, got " + count.getAsLong());
+		}
+
+		this.count = count;
 
 		if (getFunction() == null) {
 			this.metadata = OperationInfo.metadataForProcess(this, new OperationMetadata("dynamic", "dynamic"));
@@ -248,12 +294,39 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	}
 
 	/**
-	 * Returns the operation count (always 1 for single-result producers).
+	 * Returns the operation count: the number of elements declared at construction, or 1 for a
+	 * single-result producer that declares none.
+	 *
+	 * @return the number of elements a computation reading this producer traverses
+	 */
+	@Override
+	public long getCountLong() { return count.orElse(1); }
+
+	/**
+	 * Returns 1 whatever the {@link #getCountLong() count}: the wrapped function is called once per
+	 * evaluation and returns the whole memory, so this producer offers no independent work items of
+	 * its own. The count describes how many elements of that memory a computation reading it
+	 * traverses; that computation, not this producer, is what runs them in parallel.
 	 *
 	 * @return 1
 	 */
 	@Override
-	public long getCountLong() { return 1; }
+	public long getParallelism() { return 1; }
+
+	/**
+	 * Returns a signature that depends only on the {@link #getCountLong() count} declared at
+	 * construction, whatever that count is. The wrapped function never becomes part of a kernel: a
+	 * kernel receives the memory it returns as an argument, evaluated on every run, so computations
+	 * that read counted producers of equal count and are otherwise identical share one compiled
+	 * kernel.
+	 *
+	 * <p>A producer created without a count has no signature, because nothing is declared about
+	 * the memory it returns.</p>
+	 *
+	 * @return the signature, or null if no count was declared
+	 */
+	@Override
+	public String signature() { return count.isPresent() ? "dynamic" + count.getAsLong() : null; }
 
 	/**
 	 * Returns the destination factory for creating output {@link MemoryBank}s.
@@ -314,7 +387,16 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 			}
 
 			@Override
-			public T evaluate(Object... args) { return e.evaluate(args); }
+			public T evaluate(Object... args) {
+				T result = e.evaluate(args);
+
+				if (count.isPresent() && result != null && result.getMemLength() < count.getAsLong()) {
+					throw new IllegalArgumentException("Supplied memory has " +
+							result.getMemLength() + " elements, but " + count.getAsLong() + " are required");
+				}
+
+				return result;
+			}
 		};
 	}
 

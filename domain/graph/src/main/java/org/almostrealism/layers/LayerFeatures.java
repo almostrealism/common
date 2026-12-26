@@ -160,7 +160,8 @@ import java.util.function.Supplier;
  * @see org.almostrealism.model.Model
  * @author Michael Murray
  */
-public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures {
+public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures,
+		ResidualConvolutionFeatures, CouplingFlowFeatures {
 
 	/**
 	 * When {@code false} (default), composite operations (e.g., accumulation, product) are always
@@ -531,8 +532,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 				op.add(a(name, traverse(axis, out), traverse(axis, reshaped)));
 			}
 		} else {
-			if (!DefaultCellularLayer.enableMemoryDataCopy)
-				warn("Copy requested for " + name + " even though memory copy recording is disabled");
 			op.add(Ops.o().copy(name, in, out, shape.getTotalSize()));
 		}
 

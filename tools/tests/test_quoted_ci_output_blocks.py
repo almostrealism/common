@@ -30,7 +30,7 @@ _RENDER = os.path.join(_PROMPT_DIR, "prompt-render.sh")
 _FIXTURE = os.path.join(
     _REPO_ROOT, "tools", "ci", "testdata", "python-tests-mvn-on-path-failure.txt")
 _JAVA_LINTER = os.path.join(
-    _REPO_ROOT, "flowtree", "runtime", "src", "main", "java", "io", "flowtree", "jobs",
+    _REPO_ROOT, "flowtree", "runtime", "src", "main", "java", "io", "flowtree", "controller",
     "PromptTestInstructionLinter.java")
 
 sys.path.insert(0, os.path.join(_REPO_ROOT, "tools", "mcp", "manager"))

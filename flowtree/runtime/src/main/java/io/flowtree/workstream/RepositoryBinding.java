@@ -19,7 +19,7 @@ package io.flowtree.workstream;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;

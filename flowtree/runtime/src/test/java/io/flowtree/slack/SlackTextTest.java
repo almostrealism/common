@@ -16,6 +16,8 @@
 
 package io.flowtree.slack;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.flowtree.jobs.PullRequest;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -61,6 +63,32 @@ public class SlackTextTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void truncationLeavesReservedCharacters() {
         assertEquals("<a>", new SlackText("<a>").truncated(10));
+    }
+
+    /**
+     * A pull request renders as a link labelled with its number, with its title escaped
+     * so contributor-controlled text cannot notify a channel or inject link markup.
+     */
+    @Test(timeout = 10000)
+    public void linkToLabelsTheNumberAndEscapesTheTitle() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals("<https://github.com/o/r/pull/7|PR #7> (&lt;!channel&gt; &amp; fix)",
+                SlackText.linkTo(new PullRequest(mapper.readTree("{\"number\":7,"
+                        + "\"html_url\":\"https://github.com/o/r/pull/7\",\"title\":\"<!channel> & fix\"}"))));
+        assertEquals("<https://github.com/o/r/pull/7|PR #7>",
+                SlackText.linkTo(new PullRequest(mapper.readTree(
+                        "{\"number\":7,\"html_url\":\"https://github.com/o/r/pull/7\"}"))));
+    }
+
+    /** A pull request with no URL renders as its bare label, title still appended. */
+    @Test(timeout = 10000)
+    public void linkToWithoutAUrlIsTheBareLabel() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals("PR #3 (t)", SlackText.linkTo(new PullRequest(
+                mapper.readTree("{\"number\":3,\"title\":\"t\"}"))));
+        assertEquals("PR #3", SlackText.linkTo(new PullRequest(
+                mapper.readTree("{\"number\":3,\"html_url\":\"\"}"))));
+        assertEquals("PR #0", SlackText.linkTo(new PullRequest(mapper.readTree("{}"))));
     }
 
     /** The string form is the text as given, unescaped. */

@@ -81,7 +81,7 @@ channel, so the first message to an unknown, well-formed channel creates it and 
 5. archives it to ar-memory in namespace `messages` with the channel as its destination,
    `origin_kind=message` and the sending workstream and job;
 6. copies it into the mailbox of every live, unarchived subscriber in the workspace except the
-   sender. Each copy carries a `WorkstreamMailbox.Provenance` (`channel`,
+   sender. Each copy carries a `MailboxProvenance` (`channel`,
    `originWorkstreamId`), which the mailbox JSON reports as `channel` and
    `originWorkstreamId`. The copy's `messageId` is derived from the channel message's, so a
    retried send never delivers twice.

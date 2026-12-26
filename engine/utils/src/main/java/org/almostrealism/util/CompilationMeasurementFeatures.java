@@ -78,8 +78,7 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 		List<String> sources = Collections.synchronizedList(new ArrayList<>());
 		AtomicLong compileNanos = new AtomicLong();
 
-		CompilationTimingListener previous = AbstractComputeContext.compilationTimingListener;
-		AbstractComputeContext.compilationTimingListener = new CompilationTimingListener() {
+		CompilationTimingListener listener = new CompilationTimingListener() {
 			@Override
 			public void recordCompilation(Scope<?> scope, String source, long nanos) {
 				if (scope != null) scopes.add(scope);
@@ -96,14 +95,7 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 		};
 
 		long start = System.nanoTime();
-		PackedCollection output;
-
-		try {
-			output = workload.get();
-		} finally {
-			AbstractComputeContext.compilationTimingListener = previous;
-		}
-
+		PackedCollection output = AbstractComputeContext.observeCompilations(listener, workload);
 		long wall = System.nanoTime() - start;
 		return new CompilationMeasurement(label, wall, compileNanos.get(),
 				new ArrayList<>(scopes), new ArrayList<>(sources), output);

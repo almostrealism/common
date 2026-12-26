@@ -144,20 +144,21 @@ List<SearchResult<TestRecordProto.TestRecord>> results = reopened.search(query, 
 **Thread safety.** Record operations hold the store's own monitor; the vector index has a
 separate lock. The rule is monitor, then vector lock, never the reverse: an operation that needs
 both — a record stored or removed together with its vector (`put` with or without a vector, and
-`delete`), and `close()` — takes the monitor first and then the vector lock, so the record and
-its vector are kept in step. Vector-only operations (`setIndexModel`, `insertEmbedding`, and the
-vector-index save in `flush()`) take the vector lock alone, so they do not block record access. A
+`delete`), `flush()` and `close()` — takes the monitor first and then the vector lock, so the
+record and its vector are kept in step. Vector-only operations (`setIndexModel` and
+`insertEmbedding`) take the vector lock alone, so they do not block record access. A
 search queries the index under the vector lock, releases it, and then takes the monitor:
 `searchIdentifiers` only to check that each candidate id is still stored, `search` also to load
 each result's record. It never holds both locks at once. A model change on one thread therefore
 cannot destroy an index another thread is still using, and a flush on one thread and puts on
-another do not lose records. A flush is not one atomic snapshot, though: it writes the record
-side under the monitor, releases it, and only then saves `hnsw.bin` under the vector lock. A
-`put` or `delete` that runs between the two leaves `hnsw.bin` one vector ahead of (or behind) the
-records on disk until the next flush or `close()`. If the process stops in that gap, the reopened
-index may hold a vector whose record was never committed — search leaves it out, because
-`searchIdentifiers` keeps only stored ids — or a record deleted in the gap comes back (its
-deletion was never committed) without its vector, so search does not find it. Above the store, `ProtobufWaveDetailsStore` runs every record write,
+another do not lose records. A flush is one snapshot of records and vectors: it commits the record
+side under the monitor, takes the vector lock *before* releasing the monitor, and then saves
+`hnsw.bin` holding only the vector lock. No `put` or `delete` can fall between the record commit
+and the vector save, so the `index.bin` and `hnsw.bin` a flush writes describe the same records;
+record reads are not held up while `hnsw.bin` is written. Flushes (and `close()`) run one at a
+time under a lock taken before the monitor, so a flush waiting for another does not hold the
+monitor and block reads. A `put` or `delete` issued during that
+write waits for the vector lock, as it always has, and the reads that queue behind it wait with it. Above the store, `ProtobufWaveDetailsStore` runs every record write,
 a model declaration together with its backfill, and `insertEmbedding` under its own lock, so a
 backfill cannot interleave with a concurrent switch to another model.
 
