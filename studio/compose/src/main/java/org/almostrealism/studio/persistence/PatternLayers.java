@@ -22,11 +22,9 @@ import org.almostrealism.music.pattern.PatternElement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Note patterns and the audio rendered from them, held as related
@@ -64,8 +62,10 @@ public final class PatternLayers {
 	 *
 	 * <p>A {@code layer_id} is unique within a group, and the index keeps that so the
 	 * derivation stays a forest even when the group is corrupt: a layer whose id an
-	 * earlier layer of the group already has, and a layer naming its own id in
-	 * {@code derived_from}, are ignored. Following {@link #variations(String)} down from
+	 * earlier layer of the group already has (see
+	 * {@link AudioLayerGroupPersistence#indexByLayerId(Audio.AudioLayerGroup)}), and a
+	 * layer naming its own id in {@code derived_from}, are ignored. Following
+	 * {@link #variations(String)} down from
 	 * {@link #roots()} therefore reaches each pattern layer at most once and always
 	 * ends.</p>
 	 *
@@ -76,11 +76,7 @@ public final class PatternLayers {
 		this.variations = new HashMap<>();
 		this.renderings = new HashMap<>();
 
-		Set<String> ids = new HashSet<>();
-
-		for (Audio.AudioLayer layer : group.getLayersList()) {
-			if (!ids.add(layer.getLayerId())) continue;
-
+		for (Audio.AudioLayer layer : AudioLayerGroupPersistence.indexByLayerId(group).values()) {
 			String parent = layer.getDerivedFromCount() == 0 ? null : layer.getDerivedFrom(0).getLayerId();
 			if (layer.getLayerId().equals(parent)) continue;
 

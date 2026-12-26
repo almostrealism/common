@@ -275,7 +275,7 @@ layers.rendering("p0");    // a0
 PatternLayers.elements(layers.roots().get(0));
 ```
 
-The index keeps `layer_id` unique, as `AudioLayerGroupPersistence.findLayer` does: when a
+The index keeps `layer_id` unique, through `AudioLayerGroupPersistence.indexByLayerId`: when a
 corrupt group repeats an id, only the first layer with it is indexed, and a layer naming its
 own id in `derived_from` is ignored. The variations below the roots are therefore a tree,
 and a recursive walk down `variations` always ends.
