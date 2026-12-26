@@ -28,6 +28,7 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.StreamingEvaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DestinationEvaluable;
+import org.almostrealism.hardware.DriverSelection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationListRunner;
@@ -39,6 +40,7 @@ import org.almostrealism.hardware.metal.MTLCommandQueue;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalSemaphore;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Rule;
 import org.junit.Test;
@@ -1533,18 +1535,29 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 	/**
 	 * Returns the shared {@link MetalComputeContext}, or null when the current hardware
-	 * configuration exposes no Metal backend (in which case these tests are skipped).
+	 * configuration does not include Metal (in which case these tests are skipped).
+	 *
+	 * <p>Absence is decided by the {@link DriverSelection backends requested}, not by those that
+	 * loaded: {@link Hardware} tolerates the failure of a backend the wildcard offered, so a Mac whose
+	 * Metal context failed to load would otherwise be reported as a host without Metal.</p>
+	 *
+	 * @return the Metal compute context, or null when no Metal backend was requested
+	 * @throws IllegalStateException if Metal was requested but there is no Metal context
 	 */
 	public static MetalComputeContext metalContext() {
-		try {
-			return Hardware.getLocalHardware()
-					.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
-					.filter(MetalComputeContext.class::isInstance)
-					.map(MetalComputeContext.class::cast)
-					.findFirst().orElse(null);
-		} catch (RuntimeException e) {
-			return null;
-		}
+		Hardware hardware = Hardware.getLocalHardware();
+		boolean available = hardware.isAvailable(ComputeRequirement.MTL);
+		boolean requested = DriverSelection.parse(SystemUtils.getProperty("AR_HARDWARE_DRIVER"),
+						SystemUtils.isMacOS(), SystemUtils.isAarch64()).getRequirements().stream()
+				.map(ComputeRequirement::resolve).anyMatch(ComputeRequirement.MTL::equals);
+		if (!available && !requested) return null;
+		if (!available) throw new IllegalStateException("Metal was requested but its context did not load");
+
+		return hardware.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
+				.filter(MetalComputeContext.class::isInstance)
+				.map(MetalComputeContext.class::cast)
+				.findFirst().orElseThrow(() -> new IllegalStateException(
+						"The Metal backend exposes no MetalComputeContext"));
 	}
 
 	/**

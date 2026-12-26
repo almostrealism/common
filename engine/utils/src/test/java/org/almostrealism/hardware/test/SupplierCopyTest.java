@@ -29,6 +29,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.benchmark.KernelBindingRecorder;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -281,6 +282,25 @@ public class SupplierCopyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A copy is an {@link Assignment} unless the {@code AR_HARDWARE_ASSIGNMENT_COPY} property
+	 * disables it, in which case it is a {@link MemoryDataCopy}, whether it is given suppliers or
+	 * producers.
+	 */
+	@Test(timeout = 60000)
+	public void copyIsAssignmentUnlessDisabled() {
+		boolean expected = SystemUtils.isEnabled("AR_HARDWARE_ASSIGNMENT_COPY").orElse(true);
+		Assert.assertEquals(expected, enableAssignmentCopy);
+
+		Class<?> type = expected ? Assignment.class : MemoryDataCopy.class;
+
+		try (PackedCollection src = new PackedCollection(4);
+			 PackedCollection dst = new PackedCollection(4)) {
+			Assert.assertEquals(type, copy(() -> src, () -> dst, 4).getClass());
+			Assert.assertEquals(type, copy(p(src), p(dst), 4).getClass());
+		}
+	}
+
+	/**
 	 * A copy of more elements than one kernel thread may write is the same operation, with one unit
 	 * of work per element, and has the same result whether it is given suppliers or producers.
 	 */
@@ -347,6 +367,19 @@ public class SupplierCopyTest extends TestSuiteBase {
 				copy("partial", p(src), p(dst), 4).get().run();
 				Assert.assertArrayEquals(new double[] { 1, 2, 3, 4, 0, 0, 0, 0 }, dst.toArray(), 0.0);
 			}
+		}
+	}
+
+	/**
+	 * A copy into a range of a longer target writes that range and leaves the rest of the target as
+	 * it was, which is how a caller writes part of a target whichever form of copy is used.
+	 */
+	@Test(timeout = 120000)
+	public void producerCopyIntoRange() {
+		try (PackedCollection src = integers(1, 5).evaluate();
+			 PackedCollection dst = new PackedCollection(8).fill(9.0)) {
+			copy("range", p(src), p(dst.range(shape(4), 2)), 4).get().run();
+			Assert.assertArrayEquals(new double[] { 9, 9, 1, 2, 3, 4, 9, 9 }, dst.toArray(), 0.0);
 		}
 	}
 
