@@ -41,6 +41,13 @@ import java.util.Map;
  */
 public class ContainerRequest {
 
+	/**
+	 * What every {@linkplain #deviceFiles() device file} begins with, and no Container
+	 * Device Interface name does. {@link NodeConfig} builds the form of a configured device
+	 * from it, so the two cannot disagree on which kind an entry is.
+	 */
+	static final String DEVICE_FILE_PREFIX = "/dev/";
+
 	/** The unique container name, used both to start and to cancel the container. */
 	private final String name;
 
@@ -157,7 +164,7 @@ public class ContainerRequest {
 	 * @return  the paths of the device files, in order; never {@code null}.
 	 */
 	public List<String> deviceFiles() {
-		return devices.stream().filter(device -> device.startsWith("/dev/")).toList();
+		return devices.stream().filter(device -> device.startsWith(DEVICE_FILE_PREFIX)).toList();
 	}
 
 	/**

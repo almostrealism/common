@@ -88,6 +88,11 @@ public enum NodeKind {
 		}
 
 		@Override
+		String dockerContext(NodeConfig config) {
+			return ColimaNode.context(config);
+		}
+
+		@Override
 		Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config) {
 			return new ColimaNode(group, maxJobs, maxPeers, config);
 		}
@@ -143,6 +148,19 @@ public enum NodeKind {
 	 */
 	boolean describesHost() {
 		return true;
+	}
+
+	/**
+	 * Returns the {@code docker} context the containers of a Node of this kind are run in
+	 * when its {@link ContainerEngine} is {@link ContainerEngine#DOCKER}: the
+	 * {@link NodeConfig#context() configured} one, or {@code null} for the ambient context.
+	 * A kind whose runtime has a context of its own resolves an unconfigured one to it.
+	 *
+	 * @param config  The typed configuration entry of the Node.
+	 * @return  The context, or {@code null} to leave it to the ambient context.
+	 */
+	String dockerContext(NodeConfig config) {
+		return config.context();
 	}
 
 	/**

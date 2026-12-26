@@ -46,7 +46,9 @@ reinstalls it there. Nothing else is done on the machine, then or later.
    account's user ID (read from the image), with GitHub's host keys, in
    `/var/lib/flowtree-agent/flowtree-ssh`, a directory only root can write,
    and sets `SSH_KEY_DIR` to it in `agent.env`. (Under podman a container
-   runs as `flowtree` itself, so there the copy belongs to `flowtree`.) The host account with the
+   runs as `flowtree` itself, so there the copy belongs to `flowtree`. One copy
+   cannot belong to both, so a node list with docker Nodes of both engines is
+   refused before either engine is prepared.) The host account with the
    same user ID, if there is one, can read that copy too. When the image is
    not on the machine yet this is skipped with a warning; build it and run
    the setup again. When the host Server is already running, the setup offers

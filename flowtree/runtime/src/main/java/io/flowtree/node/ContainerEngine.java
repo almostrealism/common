@@ -46,7 +46,7 @@ public enum ContainerEngine {
 	DOCKER("docker") {
 		@Override
 		ContainerLauncher launcher(NodeConfig config) {
-			return new DockerCliContainerLauncher(config.context());
+			return new DockerCliContainerLauncher(config.kind().dockerContext(config));
 		}
 	},
 
@@ -114,21 +114,26 @@ public enum ContainerEngine {
 	}
 
 	/**
-	 * Checks that every docker Node of a node list can run its containers on this host as
-	 * this account, and fails, which ends the process with a non-zero status, when one
-	 * cannot.
+	 * Checks that every container Node of a node list can run its containers on this host
+	 * as this account, by building each one's launcher as the Server does, and fails, which
+	 * ends the process with a non-zero status, when one cannot.
 	 *
 	 * @param args  the path of the {@code nodes.properties} file.
 	 * @throws IOException  If the file cannot be read.
+	 * @throws IllegalArgumentException  If no file is named.
 	 */
 	public static void main(String[] args) throws IOException {
+		if (args.length != 1) {
+			throw new IllegalArgumentException("Usage: ContainerEngine <nodes.properties>");
+		}
+
 		Properties nodes = new Properties();
 		try (InputStream in = Files.newInputStream(Path.of(args[0]))) {
 			nodes.load(in);
 		}
 
 		for (NodeConfig config : NodeConfig.parse(nodes)) {
-			if (config.kind() == NodeKind.DOCKER) config.containerLauncher();
+			if (!config.kind().describesHost()) config.containerLauncher();
 		}
 	}
 }

@@ -117,7 +117,8 @@ public class NodeConfig {
 	 * {@code vendor/class=name} of a Container Device Interface entry.
 	 */
 	private static final Pattern DEVICE = Pattern.compile(
-			"/dev/[A-Za-z0-9_][A-Za-z0-9_./-]*|[A-Za-z0-9.-]+/[A-Za-z0-9._-]+=[A-Za-z0-9._:-]+");
+			Pattern.quote(ContainerRequest.DEVICE_FILE_PREFIX) + "[A-Za-z0-9_][A-Za-z0-9_./-]*"
+					+ "|[A-Za-z0-9.-]+/[A-Za-z0-9._-]+=[A-Za-z0-9._:-]+");
 
 	/** A host path a Node may mount: absolute, with no character a volume option would read. */
 	private static final Pattern MOUNT = Pattern.compile("/[A-Za-z0-9_][A-Za-z0-9_./-]*");
@@ -495,8 +496,8 @@ public class NodeConfig {
 	}
 
 	/**
-	 * Returns the launcher that runs the containers of the docker Node this entry
-	 * describes, through its {@link #engine() engine}.
+	 * Returns the launcher that runs the containers of the container Node this entry
+	 * describes, a docker or a Colima one, through its {@link #engine() engine}.
 	 *
 	 * @return  The launcher; never {@code null}.
 	 * @throws IllegalStateException  If the engine cannot run the Node's containers on this

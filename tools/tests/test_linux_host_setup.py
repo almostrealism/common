@@ -673,6 +673,20 @@ class PodmanSetupTests(unittest.TestCase):
         condition = src[src.index("if sudo grep -q '^nodes"):src.index("usermod -aG docker")]
         self.assertIn('[ "${DOCKER_DRIVEN}" = true ]', condition)
 
+    def test_a_host_mixing_docker_and_podman_nodes_is_refused_before_it_is_changed(self):
+        """One GitHub key copy cannot belong to both the image's account and the service account."""
+        src = _source()
+        refusal = src.index('if [ "${DOCKER_DRIVEN}" = true ] && [ "${PODMAN_DRIVEN}" = true ]; then')
+        block = src[refusal:src.index("fi\n", refusal)]
+        self.assertIn("driven by docker and by podman", block)
+        self.assertIn("exit 1", block)
+        self.assertLess(src.index("PODMAN_DRIVEN=true; fi"), refusal)
+        self.assertLess(refusal, src.index('if [ "${PODMAN_DRIVEN}" = true ]; then prepare_podman; fi'))
+        self.assertLess(refusal, src.index("usermod -aG docker"))
+        self.assertLess(refusal, src.index('install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}"'))
+        self.assertTrue(self._drives("docker", "nodes.0.kind=docker\nnodes.1.kind=docker\nnodes.1.engine=podman\n"))
+        self.assertTrue(self._drives("podman", "nodes.0.kind=docker\nnodes.1.kind=docker\nnodes.1.engine=podman\n"))
+
     def test_subordinate_ids_start_above_every_range_already_given_out(self):
         for name, text in (("uid", "a:100000:65536\nb:300000:65536\n"), ("gid", "a:100000:65536\n")):
             with open(os.path.join(self.dir, name), "w") as handle:

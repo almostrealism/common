@@ -53,7 +53,9 @@ public class ColimaNode extends DockerNode {
 	/**
 	 * Constructs a Colima Node that drives the real {@code docker} CLI against Colima's
 	 * context. The node id, image and resource limits come from the configuration; the
-	 * context is the configured one or {@link #DEFAULT_CONTEXT} when none is set.
+	 * context is the configured one or {@link #DEFAULT_CONTEXT} when none is set. The
+	 * launcher is built as every container Node's is, by {@link NodeConfig#containerLauncher()},
+	 * with the context {@link NodeKind#COLIMA} resolves.
 	 *
 	 * @param parent    the owning group; {@code null} starts no worker thread.
 	 * @param maxJobs   maximum queued jobs before shedding to peers.
@@ -61,8 +63,7 @@ public class ColimaNode extends DockerNode {
 	 * @param config    the typed configuration supplying the id, image, limits and context.
 	 */
 	public ColimaNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config) {
-		super(parent, maxJobs, maxPeers, config,
-				new DockerCliContainerLauncher(context(config)));
+		super(parent, maxJobs, maxPeers, config);
 	}
 
 	/**

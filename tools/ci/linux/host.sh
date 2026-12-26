@@ -710,10 +710,20 @@ if [ -n "${SERVER_LABELS}" ]; then
 fi
 
 # The docker group is as good as root, so an account whose container Nodes all
-# use podman is never put in it.
+# use podman is never put in it. A host runs its container Nodes with one engine:
+# their GitHub key copy (step 4) belongs to the image's account under docker but
+# to the service account under podman, and one copy cannot belong to both.
 DOCKER_DRIVEN=false
+PODMAN_DRIVEN=false
 if has_engine_node docker < <(as_service cat "${NODES_FILE}"); then DOCKER_DRIVEN=true; fi
-if has_engine_node podman < <(as_service cat "${NODES_FILE}"); then prepare_podman; fi
+if has_engine_node podman < <(as_service cat "${NODES_FILE}"); then PODMAN_DRIVEN=true; fi
+if [ "${DOCKER_DRIVEN}" = true ] && [ "${PODMAN_DRIVEN}" = true ]; then
+    echo "ERROR: ${NODES_FILE} has container Nodes driven by docker and by podman." >&2
+    echo "  A host runs all its container Nodes with one engine; give every docker Node the" >&2
+    echo "  same nodes.<i>.engine, or run this again with --reconfigure." >&2
+    exit 1
+fi
+if [ "${PODMAN_DRIVEN}" = true ]; then prepare_podman; fi
 
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}" && [ "${DOCKER_DRIVEN}" = true ] \
         && ! grep -qx docker <<< "$(id -nG "${SERVICE_USER}" | tr ' ' '\n')"; then
@@ -794,7 +804,6 @@ AGENT_SSH_ROOT="/var/lib/flowtree-agent"
 AGENT_SSH_DIR="${AGENT_SSH_ROOT}/${SERVICE_USER}-ssh"
 if sudo grep -q '^nodes\.[0-9]*\.kind=docker' "${NODES_FILE}"; then
     CONTAINER_IMAGE="$(sudo sed -n 's/^nodes\.[0-9]*\.image=//p' "${NODES_FILE}" | head -n 1)"
-    # TODO(review): with both docker and podman Nodes, one key copy cannot suit both engines' owners
     if [ "${DOCKER_DRIVEN}" = true ]; then
         CONTAINER_UID="$(container_uid "${CONTAINER_IMAGE}")"
     else

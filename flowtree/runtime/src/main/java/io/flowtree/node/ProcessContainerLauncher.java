@@ -151,6 +151,7 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 			deadline.cancel(false);
 		}
 	}
+
 	/**
 	 * Writes the encoded job to the worker's standard input on a thread of its own and
 	 * then closes the stream, so {@link #launch(ContainerRequest)} returns at once and the
