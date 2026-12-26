@@ -40,7 +40,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -71,6 +73,7 @@ public class InFlightRefusalSubmitTest extends FlowTreeApiSubmitTestBase {
         statsStore = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
         statsStore.initialize();
         endpoint.setStatsStore(statsStore);
+        notifier.setStatsStore(statsStore);
         server = new QueueCapturingServer();
         endpoint.setServer(server);
 
@@ -157,20 +160,54 @@ public class InFlightRefusalSubmitTest extends FlowTreeApiSubmitTestBase {
         statsStore.recordJobCompleted(first, WORKSTREAM_ID, "SUCCESS", Instant.now(), "decompose",
                 0, 0, 0.0, 0, null, 0, "success", false, 0, null, null, null, null);
 
-        assertNotNull("a finished job no longer blocks",
-                JsonFieldExtractor.extractString(post(true), "jobId"));
+        String next = post(true);
+        assertFalse("a finished job no longer blocks: " + next, JsonFieldExtractor.extractBoolean(next, "skipped"));
         assertEquals(2, server.queued.size());
     }
 
     /**
-     * A submission that does not ask for the refusal is unaffected by it, so
-     * the field changes nothing for callers that do not send it.
+     * A submission that does not ask for the refusal is left to the branch gate:
+     * it runs beside the job in flight when it chooses to, and is otherwise
+     * refused as a collision rather than by this guard.
      */
     @Test(timeout = 30000)
-    public void aSubmissionWithoutTheFieldIsNotRefused() throws IOException {
+    public void aSubmissionWithoutTheFieldIsLeftToTheBranchGate() throws IOException {
         assertNotNull(JsonFieldExtractor.extractString(post(true), "jobId"));
-        assertNotNull(JsonFieldExtractor.extractString(post(false), "jobId"));
+
+        String collision = post(body(false));
+        assertTrue(collision, JsonFieldExtractor.extractBoolean(collision, "skipped"));
+        assertEquals(BranchSubmissionGate.COLLISION, JsonFieldExtractor.extractString(collision, "refusal"));
+        assertNull("the refusal is not this guard's: " + collision,
+                JsonFieldExtractor.extractString(collision, "inFlightJobId"));
+
+        String beside = post(concurrent(false));
+        assertFalse(beside, JsonFieldExtractor.extractBoolean(beside, "skipped"));
         assertEquals(2, server.queued.size());
+    }
+
+    /**
+     * Choosing to run beside in-flight work on the branch does not lift the
+     * in-flight refusal, which has no bypass once asked for.
+     */
+    @Test(timeout = 30000)
+    public void concurrentOnBranchDoesNotLiftTheRefusal() throws IOException {
+        String first = JsonFieldExtractor.extractString(post(true), "jobId");
+        String second = post(concurrent(true));
+        assertTrue(second, JsonFieldExtractor.extractBoolean(second, "skipped"));
+        assertEquals(first, JsonFieldExtractor.extractString(second, "inFlightJobId"));
+        assertEquals(1, server.queued.size());
+    }
+
+    /**
+     * A stats store that cannot list its jobs is not "no jobs": the refusing
+     * submission is rejected as unavailable and nothing is dispatched.
+     */
+    @Test(timeout = 30000)
+    public void anUnreadableStatsStoreRejectsARefusingSubmission() throws IOException {
+        statsStore.close();
+        HttpURLConnection conn = openPost("/api/submit", body(true));
+        assertEquals(503, conn.getResponseCode());
+        assertEquals(0, server.queued.size());
     }
 
     /**
@@ -194,11 +231,32 @@ public class InFlightRefusalSubmitTest extends FlowTreeApiSubmitTestBase {
      * @throws IOException if the request fails
      */
     private String post(boolean refuseIfInFlight) throws IOException {
-        HttpURLConnection conn = openPost("/api/submit", body(refuseIfInFlight));
+        return post(body(refuseIfInFlight));
+    }
+
+    /**
+     * Posts a submission body and returns the response body.
+     *
+     * @param body the JSON body
+     * @return the response body
+     * @throws IOException if the request fails
+     */
+    private String post(String body) throws IOException {
+        HttpURLConnection conn = openPost("/api/submit", body);
         assertEquals(200, conn.getResponseCode());
         try (InputStream in = conn.getInputStream()) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /**
+     * Builds a submission body that chooses to run beside work in flight on the branch.
+     *
+     * @param refuseIfInFlight whether the body also asks for the in-flight refusal
+     * @return the JSON body
+     */
+    private static String concurrent(boolean refuseIfInFlight) {
+        return "{\"" + BranchQueue.CONCURRENT_ON_BRANCH + "\":true," + body(refuseIfInFlight).substring(1);
     }
 
     /**

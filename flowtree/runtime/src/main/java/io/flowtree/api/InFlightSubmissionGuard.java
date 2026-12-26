@@ -16,10 +16,10 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.ActiveJob;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.slack.NotifierRegistry;
@@ -49,13 +49,19 @@ import java.util.function.Function;
  * lock — the {@link BranchQueue}'s own reentrant lock, so a refusing submission
  * the queue replays while holding it cannot deadlock against one arriving over
  * HTTP — so the second of two such submissions always sees the first one's row.
- * Submissions that do not ask for the refusal never take the lock and are not
- * refused by it: the guarantee is between refusing submissions, which is what a
- * caller relying on it sends every time.</p>
+ * Submissions that do not ask for the refusal are not refused here.</p>
  *
- * <p>The refusal fails closed: with no stats store the controller cannot see
- * what is in flight, so such a submission is rejected with an error rather than
- * accepted unchecked. There is no field that bypasses the refusal once asked
+ * <p><b>Beside the branch's own gate.</b> {@link BranchQueue#admit} separately
+ * decides every committing submission by its repository branch: it refuses one
+ * beside work in flight, or queues it when the branch has a queue, and a
+ * submission may ask to run concurrently. This refusal is made first and is
+ * stricter: a job already in flight on the workstream always skips the
+ * submission, which is then neither queued behind that job nor, with
+ * {@code concurrentOnBranch}, started beside it.</p>
+ *
+ * <p>The refusal fails closed: with no stats store, or one whose jobs cannot be
+ * read, the controller cannot see what is in flight, so such a submission is
+ * rejected with an error rather than accepted unchecked. There is no field that bypasses the refusal once asked
  * for.</p>
  */
 final class InFlightSubmissionGuard {
@@ -118,7 +124,7 @@ final class InFlightSubmissionGuard {
                 if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfterMillis)) {
                     log.accept("Skipping job submission — newer job exists on workstream "
                             + workstreamId + " (startedAfter=" + startedAfterMillis + ")");
-                    return skipped("Newer job exists on this workstream", null);
+                    return FlowTreeApiEndpoint.skippedResponse("Newer job exists on this workstream", "");
                 }
             } catch (NumberFormatException e) {
                 log.accept("Invalid startedAfter value: " + startedAfter);
@@ -129,10 +135,17 @@ final class InFlightSubmissionGuard {
             return errorResponse.apply(REFUSE_IF_IN_FLIGHT + " needs the job stats store, and none is"
                     + " configured, so the jobs in flight on workstream " + workstreamId + " cannot be read");
         }
-        String inFlight = inFlightJobId(store, workstreamId);
+        String inFlight;
+        try {
+            inFlight = inFlightJobId(store, workstreamId);
+        } catch (JobStateUnavailableException e) {
+            log.accept("Rejecting job submission — " + e.getMessage());
+            return e.toResponse();
+        }
         if (inFlight == null) return null;
         log.accept("Skipping job submission — job " + inFlight + " is in flight on workstream " + workstreamId);
-        return skipped(IN_FLIGHT_REASON + " (" + inFlight + ")", inFlight);
+        return FlowTreeApiEndpoint.skippedResponse(IN_FLIGHT_REASON + " (" + inFlight + ")",
+                ",\"inFlightJobId\":\"" + JsonFieldExtractor.escapeJson(inFlight) + "\"");
     }
 
     /**
@@ -151,25 +164,12 @@ final class InFlightSubmissionGuard {
      * @param store        the job stats store
      * @param workstreamId the workstream to read
      * @return the id of a running job, else of a pending one, else {@code null}
+     * @throws JobStateUnavailableException when the store cannot list them
      */
     private static String inFlightJobId(JobStatsStore store, String workstreamId) {
         List<ActiveJob> active = store.getActiveJobs(workstreamId);
         if (!active.isEmpty()) return active.get(0).jobId();
         List<PendingJob> pending = store.getPendingJobs(workstreamId);
         return pending.isEmpty() ? null : pending.get(0).jobId();
-    }
-
-    /**
-     * Builds a skip response.
-     *
-     * @param reason       the skip reason
-     * @param inFlightJob  the job in flight, or {@code null} when not applicable
-     * @return a {@code 200} response with {@code skipped: true}
-     */
-    private static Response skipped(String reason, String inFlightJob) {
-        String json = "{\"ok\":true,\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\""
-                + (inFlightJob == null ? "" : ",\"inFlightJobId\":\"" + JsonFieldExtractor.escapeJson(inFlightJob) + "\"")
-                + "}";
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json);
     }
 }

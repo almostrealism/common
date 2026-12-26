@@ -53,6 +53,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.flowtree.controller.FlowTreeController;
 import io.flowtree.controller.JobLifecycleRecorder;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.RunnerMonitor;
 import io.flowtree.tracker.TaskCloseOutReconciler;
@@ -636,8 +637,13 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         if (store == null) return;
 
         Set<String> pendingIds = new HashSet<>();
-        for (PendingJob job : store.getPendingJobs(null)) {
-            pendingIds.add(job.jobId());
+        try {
+            for (PendingJob job : store.getPendingJobs(null)) {
+                pendingIds.add(job.jobId());
+            }
+        } catch (JobStateUnavailableException e) {
+            warn("Pending jobs were not re-dispatched: " + e.getMessage());
+            return;
         }
         int recovered = pendingJobRecovery.recover(pendingIds,
                 factory -> delayedJobs.submit(factory, 0));
@@ -958,6 +964,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
      * <p>{@code refuseIfInFlight=true} skips the job while its workstream has one pending or
      * running, atomically with recording this one; see {@link InFlightSubmissionGuard}.</p>
      *
+     * <p>A coding-agent job is refused while another job on the same repository
+     * branch is active or pending, whatever workstream holds it, unless the body
+     * sets {@code concurrentOnBranch}; the refusal is a skip with
+     * {@code refusal: "collision"} naming the blocking jobs, or
+     * {@code refusal: "jobStateUnknown"} when the jobs in flight cannot be read.
+     * {@link BranchQueue#admit} makes the check under the queue lock it holds for
+     * the rest of this call, so it and the job's {@code SUBMITTED} row are atomic;
+     * see {@link BranchSubmissionGate}.</p>
+     *
      * @param body             the request body, or {@code null} when it could not be read
      * @param pathWorkstreamId the workstream identifier from the URL path (fallback)
      * @param byPerson         whether a person's Slack command submitted the job in-process
@@ -1018,12 +1033,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                     settledCiHandler.automatedRejection(body, pathWorkstreamId, workstreamRegistrationHandler()));
         }
 
-        // Workstream resolution: explicit ID wins, then branch/repo, then path
-        // ID, and finally — when the caller opted in with
-        // createWorkstreamIfMissing — registering the workstream this job
-        // needs. See WorkstreamRegistrationHandler#resolveOrRegister.
-        String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
-        String bodyRepoUrl = JsonFieldExtractor.extractString(body, "repoUrl");
+        // Explicit ID, then branch/repo, then path ID, then (createWorkstreamIfMissing)
+        // registration; see WorkstreamRegistrationHandler#resolveOrRegister.
+        String targetBranch = JsonFieldExtractor.extractNonEmptyString(body, "targetBranch");
+        String bodyRepoUrl = JsonFieldExtractor.extractNonEmptyString(body, "repoUrl");
         WorkstreamRegistrationHandler.Registration resolution = workstreamRegistrationHandler()
                 .resolveOrRegister(body, targetBranch, bodyRepoUrl, pathWorkstreamId,
                         JsonFieldExtractor.extractBoolean(body, "createWorkstreamIfMissing"));
@@ -1050,10 +1063,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             String reason = "Branch " + targetBranch + " of " + bodyRepoUrl
                 + " is covered as a dependent repo of workstream " + workstreamId;
             log("Skipping job submission — " + reason);
-            String json = "{\"ok\":true,\"skipped\":true,\"matchedAsDependentRepo\":true,"
-                + "\"workstreamId\":\"" + JsonFieldExtractor.escapeJson(workstreamId) + "\","
-                + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"}";
-            return newFixedLengthResponse(Response.Status.OK, "application/json", json);
+            return skippedResponse(reason, ",\"matchedAsDependentRepo\":true,\"workstreamId\":\""
+                + JsonFieldExtractor.escapeJson(workstreamId) + "\"");
         }
 
         // Validate git identity before submitting - commits will fail without it.
@@ -1080,10 +1091,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         Response testLimitsRejection = new TestExecutionLimitsSubmissionValidator(badRequest, console()).validate(
                 workstreamId, command, JsonFieldExtractor.extractString(body, "postCompletionCommand"), prompt);
         if (testLimitsRejection != null) return testLimitsRejection;
-        // Start now, or wait behind the branch's in-flight work; see BranchQueue.
-        Response queued = branchQueue.admit(body, !shellJob, workstreamId,
-                bodyRepoUrl != null && !bodyRepoUrl.isEmpty() ? bodyRepoUrl : workstream.getRepoUrl(),
-                targetBranch != null && !targetBranch.isEmpty() ? targetBranch : workstream.getDefaultBranch());
+        // Start now, wait behind the branch's in-flight work, or be refused beside it; see BranchQueue.
+        Response queued = branchQueue.admit(body, !shellJob,
+                BranchSubmissionGate.Target.of(workstreamId, workstream, bodyRepoUrl, targetBranch));
         if (queued != null) return queued;
         if (server == null) {
             return badRequest.respond("No FlowTree server configured");
@@ -1102,10 +1112,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
                 remediationGuard.admit(workstreamId, RemediationSubmission.from(body, byPerson));
         RemediationBudgetGuard.Skip remediationSkip = admission.skip();
         if (remediationSkip != null) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
-                + "\"settled\":" + remediationSkip.settled() + ",\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip.reason()) + "\""
+            return skippedResponse(remediationSkip.reason(), ",\"settled\":" + remediationSkip.settled()
                 + settledCiHandler.onReviewWithheld(body, workstream, remediationSkip)
-                + remediationSkip.responseFields() + "}");
+                + remediationSkip.responseFields());
         }
 
         String repoUrl = bodyRepoUrl;
@@ -1185,10 +1194,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }
 
-        // Resolve runner and Phase config layers (request / workstream /
-        // workspace / controller default) through the shared submission
-        // resolver. Same code path the Slack listener uses, so workspace-level
-        // settings are honoured uniformly regardless of submission entrypoint.
+        // Phase config layers (request / workstream / workspace / controller default)
+        // resolve through the resolver the Slack listener shares.
         String wsId = workstream.getWorkspaceId();
         WorkspaceEntry wsEntry = (wsId != null && !wsId.isEmpty()) ? workspaceLookup.apply(wsId) : null;
         if (wsId != null && !wsId.isEmpty() && wsEntry == null) log("submitWorkspaceMissing workspaceId=" + wsId);
@@ -1234,7 +1241,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
         jobLifecycleRecorder.recordSubmitted(factory.getTaskId(), workstreamId,
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
-                requiredLabels, Instant.now());
+                requiredLabels, Instant.now(), factory.getTargetBranch(), factory.getRepoUrl());
         remediationGuard.dispatched(factory.getTaskId(), workstreamId,
                 admission.reportedOn(JsonFieldExtractor.extractString(body, "reportedCommit")));
         branchQueue.started(factory.getTaskId());
@@ -1400,6 +1407,20 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures, S
             log("Completion-listener fanout failed for workstream "
                     + workstreamId + ": " + ex.getMessage());
         }
+    }
+
+    /**
+     * Creates the response every submit-time guard gives a submission it
+     * declines without error: {@code ok} and {@code skipped}, the reason, and
+     * whatever fields the guard adds.
+     *
+     * @param reason the reason the submission was not queued
+     * @param fields the guard's own JSON fields, each with its leading comma; empty for none
+     * @return the response
+     */
+    static Response skippedResponse(String reason, String fields) {
+        return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,\"skipped\":true,"
+                + "\"reason\":\"" + JsonFieldExtractor.escapeJson(reason) + "\"" + fields + "}");
     }
 
     /**

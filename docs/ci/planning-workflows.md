@@ -63,7 +63,11 @@ guarantee therefore rests on three independent layers:
    checks the workstream's pending and running jobs and records the new job under
    one lock (`InFlightSubmissionGuard`), so of two submissions arriving together
    exactly one becomes a job and the other is skipped naming it. Without a job
-   stats store it rejects the submission rather than accepting it unchecked.
+   stats store, or with one it cannot read, it rejects the submission rather than
+   accepting it unchecked. This is stricter than the controller's general rule of
+   one job per repository branch (`BranchSubmissionGate`): a job in flight always
+   skips the submission, which is never queued behind it, and
+   `concurrentOnBranch` does not lift the refusal.
 
 `tools/tests/test_decomposition_exclusivity.py` pins the workflow wiring and the
 two scripts; `InFlightRefusalSubmitTest` (flowtree runtime) reproduces the
