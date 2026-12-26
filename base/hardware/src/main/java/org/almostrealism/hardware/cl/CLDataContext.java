@@ -887,6 +887,16 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	@Override
 	public boolean isDestroyed() { return destroyed; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also claims {@link ComputeRequirement#CL}, the backend this context is.</p>
+	 */
+	@Override
+	public boolean supports(ComputeRequirement requirement) {
+		return requirement == ComputeRequirement.CL || DataContext.super.supports(requirement);
+	}
+
 	/** Returns the console for logging output. */
 	@Override
 	public Console console() { return Hardware.console; }

@@ -1437,7 +1437,8 @@ public class GitOperations implements ConsoleFeatures {
     /**
      * Returns the paths of files that are new on the branch since the base branch,
      * combining tracked newly-added files with untracked files. Excludes scratch
-     * paths ({@code claude-output/}, {@code .claude/}, {@code target/}, etc.).
+     * paths ({@code claude-output/}, {@code .claude/}, {@code target/}, etc.). A non-ASCII path is
+     * listed as itself ({@code core.quotepath=off}), not as git's quoted octal escape of it.
      *
      * @param workDir    the working directory, or {@code null}
      * @param baseBranch the base branch name (e.g. {@code "master"})
@@ -1449,7 +1450,7 @@ public class GitOperations implements ConsoleFeatures {
         Set<String> seen = new LinkedHashSet<>();
         try {
             ProcessBuilder pb = new ProcessBuilder(
-                    resolveGitCommand(), "diff", "--name-only", "--diff-filter=A",
+                    resolveGitCommand(), "-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=A",
                     "origin/" + baseBranch);
             if (workDir != null) pb.directory(new File(workDir));
             // Keep stderr separate so a git failure (not-a-repo, unknown base ref,
@@ -1472,7 +1473,7 @@ public class GitOperations implements ConsoleFeatures {
         }
         try {
             ProcessBuilder pb = new ProcessBuilder(
-                    resolveGitCommand(), "ls-files", "--others", "--exclude-standard");
+                    resolveGitCommand(), "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard");
             if (workDir != null) pb.directory(new File(workDir));
             augmentPath(pb);
             Process p = pb.start();
