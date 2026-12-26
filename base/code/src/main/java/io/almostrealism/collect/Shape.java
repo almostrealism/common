@@ -92,17 +92,19 @@ public interface Shape<T> extends Traversable<T>, IndexSet, Describable {
 
 	/**
 	 * Returns the {@link TraversalPolicy} of a value that an operation cannot
-	 * be performed without, rejecting any value that is not a {@link Shape}.
+	 * be performed without, rejecting any value that is neither a {@link Shape} nor a
+	 * {@link TraversalPolicy}, which is its own shape.
 	 *
 	 * @param operation the name of the operation, used in the error message
 	 * @param value     the input whose shape the operation requires
 	 * @param <T>       the declared type of {@code value}
 	 * @return the shape of {@code value}
-	 * @throws IllegalArgumentException if {@code value} does not implement {@link Shape}
+	 * @throws IllegalArgumentException if {@code value} is not a {@link Shape} or a
+	 *                                  {@link TraversalPolicy}
 	 * @see #asShape(String, Object)
 	 */
 	static <T> TraversalPolicy requireShape(String operation, T value) {
-		return asShape(operation, value).getShape();
+		return value instanceof TraversalPolicy ? (TraversalPolicy) value : asShape(operation, value).getShape();
 	}
 
 	/**
@@ -117,8 +119,9 @@ public interface Shape<T> extends Traversable<T>, IndexSet, Describable {
 	 * @param shape     the shape {@code value} is required to have
 	 * @param <T>       the declared type of {@code value}
 	 * @return {@code value}
-	 * @throws IllegalArgumentException if {@code value} is not a {@link Shape}, or its shape does not
-	 *                                  match {@code shape}
+	 * @throws IllegalArgumentException if {@code value} is not a {@link Shape} or a
+	 *                                  {@link TraversalPolicy}, or its shape does not match
+	 *                                  {@code shape}
 	 * @see #requireShape(String, Object)
 	 */
 	static <T> T requireShape(String operation, T value, TraversalPolicy shape) {

@@ -56,7 +56,9 @@ resource once per JVM and keep the result in `RESOURCE_CACHE`, keyed by the cano
 path. A cached `PdslNode.Program` is never mutated. Its definition and import lists are
 unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists,
 and both `parseResource` and `parseResources` keep that merged program in `MERGED_CACHE`, keyed by
-the roots they name, so an asset with imports, or a set of assets, is merged once per JVM. A loader that records a trace uses neither cache.
+the roots they name, so an asset with imports, or a set of assets, is merged once per JVM. An
+asset that imports nothing is already resolved, so either method returns its one cached program. A
+loader that records a trace uses neither cache.
 Every build evaluates `data` and `state` derivations into a fresh environment. Mutable state,
 such as a key/value cache, is allocated by the caller or by `zeros(...)` during the build, never
 held in a node. One parsed asset can therefore serve every build. `parse(String)` and

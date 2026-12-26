@@ -431,7 +431,7 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	/**
 	 * A quantised weight counts as unread until its values are asked for, as a producer or as the
 	 * quantised tensor itself, and a read through an overlay reaches the base; a refused request for
-	 * it as a collection is not a read.
+	 * it as a collection, or a check of its shape, is not a read.
 	 */
 	@Test(timeout = 120000)
 	public void quantisedReadsAreRecorded() throws IOException {
@@ -440,6 +440,9 @@ public class GgufQuantizationTest extends TestSuiteBase {
 			Assert.assertThrows(IllegalStateException.class, () -> weights.get("w"));
 			Assert.assertThrows(IllegalStateException.class, () -> weights.require("w"));
 			Assert.assertEquals(new TraversalPolicy(32), weights.shapeOf("w"));
+			weights.requireShapes(Map.of("w", new TraversalPolicy(32)));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> weights.requireShapes(Map.of("w", new TraversalPolicy(64))));
 			Assert.assertEquals(List.of("w"), weights.unreadKeys());
 
 			StateDictionary byProducer = weights.overlay(new StateDictionary(new HashMap<>()));

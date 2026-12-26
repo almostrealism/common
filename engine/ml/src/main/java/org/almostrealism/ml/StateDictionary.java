@@ -738,8 +738,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * {@link #group} or {@link #overlay} of it, with {@link #get}, {@link #require},
 	 * {@link #producer} or {@link #getQuantized}, and that no reader {@link #declareUnused declared
 	 * unused}. Checking whether a weight exists ({@link #containsKey}), asking for its shape
-	 * ({@link #shapeOf}) or listing the names is not a read; {@link #requireShapes} looks each
-	 * weight up with {@link #require}, so it is one.
+	 * ({@link #shapeOf}), checking shapes ({@link #requireShapes}) or listing the names is not a
+	 * read, so checking a checkpoint against a configuration hides no weight from this report.
 	 *
 	 * @return the unread names, in alphabetical order
 	 */
@@ -770,6 +770,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @return the weight's shape
 	 * @throws IllegalArgumentException if there is no weight named {@code key}
 	 */
+	@Override
 	public TraversalPolicy shapeOf(String key) {
 		BlockQuantizedTensor tensor = quantized.get(key);
 		return tensor == null ? lookup(key).getShape() : tensor.getShape();

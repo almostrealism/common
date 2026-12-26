@@ -87,12 +87,25 @@ public interface WeightGroup extends CollectionFeatures {
 	}
 
 	/**
+	 * Returns the shape of the weight with the given name, whichever form the group holds it in.
+	 * Asking for a shape does not use the weight's values, so a group that records which of its
+	 * weights were read does not count it as a read.
+	 *
+	 * @param key the weight's name within this group
+	 * @return the weight's shape
+	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
+	 */
+	TraversalPolicy shapeOf(String key);
+
+	/**
 	 * Checks that this group holds every weight named in {@code shapes}, each stored with exactly
 	 * the shape given for it, as {@link Shape#requireShape(String, Object, TraversalPolicy)} compares
 	 * them: the same number of axes and the same length along each. Unlike
 	 * {@link #require(String, TraversalPolicy)}, which hands the reader a view in the shape it
 	 * expects and so may ignore trailing dimensions of size one, this is the check for a reader
-	 * that computes with each tensor in the shape it is stored in. Weights of this group that
+	 * that computes with each tensor in the shape it is stored in. Only the shapes are examined
+	 * ({@link #shapeOf(String)}), so a weight held in another form than a collection is checked like
+	 * any other, and a check is not a read of the weight. Weights of this group that
 	 * {@code shapes} does not name are ignored.
 	 *
 	 * @param shapes the expected shape of each weight, by name
@@ -100,7 +113,7 @@ public interface WeightGroup extends CollectionFeatures {
 	 *                                  naming it and both shapes
 	 */
 	default void requireShapes(Map<String, TraversalPolicy> shapes) {
-		shapes.forEach((key, expected) -> Shape.requireShape("Weight " + key, require(key), expected));
+		shapes.forEach((key, expected) -> Shape.requireShape("Weight " + key, shapeOf(key), expected));
 	}
 
 	/**

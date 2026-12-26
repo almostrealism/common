@@ -175,6 +175,22 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Checking the shapes of a dictionary's weights is not a read of them, so the weights a model
+	 * forgets to read are still reported after the checkpoint was checked against its configuration.
+	 */
+	@Test(timeout = 30000)
+	public void requireShapesIsNotARead() {
+		StateDictionary weights = dictionary();
+		weights.requireShapes(Map.of("layer.a", shape(2, 3), "layer.b", shape(4), "norm", shape(3)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> weights.requireShapes(Map.of("absent", shape(3))));
+
+		weights.require("layer.a");
+		Assert.assertEquals(Arrays.asList("layer.b", "norm"), weights.unreadKeys());
+		Assert.assertThrows(IllegalStateException.class, () -> weights.requireAllRead("the model"));
+	}
+
+	/**
 	 * Runs {@code check} and asserts it fails with an {@link IllegalArgumentException} naming the
 	 * key and both shapes.
 	 *

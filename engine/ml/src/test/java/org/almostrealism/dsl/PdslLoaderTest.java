@@ -474,7 +474,8 @@ public class PdslLoaderTest extends TestSuiteBase {
 	 * A merged program is cached the same way whichever entry point asks for it: an asset that
 	 * imports others ({@code transformer.pdsl}) requested through {@link PdslLoader#parseResource}
 	 * or through {@link PdslLoader#parseResources} with that one root yields one shared instance,
-	 * and repeating a multi-root {@link PdslLoader#parseResources} request does not merge again.
+	 * and repeating a multi-root {@link PdslLoader#parseResources} request does not merge again. The
+	 * same holds for an asset that imports nothing ({@code attention.pdsl}).
 	 */
 	@Test(timeout = 60000)
 	public void testMergedProgramIsCachedForEveryEntryPoint() {
@@ -485,6 +486,10 @@ public class PdslLoaderTest extends TestSuiteBase {
 				single, new PdslLoader().parseResource("/pdsl/transformer.pdsl"));
 		Assert.assertSame("parseResources() of the same root should share the merged program",
 				single, new PdslLoader().parseResources("/pdsl/transformer.pdsl"));
+
+		Assert.assertSame("an asset without imports should have one program too",
+				new PdslLoader().parseResource("/pdsl/attention.pdsl"),
+				new PdslLoader().parseResources("/pdsl/attention.pdsl"));
 
 		PdslNode.Program combined = new PdslLoader().parseResources("/pdsl/attention.pdsl", "/pdsl/feed_forward.pdsl");
 		Assert.assertSame("parseResources() should reuse the merged program for the same roots",
