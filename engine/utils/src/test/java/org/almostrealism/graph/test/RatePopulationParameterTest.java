@@ -220,7 +220,7 @@ public class RatePopulationParameterTest extends TestSuiteBase {
 		PackedCollection weights = weights();
 		RatePopulation scalar = new RatePopulation(weights, null, GAIN, DT, TAU, RMAX);
 		PackedCollection ownedGain = scalar.getGain();
-		PackedCollection ownedBias = scalar.getBias();
+		PackedCollection ownedBias = scalar.getParameters().get("bias");
 		PackedCollection ownedTau = scalar.getTimeConstant();
 		scalar.destroy();
 		Assert.assertTrue(ownedGain.isDestroyed());

@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
@@ -452,6 +453,29 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 		assertElementwise(this::abs, values, x -> x > 0 ? 1.0 : -1.0);
 		assertElementwise(x -> mod(x, c(0.75)).multiply(2.0), values, x -> 2.0);
 		assertElementwise(this::floor, values, x -> 0.0);
+	}
+
+	/**
+	 * The delta of the floor of a composite is algebraically zero on every axis, so a consumer
+	 * recognizes it and the derivative graph of the composite is not built only to be multiplied
+	 * by zero.
+	 */
+	@Test(timeout = 60000)
+	public void floorOfCompositeHasZeroDelta() {
+		CollectionProducer x = cp(new PackedCollection(shape(SIZE)).randnFill());
+		PackedCollection weights = new PackedCollection(shape(SIZE, SIZE)).randnFill();
+		PackedCollection vector = new PackedCollection(shape(SIZE)).randnFill();
+		CollectionProducer composite = tanh(matmul(cp(weights), exp(x)).reshape(shape(SIZE)).add(x));
+
+		CollectionProducer jacobian = floor(composite).delta(x);
+		Assert.assertTrue(Algebraic.isZero(jacobian));
+		Assert.assertEquals(shape(SIZE, SIZE), shape(jacobian));
+
+		for (ReduceAxis axis : new ReduceAxis[] {ReduceAxis.OUT, ReduceAxis.IN}) {
+			CollectionProducer reduced = floor(composite).delta(x, axis, cp(vector));
+			Assert.assertTrue(axis + " delta must be zero", Algebraic.isZero(reduced));
+			Assert.assertEquals(shape(SIZE), shape(reduced));
+		}
 	}
 
 	/**

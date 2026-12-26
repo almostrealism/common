@@ -325,9 +325,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		for (int j = 0; j < index; j++) {
 			if (isFrozen(j)) continue;
-
-			MemoryRegionList weight = MemoryRegionList.providers(Process.asProcess(weights[j]));
-			if (!weight.isComplete() || weight.isEmpty() || reads.overlaps(weight)) return true;
+			if (reads.mayTouch(MemoryRegionList.providers(Process.asProcess(weights[j])))) return true;
 		}
 
 		return false;

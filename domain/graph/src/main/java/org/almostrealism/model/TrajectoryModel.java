@@ -22,6 +22,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.Semaphore;
@@ -93,7 +94,7 @@ import java.util.stream.Stream;
  * <ul>
  *   <li>The readout {@code h} is a function of the state alone (see {@link TemporalAdjoint}); a
  *       trainable readout is not supported, and the first backward pass rejects a readout that
- *       reads the drive or a trained parameter.</li>
+ *       reads the drive or a trained parameter, or that cannot be shown not to.</li>
  *   <li>A second backward after one forward reproduces the first's gradients only when the
  *       first's updates left the parameters unchanged: the final state is restored, the
  *       parameters are not.</li>
@@ -140,12 +141,15 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	private final Map<String, ParameterUpdate<PackedCollection>> updates;
 
 	/** The drive sequence of the current pass, {@code (T, n_in)}. */
+	@Owned
 	private PackedCollection driveSequence;
 
 	/** The initial state of the current pass. */
+	@Owned
 	private PackedCollection initialState;
 
 	/** The loss gradient of the current pass, {@code (T/k, width)}. */
+	@Owned
 	private PackedCollection lossGradient;
 
 	/** The container binding the caller's drive sequence for the copy. */
@@ -158,12 +162,15 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	private CollectionContainer gradientInput;
 
 	/** The gradient with respect to the drive, {@code (T, n_in)}. */
+	@Owned
 	private PackedCollection driveGradient;
 
 	/** The gradient with respect to the initial state. */
+	@Owned
 	private PackedCollection initialStateGradient;
 
 	/** The step counter of the forward runner. */
+	@Owned
 	private PackedCollection forwardStep;
 
 	/** The compiled copy of the bound drive sequence. */
@@ -179,6 +186,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	private Runnable copyLossGradient;
 
 	/** The forward runner. */
+	@Owned(order = -1)
 	private SimulationRunner forward;
 
 	/** The trajectory, a before-step recording of the state. */
@@ -194,9 +202,11 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	private SimulationRunner.Recording output;
 
 	/** The adjoint, built on the first backward. */
+	@Owned(order = -2)
 	private TemporalAdjoint adjoint;
 
 	/** The adjoint runner, built on the first backward. */
+	@Owned(order = -3)
 	private SimulationRunner adjointRunner;
 
 	/** The compiled copy of {@code λ} into {@link #initialStateGradient}. */
@@ -243,8 +253,14 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 			throw new IllegalArgumentException("dt must be positive (" + dt + ")");
 		}
 
-		int readouts = TemporalAdjoint.readoutCount(steps, readoutInterval);
-		if (readout == null) {
+		if (steps <= 0) {
+			throw new IllegalArgumentException("steps must be positive (" + steps + ")");
+		} else if (readoutInterval <= 0) {
+			throw new IllegalArgumentException("readoutInterval must be positive (" + readoutInterval + ")");
+		} else if (steps % readoutInterval != 0) {
+			throw new IllegalArgumentException("steps (" + steps
+					+ ") must be a multiple of readoutInterval (" + readoutInterval + ")");
+		} else if (readout == null) {
 			throw new IllegalArgumentException("readout must not be null");
 		}
 
@@ -260,7 +276,7 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 		this.updates = slots;
 
 		try {
-			buildForward(readouts);
+			buildForward();
 		} catch (RuntimeException | Error e) {
 			destroy();
 			throw e;
@@ -269,10 +285,9 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 
 	/**
 	 * Allocates the owned buffers and builds the forward runner, its inputs and recordings.
-	 *
-	 * @param readouts the number of readouts a pass records, {@code T/k}
 	 */
-	private void buildForward(int readouts) {
+	private void buildForward() {
+		int readouts = steps / readoutInterval;
 		PackedCollection state = system.getState();
 		PackedCollection drive = system.getDrive();
 		TraversalPolicy stateShape = state.getShape();
@@ -323,8 +338,8 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 			}
 		});
 
-		TemporalAdjoint built = new TemporalAdjoint(system, steps, trajectory.getBuffer(),
-				drives.getBuffer(), finalState.getBuffer(), readout, readoutInterval, lossGradient,
+		TemporalAdjoint built = new TemporalAdjoint(system, trajectory.getBuffer(),
+				drives.getBuffer(), finalState.getBuffer(), readout, lossGradient,
 				driveGradient, targets);
 
 		try {
@@ -487,33 +502,26 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	}
 
 	/**
-	 * Releases everything the model owns, even when one release fails, and clears its references
-	 * so that a second call is a no-op. Valid before the first backward pass.
+	 * Releases the compiled operations of the passes and then, through the overridden
+	 * {@code destroy()}, everything the model holds as {@link Owned}: the adjoint's runner, the
+	 * adjoint, the forward runner and the buffers. Every release is attempted even when an earlier
+	 * one fails, and every reference is cleared, so a second call is a no-op. Valid before the
+	 * first backward pass.
 	 */
 	@Override
 	public void destroy() {
 		List<Runnable> releases = new ArrayList<>();
-		Stream.of(adjointRunner, adjoint, forward, copyAdjointState, parameterUpdates,
-						copyDrive, copyInitialState, zeroInitialState, copyLossGradient,
-						driveSequence, initialState, lossGradient, driveGradient,
-						initialStateGradient, forwardStep)
-				.forEach(target -> releases.add(() -> Destroyable.destroy(target)));
+		Stream.of(copyAdjointState, parameterUpdates, copyDrive, copyInitialState,
+						zeroInitialState, copyLossGradient)
+				.forEach(operation -> releases.add(() -> Destroyable.destroy(operation)));
+		releases.add(() -> TrainableModel.super.destroy());
 
-		adjointRunner = null;
-		adjoint = null;
-		forward = null;
 		copyAdjointState = null;
 		parameterUpdates = null;
 		copyDrive = null;
 		copyInitialState = null;
 		zeroInitialState = null;
 		copyLossGradient = null;
-		driveSequence = null;
-		initialState = null;
-		lossGradient = null;
-		driveGradient = null;
-		initialStateGradient = null;
-		forwardStep = null;
 
 		Try.runAll(releases);
 	}

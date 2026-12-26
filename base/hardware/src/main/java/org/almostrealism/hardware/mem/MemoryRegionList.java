@@ -148,6 +148,20 @@ public class MemoryRegionList {
 	}
 
 	/**
+	 * Returns whether the operation whose walk built this list may touch the given memory. It may
+	 * unless the walks prove otherwise: both lists are {@link #isComplete() complete}, the given
+	 * list names at least one region, and no pair of regions {@link #overlaps(MemoryRegionList)
+	 * overlaps}. An analysis that is only correct when the memory is not touched asks this, since
+	 * {@link #overlaps(MemoryRegionList)} answers false for memory a walk could not find.
+	 *
+	 * @param memory the regions of the memory in question
+	 * @return false only if the operation is known not to touch the memory
+	 */
+	public boolean mayTouch(MemoryRegionList memory) {
+		return !isComplete() || !memory.isComplete() || memory.isEmpty() || overlaps(memory);
+	}
+
+	/**
 	 * Returns the regions of this list, in the order they were added.
 	 *
 	 * @return an unmodifiable view of the regions

@@ -21,6 +21,8 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.time.DifferentiableTemporal;
 import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.time.TemporalAdjoint;
@@ -34,6 +36,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * Checks {@link TemporalAdjoint} driven directly by a {@link SimulationRunner}, without any model:
@@ -55,8 +58,6 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		final DifferentiableTemporal system;
 		/** The horizon. */
 		final int steps;
-		/** The readout interval. */
-		final int interval;
 		/** The readout. */
 		final CollectionProducer readout;
 		/** The drive sequence, {@code (steps, N)}. */
@@ -96,7 +97,6 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 			Random random = new Random(seed);
 			this.system = system;
 			this.steps = steps;
-			this.interval = interval;
 			this.readout = readout;
 			this.drive = driveSequence(random, steps);
 			this.initial = uniform(random, 0.0, 3.0, N);
@@ -132,9 +132,8 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		 * @param targets the targets
 		 */
 		void buildAdjoint(List<Producer<PackedCollection>> targets) {
-			adjoint = new TemporalAdjoint(system, steps, trajectory.getBuffer(), drives.getBuffer(),
-					finalState.getBuffer(), readout, interval, lossGradient, driveGradient,
-					targets);
+			adjoint = new TemporalAdjoint(system, trajectory.getBuffer(), drives.getBuffer(),
+					finalState.getBuffer(), readout, lossGradient, driveGradient, targets);
 			adjointRunner = adjoint.runner(DT, null);
 		}
 
@@ -269,7 +268,8 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	 * The injected row is exact at intervals whose reciprocal is inexact. A backend compiling with
 	 * fast math divides by a constant by multiplying with its reciprocal, and
 	 * {@code 82 * (1 / 41)} at FP32 and {@code 98 * (1 / 49)} at FP64 are just below 2, so a row
-	 * selected by a floating-point quotient would be truncated to the one before it.
+	 * selected by a quotient that is a whole number would be truncated to the one before it. The
+	 * injection must divide the forward time, whose quotient is not whole when it is due.
 	 */
 	@Test(timeout = 300000)
 	public void injectionRowWithInexactReciprocal() {
@@ -428,6 +428,21 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 	}
 
 	/**
+	 * A readout that reads a target through a closure hides that memory from a walk of its process
+	 * tree, so it is rejected although no region the walk finds overlaps the target.
+	 */
+	@Test(timeout = 120000)
+	public void rejectsReadoutWhoseMemoryIsHidden() {
+		Population p = new Population(52, true);
+		PackedCollection scale = p.gain.range(shape(4));
+		CollectionProducer hidden = identityReadout(p.population)
+				.multiply(new DynamicCollectionProducer(shape(4), args -> scale));
+
+		assertReadoutRejected(p, hidden, List.of(cp(p.gain)));
+		p.destroy();
+	}
+
+	/**
 	 * Asserts that no adjoint can be built with the given readout and targets.
 	 *
 	 * @param p       the population
@@ -444,6 +459,27 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 			log(expected.getMessage());
 		} finally {
 			run.destroy();
+		}
+	}
+
+	/**
+	 * The readout interval follows from the rows of the loss gradient, so a loss gradient whose
+	 * number of rows does not divide the steps of the trajectory is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void rejectsLossGradientThatDoesNotDivideTheHorizon() {
+		Population p = new Population(61, true);
+		RecordedRun run = new RecordedRun(p.population, 4, 2, identityReadout(p.population), 2);
+		PackedCollection uneven = new PackedCollection(shape(3, 4));
+
+		try {
+			new TemporalAdjoint(p.population, run.trajectory.getBuffer(), run.drives.getBuffer(),
+					run.finalState.getBuffer(), run.readout, uneven, run.driveGradient, List.of());
+			Assert.fail("The loss gradient must be rejected");
+		} catch (IllegalArgumentException expected) {
+			log(expected.getMessage());
+		} finally {
+			Try.runAll(List.of(run::destroy, uneven::destroy, p::destroy));
 		}
 	}
 
@@ -473,6 +509,45 @@ public class TemporalAdjointTest extends TrajectoryTestBase {
 		Assert.assertTrue("state VJP holds computations larger than the forward step's " + forward
 				+ ":" + large, adjoint <= forward);
 
+		run.destroy();
+		p.destroy();
+	}
+
+	/**
+	 * The readout injection reads its row from the loss gradient directly: no computation in it is
+	 * larger than the state or the loss gradient, so nothing spans the {@code T} steps of the
+	 * horizon, as a copy of the loss gradient expanded to one row per step would.
+	 */
+	@Test(timeout = 120000)
+	public void readoutInjectionDoesNotSpanTheHorizon() {
+		int steps = 48;
+		int interval = 24;
+
+		Population p = new Population(32, true);
+		RecordedRun run = new RecordedRun(p.population, steps, interval, identityReadout(p.population), 1);
+
+		/** An adjoint that exposes its readout injection. */
+		class ExposedInjection extends TemporalAdjoint {
+			/** Creates the adjoint of the recorded run, without targets. */
+			ExposedInjection() {
+				super(run.system, run.trajectory.getBuffer(), run.drives.getBuffer(),
+						run.finalState.getBuffer(), run.readout, run.lossGradient,
+						run.driveGradient, new ArrayList<>());
+			}
+
+			/** Returns the readout injection. */
+			Supplier<Runnable> injection() { return readoutInjection(); }
+		}
+
+		ExposedInjection adjoint = new ExposedInjection();
+		Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		long largest = largestComputation(adjoint.injection(), visited);
+		Assert.assertTrue("The walk must reach the row gather", visited.stream()
+				.anyMatch(CollectionRowGatherComputation.class::isInstance));
+		Assert.assertTrue("The injection holds a computation of size " + largest,
+				largest <= Math.max(N, run.lossGradient.getShape().getTotalSize()));
+
+		adjoint.destroy();
 		run.destroy();
 		p.destroy();
 	}

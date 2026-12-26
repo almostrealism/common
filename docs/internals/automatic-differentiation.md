@@ -115,9 +115,10 @@ true derivative through the stopped value is zero, so that both paths give the s
 ## 3. Inside a computation: the extension points
 
 `CollectionProducerComputationBase.delta` is **not overridden** by computations. It routes an
-identity case (`cannotMatch`/`refersTo`) to the `CollectionProducer` default of §2, and every other
-case — a target the computation depends on and is not — to `deltaDependent`, where the derivative of
-a computation begins. There are **three** overridable extension points plus one enabling flag:
+identity case (`cannotMatch`/`refersTo`) to the `CollectionProducer` default of §2, answers a
+reduced delta whose weight is algebraically zero with zeros (it is linear in the weight, so nothing
+upstream needs differentiating), and routes every other case — a target the computation depends on
+and is not — to `deltaDependent`, where the derivative of a computation begins. There are **three** overridable extension points plus one enabling flag:
 
 | Member | Kind | Override when… |
 |--------|------|----------------|

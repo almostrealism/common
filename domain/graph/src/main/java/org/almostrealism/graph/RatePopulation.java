@@ -20,6 +20,7 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -143,13 +144,16 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	private final double rMax;
 
 	/** The rate of each unit, {@code [count]}. */
-	private final PackedCollection rates;
+	@Owned
+	private PackedCollection rates;
 
 	/** The next-state buffer the update writes before it is copied back, {@code [count]}. */
-	private final PackedCollection next;
+	@Owned
+	private PackedCollection next;
 
 	/** The external drive of each unit, {@code [count]}. */
-	private final PackedCollection input;
+	@Owned
+	private PackedCollection input;
 
 	/** The trainable parameters by name, in a fixed order. */
 	private final Map<String, PackedCollection> parameters;
@@ -385,9 +389,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	/** Returns the gain collection, 1 or {@code count} values. */
 	public PackedCollection getGain() { return gain; }
 
-	/** Returns the bias collection, {@code count} values. */
-	public PackedCollection getBias() { return bias; }
-
 	/**
 	 * Returns the time-constant collection, 1 or {@code count} values. It holds {@code log(tau)}
 	 * when {@link #isLogTimeConstant()}.
@@ -431,18 +432,21 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	public Map<String, PackedCollection> getParameters() { return parameters; }
 
 	/**
-	 * Releases the rates, next-state and input collections, and the gain, bias and time constant
-	 * when the scalar constructor allocated them. Borrowed collections are not released.
+	 * Releases the gain, bias and time constant when the scalar constructor allocated them and
+	 * then, through the overridden {@code destroy()}, the {@link Owned} rates, next-state and
+	 * input collections. Borrowed collections are not released, and every release is attempted
+	 * even when an earlier one fails.
 	 */
 	@Override
 	public void destroy() {
-		List<Runnable> releases = new ArrayList<>(List.of(rates::destroy, next::destroy, input::destroy));
+		List<Runnable> releases = new ArrayList<>();
 		if (ownsParameters) {
 			releases.add(gain::destroy);
 			releases.add(bias::destroy);
 			releases.add(timeConstant::destroy);
 		}
 
+		releases.add(() -> Destroyable.super.destroy());
 		Try.runAll(releases);
 	}
 }

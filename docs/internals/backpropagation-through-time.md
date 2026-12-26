@@ -122,9 +122,9 @@ state, so the first injection reads it whatever happened to the borrowed system 
 The runner has one boundary input, the **readout injection** at interval `k`, which adds
 `h.delta(r, OUT, G_j)` to `λ` with `j = (T − m)/k − 1`. It is due before adjoint steps
 `0, k, 2k, ...`, which are exactly the forward times that are positive multiples of `k`. It reads
-the loss gradient with every row repeated `k` times at the forward time `t = T − 1 − m`, as the
-restore reads the trajectory. The repeat maps `t` to `j` on integers inside the kernel, so the row
-is exact even when a fast-math compile rounds quotients.
+row `⌊t/k⌋` of the loss gradient at the forward time `t = T − 1 − m`, gathered directly from that
+buffer. Whenever the injection is due `t = (j + 1)k − 1`, so the quotient lies `1/k` below the next
+row and truncates to `j` even when a fast-math compile rounds it.
 
 After `run(T)` the accumulators hold `∂L/∂θ`, `λ` holds `∂L/∂r_0`, the drive gradient holds
 `∂L/∂u_t` for every `t`, and the state holds `r_0`. The model then copies `λ` out and applies the
@@ -135,7 +135,8 @@ compiled update list, `update.apply(name, p(θ), p(accumulator))` for each train
 - **Readout.** `h` must be a function of the state alone. Before an injection the drive holds the
   row one step later than the one the forward paired with that readout, and a parameter read by
   `h` would get no readout contribution to its gradient, so `TemporalAdjoint` rejects a readout
-  that reads the memory of the drive or of a target.
+  that reads the memory of the drive or of a target, or whose memory cannot be found by walking
+  its process tree (a producer that closes over a collection, for example).
 - **Parameters at the time of the sweep.** The setup of a sweep restores `r_T`, not `θ`. A
   second backward after one forward reproduces the first's gradients only if the first's updates
   left `θ` unchanged, as for a repeated `CompiledModel` backward. `ModelOptimizer` issues one
@@ -164,7 +165,8 @@ constant is log-parameterized: `RatePopulation.withLogTimeConstant(...)` takes `
 `τ = exp(ρ)` in the graph, and adds `"logTimeConstant"` as a fourth parameter, so `τ > 0` for any
 update. The scalar constructor
 allocates one-value gain and time constant and a zero bias, which the step reads as it reads
-borrowed ones; `getGain()`, `getBias()` and `getTimeConstant()` return the collections themselves.
+borrowed ones; `getParameters()` returns the collections themselves, and `getTimeConstant()` the
+time constant, which `getParameters()` omits unless it is log-parameterized.
 
 The adjoint's state VJP of this step forms no computation larger than the step itself
 (`TemporalAdjointTest.stateGradientFormsNoJacobian`). The rectifier in it is `max(x, 0)`, and the

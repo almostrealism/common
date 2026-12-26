@@ -85,7 +85,7 @@ cells apply it.
 
 A recurrent `Temporal` system trains through the same loop: `TrajectoryModel` implements
 `TrainableModel`, which `ModelOptimizer` accepts alongside `CompiledModel`, and its forward and
-backward passes each call `SimulationRunner.run` once, so the step loops stay with the simulation
+backward passes each call `SimulationRunner.submit` once, so the step loops stay with the simulation
 loop owner. See [Backpropagation Through Time](backpropagation-through-time.md).
 
 ## Historical Context

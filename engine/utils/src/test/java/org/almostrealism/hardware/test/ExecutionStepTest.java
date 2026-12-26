@@ -292,6 +292,28 @@ public class ExecutionStepTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link MemoryRegionList#mayTouch(MemoryRegionList)} is false only when both walks are complete
+	 * and name disjoint memory: memory that overlaps, that names no region, or that either walk
+	 * could not find may be touched.
+	 */
+	@Test(timeout = 60000)
+	public void mayTouchUnlessKnownDisjoint() {
+		PackedCollection root = new PackedCollection(8);
+		PackedCollection other = new PackedCollection(8);
+		MemoryRegionList first = MemoryRegionList.providers((Process<?, ?>) p(root.range(shape(4))));
+		MemoryRegionList second = MemoryRegionList.providers((Process<?, ?>) p(root.range(shape(4), 4)));
+		MemoryRegionList opaque = MemoryRegionList.destinations(() -> () -> { });
+
+		Assert.assertFalse(first.mayTouch(second));
+		Assert.assertFalse(first.mayTouch(MemoryRegionList.providers((Process<?, ?>) p(other))));
+		Assert.assertTrue(first.mayTouch(MemoryRegionList.providers((Process<?, ?>) p(root))));
+		Assert.assertTrue(first.mayTouch(new MemoryRegionList()));
+		Assert.assertFalse(new MemoryRegionList().mayTouch(first));
+		Assert.assertTrue(first.mayTouch(opaque));
+		Assert.assertTrue(opaque.mayTouch(first));
+	}
+
+	/**
 	 * A destination that exposes exactly one provider region, but whose tree also reports
 	 * incomplete destinations, may touch memory the walk cannot see, so it replaces nothing. The
 	 * reshape evaluates to an opaque evaluable, so the walk descends to the provider beneath it.
