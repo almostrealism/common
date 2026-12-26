@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -62,7 +63,10 @@ import java.util.stream.Collectors;
  * {@link AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)}, which scores
  * the nearest items rather than the whole library, so that a node's children
  * can be computed interactively for a library larger than memory. Children are
- * resolved to files through the library's identifier index.
+ * resolved to files through the library's identifier index. A node may be limited to
+ * listing some of the library's files (for example only those inside a folder): a
+ * sound with no copy it may list is passed over, and more items are scored until the
+ * node has as many children as it may list or the library has no more to give.
  * <p>
  * Example usage:
  * <pre>
@@ -145,6 +149,12 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	private final Set<String> excludedIdentifiers;
 
 	/**
+	 * Which of the library's files this node, and every node below it, may list as a
+	 * child. A sound is listed under the first of its indexed copies this accepts.
+	 */
+	private final Predicate<File> listable;
+
+	/**
 	 * Cached file path to the audio resource. Lazy-loaded on first access.
 	 */
 	private final String resourcePath;
@@ -210,11 +220,32 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	public WaveDetailsNode(AudioLibrary library, WaveDetails details,
 						   String resourcePath, int childLimit,
 						   Set<String> excludedIdentifiers) {
+		this(library, details, resourcePath, childLimit, excludedIdentifiers, file -> true);
+	}
+
+	/**
+	 * Creates a node that lists as children only the files it is given leave to, as
+	 * does every node below it: a similar sound is listed under the first of its
+	 * indexed copies that {@code listable} accepts, and passed over when it accepts
+	 * none. The node still lists up to {@code childLimit} children whenever the
+	 * library holds that many such sounds.
+	 *
+	 * @param library             the audio library containing similar samples
+	 * @param details             the audio sample metadata for this node
+	 * @param resourcePath        the path to the resource, if it exists
+	 * @param childLimit          maximum number of similar samples to include as children
+	 * @param excludedIdentifiers set of sample identifiers to exclude from children
+	 * @param listable            which of the library's files may be listed as children
+	 */
+	public WaveDetailsNode(AudioLibrary library, WaveDetails details,
+						   String resourcePath, int childLimit,
+						   Set<String> excludedIdentifiers, Predicate<File> listable) {
 		this.library = library;
 		this.details = details;
 		this.resourcePath = resourcePath;
 		this.childLimit = childLimit;
 		this.excludedIdentifiers = excludedIdentifiers;
+		this.listable = listable;
 	}
 
 	/**
@@ -229,6 +260,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 		this.details = existing.getDetails();
 		this.resourcePath = existing.getResourcePath();
 		this.excludedIdentifiers = excludedIdentifiers;
+		this.listable = existing.listable;
 	}
 
 	/**
@@ -317,8 +349,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 
 	/**
 	 * Selects the children among the items scored so far: the most similar ones, up to
-	 * {@link #childLimit}, skipping items with no file in the library, files already
-	 * listed, and other copies of a sound already listed (or of this node's own file).
+	 * {@link #childLimit}, skipping items with no file in the library it may list
+	 * ({@link #listable}), files already listed, and other copies of a sound already
+	 * listed (or of this node's own file).
 	 *
 	 * @param similarities the score of each item, by identifier, none of them excluded
 	 * @param paths        resolves an item to its file
@@ -364,7 +397,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 			}
 
 			listedSounds.add(sound);
-			nodes.add(new WaveDetailsNode(library, d, path, childLimit, null));
+			nodes.add(new WaveDetailsNode(library, d, path, childLimit, null, listable));
 		}
 
 		return nodes;
@@ -378,28 +411,45 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * <p>An identifier the index cannot resolve (the index is absent, or was
 	 * built before the file appeared) triggers one re-index of the tree per
 	 * resolver, after which misses are final: the item has no file in the
-	 * library, and is skipped.</p>
+	 * library, and is skipped. An identifier whose copies the node may not list
+	 * ({@link #listable}) is skipped the same way.</p>
 	 */
 	private final class PathResolver {
 		/** Whether this resolver has already re-indexed the tree. */
 		private boolean reindexed;
 
 		/**
-		 * Returns the path of the file holding the given content.
+		 * Returns the path of the file holding the given content that the node may list.
 		 *
 		 * @param identifier the content identifier
-		 * @return the file path, or {@code null} if no file in the library holds it
+		 * @return the file path, or {@code null} if no file in the library the node may
+		 *         list holds it
 		 */
 		String pathFor(String identifier) {
-			File file = library.indexedFileFor(identifier);
+			File file = listedFileFor(identifier);
 
 			if (file == null && !reindexed) {
 				reindexed = true;
 				library.indexFiles();
-				file = library.indexedFileFor(identifier);
+				file = listedFileFor(identifier);
 			}
 
 			return file == null ? null : file.getPath();
+		}
+
+		/**
+		 * Returns the file the library resolves the content to when the node may list
+		 * it, and otherwise the first other indexed copy of it the node may list.
+		 *
+		 * @param identifier the content identifier
+		 * @return the file, or {@code null} if the index holds no copy the node may list
+		 */
+		private File listedFileFor(String identifier) {
+			File file = library.indexedFileFor(identifier);
+			if (file == null || listable.test(file)) return file;
+
+			return library.getContentGroups().filesFor(identifier).stream()
+					.filter(listable).findFirst().orElse(null);
 		}
 	}
 

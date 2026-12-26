@@ -189,6 +189,48 @@ public class WaveDetailsNodeExploreTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A node limited to some of the library's files lists only those, and every node below
+	 * it does too. A near sound with a copy it may list is listed under that copy, and the
+	 * near sounds it may not list do not shorten the column while further sounds can fill it.
+	 */
+	@Test(timeout = 120000)
+	public void aColumnListsOnlyTheFilesItMay() throws IOException {
+		Path samples = tempDir.resolve("samples");
+		Path hidden = samples.resolve("hidden");
+		Random random = new Random(17);
+
+		openLibrary(samples, ProtobufDiskStore.DEFAULT_MAX_MEMORY_BYTES);
+
+		PackedCollection centroid = features(random, null);
+		String queryPath = addSample(samples.resolve("query.wav"), random, centroid, 0.5);
+		for (int i = 0; i < 130; i++) {
+			addSample(hidden.resolve("near-" + i + ".wav"), random, features(random, centroid), 0.5);
+		}
+
+		Set<String> listable = new HashSet<>();
+		for (int i = 0; i < 4; i++) {
+			listable.add(addSample(samples.resolve("far-" + i + ".wav"), random, features(random, null), 0.5));
+		}
+
+		Path copy = Files.copy(hidden.resolve("near-0.wav"), samples.resolve("copy of near.wav"));
+		listable.add(copy.toString());
+		library.indexFiles();
+
+		WaveDetailsNode root = new WaveDetailsNode(library, library.getDetailsForFileAwait(queryPath, false),
+				queryPath, 20, Set.of(), file -> !file.toPath().startsWith(hidden));
+		root.prepareChildren();
+
+		Assert.assertEquals("every sound with a file it may list is listed, under that file", listable,
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).collect(Collectors.toSet()));
+
+		for (WaveDetailsNode child : root.getChildren()) {
+			child.prepareChildren();
+			Assert.assertTrue("a node below lists only the files the column may",
+					child.getChildren().stream().noneMatch(n -> Path.of(n.getResourcePath()).startsWith(hidden)));
+		}
+	}
+
+	/**
 	 * Measures how long the first two Explore columns take to fill for a
 	 * store-backed library in the state the desktop app leaves it: records hold
 	 * features and are in the store's neighbor index, but carry no pairwise
