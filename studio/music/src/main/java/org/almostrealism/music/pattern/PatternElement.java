@@ -311,7 +311,7 @@ public class PatternElement implements CodeFeatures {
 	public static int measuresSpanned(Collection<PatternElement> elements) {
 		return elements.stream()
 				.filter(e -> e.repeatCount > 0)
-				.mapToDouble(PatternElement::latestPosition)
+				.mapToDouble(PatternElement::getLastPosition)
 				// adding in double keeps the sum from wrapping; the int cast saturates
 				.mapToInt(p -> (int) (Math.floor(Math.max(0.0, p)) + 1.0))
 				.max().orElse(0);
@@ -321,8 +321,10 @@ public class PatternElement implements CodeFeatures {
 	 * Returns the latest of this element's {@link #getPositions() positions}: its first
 	 * or its last repetition, whichever is later. Only meaningful when it repeats at
 	 * least once.
+	 *
+	 * @return the latest position, in measures
 	 */
-	private double latestPosition() {
+	public double getLastPosition() {
 		return Math.max(position, position + (repeatCount - 1) * repeatDuration);
 	}
 

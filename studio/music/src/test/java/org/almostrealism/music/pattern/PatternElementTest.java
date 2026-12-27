@@ -113,6 +113,8 @@ public class PatternElementTest extends TestSuiteBase {
 
 		Assert.assertEquals("last position 2.25 spans three measures",
 				3, PatternElement.measuresSpanned(List.of(first, repeated)));
+		Assert.assertEquals(2.25, repeated.getLastPosition(), 1e-9);
+		Assert.assertEquals(0.5, first.getLastPosition(), 1e-9);
 		Assert.assertEquals(1, PatternElement.measuresSpanned(List.of(first)));
 		Assert.assertEquals(0, PatternElement.measuresSpanned(List.of()));
 
@@ -144,6 +146,7 @@ public class PatternElementTest extends TestSuiteBase {
 		backwards.setRepeatDuration(-1.0);
 		Assert.assertEquals("negative spacing: the first repetition is latest",
 				4, PatternElement.measuresSpanned(List.of(backwards)));
+		Assert.assertEquals(3.5, backwards.getLastPosition(), 1e-9);
 
 		PatternElement early = new PatternElement(new HashMap<>(), -2.0);
 		Assert.assertEquals("a position before zero is measure zero",
