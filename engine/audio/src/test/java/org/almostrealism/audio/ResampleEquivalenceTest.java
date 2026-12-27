@@ -30,20 +30,17 @@ import java.util.Random;
 
 /**
  * Verifies that the batched kernel's resample
- * ({@link BatchedPatternRenderer#buildResampleProducer}) matches the production
+ * ({@link BatchedSignalChainFactory#resample(PackedCollection, io.almostrealism.relation.Producer, PackedCollection, PackedCollection)})
+ * for one note matches the production
  * note-audio resample ({@code WaveDataProvider.getChannelData(channel, rate)},
  * the interpolation used by {@code NoteAudioProvider}) for the same source and
  * pitch ratio. This is the linchpin for batched-vs-per-note acoustic
  * equivalence: if the two resamplers agree, the batched path can reproduce the
  * production per-note audio.
  *
- * <p>Finding: the kernel's {@code i*ratio} linear resample matches the production
- * {@code Interpolate} (a banked, time-domain interpolation with {@code rate^-1}
- * scaling) exactly for {@code ratio >= 1} (pitch up / unity), but diverges for
- * {@code ratio < 1} (pitch down). The pitch-up/unity case is asserted; the
- * pitch-down divergence is logged as a known gap to close (either reproduce the
- * banked algorithm in the kernel, or have the gather supply the production-
- * resampled source).</p>
+ * <p>The kernel interpolates at {@code i * ratio}, and the production {@code Interpolate}
+ * searches its timeline for the interval holding the same position. The two are held to the
+ * same tolerance for every ratio, below unity (pitch down) as well as above it.</p>
  */
 public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFeatures {
 
@@ -64,8 +61,7 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 
 	/**
 	 * Verifies that the batched kernel resample matches the production
-	 * {@link NoteAudioProvider} resample for pitch-up and unity ratios,
-	 * and that pitch-down divergence stays within its known bounded gap.
+	 * {@link NoteAudioProvider} resample for pitch-up, unity and pitch-down ratios.
 	 */
 	@Test(timeout = 120000)
 	@TestDepth(2)
@@ -73,7 +69,6 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
 				1, SOURCE_LENGTH, TARGET_LENGTH, OutputLine.sampleRate, 2);
 
-		// Pitch-up / unity ratios are asserted equivalent; pitch-down is logged.
 		double[] pitchUpRatios = { 1.0, 1.3, 1.7, 2.0 };
 		double[] pitchDownRatios = { 0.8, 0.5 };
 
@@ -83,7 +78,7 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 		}
 		double worstDown = 0.0;
 		for (double ratio : pitchDownRatios) {
-			worstDown = Math.max(worstDown, resampleRms(renderer, ratio, "pitch-down (known gap)"));
+			worstDown = Math.max(worstDown, resampleRms(renderer, ratio, "pitch-down"));
 		}
 
 		Assert.assertTrue(
@@ -91,16 +86,10 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 						+ worstUp + ")",
 				worstUp < 2e-4);
 
-		// Pitch-down (upsampling) is a known, bounded gap: the kernel does clean
-		// floor/floor+1 linear interpolation at i*ratio, while production Interpolate
-		// selects its bracket via ceil(index)-1 plus a conditional bump, giving a
-		// different (nearest-neighbor-leaning) fractional result. The kernel's interp
-		// is arguably more correct; the divergence peaks near ratio 0.8 (~4%). This
-		// guard catches a regression that worsens the gap; the whole-pattern impact is
-		// negligible (BatchedVsPerNoteRmsTest ~0.15%).
 		Assert.assertTrue(
-				"pitch-down resample gap exceeded its known bound (worst rel " + worstDown + ")",
-				worstDown < 0.06);
+				"batched resample differs from production getChannelData for ratio < 1 (worst rel "
+						+ worstDown + ")",
+				worstDown < 2e-4);
 	}
 
 	/** Computes the relative RMS difference between the kernel and production resample for one ratio. */
@@ -109,7 +98,7 @@ public class ResampleEquivalenceTest extends TestSuiteBase implements TemporalFe
 
 		NoteAudioProvider provider = NoteAudioProvider.create(() -> source, WesternChromatic.C1);
 		PackedCollection reference = provider.getProvider().getChannelData(0, ratio);
-		PackedCollection batched = renderer.buildResampleProducer(source, ratio).get().evaluate();
+		PackedCollection batched = renderer.getSignalChain().resample(source, c(ratio), null, null).get().evaluate();
 
 		int n = Math.min(TARGET_LENGTH, reference.getMemLength());
 		double sumSqDiff = 0.0;

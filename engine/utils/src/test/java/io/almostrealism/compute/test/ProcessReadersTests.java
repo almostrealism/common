@@ -284,7 +284,7 @@ public class ProcessReadersTests extends TestSuiteBase {
 			public int getDepth() { return 3; }
 		};
 
-		Assert.assertSame(ProcessReaders.unknown(), custom.getReaders());
+		Assert.assertFalse(custom.getReaders().isKnown());
 		Assert.assertEquals(1, custom.getReaders().getReaderCount(shared));
 
 		ParallelProcessContext converted = ParallelProcessContext.of(custom);

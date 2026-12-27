@@ -44,10 +44,13 @@ import java.time.Instant;
  * @param active      the active record when the job is {@code STARTED}, else {@code null}
  * @param submittedAt when the controller accepted the job, or {@code null} when not recorded
  * @param phase       the lifecycle phase last recorded, or {@code null} when none
+ * @param repoUrl     the repository the job checks out, as recorded when the
+ *                    controller accepted it, or {@code null} when not recorded;
+ *                    its branch is the {@link #event() event}'s target branch
  *
  * @author Michael Murray
  * @see JobStatsStore#getJobRecord(String)
  */
 public record JobRecord(JobCompletionEvent event, PendingJob pending, ActiveJob active,
-                        Instant submittedAt, String phase) {
+                        Instant submittedAt, String phase, String repoUrl) {
 }
