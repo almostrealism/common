@@ -313,13 +313,15 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 
 	/**
 	 * Adds a block to this model using a factory function.
-	 * The factory receives the current output shape and produces a block.
+	 * The factory receives the current output shape and produces a block. If the block cannot
+	 * be added, for example because of its input shape, it is destroyed before the failure
+	 * propagates, since nothing else holds it.
 	 *
 	 * @param block a function that creates a block from the current output shape
 	 * @return this model for method chaining
 	 */
 	public Model add(Function<TraversalPolicy, ? extends Block> block) {
-		add(block.apply(blocks.getOutputShape()));
+		blocks.add(block);
 		return this;
 	}
 

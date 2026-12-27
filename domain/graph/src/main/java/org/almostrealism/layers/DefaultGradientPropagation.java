@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationWithInfo;
 import io.almostrealism.relation.Evaluable;
@@ -59,6 +60,10 @@ import java.util.stream.Stream;
  * forms its full Jacobian. Computations without a reduced delta contract their full
  * Jacobian instead.</p>
  *
+ * <p>The collections allocated to hold gradients belong to this propagation and are released
+ * when it is destroyed. Each backward pass that is built has its own, so passes compiled from
+ * the same layer never share them.</p>
+ *
  * <p>Diagnostic flags ({@link #enableDiagnosticGrad}, {@link #enableDiagnosticWeight})
  * can be enabled to wrap operations in {@code OperationWithInfo} for profiling.</p>
  *
@@ -94,6 +99,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 	/** The learnable weight producers whose values are updated after each backward pass. */
 	private final Producer<PackedCollection>[] weights;
+
+	/** The collections allocated by the backward passes built so far to hold gradients. */
+	@Owned private List<PackedCollection> gradients = new ArrayList<>();
 
 	/** The human-readable name used for logging and operation metadata. */
 	private String name;
@@ -172,6 +180,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 *
 	 * @throws IllegalArgumentException if any entry in the updates array for a weight that is not
 	 *                                  frozen is {@code null}
+	 * @throws IllegalStateException if this propagation has been destroyed
 	 */
 	@Override
 	public Supplier<Runnable> propagate(Producer<PackedCollection> gradient,
@@ -193,8 +202,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		TraversalPolicy shape = shape(input);
 
 		Supplier<CollectionProducer> function = () -> (CollectionProducer) operator.getResultant(input);
-		PackedCollection gradIn = new PackedCollection(shape(gradient));
-		PackedCollection gradOut = next == null ? null : new PackedCollection(shape);
+		PackedCollection gradOut = next == null ? null : allocateGradient(shape);
 
 		int inSize = shape.getTotalSize();
 		int outSize = shape(gradient).getTotalSize();
@@ -206,7 +214,8 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 					function.get().delta(input, ReduceAxis.OUT, gradient).reshape(inSize).each();
 
 			if (enableDiagnosticGrad) {
-				PackedCollection deltaOut = new PackedCollection(shape(outSize, inSize)).traverse(1);
+				PackedCollection gradIn = allocateGradient(shape(gradient));
+				PackedCollection deltaOut = allocateGradient(shape(outSize, inSize)).traverse(1);
 				Producer<PackedCollection> delta = function.get().delta(input).reshape(outSize, inSize).traverse(1);
 
 				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " delta", getName() + " (\u03B4Out/\u03B4In)"), () -> {
@@ -238,7 +247,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			Producer<PackedCollection> deltaOutDeltaWeight = weightGradient(gradient, input, i);
 
 			if (readsEarlierWeight(deltaOutDeltaWeight, i)) {
-				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
+				PackedCollection weightGradient = allocateGradient(shape(weightSize));
 				op.add(a(getName() + " (\u03b4Out/\u03b4Weights " + i + ")",
 						traverseEach(p(weightGradient)), deltaOutDeltaWeight));
 				deltaOutDeltaWeight = traverseEach(p(weightGradient));
@@ -265,6 +274,23 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;
+	}
+
+	/**
+	 * Allocates a collection to hold a gradient, released when this propagation is destroyed.
+	 *
+	 * @param shape the shape of the gradient
+	 * @return a new collection owned by this propagation
+	 * @throws IllegalStateException if this propagation has been destroyed
+	 */
+	private PackedCollection allocateGradient(TraversalPolicy shape) {
+		if (gradients == null) {
+			throw new IllegalStateException(getName() + " has been destroyed");
+		}
+
+		PackedCollection allocated = new PackedCollection(shape);
+		gradients.add(allocated);
+		return allocated;
 	}
 
 	/**

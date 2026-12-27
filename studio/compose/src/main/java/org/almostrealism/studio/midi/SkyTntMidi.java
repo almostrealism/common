@@ -17,6 +17,7 @@
 package org.almostrealism.studio.midi;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -104,10 +105,12 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  *
  * <h2>Generation</h2>
  * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
- * a step computes is compiled when the model is built, with the token IDs as an argument, so
- * generation compiles nothing per token. The validity mask and the top-k limit are applied on
- * the device. A greedy token is selected there too, and only its ID is read back; at a positive
- * temperature the logits are read back once per token, which is then drawn on the host.</p>
+ * a step computes is compiled before the first step, with the token IDs as an argument, so
+ * generation compiles nothing per token: the transformers and embeddings when the model is built,
+ * and the filter of the logits, which is built for one top-k limit, when a generation starts. The
+ * validity mask and the top-k limit are applied on the device. A greedy token is selected there
+ * too, and only its ID is read back; at a positive temperature the logits are read back once per
+ * token, which is then drawn on the host.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
@@ -192,27 +195,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	@Owned
 	private AutoregressiveModel.TokenLoader<Integer> tokenLoader;
 
-	/**
-	 * Copies the most recent {@code net_token} logits into {@link #permittedLogits}, suppressing
-	 * those that are not candidates under the {@link StepLimits} of a step (see
-	 * {@link #candidates(Producer)}). It is the filter of a generation with no top-k limit.
-	 */
+	/** Clears the flag of one token in {@link #permittedTokens} (see {@link #excluding(Producer)}). */
 	@Owned
-	private AutoregressiveModel.TokenLoader<StepLimits> candidateFilter;
-
-	/**
-	 * Does what {@link #candidateFilter} does and also suppresses the candidates beyond the top-k
-	 * limit of the {@link StepLimits} (see {@link #largestCandidates(Producer)}).
-	 */
-	@Owned
-	private AutoregressiveModel.TokenLoader<StepLimits> topKFilter;
-
-	/**
-	 * Writes {@link #permittedTokens} for the filters of a generation, given as the values
-	 * {@link EventGenerator#filterValues()} lists (see {@link #permitted(Producer)}).
-	 */
-	@Owned
-	private AutoregressiveModel.TokenLoader<int[]> tokenFilter;
+	private AutoregressiveModel.TokenLoader<Integer> tokenFilter;
 
 	/** The input of {@link #netCompiledModel}, shape {@code [1, hiddenSize]}. */
 	@Owned(order = 2)
@@ -318,7 +303,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 
 	/**
 	 * Builds both transformers from {@code weights}, and compiles everything a generation step
-	 * runs: the transformers, the embedding of an event and of a token, and the logits filters.
+	 * runs whatever the settings of a generation: the transformers, the embedding of an event and of
+	 * a token, and the token filter.
 	 *
 	 * @param weights the model weights, which are borrowed
 	 */
@@ -366,12 +352,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.tokenLoader = AutoregressiveModel.tokenLoader(netTokenInput, 1,
 				(token, id) -> id.fill(token),
 				id -> rows(shape(1, config.hiddenSize), cp(tokenTable), id));
-		this.candidateFilter = AutoregressiveModel.tokenLoader(permittedLogits, 2,
-				(limits, values) -> values.fill(limits.first, limits.last), this::candidates);
-		this.topKFilter = AutoregressiveModel.tokenLoader(permittedLogits, 3,
-				(limits, values) -> values.fill(limits.first, limits.last, limits.kept), this::largestCandidates);
-		this.tokenFilter = AutoregressiveModel.tokenLoader(permittedTokens, 1 + SkyTntTokenizerV2.TRACK_RANGE,
-				(filters, values) -> values.fill(filters), this::permitted);
+		this.tokenFilter = AutoregressiveModel.tokenLoader(permittedTokens, 1,
+				(token, id) -> id.fill(token), this::excluding);
 
 		log("SkyTntMidi model loaded successfully");
 	}
@@ -489,31 +471,21 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	private boolean isEnd(int[] row) { return row[0] == config.eosId; }
 
 	/**
-	 * The tokens one step of an event may sample: a range of IDs, and how many of the most likely
-	 * tokens in it to keep.
+	 * Compiles the operation that copies the most recent {@code net_token} logits into
+	 * {@link #permittedLogits}, suppressing those a step may not sample. It is given the token IDs
+	 * the step permits, of which it reads the first and the last (see {@link #candidates(Producer)}).
+	 *
+	 * @param topK the top-k limit (0 or negative for none)
+	 * @return the filter, which the caller owns
 	 */
-	private static final class StepLimits {
-		/** The first permitted token ID. */
-		private final int first;
-
-		/** The last permitted token ID. */
-		private final int last;
-
-		/** The number of most likely permitted tokens {@link #topKFilter} keeps: the top-k limit. */
-		private final int kept;
-
-		/**
-		 * Creates the limits of a step.
-		 *
-		 * @param first the first permitted token ID
-		 * @param last  the last permitted token ID
-		 * @param kept  the top-k limit, which only {@link #topKFilter} reads
-		 */
-		private StepLimits(int first, int last, int kept) {
-			this.first = first;
-			this.last = last;
-			this.kept = kept;
-		}
+	private AutoregressiveModel.TokenLoader<int[]> logitsFilter(int topK) {
+		boolean limited = topK > 0 && topK < config.vocabSize;
+		return AutoregressiveModel.tokenLoader(permittedLogits, 2,
+				(ids, limits) -> {
+					int first = ids[0], last = ids[ids.length - 1];
+					limits.fill(first, last);
+				},
+				limits -> limited ? largestCandidates(topK, limits) : candidates(limits));
 	}
 
 	/**
@@ -522,8 +494,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * state by the token transformer ({@code net_token}), one token at a time.
 	 */
 	private final class EventGenerator extends AutoregressiveModel<int[]> {
-		/** The top-k limit (0 or negative for none). */
-		private final int topK;
+		/** The filter of the logits every token is sampled from, compiled for this top-k limit. */
+		private TokenLoader<int[]> logitsFilter;
 
 		/** The vocabulary positions of the permitted tracks, or {@code null} for every track. */
 		private final Set<Integer> allowedTrackTokens;
@@ -547,29 +519,39 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		private EventGenerator(PackedCollection temperature, int topK,
 							   Set<Integer> allowedTrackTokens, boolean disablePatchChange) {
 			super(netPosition, temperature);
-			this.topK = topK;
 			this.allowedTrackTokens = allowedTrackTokens;
 			this.disablePatchChange = disablePatchChange;
-			tokenFilter.accept(filterValues());
+			Destroyable.initialize(this, generator -> {
+				permittedTokens.fill(1.0);
+				excludeTokens(0, -1);
+				excludeTokens(3, SkyTntTokenizerV2.EVENT_NOTE);
+				logitsFilter = logitsFilter(topK);
+			});
+		}
+
+		/** Releases the logits filter, then the operations every generator compiles. */
+		@Override
+		public void destroy() {
+			Try.runAll(List.<Runnable>of(
+					() -> Destroyable.destroy(logitsFilter),
+					super::destroy));
 		}
 
 		/**
-		 * Lists the filters of this generation as the values {@link SkyTntMidi#permitted(Producer)} reads:
-		 * one when {@code patch_change} events are permitted and zero when they are not, then the
-		 * permitted track tokens, every track token when there is no track filter, followed by
-		 * {@code -1}, which is no token, in the slots the permitted tracks leave. Both are read from
-		 * {@link #validTokenIds(int, int)}, which alone applies the filters; the tokenizer permits the
-		 * same track tokens for every event type, so those of a note stand for all of them.
+		 * Clears the flag in {@link #permittedTokens} of every token that the tokenizer allows at a
+		 * step and the filters of this generation exclude, as {@link #validTokenIds(int, int)}, which
+		 * alone applies the filters, reports them. Only the event type and the track are filtered, and
+		 * the tokenizer allows the same track tokens for every event type, so those of a note stand
+		 * for all of them. A generation without filters excludes nothing.
 		 *
-		 * @return the filter values, {@code 1 + TRACK_RANGE} of them
+		 * @param step        the position within the event's token row
+		 * @param eventTypeId the event type chosen at step 0, ignored at that step
 		 */
-		private int[] filterValues() {
-			int[] tracks = validTokenIds(3, SkyTntTokenizerV2.EVENT_NOTE);
-			int[] values = new int[1 + SkyTntTokenizerV2.TRACK_RANGE];
-			Arrays.fill(values, -1);
-			values[0] = containsToken(validTokenIds(0, -1), SkyTntTokenizerV2.EVENT_PATCH_CHANGE) ? 1 : 0;
-			System.arraycopy(tracks, 0, values, 1, tracks.length);
-			return values;
+		private void excludeTokens(int step, int eventTypeId) {
+			int[] permitted = validTokenIds(step, eventTypeId);
+			for (int id : tokenizer.getValidTokenIds(step, eventTypeId)) {
+				if (!containsToken(permitted, id)) tokenFilter.accept(id);
+			}
 		}
 
 		@Override
@@ -581,11 +563,12 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		/**
 		 * Decodes the next event. The first step feeds {@code net}'s hidden state to
 		 * {@code net_token}, and every later step the token before it; decoding ends at the
-		 * first PAD. The result is the EOS row when the model ends the piece, or when a sampled
-		 * token is outside the validity mask, since such a sample can no longer be trusted.
+		 * first PAD. The result is the EOS row when the model ends the piece.
 		 *
 		 * @param hidden the hidden state of the previous event
 		 * @return the token row of the event
+		 * @throws IllegalStateException if the sampled token is not one the step permits, which
+		 *                               means the logits were invalid
 		 */
 		@Override
 		protected int[] sample(PackedCollection hidden) {
@@ -595,8 +578,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			int event = decoded++;
 			int[] row = new int[config.maxTokenSeq];
 			int eventTypeId = -1;
-			TokenLoader<StepLimits> logitsFilter =
-					topK > 0 && topK < config.vocabSize ? topKFilter : candidateFilter;
 
 			for (int step = 0; step < config.maxTokenSeq; step++) {
 				if (step > 0) tokenLoader.accept(row[step - 1]);
@@ -607,13 +588,12 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				}
 
 				int[] validIds = validTokenIds(step, eventTypeId);
-				logitsFilter.accept(new StepLimits(validIds[0], validIds[validIds.length - 1], topK));
+				logitsFilter.accept(validIds);
 				int token = sampleToken(permittedLogits, config.vocabSize, random);
 
 				if (!containsToken(validIds, token)) {
-					warn("Sampled token " + token + " at step " + step +
-							" is outside the validity mask; stopping generation");
-					return end;
+					throw new IllegalStateException("Sampled token " + token + " at step " + step
+							+ " of event " + event + " is not permitted there");
 				}
 
 				if (step == 0) {
@@ -944,42 +924,25 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 
 	/**
 	 * The {@link #candidates(Producer)}, with a large negative value in place of every one that is
-	 * not among the {@code k} largest, which {@link #largestMask(Producer, Producer)} marks. It ranks
-	 * the candidates on the device by comparing every pair of vocabulary entries. The comparisons are
-	 * counted as they are made and never stored, so the memory it uses grows with the vocabulary, but
-	 * its time grows with the square of it; it is evaluated only when there is a top-k limit.
+	 * not among the {@code k} largest, which {@link #largestMask(Producer, int)} marks.
 	 *
-	 * @param limits the first and the last token ID of the range, and the number of candidates
-	 *               to keep
+	 * @param k      the number of candidates to keep
+	 * @param limits the first and the last token ID of the range
 	 * @return the filtered logits, shape {@code [vocabSize]}
 	 */
-	private CollectionProducer largestCandidates(Producer<PackedCollection> limits) {
+	private CollectionProducer largestCandidates(int k, Producer<PackedCollection> limits) {
 		CollectionProducer candidates = candidates(limits);
-		return greaterThan(largestMask(candidates, c(limits, 2)), c(0.0), candidates, c(-1e9));
+		return greaterThan(largestMask(candidates, k), c(0.0), candidates, c(-1e9));
 	}
 
 	/**
-	 * One flag per vocabulary entry, zero for the tokens the filters of a generation exclude from
-	 * every event: the {@code patch_change} event type when it is disabled, and every track token
-	 * the filters do not list. The listed tokens are the sum of the one-hot rows of the filter's
-	 * track tokens; {@code -1} matches no token, so the row of an empty slot is all zeros.
+	 * The {@link #permittedTokens} flags, with zero for one more token and every other flag as it is.
 	 *
-	 * @param filters the values {@link EventGenerator#filterValues()} lists: whether
-	 *                {@code patch_change} is permitted, then the permitted track tokens
+	 * @param token the ID of the token to exclude
 	 * @return the flags, shape {@code [vocabSize]}
 	 */
-	private CollectionProducer permitted(Producer<PackedCollection> filters) {
-		int vocabulary = config.vocabSize;
-		int tracks = SkyTntTokenizerV2.TRACK_RANGE;
-
-		CollectionProducer ids = integers(0, vocabulary);
-		CollectionProducer listed = oneHotRows(vocabulary, c(filters).subset(shape(tracks), 1))
-				.transpose().sum(1).reshape(shape(vocabulary));
-
-		CollectionProducer track = greaterThanOrEqual(ids, c(SkyTntTokenizerV2.TRACK_OFFSET))
-				.and(lessThanOrEqual(ids, c(SkyTntTokenizerV2.TRACK_OFFSET + tracks - 1)));
-		CollectionProducer trackPermitted = greaterThan(track, c(0.0), listed, c(1.0));
-		return equals(ids, c(SkyTntTokenizerV2.EVENT_PATCH_CHANGE), c(filters, 0), trackPermitted);
+	private CollectionProducer excluding(Producer<PackedCollection> token) {
+		return equals(integers(0, config.vocabSize), c(token, 0), c(0.0), cp(permittedTokens));
 	}
 
 	// -----------------------------------------------------------------------
@@ -1069,13 +1032,11 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/**
 	 * Reports whether {@code token} is one of {@code validIds}.
 	 *
-	 * <p>Used to double-check every sampled token against the mask that produced
-	 * it. {@link #candidates(Producer)} sets every disallowed position to a large negative
-	 * logit before sampling, so a properly masked sample should always be found
-	 * here; this is the safety net for the case where it is not, since an
-	 * event-type token outside {@code validIds} would otherwise be fed into
-	 * {@link SkyTntTokenizerV2#getValidTokenIds(int, int)} for the next step
-	 * and fail its own range check.</p>
+	 * <p>Used to check every sampled token against the mask that produced it.
+	 * {@link #candidates(Producer)} sets every disallowed position to a large negative
+	 * logit before sampling, so a sample is found here unless the logits were invalid
+	 * (not a number, for example), in which case generation fails rather than
+	 * continuing from a token the event cannot hold.</p>
 	 *
 	 * @param validIds the token IDs the mask allowed at this step
 	 * @param token    the token that was actually sampled

@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
@@ -32,6 +33,7 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
@@ -90,6 +92,36 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		Assert.assertTrue(ownedWeight.isDestroyed());
 
 		borrowedLayer.destroy();
+	}
+
+	/**
+	 * A block that a factory creates but that does not fit where it is added is released, by a
+	 * block and by a model, while one the caller created and adds directly stays the caller's.
+	 */
+	@Test(timeout = 60000)
+	public void addReleasesRejectedFactoryBlock() {
+		SequentialBlock block = new SequentialBlock(shape(SIZE + 1));
+		Model model = new Model(shape(SIZE + 1));
+		List<CellularLayer> created = new ArrayList<>();
+		Function<TraversalPolicy, CellularLayer> factory = inputShape -> {
+			created.add(layer());
+			return created.get(created.size() - 1);
+		};
+
+		CellularLayer supplied = layer();
+		PackedCollection suppliedWeight = supplied.getWeights().get(0);
+		Assert.assertThrows(IllegalArgumentException.class, () -> block.add(supplied));
+		Assert.assertFalse("the caller's block was released", suppliedWeight.isDestroyed());
+
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		Assert.assertThrows(IllegalArgumentException.class, () -> block.add(factory));
+		Assert.assertThrows(IllegalArgumentException.class, () -> model.add(factory));
+		Assert.assertEquals(2, created.size());
+		Assert.assertEquals("a rejected block was kept", Set.of(), blocksSince(baseline));
+
+		supplied.destroy();
+		block.destroy();
+		model.destroy();
 	}
 
 	/**

@@ -211,8 +211,9 @@ public class PdslLoader {
 	 * block passed as an argument directly still belongs to the caller, and outlives the block or
 	 * model the build returns. An assembler that creates a block only for the program to place
 	 * passes this instead: like the result of any other factory argument, the block then belongs
-	 * to what the build returns, and is destroyed with it. A block the build never places, because
-	 * it fails first, remains the caller's.
+	 * to what the build returns, and is destroyed with it. When the build fails before reaching the
+	 * stage, the block remains the caller's; when it cannot place the block, for example because of
+	 * its shape, or fails after placing it, it destroys the block.
 	 *
 	 * @param block the block to give away
 	 * @return the value to supply for a {@code block} or {@code projection} parameter

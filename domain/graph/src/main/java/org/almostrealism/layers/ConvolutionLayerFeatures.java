@@ -652,7 +652,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			setup.add(randnInit(biases, 1.0 / (channels * size * size)));
 		}
 
-		return convolution2d(inputShape, filters, biases, true, 1, padding, setup, requirements);
+		return convolution2d(inputShape, filters, biases,
+				biases == null ? List.of(filters) : List.of(filters, biases),
+				1, padding, setup, requirements);
 	}
 
 	/**
@@ -677,7 +679,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	default Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
 								ComputeRequirement... requirements) {
-		return convolution2d(padDimensions(inputShape, 2, 4), filters, biases, false, stride, padding,
+		return convolution2d(padDimensions(inputShape, 2, 4), filters, biases, List.of(), stride, padding,
 				new OperationList(), requirements);
 	}
 
@@ -688,9 +690,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param inputShape   the four-dimensional input shape {@code (batch, channels, height, width)}
 	 * @param filters      the filters, of shape {@code (filters, channels, size, size)}
 	 * @param biases       the bias of each filter, or {@code null} for no bias
-	 * @param allocated    whether the filters and biases were allocated for the layer, which then
+	 * @param owned        those of the filters and biases that were allocated for the layer, which
 	 *                     releases them when it is destroyed
-	 * @param stride       the distance between the windows of consecutive output positions
+	 * @param stride      the distance between the windows of consecutive output positions
 	 * @param padding      the number of zeros added to both sides of each spatial axis
 	 * @param setup        the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
@@ -699,7 +701,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 *                                  stride is not positive, or the padding is negative
 	 */
 	private Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
-								PackedCollection biases, boolean allocated, int stride, int padding,
+								PackedCollection biases, List<PackedCollection> owned, int stride, int padding,
 								OperationList setup, ComputeRequirement... requirements) {
 		if (inputShape.getDimensions() != 4 || filters.getShape().getDimensions() != 4) {
 			throw new IllegalArgumentException("A 2-D convolution requires a 4-D input and 4-D filters, not "
@@ -724,8 +726,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		List<PackedCollection> weights = biases == null ? List.of(filters) : List.of(filters, biases);
 		CellularLayer layer = layer("convolution2d",
 								convInputShape.traverse(1), outputShape.traverse(1),
-								operator, weights, allocated ? weights : List.of(),
-								setup, requirements);
+								operator, weights, owned, setup, requirements);
 
 		if (padding > 0) {
 			SequentialBlock block = new SequentialBlock(inputShape);

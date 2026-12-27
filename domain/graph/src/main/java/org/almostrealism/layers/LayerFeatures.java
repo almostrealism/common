@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -1512,7 +1513,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * A {@link Cell} that also implements {@link Learning}, combining data-flow
-	 * propagation with gradient-based weight update support.
+	 * propagation with gradient-based weight update support. It is {@link Destroyable}, as the
+	 * layer that holds it destroys it.
 	 */
-	interface LearningCell extends Cell<PackedCollection>, Learning { }
+	interface LearningCell extends Cell<PackedCollection>, Learning, Destroyable { }
 }

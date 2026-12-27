@@ -32,6 +32,8 @@ import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.OptionalInt;
+
 /**
  * Abstract base for the computations that find, for each group of a {@link PackedCollection}, the
  * positions of its most extreme (largest or smallest) elements. The groups are the items of the
@@ -51,8 +53,9 @@ import org.almostrealism.collect.PackedCollection;
  * position previously held by the slot before it. Because elements arrive in position order and
  * only a strictly more extreme element displaces a held one, an equal element never displaces an
  * earlier one, which is the order above. The pass does {@code size * k} comparisons for a group of
- * {@code size} elements and {@code k} positions and needs no storage beyond the output. With one
- * position the insertion is the familiar search for the extremum: the held index is replaced
+ * {@code size} elements and {@code k} positions and needs no storage beyond the output. The kernel
+ * updates one slot in each iteration, from the last slot to the first, so its size does not depend
+ * on {@code k}. With one position the insertion is the familiar search for the extremum: the held index is replaced
  * whenever the element at the iteration's position is more extreme.</p>
  *
  * <p>Each output element locates its group by its own position, never by the kernel index, because
@@ -72,17 +75,11 @@ import org.almostrealism.collect.PackedCollection;
  * here.</p>
  *
  * <p><b>Measurements.</b> {@code IndicesOfMaxTest.measuresKernelSizeAndTime} compiles the search
- * for the eight largest positions of a random vector with the default backends of an Apple
- * M-series machine (Metal, OpenCL and JNI available) and records the generated source and timing.
- * The {@code [size, size]} rank grid that {@code indicesOfMax} built for {@code k > 1} before this
- * search existed compiled 7 kernels (7159 characters of source) for 256 candidates and 6 kernels
- * (6718 characters) for 32768, its rank sum on Metal, and evaluated in 2.3 ms and 9.8 ms once compiled; its
- * work grew with the square of the candidate count. This search compiles one kernel for either
- * size (4302 and 4394 characters), which runs as a single work item on the JNI backend, and
- * evaluates in 0.54 ms and 0.73 ms once compiled; its work grows with {@code size * k}. First
- * evaluation, which includes compilation, took 376 ms and 373 ms for the grid and 266 ms and
- * 234 ms for the search. The figures are for one machine; CUDA and other OpenCL devices were not
- * measured.</p>
+ * for the eight largest positions of a random vector and records the generated source and timing.
+ * On a 64-bit ARM Linux machine with the JNI backend it compiles one kernel for either 256 or
+ * 32768 candidates (1936 and 1950 characters), whose first evaluation, compilation included, takes
+ * 48 ms and 42 ms and whose later ones take 0.24 ms and 0.68 ms; its work grows with
+ * {@code size * k}. The figures are for one machine; Metal, OpenCL and CUDA were not measured.</p>
  *
  * @see IndexOfMaxComputation
  * @see IndexOfMinComputation
@@ -255,8 +252,8 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	}
 
 	/**
-	 * Returns one: each pass through the loop body inserts one element into all the slots of
-	 * the work item's group, so the loop visits every element of the group in turn.
+	 * Returns one: each pass through the loop body updates one slot of the work item's group for
+	 * one element (see {@link #appendIterationStatements}), rather than one iteration per slot.
 	 *
 	 * @return {@code 1}
 	 */
@@ -266,9 +263,29 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	}
 
 	/**
-	 * Adds the statements of one iteration: the insertion of the iteration's element into the
-	 * slots of the work item's group. The slots are written from the last to the first, so that
-	 * each reads the values its own slot and the slot before it held before the iteration.
+	 * Returns the number of iterations of the loop: one for every slot of every element, since
+	 * {@link #appendIterationStatements} updates one slot at a time.
+	 *
+	 * @return the size of a group times the number of positions
+	 */
+	@Override
+	protected OptionalInt getIndexLimit() {
+		return OptionalInt.of(Math.multiplyExact(count, positions));
+	}
+
+	/** Continues until every slot has been updated for every element (see {@link #getIndexLimit()}). */
+	@Override
+	protected Expression<Boolean> getCondition(TraversableExpression[] args, Expression index) {
+		return index.lessThan(e(getIndexLimit().getAsInt()));
+	}
+
+	/**
+	 * Adds the update of one slot of the work item's group for the insertion of one element.
+	 * Successive iterations take the slots of an element from the last to the first, so that each
+	 * reads the values its own slot and the slot before it held before the element arrived, and
+	 * then move to the next element. The kernel is therefore the same size however many positions
+	 * are found: a statement for each slot instead made its compilation time grow much faster than
+	 * the number of positions.
 	 */
 	@Override
 	protected void appendIterationStatements(Scope<PackedCollection> body, KernelStructureContext context,
@@ -278,16 +295,20 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 			return;
 		}
 
-		TraversableExpression[] args = getTraversableArguments(index);
-		Expression<?>[] slots = new Expression[positions];
-		for (int s = 0; s < positions; s++) {
-			slots[s] = getDestination(new KernelIndex(context), ref, e(s));
-		}
+		TraversableExpression input = getTraversableArguments(index)[1];
+		Expression<?> group = new KernelIndex(context).multiply(size);
 
-		Expression<?>[] next = insert(args[1], new KernelIndex(context).multiply(size), slots, ref);
-		for (int s = positions - 1; s >= 0; s--) {
-			body.getStatements().add(slots[s].assign(next[s]));
-		}
+		Expression<?> candidate = ref.divide(e(positions));
+		Expression<?> s = e(positions - 1).subtract(ref.imod(positions));
+		Expression<?> previous = s.eq(e(0)).conditional(e(0), s.subtract(e(1)));
+
+		Expression<?> slot = getDestination(new KernelIndex(context), ref, s);
+		Expression<?> before = getDestination(new KernelIndex(context), ref, previous);
+		Expression<Boolean> shifted = s.greaterThan(e(0))
+				.and(isDisplaced(input, group, before, previous, candidate));
+		Expression<?> incoming = shifted.conditional(before, candidate);
+		body.getStatements().add(slot.assign(
+				isDisplaced(input, group, slot, s, candidate).conditional(incoming, slot)));
 	}
 
 	/**
@@ -309,7 +330,7 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 		Expression<Boolean> previous = null;
 
 		for (int s = 0; s < slots.length; s++) {
-			Expression<Boolean> displaced = isDisplaced(input, group, slots, s, candidate);
+			Expression<Boolean> displaced = isDisplaced(input, group, slots[s], e(s), candidate);
 			Expression<?> incoming = s == 0 ? candidate : previous.conditional(slots[s - 1], candidate);
 			next[s] = displaced.conditional(incoming, slots[s]);
 			previous = displaced;
@@ -326,18 +347,18 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	 *
 	 * @param input     the collection searched
 	 * @param group     the position in the input of the group's first element
-	 * @param slots     the positions held by the group's slots
+	 * @param held      the position the slot holds
 	 * @param s         the slot
 	 * @param candidate the position within the group of the element inserted
 	 * @return the condition under which the candidate displaces the slot
 	 */
 	private Expression<Boolean> isDisplaced(TraversableExpression input, Expression<?> group,
-											Expression<?>[] slots, int s, Expression<?> candidate) {
+											Expression<?> held, Expression<?> s, Expression<?> candidate) {
 		Expression<Boolean> replaced = isReplacement(input.getValueAt(group.add(candidate)),
-				input.getValueAt(group.add(slots[s])));
-		if (s == 0) return replaced;
+				input.getValueAt(group.add(held)));
+		if (s.intValue().orElse(-1) == 0) return replaced;
 
-		Expression<Boolean> vacant = candidate.greaterThan(e(0)).and(candidate.lessThanOrEqual(e(s)));
+		Expression<Boolean> vacant = candidate.greaterThan(e(0)).and(candidate.lessThanOrEqual(s));
 		return vacant.not().and(replaced.not()).not();
 	}
 }

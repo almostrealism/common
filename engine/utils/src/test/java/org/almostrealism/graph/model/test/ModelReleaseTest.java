@@ -21,7 +21,9 @@ import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
@@ -256,15 +258,49 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 	}
 
 	/**
-	 * Builds a model whose layers allocate, and so own, their weights, with a residual sum and a
-	 * gated product, runs it once for inference and destroys it, checking that it held memory while
-	 * in use. The layers skip their random initialization, so that the reading covers only what the
-	 * model and its compilation hold.
+	 * The gradients every layer stores during a backward pass, those of the layers combining a
+	 * branch with the main path included, are released with the model: after a training step,
+	 * destroying the compiled model and the model leaves no block at least as large as a layer's
+	 * output. Smaller blocks are constants of the graph, which no layer allocates. A first model
+	 * is trained and destroyed before the baseline is taken, for the reason given in
+	 * {@link #destroyReleasesBranchesAndCompiledOutput()}.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void destroyReleasesStoredGradients() {
+		run(allocatedBlocks(), true);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		List<Destroyable> released = run(baseline, true);
+
+		long layerBytes = SIZE * (long) Hardware.getLocalHardware().getPrecision().bytes();
+		long left = settledBlocksSince(baseline, size -> size >= layerBytes, 0, 5000);
+		log("left=" + left + " leftBytes=" + allocatedSince(baseline));
+		Assert.assertEquals("destroying the trained model left buffers allocated: " +
+				describeAllocatedMemory(5), 0, left);
+		Reference.reachabilityFence(released);
+	}
+
+	/**
+	 * Runs the model of {@link #run(Set, boolean)} for inference only.
 	 *
 	 * @param baseline the blocks allocated before the model is built
-	 * @return the destroyed models, which the caller keeps reachable while it reads what is left
+	 * @return the destroyed models
 	 */
 	private List<Destroyable> forward(Set<NativeRef<?>> baseline) {
+		return run(baseline, false);
+	}
+
+	/**
+	 * Builds a model whose layers allocate, and so own, their weights, with a residual sum and a
+	 * gated product, runs it once and destroys it, checking that it held memory while in use. The
+	 * layers skip their random initialization, so that the reading covers only what the model and
+	 * its compilation hold.
+	 *
+	 * @param baseline the blocks allocated before the model is built
+	 * @param train    whether to follow the forward pass with a backward pass that updates the weights
+	 * @return the destroyed models, which the caller keeps reachable while it reads what is left
+	 */
+	private List<Destroyable> run(Set<NativeRef<?>> baseline, boolean train) {
 		Model model = new Model(shape(SIZE));
 		SequentialBlock main = model.sequential();
 		main.add(dense(SIZE, SIZE, false, false));
@@ -272,10 +308,14 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 		main.product(dense(SIZE, SIZE, false, false), dense(SIZE, SIZE, false, false));
 		main.add(dense(SIZE, SIZE, false, false));
 
-		CompiledModel compiled = model.compile(false);
-		try (PackedCollection input = sin(integers(0, SIZE)).evaluate()) {
+		if (train) model.setParameterUpdate(ParameterUpdate.scaled(0.01));
+
+		CompiledModel compiled = model.compile(train);
+		try (PackedCollection input = sin(integers(0, SIZE)).evaluate();
+			 PackedCollection ones = new PackedCollection(shape(SIZE)).fill(1.0)) {
 			double[] output = compiled.forward(input).toArray();
 			Assert.assertEquals(SIZE, output.length);
+			if (train) compiled.backward(ones);
 
 			long inUse = allocatedSince(baseline);
 			log("inUse=" + inUse);

@@ -173,6 +173,42 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		}
 	}
 
+	/** A block that was built but does not fit where the program places it is released. */
+	@Test(timeout = 60000)
+	public void misfitBlockIsReleased() {
+		for (String name : List.of("misfit_stage", "misfit_return", "misfit_accum", "misfit_model")) {
+			List<RecordedBlock> built = new ArrayList<>();
+			PdslInterpreter interpreter = recordingInterpreter(built);
+
+			Assert.assertThrows(name, IllegalArgumentException.class, () -> {
+				if (name.equals("misfit_model")) {
+					interpreter.buildModel(name, shape(SIZE), new HashMap<>());
+				} else {
+					interpreter.buildLayer(name, shape(SIZE), new HashMap<>());
+				}
+			});
+
+			Assert.assertEquals("blocks built by " + name, 1, built.size());
+			Assert.assertTrue(name + " kept the block it could not place", built.get(0).destroyed);
+		}
+	}
+
+	/**
+	 * A signal with an axis between its channels and its samples fits neither the bank a
+	 * {@code for each channel} body builds nor its channels combined, so both are released.
+	 */
+	@Test(timeout = 60000)
+	public void misfitBankIsReleased() {
+		List<RecordedBlock> built = new ArrayList<>();
+		Map<String, Object> args = new HashMap<>();
+		args.put("channels", 2);
+
+		Assert.assertThrows(IllegalArgumentException.class, () ->
+				recordingInterpreter(built).buildLayer("bank", shape(2, 3, SIZE), args));
+		Assert.assertEquals("the bank and one block per channel", 3, built.size());
+		built.forEach(block -> Assert.assertTrue("a block that was not placed was kept", block.destroyed));
+	}
+
 	/**
 	 * When a {@code for each channel} body has no form for the whole bank, the block built while
 	 * attempting one is released at once, and the blocks built per channel belong to the result.
@@ -198,13 +234,18 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	 * An interpreter of the {@link #FIXTURE} program with the primitives its failing layers use.
 	 * The channels of a {@code for each channel} are combined by a block that owns them.
 	 *
-	 * @param built receives every block the {@code recorded()} primitive builds
+	 * @param built receives every block the {@code recorded()} and {@code misfit()} primitives build
 	 * @return the interpreter
 	 */
 	private PdslInterpreter recordingInterpreter(List<RecordedBlock> built) {
 		PdslInterpreter interpreter = new PdslInterpreter(new PdslLoader().parseResource(FIXTURE));
 		interpreter.<Function<TraversalPolicy, Block>>registerPrimitive("recorded", (args, ctx) -> inputShape -> {
 			RecordedBlock block = new RecordedBlock(inputShape);
+			built.add(block);
+			return block;
+		});
+		interpreter.<Block>registerPrimitive("misfit", (args, ctx) -> {
+			RecordedBlock block = new RecordedBlock(shape(SIZE + 1));
 			built.add(block);
 			return block;
 		});

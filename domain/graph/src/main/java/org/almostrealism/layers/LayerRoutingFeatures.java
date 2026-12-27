@@ -18,6 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -594,6 +595,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Receptor<PackedCollection> getReceptor() { return mainBackward.getReceptor(); }
+
+			/** Releases the gradients stored for the main and auxiliary inputs. */
+			@Override
+			public void destroy() {
+				Destroyable.destroy(List.of(mainBackward, auxBackward));
+			}
 		});
 		return layer;
 	}

@@ -199,14 +199,8 @@ public class StimulusProtocol {
 	 * @throws IllegalStateException    if the network has been built or is already stimulated per replica
 	 */
 	public Draw stimulate(ConnectomeNetwork network) {
-		Draw draw = new Draw(network.getConnectome(), network.getReplicas());
-		try {
-			network.stimulateReplicas(draw.neuronRates(), draw.neuronOnsets());
-			return draw;
-		} catch (RuntimeException e) {
-			draw.destroy();
-			throw e;
-		}
+		return Destroyable.initialize(new Draw(network.getConnectome(), network.getReplicas()), draw ->
+				network.stimulateReplicas(draw.neuronRates(), draw.neuronOnsets()));
 	}
 
 	/**

@@ -416,11 +416,12 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 
 	/**
 	 * Destroying a tuning that has trained releases the state its Adam update keeps for every
-	 * adapter matrix, along with the matrices. The rank is 5, a factor no other size of the
-	 * synthetic decoder has, so a block of exactly a matrix's size belongs to an adapter. The Adam
-	 * state is three such blocks per matrix (a gradient copy and two moments), which stay allocated
-	 * while the tuning is reachable unless it releases them. Fewer blocks than that may remain: the
-	 * gradients the backward pass stores and the matrices' initial random values are left to garbage
+	 * adapter matrix and the gradients its backward pass stores, along with the matrices. The rank
+	 * is 5, a factor no other size of the synthetic decoder has, so a block of exactly a matrix's
+	 * size belongs to an adapter. The Adam state is three such blocks per matrix (a gradient copy
+	 * and two moments), which stay allocated while the tuning is reachable unless it releases them.
+	 * Only the random values the first of each adapter's two matrices is initialized from may
+	 * remain, one block each: they belong to the generator that drew them and are left to garbage
 	 * collection.
 	 */
 	@Test(timeout = 30 * 60000)
@@ -446,9 +447,10 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			tuning.destroy();
 		}
 
-		long left = blocksSince(baseline, sizes::contains).size();
+		long series = matrixCount / 2;
+		long left = settledBlocksSince(baseline, sizes::contains, series, 2000);
 		log("left=" + left);
-		Assert.assertTrue("the Adam state was left allocated: " + left, left < 3L * matrixCount);
+		Assert.assertTrue("training state was left allocated: " + left, left <= series);
 		Reference.reachabilityFence(tuning);
 	}
 

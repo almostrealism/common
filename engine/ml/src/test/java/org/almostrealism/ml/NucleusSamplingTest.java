@@ -162,6 +162,33 @@ public class NucleusSamplingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A draw beyond the accumulated probabilities, which rounding can leave just short of one,
+	 * selects the last entry that has a probability rather than the last entry, which here is
+	 * suppressed.
+	 */
+	@Test(timeout = 60000)
+	public void drawBeyondTheTotalSelectsAPossibleToken() {
+		Random largest = new Random() {
+			@Override
+			public double nextDouble() { return 1.0; }
+		};
+
+		try (PackedCollection logits = pack(1.0, 2.0, 0.5, -1e9, -1e9)) {
+			Assert.assertEquals(2, AutoregressiveModel.sampleToken(logits, VOCAB, 1.0, 1.0, largest));
+			Assert.assertEquals(1, AutoregressiveModel.sampleToken(logits, VOCAB, 1.0, 0.7, largest));
+		}
+	}
+
+	/** Logits that are not numbers define no distribution, so sampling from them fails. */
+	@Test(timeout = 60000)
+	public void invalidLogitsAreRejected() {
+		try (PackedCollection logits = pack(1.0, Double.NaN, 0.5, 0.0, 0.0)) {
+			Assert.assertThrows(IllegalStateException.class,
+					() -> AutoregressiveModel.sampleToken(logits, VOCAB, 1.0, 1.0, new Random(SEED)));
+		}
+	}
+
+	/**
 	 * {@link AutoregressiveModel#setTopP(double)} defaults to {@code 1.0}, accepts values in
 	 * {@code (0, 1]} including the {@code 1.0} boundary, and rejects values outside that range,
 	 * including {@code 0}, negatives, values above {@code 1} and {@code NaN}.

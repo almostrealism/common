@@ -17,13 +17,12 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.lifecycle.Owned;
-import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
 
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -34,31 +33,20 @@ import java.util.function.Supplier;
  * arrays of weights and biases.
  *
  * <p>The filters are the effective weights the convolution applies. Parameters read from a
- * {@link WeightGroup} with {@link #ConvolutionWeights(WeightGroup, String)} may be stored
- * weight-normalised, as a magnitude and a direction; their filters are then computed by the
- * {@link #setup()} of this object, which owns them and releases them when it is
- * {@link #destroy() destroyed}. They are zero-filled until that setup has run, so whatever applies
- * the convolution includes it in its own setup. Filters and biases supplied by a caller, and those
- * read from a group as stored, are borrowed, need no setup and are never released here.</p>
+ * {@link WeightGroup} may be stored weight-normalised, as a magnitude and a direction; their
+ * filters are then {@link SequentialBlock#state(TraversalPolicy, Function) state} of the block or
+ * model that applies the convolution, whose setup computes them and which releases them. This
+ * object owns nothing: every collection it refers to belongs to that block, to the group or to
+ * the caller.</p>
  *
  * @see ResidualConvolutionFeatures
  */
-public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
+public class ConvolutionWeights implements LayerFeatures {
 	/** The filters, shaped {@code [outputChannels, inputChannels, kernelSize]}. */
 	private final PackedCollection weight;
 
 	/** The bias, shaped {@code [outputChannels]}, or null. */
 	private final PackedCollection bias;
-
-	/** The magnitude the filters are computed from, or null for filters used as stored. */
-	private PackedCollection magnitude;
-
-	/** The direction the filters are computed from, or null for filters used as stored. */
-	private PackedCollection direction;
-
-	/** The filters this object computes from a weight-normalised form, or null if it computes none. */
-	@Owned
-	private PackedCollection resolved;
 
 	/**
 	 * Creates the parameters of one convolution from filters and a bias the caller owns.
@@ -75,24 +63,32 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 
 	/**
 	 * Reads the parameters of the convolution named {@code prefix} in a weight group: the stored
-	 * {@code prefix.weight}, or, for a weight-normalised convolution, the filters {@link #setup()}
-	 * computes from its {@code prefix.weight_g} magnitude and {@code prefix.weight_v} direction,
-	 * normalised over everything but the leading axis (the PyTorch default); and its
+	 * {@code prefix.weight}, or, for a weight-normalised convolution, filters computed by
+	 * {@link #weightNorm} from its {@code prefix.weight_g} magnitude and {@code prefix.weight_v}
+	 * direction, normalised over everything but the leading axis (the PyTorch default); and its
 	 * {@code prefix.bias}, if any.
+	 *
+	 * <p>Computed filters are allocated through {@code state}. They are zero-filled until the setup
+	 * of the block or model that allocated them runs, and the group must still hold the magnitude
+	 * and direction then.</p>
 	 *
 	 * @param weights the weight group, which keeps ownership of the weights it holds
 	 * @param prefix  the convolution's name
+	 * @param state   allocates initialized state of the block or model that applies the convolution,
+	 *                such as {@link SequentialBlock#state(TraversalPolicy, Function)}
 	 * @throws IllegalArgumentException if neither form of the filters is present, or the shapes
 	 *                                  do not describe a convolution
 	 */
-	public ConvolutionWeights(WeightGroup weights, String prefix) {
+	public ConvolutionWeights(WeightGroup weights, String prefix,
+							  BiFunction<TraversalPolicy, Function<PackedCollection, Supplier<Runnable>>,
+									  PackedCollection> state) {
 		if (weights.containsKey(prefix + ".weight")) {
 			this.weight = weights.require(prefix + ".weight");
 		} else {
-			this.magnitude = weights.require(prefix + ".weight_g");
-			this.direction = weights.require(prefix + ".weight_v");
-			this.resolved = new PackedCollection(direction.getShape());
-			this.weight = resolved;
+			PackedCollection magnitude = weights.require(prefix + ".weight_g");
+			PackedCollection direction = weights.require(prefix + ".weight_v");
+			this.weight = state.apply(direction.getShape(),
+					filters -> weightNorm(magnitude, direction, filters));
 		}
 
 		this.bias = matchingBias(weights.get(prefix + ".bias"));
@@ -121,18 +117,6 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 		}
 
 		return candidate.reshape(channels);
-	}
-
-	/**
-	 * Returns the operation that computes the filters of a weight-normalised convolution by
-	 * {@link #weightNorm}, or an empty one for filters used as stored. It reads the magnitude and
-	 * direction from the weight group, which must still hold them when it runs.
-	 *
-	 * @return the operation to run before the convolution is applied
-	 */
-	@Override
-	public Supplier<Runnable> setup() {
-		return resolved == null ? new OperationList() : weightNorm(magnitude, direction, resolved);
 	}
 
 	/** Returns the filters, shaped {@code [outputChannels, inputChannels, kernelSize]}. */

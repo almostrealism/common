@@ -40,6 +40,8 @@ import java.io.IOException;
 import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -499,20 +501,20 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 
 	/**
 	 * {@code largestMask} chooses in each row independently, marking the {@code k} largest with
-	 * ties going to the earlier position, for a {@code k} supplied as an input of one computation:
-	 * a {@code k} of zero marks nothing and one of at least the row's size marks everything.
+	 * ties going to the earlier position, for every {@code k} from one to the row's size. A
+	 * {@code k} beyond either end is rejected.
 	 */
 	@Test(timeout = 60000)
 	public void masksTheLargestOfEveryRow() {
 		PackedCollection values = pack(9.0, 0.5, -2.0, 3.0, 0.5, 1.0,
 				0.0, 1.0, 2.0, 3.0, 4.0, 5.0).reshape(shape(2, 6));
 		int[] ranks = { 0, 3, 5, 1, 4, 2, 5, 4, 3, 2, 1, 0 };
-		PackedCollection count = new PackedCollection(1);
-		Evaluable<PackedCollection> mask = largestMask(cp(values), cp(count)).get();
 
-		for (int k = 0; k <= 7; k++) {
-			count.fill(k);
-			PackedCollection marked = mask.evaluate();
+		Assert.assertThrows(IllegalArgumentException.class, () -> largestMask(cp(values), 0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> largestMask(cp(values), 7));
+
+		for (int k = 1; k <= 6; k++) {
+			PackedCollection marked = largestMask(cp(values), k).evaluate();
 			Assert.assertEquals(shape(2, 6), marked.getShape());
 
 			double[] actual = marked.toArray();
@@ -523,23 +525,40 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 	}
 
 	/**
-	 * A {@code k} given as a number requests the computation a producer of that number requests:
-	 * the two forms build the same computation with the same signature, not merely equal results.
+	 * The mask is made from the {@link IndexOfMaxComputation} that {@code indicesOfMax} is, one group
+	 * per row, rather than from a second way of ranking: the graph holds exactly one such search for
+	 * {@code k} positions, and each row marks the positions {@code indicesOfMax} chooses from it.
 	 */
 	@Test(timeout = 60000)
-	public void largestMaskIsOneComputationForBothForms() {
+	public void largestMaskIsTheIndexOfMaxSearch() {
 		PackedCollection values = new PackedCollection(shape(3, 16)).randnFill();
-		CollectionProducer fixed = largestMask(cp(values), 5);
-		CollectionProducer supplied = largestMask(cp(values), c(5));
+		CollectionProducer mask = largestMask(cp(values), 5);
 
-		Assert.assertEquals(supplied.getClass(), fixed.getClass());
-		Assert.assertNotNull(Signature.of(fixed));
-		Assert.assertEquals(Signature.of(supplied), Signature.of(fixed));
+		Set<Process<?, ?>> searches = Collections.newSetFromMap(new IdentityHashMap<>());
+		appendSearches((Process<?, ?>) mask, searches);
+		Assert.assertEquals(1, searches.size());
+		searches.forEach(search ->
+				Assert.assertEquals(5, ((IndexOfMaxComputation) search).getPositionCount()));
 
-		double[] mask = fixed.evaluate().toArray();
+		double[] marked = mask.evaluate().toArray();
 		for (int row = 0; row < 3; row++) {
-			Assert.assertEquals("row " + row, 5.0, Arrays.stream(mask, row * 16, (row + 1) * 16).sum(), 0.0);
+			double[] expected = new double[16];
+			PackedCollection chosen = indicesOfMax(cp(values.range(shape(16), row * 16)), 5).evaluate();
+			for (double position : chosen.toArray()) expected[(int) position] = 1.0;
+			Assert.assertArrayEquals("row " + row, expected,
+					Arrays.copyOfRange(marked, row * 16, (row + 1) * 16), 0.0);
 		}
+	}
+
+	/**
+	 * Appends every {@link IndexOfMaxComputation} of a tree.
+	 *
+	 * @param process  the root of the tree
+	 * @param searches receives the searches
+	 */
+	private void appendSearches(Process<?, ?> process, Set<Process<?, ?>> searches) {
+		if (process instanceof IndexOfMaxComputation) searches.add(process);
+		for (Process<?, ?> child : process.getChildren()) appendSearches(child, searches);
 	}
 
 	/** A request for no positions, or for more positions than there are values, is rejected. */

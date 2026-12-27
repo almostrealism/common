@@ -575,7 +575,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * returning, but the shared instruction cache matches it by signature to the kernel the first
 	 * call compiled, and releasing an operation leaves shared instructions in place, so a caller
 	 * choosing one token per step (such as a GRU decode loop) compiles the selection only once. Otherwise
-	 * applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
+	 * applies temperature scaling, optional nucleus filtering, and categorical sampling; only an entry
+	 * with a positive probability is ever returned.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
@@ -583,6 +584,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * @param topP        nucleus sampling threshold (1.0 = no filtering)
 	 * @param random      random number generator (null = greedy)
 	 * @return selected token index
+	 * @throws IllegalStateException if sampling finds no entry with a positive probability, as when
+	 *                               a logit is not a number
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
@@ -642,11 +645,17 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		double r = random.nextDouble();
 		double cumulative = 0.0;
+		int last = -1;
 		for (int i = 0; i < vocabSize; i++) {
+			if (probs[i] > 0.0) last = i;
 			cumulative += probs[i];
 			if (r < cumulative) return i;
 		}
-		return vocabSize - 1;
+		if (last < 0 && vocabSize > 0) {
+			throw new IllegalStateException("The logits do not define a distribution to sample from");
+		}
+
+		return last;
 	}
 
 	/**

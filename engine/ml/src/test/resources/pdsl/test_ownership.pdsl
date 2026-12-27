@@ -2,8 +2,36 @@
 //
 // Destroying a block built from these layers must leave alive the weight and
 // block arguments the caller supplied, and a build that fails must release the
-// blocks it had already built. The test registers two primitives: recorded()
-// yields a block that records its release, and rejected() fails.
+// blocks it had already built. The test registers these primitives: recorded()
+// yields a block that records its release, misfit() yields such a block with an
+// input shape that no stage here can take, and rejected() fails.
+
+// The only stage is built but does not fit where it is placed.
+layer misfit_stage() {
+    misfit()
+}
+
+// The same for a returned expression.
+layer misfit_return() {
+    return misfit()
+}
+
+// The same for the operand of a residual connection.
+layer misfit_accum() {
+    accum { misfit() }
+}
+
+// The same for a stage of a model.
+model misfit_model() {
+    misfit()
+}
+
+// The body has a form that covers every channel at once.
+layer bank(channels: int) {
+    for each channel {
+        recorded()
+    }
+}
 
 // A single dense projection over a caller's weight.
 layer project(w: weight) {

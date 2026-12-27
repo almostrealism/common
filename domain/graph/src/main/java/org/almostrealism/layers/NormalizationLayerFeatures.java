@@ -259,10 +259,11 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 */
 	default CellularLayer norm(TraversalPolicy shape, int size, int groups,
 							   boolean trainable, ComputeRequirement... requirements) {
-		return norm(shape, size, groups,
-				trainable ? new PackedCollection(size) : null,
-				trainable ? new PackedCollection(size) : null,
-				trainable, Hardware.getLocalHardware().epsilon(), true, requirements);
+		PackedCollection weights = trainable ? new PackedCollection(size) : null;
+		PackedCollection biases = trainable ? new PackedCollection(size) : null;
+		return norm(shape, size, groups, weights, biases,
+				trainable ? List.of(weights, biases) : List.of(),
+				Hardware.getLocalHardware().epsilon(), true, requirements);
 	}
 
 	/**
@@ -431,7 +432,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 							   PackedCollection biases,
 							   double eps, boolean init,
 							   ComputeRequirement... requirements) {
-		return norm(shape, size, groups, weights, biases, false, eps, init, requirements);
+		return norm(shape, size, groups, weights, biases, List.of(), eps, init, requirements);
 	}
 
 	/**
@@ -443,9 +444,9 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @param groups       the number of normalization groups
 	 * @param weights      the normalization scale parameters (may be null for no scaling)
 	 * @param biases       the normalization shift parameters (may be null for no bias)
-	 * @param allocated    whether the parameters were allocated for the layer, which then
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
 	 *                     releases them when it is destroyed
-	 * @param eps          small constant added to variance for numerical stability
+	 * @param eps        small constant added to variance for numerical stability
 	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
 	 * @param requirements optional compute requirements
 	 * @return the constructed norm {@link CellularLayer}
@@ -454,7 +455,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 							   int size, int groups,
 							   PackedCollection weights,
 							   PackedCollection biases,
-							   boolean allocated,
+							   List<PackedCollection> owned,
 							   double eps, boolean init,
 							   ComputeRequirement... requirements) {
 		if ((weights != null && shape(weights).getTotalSize() != size) ||
@@ -486,7 +487,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		TraversalPolicy outputShape = shape.traverse(1);
 		return layer("norm", outputShape, outputShape,
 				input -> normalize(input, size, groups, w, b, eps).reshape(outputShape.traverseEach()),
-				prop, allocated ? prop : List.of(), setup, requirements);
+				prop, owned, setup, requirements);
 	}
 
 	/**
@@ -561,10 +562,13 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @return a function that creates the RMSNorm {@link CellularLayer} for any input shape
 	 */
 	default Function<TraversalPolicy, CellularLayer> rmsnorm(int size, boolean bias, ComputeRequirement... requirements) {
-		return shape -> rmsnorm(shape,
-				new PackedCollection(shape(size)).fill(1.0),
-				bias ? new PackedCollection(shape(size)) : null,
-				true, NormalizationType.RMS.defaultEpsilon(), requirements);
+		return shape -> {
+			PackedCollection weights = new PackedCollection(shape(size)).fill(1.0);
+			PackedCollection biases = bias ? new PackedCollection(shape(size)) : null;
+			return rmsnorm(shape, weights, biases,
+					bias ? List.of(weights, biases) : List.of(weights),
+					NormalizationType.RMS.defaultEpsilon(), requirements);
+		};
 	}
 
 
@@ -702,7 +706,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 								  PackedCollection biases,
 								  double epsilon,
 								  ComputeRequirement... requirements) {
-		return rmsnorm(shape, weights, biases, false, epsilon, requirements);
+		return rmsnorm(shape, weights, biases, List.of(), epsilon, requirements);
 	}
 
 	/**
@@ -712,7 +716,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @param shape        the input and output shape
 	 * @param weights      the normalization scale parameters
 	 * @param biases       the normalization shift parameters (may be null)
-	 * @param allocated    whether the parameters were allocated for the layer, which then
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
 	 *                     releases them when it is destroyed
 	 * @param epsilon      small constant for numerical stability
 	 * @param requirements optional compute requirements
@@ -722,7 +726,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	private CellularLayer rmsnorm(TraversalPolicy shape,
 								  PackedCollection weights,
 								  PackedCollection biases,
-								  boolean allocated,
+								  List<PackedCollection> owned,
 								  double epsilon,
 								  ComputeRequirement... requirements) {
 		TraversalPolicy weightShape = weights.getShape();
@@ -750,7 +754,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			}
 
 			return out.reshape(shape);
-		}, parameters, allocated ? parameters : List.of(), new OperationList(), requirements);
+		}, parameters, owned, new OperationList(), requirements);
 	}
 
 	/**

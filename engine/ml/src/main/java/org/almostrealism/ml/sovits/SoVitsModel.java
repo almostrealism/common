@@ -20,7 +20,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.layers.ParameterUpdate;
@@ -29,10 +28,6 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.time.HarmonicSourceFeatures;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * The inference path of the so-vits-svc singing voice conversion synthesizer, from frame-rate
@@ -88,9 +83,6 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/** The number of content frames. */
 	private final int frames;
-
-	/** Every convolution read from the weights, to be set up and destroyed with this model. */
-	private final List<ConvolutionWeights> convolutions = new ArrayList<>();
 
 	/** The content projection {@code pre}. */
 	private final ConvolutionWeights contentProjection;
@@ -148,8 +140,10 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/**
 	 * Binds the weights of the inference path and assembles the model for a batch of sequences of
-	 * one length. The effective filters of weight-normalised convolutions are computed by
-	 * {@link #setup()}, which reads the weights when it runs.
+	 * one length. The effective filters of weight-normalised convolutions, like the buffers the
+	 * auxiliary inputs are captured into, are {@link #state state} of this model, which releases
+	 * them when it is destroyed; {@link #setup()} computes the filters, reading the weights when it
+	 * runs. The weights belong to the caller and are not released.
 	 *
 	 * @param config  the hyperparameters
 	 * @param weights the weights under the published names
@@ -201,12 +195,12 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 		int samples = frames * config.getHopLength();
 		int harmonics = config.getHarmonics();
-		this.pitch = new PackedCollection(shape(batch, frames));
-		this.voicing = new PackedCollection(shape(batch, frames));
-		this.speaker = new PackedCollection(shape(batch, config.getSpeakers()));
-		this.priorNoise = new PackedCollection(shape(batch, config.getLatentChannels(), frames));
-		this.initialPhase = new PackedCollection(shape(batch, harmonics));
-		this.source = new PackedCollection(shape(batch, 1, samples));
+		this.pitch = state(shape(batch, frames));
+		this.voicing = state(shape(batch, frames));
+		this.speaker = state(shape(batch, config.getSpeakers()));
+		this.priorNoise = state(shape(batch, config.getLatentChannels(), frames));
+		this.initialPhase = state(shape(batch, harmonics));
+		this.source = state(shape(batch, 1, samples));
 
 		// Added before the captures it reads: auxiliary inputs run in reverse order of addition (see Model.addInput).
 		SequentialBlock excitationInput = new SequentialBlock(shape(batch, harmonics, samples));
@@ -457,15 +451,14 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	}
 
 	/**
-	 * Reads the parameters of one convolution, which this model sets up and destroys.
+	 * Reads the parameters of one convolution, whose filters are state of this model when they are
+	 * computed from a weight-normalised form.
 	 *
 	 * @param name the convolution's name in the weights
 	 * @return its parameters
 	 */
 	private ConvolutionWeights convolution(String name) {
-		ConvolutionWeights result = new ConvolutionWeights(weights, name);
-		convolutions.add(result);
-		return result;
+		return new ConvolutionWeights(weights, name, this::state);
 	}
 
 	/**
@@ -479,37 +472,6 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		ConvolutionWeights[] result = new ConvolutionWeights[count];
 		for (int k = 0; k < count; k++) result[k] = convolution(prefix + k);
 		return result;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Computes the filters of the weight-normalised convolutions as well, which the layers read.</p>
-	 */
-	@Override
-	public Supplier<Runnable> setup() {
-		OperationList setup = new OperationList("SoVitsModel Setup");
-		convolutions.forEach(convolution -> setup.add(convolution.setup()));
-		setup.add(super.setup());
-		return setup;
-	}
-
-	/**
-	 * Destroys the model's layers, the buffers its auxiliary inputs are captured into, and the
-	 * convolution filters it computed. The weights themselves belong to the
-	 * {@link StateDictionary} the model was given and are not released.
-	 */
-	@Override
-	public void destroy() {
-		super.destroy();
-		pitch.destroy();
-		voicing.destroy();
-		speaker.destroy();
-		priorNoise.destroy();
-		initialPhase.destroy();
-		source.destroy();
-
-		convolutions.forEach(ConvolutionWeights::destroy);
 	}
 
 	/**

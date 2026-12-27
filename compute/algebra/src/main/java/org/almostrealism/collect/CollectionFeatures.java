@@ -327,9 +327,20 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
-	 * Marks the {@code k} largest values of every row, for a {@code k} known when the computation is
-	 * built. This is {@link #largestMask(Producer, Producer)} with a constant {@code k}, checked
-	 * against the size of a row.
+	 * Marks the {@code k} largest values of every row: one where a value is among the {@code k}
+	 * largest of its row and zero elsewhere, in the shape of the input. A row is a run of the input's
+	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
+	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
+	 *
+	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
+	 * it, found by the same {@link IndexOfMaxComputation} with one group per row. The last position
+	 * the search chooses holds the smallest marked value, so a position is marked when it holds a
+	 * larger value, or an equal value no later in the row. Ties therefore go to the earlier position,
+	 * exactly {@code k} positions of every row are marked, and the work grows with
+	 * {@code size * k}.</p>
+	 *
+	 * <p>The search needs a kernel of its own when {@code k} is more than one, so the mask must be
+	 * evaluated through an entry point that optimizes, as {@code evaluate()} does.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -339,67 +350,25 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducer largestMask(Producer<PackedCollection> input, int k) {
 		TraversalPolicy inputShape = shape(input);
 		int size = inputShape.length(inputShape.getDimensions() - 1);
+		int rows = inputShape.getTotalSize() / size;
 		if (k < 1 || k > size) {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		return largestMask(input, c(k));
-	}
+		TraversalPolicy grid = shape(rows, size);
+		TraversalPolicy perRow = shape(rows, 1);
+		CollectionProducer values = c(input).reshape(grid);
+		CollectionProducer last = new IndexOfMaxComputation(values.traverse(1), k)
+				.reshape(shape(rows, k)).subset(perRow, 0, k - 1);
+		CollectionProducer smallest = c(perRow, values,
+				integers(0, rows).multiply(c(size)).reshape(perRow).add(last));
 
-	/**
-	 * Marks the {@code k} largest values of every row: one where a value is among the {@code k}
-	 * largest of its row and zero elsewhere, in the shape of the input. A row is a run of the input's
-	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
-	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
-	 *
-	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
-	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
-	 * row is the number of positions of the same row holding a larger value, or an equal value at an
-	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
-	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
-	 *
-	 * <p>{@code k} is an input of the computation, so one compiled computation serves every
-	 * {@code k}. A {@code k} of at least the row's size marks every value, and one of zero or less
-	 * marks none.</p>
-	 *
-	 * @param input the values to choose from, whose last axis holds each row
-	 * @param k     the producer of how many values of each row to mark, a single value
-	 * @return the producer of the mask, in the shape of {@code input}
-	 */
-	default CollectionProducer largestMask(Producer<PackedCollection> input, Producer<PackedCollection> k) {
-		return lessThan(ranks(input), k, c(1.0), c(0.0)).reshape(shape(input));
-	}
-
-	/**
-	 * Ranks the values of every row, largest first: the rank of a value is the number of values
-	 * of its row that beat it, those that are larger and those that are equal at an earlier
-	 * position. Every value of a row therefore has a distinct rank from zero to one less than the
-	 * row's size, and ties go to the earlier position. A row is a run of the input's last axis.
-	 *
-	 * <p>This is the step of {@link #largestMask(Producer, Producer)}, which is how a selection by
-	 * rank is requested. The comparisons form a {@code [rows, size, size]} grid, which is summed
-	 * over its last axis to give the ranks.</p>
-	 *
-	 * @param input the values to rank, whose last axis holds each row
-	 * @return the producer of the ranks, in the shape of {@code input}
-	 */
-	private CollectionProducer ranks(Producer<PackedCollection> input) {
-		TraversalPolicy inputShape = shape(input);
-		int size = inputShape.length(inputShape.getDimensions() - 1);
-		int rows = inputShape.getTotalSize() / size;
-
-		TraversalPolicy grid = shape(rows, size, size);
-		CollectionProducer values = c(input).reshape(shape(rows, size));
-		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
-		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
-
-		CollectionProducer otherPosition = repeat(rows * size, integers(0, size).traverse(0)).reshape(grid);
-		CollectionProducer ownPosition = repeat(rows, repeat(size, integers(0, size).traverse(1))
-				.reshape(shape(size, size)).traverse(0)).reshape(grid);
-		CollectionProducer earlier = lessThan(otherPosition, ownPosition, c(1.0), c(0.0));
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		return beats.traverse(2).sum().reshape(inputShape);
+		CollectionProducer lastPosition = repeat(size, last.traverse(1)).reshape(grid);
+		CollectionProducer threshold = repeat(size, smallest.traverse(1)).reshape(grid);
+		CollectionProducer position = repeat(rows, integers(0, size).traverse(0)).reshape(grid);
+		CollectionProducer tied = greaterThan(position, lastPosition, c(0.0), c(1.0));
+		return greaterThan(values, threshold, c(1.0),
+				equals(values, threshold, tied, c(0.0))).reshape(inputShape);
 	}
 
 	/**

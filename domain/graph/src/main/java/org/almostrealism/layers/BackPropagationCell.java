@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
@@ -43,7 +44,7 @@ import java.util.function.Supplier;
  * @see DefaultCellularLayer
  * @author Michael Murray
  */
-public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, CodeFeatures {
+public class BackPropagationCell implements Cell<PackedCollection>, Learning, Nameable, Destroyable, CodeFeatures {
 	/** The human-readable name for this cell, used in diagnostics and logging. */
 	private String name;
 
@@ -160,4 +161,16 @@ public class BackPropagationCell implements Cell<PackedCollection>, Learning, Na
 	/** {@inheritDoc} */
 	@Override
 	public Receptor<PackedCollection> getReceptor() { return next; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Destroys the propagation strategy, releasing the gradients it stores. The forward input
+	 * belongs to the layer that records it, and the upstream receptor to the preceding layer.</p>
+	 */
+	@Override
+	public void destroy() {
+		propagation.destroy();
+		Destroyable.super.destroy();
+	}
 }

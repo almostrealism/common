@@ -18,6 +18,7 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -172,13 +173,15 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	}
 
 	/**
-	 * Appends the block produced by {@code factory} for the current output shape.
+	 * Appends the block produced by {@code factory} for the current output shape. If the block
+	 * cannot be appended, for example because of its input shape, it is destroyed before the
+	 * failure propagates, since nothing else holds it.
 	 *
 	 * @param <T>     the concrete block type
 	 * @param factory a function that creates the block given the current output shape
 	 */
 	public <T extends Block> void add(Function<TraversalPolicy, T> factory) {
-		add(factory.apply(getOutputShape()));
+		Destroyable.initialize(factory.apply(getOutputShape()), block -> add(block));
 	}
 
 	/**

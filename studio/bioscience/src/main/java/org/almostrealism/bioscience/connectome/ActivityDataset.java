@@ -154,15 +154,14 @@ public class ActivityDataset implements Dataset<PackedCollection>, Destroyable, 
 		}
 
 		long start = System.currentTimeMillis();
-		ActivityDataset dataset = new ActivityDataset();
-		try (Generation generation = new Generation(dataset, network, protocol, recorded, binSteps, bins, trials)) {
-			for (int pass = 0; pass < passes; pass++) {
-				generation.run(pass, seed + pass);
+		ActivityDataset dataset = Destroyable.initialize(new ActivityDataset(), result -> {
+			try (Generation generation =
+						 new Generation(result, network, protocol, recorded, binSteps, bins, trials)) {
+				for (int pass = 0; pass < passes; pass++) {
+					generation.run(pass, seed + pass);
+				}
 			}
-		} catch (RuntimeException | Error e) {
-			dataset.destroy();
-			throw e;
-		}
+		});
 
 		dataset.wallMillis = System.currentTimeMillis() - start;
 		Map<String, Object> manifest = dataset.manifest;

@@ -730,7 +730,7 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			block.add(objectToBlock(result, block.getOutputShape(), env));
+			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env), block::add);
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			interpretLet((PdslNode.LetStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.BranchStatement) {
@@ -765,7 +765,7 @@ public class PdslInterpreter {
 			// Return is handled by evaluating and adding the final expression
 			Object result = evaluateExpression(
 					((PdslNode.ReturnStatement) stmt).getValue(), env);
-			block.add(objectToBlock(result, block.getOutputShape(), env));
+			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env), block::add);
 		} else {
 			throw new PdslParseException(
 					"Unsupported statement: " + stmt.getClass().getSimpleName());
@@ -954,11 +954,13 @@ public class PdslInterpreter {
 			PdslNode.Expression expr =
 					((PdslNode.ExpressionStatement) accumStmt.getBody().get(0)).getExpression();
 			Object result = evaluateExpression(expr, env);
-			Block accumBlock = objectToBlock(result, block.getOutputShape(), env);
-			block.accum(accumBlock);
+			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env),
+					accumBlock -> block.accum(accumBlock));
 		} else {
-			block.accum(Destroyable.initialize(new SequentialBlock(block.getOutputShape()),
-					subBlock -> interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env))));
+			Destroyable.initialize(new SequentialBlock(block.getOutputShape()), subBlock -> {
+				interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env));
+				block.accum(subBlock);
+			});
 		}
 	}
 
@@ -1327,8 +1329,10 @@ public class PdslInterpreter {
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
-				block.add(Destroyable.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)),
-						bankBlock -> interpretBody(stmt.getBody(), bankBlock, bankEnv)));
+				Destroyable.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)), bankBlock -> {
+					interpretBody(stmt.getBody(), bankBlock, bankEnv);
+					block.add(bankBlock);
+				});
 				Console.root().features(PdslInterpreter.class)
 						.log("forEachChannel vectorized=true channels=" + channels
 								+ " signalSize=" + signalSize);
@@ -1350,8 +1354,8 @@ public class PdslInterpreter {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
 			interpretBody(stmt.getBody(), channelBlock, channelEnv);
-		}), channelBlocks -> block.add(
-				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize)));
+		}), channelBlocks -> Destroyable.initialize(
+				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize), block::add));
 	}
 
 	// ---- User-defined layer calls ----
@@ -1445,6 +1449,8 @@ public class PdslInterpreter {
 	 * block the caller supplied as an argument of the build is returned inside a
 	 * {@link SequentialBlock} that {@link SequentialBlock#borrow(Block) borrows} it. What a factory
 	 * returns belongs to the build, also when the factory is an argument ({@link PdslLoader#owned}).
+	 * Until the returned block is placed nothing else holds it, so whoever places it destroys it
+	 * if placing it fails.
 	 *
 	 * @param result     Block or factory function
 	 * @param inputShape Input shape to pass to factory functions
