@@ -17,12 +17,10 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.ComparisonExpression;
-import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.GreaterThanCollection;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
@@ -37,30 +35,8 @@ import org.junit.Test;
  * that {@code greaterThanConditional} used to build is constructed directly here as the reference
  * the chosen program is compared with, for values, ties, non-finite operands and gradients.
  */
-public class GreaterThanProgramTests extends TestSuiteBase implements CompilationMeasurementFeatures {
-
-	/**
-	 * Builds the expression selection {@code a > b ? t : f} (or {@code a >= b}) that
-	 * {@code greaterThanConditional} used to be.
-	 *
-	 * @param a            the left operand
-	 * @param b            the right operand
-	 * @param t            the value where the condition holds
-	 * @param f            the value elsewhere
-	 * @param includeEqual whether equal operands meet the condition
-	 * @return the expression computation
-	 */
-	private CollectionProducer expressionSelection(Producer<PackedCollection> a, Producer<PackedCollection> b,
-												   Producer<PackedCollection> t, Producer<PackedCollection> f,
-												   boolean includeEqual) {
-		return compute((shape, args) -> (Producer<PackedCollection>)
-						new DefaultTraversableExpressionComputation("greaterThan", shape,
-								e -> new ComparisonExpression("greaterThan", shape,
-										(l, r) -> greater(l, r, includeEqual),
-										e[1], e[2], e[3], e[4]),
-								args.toArray(Producer[]::new)),
-				null, a, b, t, f);
-	}
+public class GreaterThanProgramTests extends TestSuiteBase implements CompilationMeasurementFeatures,
+		ComparisonSelectionTestFeatures {
 
 	/** Both names build the same comparison computation with one signature, strict or inclusive. */
 	@Test(timeout = 60000)

@@ -16,12 +16,9 @@
 
 package org.almostrealism.collect.computations.test;
 
-import io.almostrealism.collect.ComparisonExpression;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -52,7 +49,7 @@ import java.util.function.Function;
  *
  * @author Michael Murray
  */
-public class ExpressionDeltaCoverageTests extends TestSuiteBase {
+public class ExpressionDeltaCoverageTests extends TestSuiteBase implements ComparisonSelectionTestFeatures {
 	/** The perturbation step used when forming central differences of the forward computation. */
 	private static final double STEP = 1e-3;
 
@@ -72,30 +69,6 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 			out[i] = c.toDouble(i);
 		}
 		return out;
-	}
-
-	/**
-	 * Builds the strict selection {@code a > b ? t : f} as an expression-level
-	 * {@link ComparisonExpression} rather than through {@code greaterThanConditional}, which now
-	 * produces a {@link org.almostrealism.collect.computations.GreaterThanCollection}. When either
-	 * branch is a literal zero, each element of this computation is a
-	 * {@link io.almostrealism.expression.Mask}, so its deltas take the masked-expression path.
-	 *
-	 * @param a the left operand of the comparison
-	 * @param b the right operand of the comparison
-	 * @param t the value selected where {@code a > b}
-	 * @param f the value selected elsewhere
-	 * @return the selection computed through a comparison expression
-	 */
-	// TODO(review): near-copy of GreaterThanProgramTests.expressionSelection; consider one shared test helper.
-	private CollectionProducer maskedSelection(Producer<PackedCollection> a, Producer<PackedCollection> b,
-											   Producer<PackedCollection> t, Producer<PackedCollection> f) {
-		return compute((shape, args) -> (Producer<PackedCollection>)
-						new DefaultTraversableExpressionComputation("maskedSelection", shape,
-								e -> new ComparisonExpression("maskedSelection", shape,
-										(l, r) -> greater(l, r, false), e[1], e[2], e[3], e[4]),
-								args.toArray(Producer[]::new)),
-				null, a, b, t, f);
 	}
 
 	/**
@@ -484,7 +457,7 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	public void maskedExpressionReducedDelta() {
 		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
 		assertReducedDeltaMatchesCentralDifference("mask(x > 1, 2x)",
-				x -> maskedSelection(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				x -> expressionSelection(x, cp(threshold), x.multiply(2.0), c(0.0), false),
 				pack(0.2, 0.7, 1.5, 2.5),
 				pack(0.5, -1.0, 2.0, 1.5),
 				pack(1.0, -2.0, 0.5, 3.0));
@@ -499,7 +472,7 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	public void maskedExpressionReluReducedDelta() {
 		PackedCollection threshold = pack(0.0, 0.0, 0.0, 0.0);
 		assertReducedDeltaMatchesCentralDifference("mask(x > 0, x)",
-				x -> maskedSelection(x, cp(threshold), x, c(0.0)),
+				x -> expressionSelection(x, cp(threshold), x, c(0.0), false),
 				pack(-1.5, -0.5, 0.7, 2.5),
 				pack(0.5, -1.0, 2.0, 1.5),
 				pack(1.0, -2.0, 0.5, 3.0));
@@ -514,7 +487,7 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	public void maskedExpressionZeroTrueBranchReducedDelta() {
 		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
 		assertReducedDeltaMatchesCentralDifference("mask(x <= 1, 3x)",
-				x -> maskedSelection(x, cp(threshold), c(0.0), x.multiply(3.0)),
+				x -> expressionSelection(x, cp(threshold), c(0.0), x.multiply(3.0), false),
 				pack(0.2, 0.7, 1.5, 2.5),
 				pack(0.5, -1.0, 2.0, 1.5),
 				pack(1.0, -2.0, 0.5, 3.0));
