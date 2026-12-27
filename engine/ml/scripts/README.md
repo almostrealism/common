@@ -253,8 +253,9 @@ python engine/ml/scripts/dump_tango_unet_reference.py --checkpoint <path printed
 
 The script builds the U-Net from the published architecture (or `--unet-config` for the
 repository's `diffusion_model_config.json`), loads the `unet.` tensors of the checkpoint
-strictly (`--key state_dict` for a checkpoint that nests its weights under that key), and runs it in float32 on a seeded `[1, 8, 256, 16]` latent at training step 500
-with a seeded `[1, 16, 1024]` context whose last five tokens are masked. Its outputs go to
+strictly (`--key state_dict` for a checkpoint that nests its weights under that key), and runs
+it in float32 on a seeded `[1, 8, 256, 16]` latent at training step 500 with a seeded
+`[1, 16, 1024]` context whose last five tokens are masked. Its outputs go to
 the git-ignored directories `engine/ml/target/test-classes/tango-unet-weights` and
 `tango-unet-references`, where the parity test looks by default; elsewhere, point
 `AR_TANGO_UNET_WEIGHTS` and `AR_TANGO_UNET_REFERENCES` at them. Run the parity test with

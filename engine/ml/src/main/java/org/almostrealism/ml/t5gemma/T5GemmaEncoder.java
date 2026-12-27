@@ -27,7 +27,6 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -397,8 +396,9 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
 	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
 	 * expected ones, if only by a trailing axis of size one, is rejected here rather than fed into
-	 * the layer's projections. {@link StateDictionary#require(String, TraversalPolicy)} is not enough,
-	 * because it accepts such an axis and returns a view the asset does not read.
+	 * the layer's projections. That is the check of {@link StateDictionary#requireShapes}; the one of
+	 * {@link StateDictionary#require(String, TraversalPolicy)} is not enough, because it accepts such
+	 * an axis and returns a view the asset does not read.
 	 *
 	 * @param key  the weight key
 	 * @param dims the expected shape
@@ -407,11 +407,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 */
 	PackedCollection weight(String key, int... dims) {
 		PackedCollection value = weights.require(key);
-		if (!Arrays.equals(value.getShape().extent(), dims)) {
-			throw new IllegalArgumentException("Weight " + key + " has shape " + value.getShape()
-					+ " but " + shape(dims) + " was expected");
-		}
-
+		weights.requireShapes(Map.of(key, shape(dims)));
 		return value;
 	}
 

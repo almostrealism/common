@@ -505,7 +505,8 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 	 * {@link LatentDiffusionUNetWeightFixture}, so the network's prediction, which must be finite and
 	 * not vanish, has passed through every layer. The network held about 2 GiB of device memory on the
 	 * GPU host and 5 GiB on the CPU-only host it was measured on, so the test needs
-	 * {@code AR_HARDWARE_MEMORY_SCALE=7}, which the CI lanes that run this module set.
+	 * {@code AR_HARDWARE_MEMORY_SCALE=7} and {@code -XX:MaxDirectMemorySize=16g}, which the CI lanes
+	 * that run this module set.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */

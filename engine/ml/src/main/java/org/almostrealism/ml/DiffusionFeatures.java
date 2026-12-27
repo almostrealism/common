@@ -104,6 +104,15 @@ public interface DiffusionFeatures extends LayerFeatures {
 	String UNET_RESAMPLING_ASSET = "/pdsl/unet_resampling.pdsl";
 
 	/**
+	 * Classpath location of the timestep-embedding composition asset. Its {@code timestep_embedding}
+	 * layer is the single definition of the {@code features -> silu_mlp} composition that
+	 * {@link #timestepEmbedding(int, int, Block, PackedCollection, PackedCollection, PackedCollection,
+	 * PackedCollection)} builds: the injected timestep feature block followed by the two-layer SiLU MLP
+	 * (imported from {@link #SILU_MLP_ASSET}).
+	 */
+	String TIMESTEP_EMBEDDING_ASSET = "/pdsl/timestep_embedding.pdsl";
+
+	/**
 	 * Builds the two-layer SiLU MLP {@code dense -> silu -> dense} as a {@link Block} from the
 	 * {@code silu_mlp} layer of {@link #SILU_MLP_ASSET}.
 	 *
@@ -191,6 +200,43 @@ public interface DiffusionFeatures extends LayerFeatures {
 		}
 
 		return input -> sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
+	}
+
+	/**
+	 * Builds the timestep embedding — an injected timestep feature block followed by the two-layer SiLU
+	 * MLP — as a {@link Block} from the {@link #TIMESTEP_EMBEDDING_ASSET} asset, mapping a
+	 * {@code [batch, 1]} timestep to a {@code [batch, embedDim]} embedding.
+	 *
+	 * <p>The composition is not assembled here: the asset places the {@code features} block, then the
+	 * {@code silu_mlp} layer of {@link #SILU_MLP_ASSET} ({@code dense -> silu -> dense}) over its output.
+	 * This method only binds the two MLP projections, injects the feature block and loads the asset. The
+	 * features arrive as a block rather than being written out in the asset because the networks build
+	 * them in different ways: a latent diffusion U-Net takes the sinusoids of {@link #timesteps}, and a
+	 * diffusion transformer learned or fixed Fourier features. The choice belongs to the caller, not to
+	 * this composition.</p>
+	 *
+	 * @param batchSize batch size
+	 * @param embedDim  embedding dimension
+	 * @param features  the timestep feature block mapping {@code [batch, 1]} to {@code [batch, featureDim]}
+	 * @param weight0   first linear weight, shape {@code [embedDim, featureDim]}
+	 * @param bias0     first linear bias, shape {@code [embedDim]}
+	 * @param weight2   second linear weight, shape {@code [embedDim, embedDim]}
+	 * @param bias2     second linear bias, shape {@code [embedDim]}
+	 * @return the embedding block
+	 */
+	default Block timestepEmbedding(int batchSize, int embedDim, Block features,
+									PackedCollection weight0, PackedCollection bias0,
+									PackedCollection weight2, PackedCollection bias2) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("features", features);
+		args.put("w_in", weight0);
+		args.put("b_in", bias0);
+		args.put("w_out", weight2);
+		args.put("b_out", bias2);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(TIMESTEP_EMBEDDING_ASSET), "timestep_embedding",
+				shape(batchSize, 1), args);
 	}
 
 	/**

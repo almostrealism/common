@@ -88,7 +88,7 @@ import java.util.Deque;
  * as well, which every residual block projects its shift from. Those projections are therefore graph
  * edges too, and gradients reach the embedding and projection weights through them.</p>
  */
-public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNetFeatures, DiffusionTransformerFeatures {
+public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNetFeatures {
 
 	/** The batch the network is built for. Classifier-free guidance runs it once per branch. */
 	public static final int BATCH = 1;
@@ -237,7 +237,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		addMiddle(unet);
 		addDecoder(unet, skips);
 
-		unet.add(unetOutput(current(unet), config.getNormGroups(), config.getNormEpsilon(),
+		unet.add(unetOutput(unet.getOutputShape(), config.getNormGroups(), config.getNormEpsilon(),
 				createWeight("conv_norm_out.weight", firstChannels), createWeight("conv_norm_out.bias", firstChannels),
 				createWeight("conv_out.weight", config.getOutChannels(), firstChannels, 3, 3),
 				createWeight("conv_out.bias", config.getOutChannels())));
@@ -293,7 +293,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 			}
 
 			if (level < config.getLevels() - 1) {
-				unet.add(convolution2d(current(unet),
+				unet.add(convolution2d(unet.getOutputShape(),
 						createWeight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
 						createWeight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
 				saveSkip(unet, skips);
@@ -339,7 +339,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 
 			if (level > 0) {
 				TraversalPolicy target = skips.getFirst().getOutputShape();
-				unet.add(upsample(current(unet), target.length(2), target.length(3),
+				unet.add(upsample(unet.getOutputShape(), target.length(2), target.length(3),
 						createWeight(prefix + ".upsamplers.0.conv.weight", channels, channels, 3, 3),
 						createWeight(prefix + ".upsamplers.0.conv.bias", channels)));
 			}
@@ -359,7 +359,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 * @param outChannels the block's output channels
 	 */
 	private void addResnet(SequentialBlock unet, String prefix, int outChannels) {
-		TraversalPolicy shape = current(unet);
+		TraversalPolicy shape = unet.getOutputShape();
 		int inChannels = shape.length(1);
 		boolean shortcut = inChannels != outChannels;
 		unet.add(unetResnetBlock(shape, config.getNormGroups(), config.getNormEpsilon(),
@@ -383,7 +383,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 * @param heads  the attention heads
 	 */
 	private void addTransformer(SequentialBlock unet, String prefix, int heads) {
-		TraversalPolicy shape = current(unet);
+		TraversalPolicy shape = unet.getOutputShape();
 		int channels = shape.length(1);
 		int positions = shape.length(2) * shape.length(3);
 		int contextDim = config.getCrossAttentionDim();
@@ -465,15 +465,5 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 */
 	private void saveSkip(SequentialBlock unet, Deque<Block> skips) {
 		skips.push(unet.branch());
-	}
-
-	/**
-	 * The shape of the map at the end of the main path so far, without a traversal axis.
-	 *
-	 * @param unet the network's main path
-	 * @return the current shape
-	 */
-	private TraversalPolicy current(SequentialBlock unet) {
-		return unet.getOutputShape().traverse(0);
 	}
 }

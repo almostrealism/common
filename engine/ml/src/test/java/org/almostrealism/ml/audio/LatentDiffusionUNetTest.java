@@ -261,6 +261,45 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	}
 
 	/**
+	 * A context mask widens every context token by its validity, which {@link
+	 * LatentDiffusionUNet#maskedContext} writes after the token's features; a network without one
+	 * refuses to join a mask. The mask and the class conditioning are kept by each other's copy.
+	 */
+	@Test(timeout = 60000)
+	public void maskedContextAppendsEachTokensValidity() {
+		LatentDiffusionUNet unmasked = new LatentDiffusionUNet(smallConfig(), null);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig().withContextMask(), null);
+		PackedCollection features = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(new Random(17));
+		PackedCollection mask = pack(1.0, 0.0, 1.0);
+
+		Assert.assertArrayEquals(new int[] { 1, CONTEXT_LENGTH, CONTEXT_DIM }, unmasked.getContextShape().extent());
+		Assert.assertThrows(IllegalStateException.class, () -> unmasked.maskedContext(cp(features), cp(mask)));
+
+		PackedCollection context = masked(unet, features, mask);
+		Assert.assertArrayEquals(new int[] { 1, CONTEXT_LENGTH, CONTEXT_DIM + 1 }, unet.getContextShape().extent());
+		Assert.assertArrayEquals(unet.getContextShape().extent(), context.getShape().extent());
+
+		double[] values = context.toArray();
+		double[] expected = features.toArray();
+		for (int token = 0; token < CONTEXT_LENGTH; token++) {
+			for (int i = 0; i < CONTEXT_DIM; i++) {
+				Assert.assertEquals("feature " + i + " of token " + token,
+						expected[token * CONTEXT_DIM + i], values[token * (CONTEXT_DIM + 1) + i], 0.0);
+			}
+			Assert.assertEquals("validity of token " + token, token == 1 ? 0.0 : 1.0,
+					values[token * (CONTEXT_DIM + 1) + CONTEXT_DIM], 0.0);
+		}
+
+		LatentDiffusionUNetConfig maskFirst = smallConfig().withContextMask().withClassEmbedding(5, true);
+		LatentDiffusionUNetConfig maskLast = smallConfig().withClassEmbedding(5, true).withContextMask();
+		for (LatentDiffusionUNetConfig config : new LatentDiffusionUNetConfig[] { maskFirst, maskLast }) {
+			Assert.assertTrue(config.hasContextMask());
+			Assert.assertEquals(5, config.getClassEmbedInputDim());
+			Assert.assertTrue(config.isClassEmbeddingsConcat());
+		}
+	}
+
+	/**
 	 * Each pass of a guided step excludes the padding of the prompt it is conditioned on. The null
 	 * prompt has one token and the intended prompt two, so the second token of the null context is
 	 * padding although the second token of the intended context is not: replacing it leaves the
@@ -332,8 +371,8 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	 * the step. The weights are the synthetic ones of {@link LatentDiffusionUNetWeightFixture}, so the
 	 * output, which must have the latent's shape, be finite and not vanish, has passed through every
 	 * layer. The network held about 4.9 GiB of device memory on the GPU host and 9.7 GiB on the
-	 * CPU-only host it was measured on, so the test needs {@code AR_HARDWARE_MEMORY_SCALE=7}, which
-	 * the CI lanes that run this module set.
+	 * CPU-only host it was measured on, so the test needs {@code AR_HARDWARE_MEMORY_SCALE=7} and
+	 * {@code -XX:MaxDirectMemorySize=16g}, which the CI lanes that run this module set.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */

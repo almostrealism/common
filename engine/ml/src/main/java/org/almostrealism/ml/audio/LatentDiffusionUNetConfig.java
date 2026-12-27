@@ -27,10 +27,10 @@ import java.util.Arrays;
  * {@link #getChannels(int) channels}. Each level of the encoder half runs
  * {@link #getLayersPerBlock()} residual blocks, each followed by a spatial transformer when the level
  * has cross-attention, and every level but the last halves the map with a strided convolution, which
- * rounds an odd size up. A middle block (residual block, spatial
- * transformer, residual block) joins the halves, and the decoder half mirrors the encoder with one
- * more residual block per level, each taking a skip connection from the encoder half, and an
- * upsampler on every level but the last, which ends at the size of the skip connection it leads to.
+ * rounds an odd size up. A middle block (residual block, spatial transformer, residual block) joins
+ * the halves, and the decoder half mirrors the encoder with one more residual block per level, each
+ * taking a skip connection from the encoder half, and an upsampler on every level but the last, which
+ * ends at the size of the skip connection it leads to.
  * The latent may therefore have any height and width.</p>
  *
  * <p>Every residual block receives the timestep embedding, {@link #getTimeEmbedDim()} wide, and every
@@ -250,7 +250,8 @@ public final class LatentDiffusionUNetConfig {
 	 * autoencoder), four levels of 320, 640, 1280 and 1280 channels with cross-attention on the
 	 * first three, two residual blocks per level, 5, 10, 20 and 20 heads of 64 features, 32
 	 * normalization groups, and a 1024-feature context (the hidden states of the instruction-tuned
-	 * text encoder) with the encoder's attention mask. Every published Tango and Tango 2 checkpoint shares this architecture.
+	 * text encoder) with the encoder's attention mask. Every published Tango and Tango 2 checkpoint
+	 * shares this architecture.
 	 *
 	 * @param contextLength the number of text-encoder tokens the model attends to
 	 * @return the configuration

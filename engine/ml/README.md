@@ -720,7 +720,8 @@ cross-attention, skip connections across four resolutions), built from the gener
 `UNetFeatures` and `unet_blocks.pdsl` and loading a checkpoint by its published key names.
 `LatentDiffusionUNetConfig.tango(contextLength)` is the denoiser of the Tango text-to-audio
 model, whose context carries the validity of every token beside its features
-(`LatentDiffusionUNet.maskedContext`), so each guided pass excludes its own prompt's padding; the replication's design, status and later stages are in
+(`LatentDiffusionUNet.maskedContext`), so each guided pass excludes its own prompt's padding;
+the replication's design, status and later stages are in
 [docs/tango-replication.md](docs/tango-replication.md). It is a `DiffusionModel`, so
 `DiffusionSampler` drives it.
 

@@ -57,7 +57,7 @@ loads one loads the other. The parity script takes any of them.
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; explicit-epsilon overloads **added** | `TransformerBlockFeatures` |
 | Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
 | Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps` |
-| Timestep MLP | Existing | `DiffusionTransformerFeatures.timestepEmbedding` |
+| Timestep MLP | Existing | `DiffusionFeatures.timestepEmbedding` |
 | Residual block with timestep injection | **New** general layer; the timestep shift is projected from the timestep input, a gradient-carrying graph edge | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |
 | Spatial transformer with cross-attention | **New** general layer | `unet_blocks.pdsl`, `UNetFeatures.unetSpatialTransformer` |
 | Strided down-sampling | Existing: a 3x3 convolution with stride 2 | `ConvolutionLayerFeatures.convolution2d` |
@@ -112,9 +112,9 @@ Delivered:
 * **What CI covers.** CI runs the parity test, and it fails there until a lane provisions the
   fixture: CI does not hide that agreement with the published model is unchecked. The
   measurement below also runs there, on synthetic weights, so CI builds, compiles and runs the
-  network at the published size; the other unit tests check it at the small width. The key names and shapes the unit tests check
-  come from an enumeration of the module's description, not from a published file; that a real
-  checkpoint has exactly those names is established only by the parity test. **No run of the
+  network at the published size; the other unit tests check it at the small width. The key names
+  and shapes the unit tests check come from an enumeration of the module's description, not from a
+  published file; that a real checkpoint has exactly those names is established only by the parity test. **No run of the
   parity test against a published checkpoint has been recorded yet**, so agreement with the
   published model is not established.
 
@@ -140,8 +140,10 @@ of the graph, so the kernel and dispatch counts in particular may differ now. Tw
 The memory figures are what the memory providers hold when sampled
 (`DataContext.getAllocatedMemory`), not a high-water mark; the framework does not track a
 peak, so a transient within the step is not seen. The default memory scale (about 4 GB) is
-too small for the network, so the measurement needs `AR_HARDWARE_MEMORY_SCALE=7`. It is marked
-long-running, so a local run includes it only where long tests are enabled.
+too small for the network, so the measurement needs `AR_HARDWARE_MEMORY_SCALE=7`, and a host whose
+memory provider allocates direct buffers also needs a JVM limit that admits them
+(`-XX:MaxDirectMemorySize=16g`, as the CI lanes set). It is marked long-running, so a local run
+includes it only where long tests are enabled.
 
 The present graph, whose context carries its mask, was measured on synthetic weights on a CPU-only
 host, where times and memory are not comparable with the table: it compiled in 34 s with 441

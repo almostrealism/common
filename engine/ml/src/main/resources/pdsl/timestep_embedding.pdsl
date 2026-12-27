@@ -1,11 +1,11 @@
 /**
- * Timestep (continuous-scalar) embedding of a diffusion transformer — a Fourier feature projection
- * of the scalar followed by a two-layer SiLU MLP that lifts those features to the transformer's
+ * Timestep (continuous-scalar) embedding of a diffusion network — a Fourier feature projection
+ * of the scalar followed by a two-layer SiLU MLP that lifts those features to the network's
  * embedding width. It is the conditioning head a diffusion model uses to turn a noise level (or any
- * scalar conditioner) into a vector every transformer block can read.
+ * scalar conditioner) into a vector every block of the network can read.
  *
  * This file replaces the Java assembly that used to live in
- * DiffusionTransformerFeatures.timestepEmbedding(int, int, Block, ...), which built this composition
+ * DiffusionFeatures.timestepEmbedding(int, int, Block, ...), which built this composition
  * as a SequentialBlock: `new SequentialBlock(shape(batch, 1)); add(features); add(siluMlp(...))`. That
  * method now only binds the MLP projections and loads this asset, so there is one definition of the
  * composition and it is here. Both sub-structures were already assets — the Fourier projection is
@@ -14,15 +14,17 @@
  * as pending. This file reads as the data-flow diagram that the SequentialBlock hid.
  *
  * The Fourier feature stage arrives as the `features` block rather than being written out here,
- * because the diffusion transformer builds it two different ways and injects whichever it needs:
+ * because the networks that use this layer build it in different ways and inject whichever they need:
  *
  *   - the learned projection (DiffusionTransformerFeatures.fourierFeatures), whose frequency matrix
- *     is a trainable weight bound through fourier_features.pdsl's `dense` stage; and
+ *     is a trainable weight bound through fourier_features.pdsl's `dense` stage;
  *   - the deterministic projection (DiffusionTransformerFeatures.expoFourierFeatures), a weightless
  *     producer over a fixed geometric frequency ladder that must stay fixed and so is NOT the
- *     fourier_features.pdsl asset.
+ *     fourier_features.pdsl asset; and
+ *   - the sinusoids of the integer timestep (DiffusionFeatures.timesteps), also weightless, which the
+ *     latent diffusion U-Net uses.
  *
- * Both map a [batch, 1] scalar to the same [batch, 2·half] Fourier features and feed the same MLP,
+ * Each maps a [batch, 1] scalar to the same [batch, 2·half] Fourier features and feeds the same MLP,
  * so the choice of projection belongs to the caller (which frequencies to use, trainable or not),
  * not to this structure. That is why `features` is a block parameter, exactly as the attention and
  * feed-forward sub-blocks arrive as blocks in self_attention_sublayer.pdsl and
