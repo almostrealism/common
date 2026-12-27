@@ -125,12 +125,17 @@ public class MixdownTraceTest extends TestSuiteBase {
 		MixdownTrace wet = trace();
 		assertBuilt(wet);
 		Assert.assertEquals("mixdown_master_wet", wet.getLayerName());
+		Assert.assertTrue("the trace records the effects it was built with", wet.isEffects());
 
 		MixdownManager.enableEfx = false;
 		MixdownTrace dry = trace();
 		assertBuilt(dry);
 		Assert.assertEquals("mixdown_master", dry.getLayerName());
 		Assert.assertEquals(AudioSceneRealtimeRunner.mixdownLayerName(), dry.getLayerName());
+		Assert.assertFalse("the trace records the effects it was built with", dry.isEffects());
+
+		MixdownManager.enableEfx = true;
+		Assert.assertFalse("a trace keeps the setting it was built with", dry.isEffects());
 	}
 
 	/**

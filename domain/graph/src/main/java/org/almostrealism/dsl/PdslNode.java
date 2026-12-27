@@ -92,6 +92,31 @@ public abstract class PdslNode implements Tree<PdslNode> {
 	public int getEndColumn() { return endColumn; }
 
 	/**
+	 * Returns whether {@code other} starts within this node's source span: at or after this node's
+	 * start and at or before its end. A statement written inside a block starts within it.
+	 *
+	 * @param other the node to place
+	 * @return true when {@code other}'s start lies within this node's span
+	 */
+	public boolean encloses(PdslNode other) {
+		return comparePositions(line, column, other.getLine(), other.getColumn()) <= 0
+				&& comparePositions(other.getLine(), other.getColumn(), endLine, endColumn) <= 0;
+	}
+
+	/**
+	 * Compares two one-based source positions.
+	 *
+	 * @param line1   the first position's line
+	 * @param column1 the first position's column
+	 * @param line2   the second position's line
+	 * @param column2 the second position's column
+	 * @return negative, zero or positive as the first position is before, at or after the second
+	 */
+	private static int comparePositions(int line1, int column1, int line2, int column2) {
+		return line1 != line2 ? Integer.compare(line1, line2) : Integer.compare(column1, column2);
+	}
+
+	/**
 	 * Widens this node's span to end at {@code last}, the final token its production consumed. The
 	 * end is the token's own end position, which covers the whole lexeme even when the token's value
 	 * is narrower than its source text (a string literal drops its quotes and may unescape). Called

@@ -481,6 +481,36 @@ public class PdslTraceTest extends TestSuiteBase {
 				3, trace.getBuilt().size());
 	}
 
+	/**
+	 * The outline of {@code swiglu_ffn} lists its three statements in build order with their source
+	 * text, shapes and lines, and nests the {@code product}'s records beneath it under one heading
+	 * per inline block, placed by the block whose span {@link PdslNode#encloses encloses} them.
+	 */
+	@Test(timeout = 120000)
+	public void outlineListsBuiltStatementsInOrder() {
+		PdslTrace trace = traceSwiglu();
+		List<String> outline = trace.outline();
+		String text = String.join("\n", outline);
+
+		Assert.assertTrue(text, outline.get(0).startsWith("1. rmsnorm(norm_weights, epsilon)  [1, 4] -> [1, 4]"));
+		Assert.assertTrue(text, outline.get(0).endsWith("(line 31)"));
+		Assert.assertTrue(text, outline.get(1).startsWith("2. product( ...  [1, 4] -> "));
+		Assert.assertEquals(text, "  branch 1 of 2:", outline.get(2));
+		Assert.assertTrue(text, outline.get(3).startsWith("    2.1.1. "));
+		Assert.assertTrue(text, outline.contains("  branch 2 of 2:"));
+		Assert.assertTrue(text, outline.stream().anyMatch(line -> line.startsWith("    2.2.1. ")));
+		Assert.assertTrue(text, outline.get(outline.size() - 1).startsWith("3. dense(w2)  [1, " + HIDDEN + "] -> [1, " + DIM + "]"));
+
+		PdslTrace.BlockRecord product = trace.getBuilt().get(1);
+		List<PdslNode> arms = product.getNode().getChildren().stream()
+				.filter(PdslNode.InlineBlock.class::isInstance).collect(Collectors.toList());
+		Assert.assertEquals(2, arms.size());
+		Assert.assertTrue(arms.get(0).encloses(product.getChildren().get(0).getNode()));
+		Assert.assertFalse(arms.get(1).encloses(product.getChildren().get(0).getNode()));
+		Assert.assertTrue(product.getNode().encloses(arms.get(1)));
+		Assert.assertFalse(arms.get(1).encloses(product.getNode()));
+	}
+
 	/** Records a traced build of {@code swiglu_ffn} and returns the trace. */
 	private PdslTrace traceSwiglu() {
 		PdslTrace trace = new PdslTrace();

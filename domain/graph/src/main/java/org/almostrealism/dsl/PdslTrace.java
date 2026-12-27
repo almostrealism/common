@@ -504,6 +504,127 @@ public class PdslTrace {
 		return item;
 	}
 
+	// ---- Outline rendering ----
+
+	/**
+	 * Renders the built stage as a plain text outline, one line per statement in the order the
+	 * blocks were built (the order data passes through them): the first source line of the
+	 * statement ({@code ...} appended when the statement goes on), its input and output shapes as
+	 * per-axis lengths ({@code [rows, frames]}, {@code ?} when unknown) and its source line. Records
+	 * built within a statement are indented beneath it and numbered after it ({@code 2.1.},
+	 * {@code 2.2.}). When the statement has several inline blocks (the arms of a {@code product} or
+	 * of an accumulation), its records are grouped under a heading per arm ({@code branch 1 of 2:}),
+	 * by the arm whose span {@link PdslNode#encloses encloses} them; how the arms' outputs combine
+	 * is the statement's own, shown on its line. A statement built more than once at one level (the body of a
+	 * {@code for each channel} built per channel) is listed once with the number of times.
+	 *
+	 * <p>This is the compact, readable counterpart of the {@code built} stage of
+	 * {@link #toPayload()}: the same records, shapes and spans, for a reader rather than a
+	 * visualiser. The source text comes from the first recorded document; with none, each
+	 * statement is named by its {@link BlockRecord#getLabel() label}.</p>
+	 *
+	 * @return the outline lines, empty when nothing was built
+	 */
+	public List<String> outline() {
+		List<String> out = new ArrayList<>();
+		List<String> lines = documents.isEmpty() ? null : documents.get(0).getLines();
+		appendOutline(out, built, null, "", "", lines);
+		return out;
+	}
+
+	/**
+	 * Appends one level of the {@link #outline()}: the distinct statements among {@code records},
+	 * in order, grouped by the inline block of {@code parent} each belongs to when it has several.
+	 *
+	 * @param out     the outline lines
+	 * @param records the records of this level
+	 * @param parent  the statement these records were built within, or {@code null} at the top
+	 * @param number  the number of the enclosing statement, such as {@code "2."}, or empty
+	 * @param indent  the indentation of this level
+	 * @param lines   the document's lines, or {@code null}
+	 */
+	private static void appendOutline(List<String> out, List<BlockRecord> records, PdslNode parent,
+									  String number, String indent, List<String> lines) {
+		List<PdslNode> arms = parent == null ? List.of() : parent.getChildren().stream()
+				.filter(PdslNode.InlineBlock.class::isInstance).toList();
+
+		Map<PdslNode, Integer> builds = new IdentityHashMap<>();
+		List<BlockRecord> distinct = new ArrayList<>();
+		for (BlockRecord record : records) {
+			if (builds.merge(record.getNode(), 1, Integer::sum) == 1) distinct.add(record);
+		}
+
+		int arm = -1;
+		int position = 0;
+		for (BlockRecord record : distinct) {
+			String recordIndent = indent;
+			if (arms.size() > 1) {
+				int a = armOf(arms, record.getNode());
+				if (a != arm) {
+					arm = a;
+					position = 0;
+					out.add(indent + "branch " + (a + 1) + " of " + arms.size() + ":");
+				}
+				recordIndent = indent + "  ";
+			}
+
+			String recordNumber = number + (arm >= 0 ? (arm + 1) + "." : "") + (++position) + ".";
+			out.add(recordIndent + recordNumber + " " + outlineLine(record, builds.get(record.getNode()), lines));
+			appendOutline(out, record.getChildren(), record.getNode(), recordNumber, recordIndent + "  ", lines);
+		}
+	}
+
+	/**
+	 * Returns the index of the inline block that encloses a statement, or {@code -1}.
+	 *
+	 * @param arms      the inline blocks
+	 * @param statement the statement
+	 * @return the index
+	 */
+	private static int armOf(List<PdslNode> arms, PdslNode statement) {
+		for (int i = 0; i < arms.size(); i++) {
+			if (arms.get(i).encloses(statement)) return i;
+		}
+		return -1;
+	}
+
+	/**
+	 * Describes one statement of the {@link #outline()}: the first line of its source (marked when
+	 * the statement goes on), its shapes, its line, and how many times it was built when more than
+	 * once.
+	 *
+	 * @param record the statement's record
+	 * @param builds how many times the statement was built at its level
+	 * @param lines  the document's lines, or {@code null}
+	 * @return the description
+	 */
+	private static String outlineLine(BlockRecord record, int builds, List<String> lines) {
+		PdslNode.Statement node = record.getNode();
+		int line = node.getLine();
+		String text = lines != null && line >= 1 && line <= lines.size()
+				? lines.get(line - 1).trim() : record.getLabel();
+		if (node.getEndLine() > line) text = text + " ...";
+
+		StringBuilder description = new StringBuilder(text);
+		if (record.getInputShape() != null || record.getOutputShape() != null) {
+			description.append("  ").append(outlineDims(record.getInputShape()))
+					.append(" -> ").append(outlineDims(record.getOutputShape()));
+		}
+		description.append("  (line ").append(line);
+		if (builds > 1) description.append(", built ").append(builds).append(" times");
+		return description.append(')').toString();
+	}
+
+	/**
+	 * Writes a shape's per-axis lengths as the {@link #outline()} shows them.
+	 *
+	 * @param shape the shape, or {@code null}
+	 * @return for example {@code [4, 1024]}, or {@code ?} when unknown
+	 */
+	private static String outlineDims(TraversalPolicy shape) {
+		return shape == null ? "?" : dims(shape).toString();
+	}
+
 	/** Renders a node's source span as {@code [startLine, startColumn, endLine, endColumn]}. */
 	private static List<Object> spanOf(PdslNode node) {
 		return span(node.getLine(), node.getColumn(), node.getEndLine(), node.getEndColumn());
@@ -557,6 +678,16 @@ public class PdslTrace {
 
 		/** Returns the document text. */
 		public String getText() { return text; }
+
+		/**
+		 * Returns the document's lines, so that line {@code n} of a source span is element
+		 * {@code n - 1}; empty when the document has no text.
+		 *
+		 * @return the lines
+		 */
+		public List<String> getLines() {
+			return text == null ? List.of() : List.of(text.split("\n", -1));
+		}
 	}
 
 	/** One token: its type, value and start position. */
