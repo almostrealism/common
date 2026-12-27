@@ -303,6 +303,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	private PreparedArguments prepared;
 
+	/**
+	 * The evaluables of the arguments that are not bound to an invocation, indexed like
+	 * {@link #arguments}, once {@link #prepareEvaluables()} has resolved them; {@code null}
+	 * before that, or after the evaluator changed.
+	 */
+	private volatile Evaluable[] resolved;
+
 	/** Executor used to dispatch asynchronous kernel execution when {@link Hardware#isAsync()} is true. */
 	private Executor executor;
 
@@ -409,8 +416,59 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param evaluator the evaluator
 	 */
 	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) prepared = null;
+		if (this.evaluator != evaluator) {
+			prepared = null;
+			resolved = null;
+		}
+
 		this.evaluator = evaluator;
+	}
+
+	/**
+	 * Resolves, once, the {@link Evaluable} of every argument that does not refer to an argument
+	 * of an invocation, so that obtaining them, and compiling the kernels of those that are
+	 * computations, is done now rather than by the first invocation. Neither depends on the
+	 * output or the arguments of an invocation (see {@link #prepare}), so every invocation uses
+	 * the evaluables resolved here. An operation calls this when it is loaded, which is when
+	 * {@code get()} compiles it, so its first run costs what later runs do.
+	 */
+	public void prepareEvaluables() {
+		if (resolved == null) resolveEvaluables();
+	}
+
+	/** Resolves the evaluables for {@link #prepareEvaluables()}, unless another thread did. */
+	private synchronized void resolveEvaluables() {
+		if (resolved != null) return;
+
+		Evaluable[] evaluables = new Evaluable[arguments.size()];
+		for (int i = 0; i < arguments.size(); i++) {
+			ArrayVariable<? extends T> argument = arguments.get(i);
+			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+
+			evaluables[i] = getEvaluator().getEvaluable(argument);
+
+			// The kernel of a computation is created on first use otherwise, at every level
+			// of wrapping
+			Evaluable kernel = evaluables[i];
+			while (kernel instanceof HardwareEvaluable<?>) {
+				kernel = ((HardwareEvaluable<?>) kernel).getKernel().getValue();
+			}
+		}
+
+		resolved = evaluables;
+	}
+
+	/**
+	 * Returns the {@link Evaluable} of an argument: the one {@link #prepareEvaluables()}
+	 * resolved, when it has, otherwise a new one from the evaluator.
+	 *
+	 * @param index the index of the argument in {@link #arguments}
+	 * @return the argument's evaluable
+	 */
+	private Evaluable evaluableFor(int index) {
+		Evaluable[] evaluables = resolved;
+		Evaluable evaluable = evaluables == null ? null : evaluables[index];
+		return evaluable != null ? evaluable : getEvaluator().getEvaluable(arguments.get(index));
 	}
 
 	/**
@@ -484,7 +542,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
 			boolean carried = kernelArgEvaluables[i] != null;
 			if (!carried) {
-				kernelArgEvaluables[i] = getEvaluator().getEvaluable(arguments.get(i));
+				kernelArgEvaluables[i] = evaluableFor(i);
 			}
 
 			if (kernelArgEvaluables[i] == null) {
@@ -612,7 +670,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
 		if (arguments.get(outputArgIndex).getProducerArgumentReference() != null) return null;
 
-		Evaluable evaluable = getEvaluator().getEvaluable(arguments.get(outputArgIndex));
+		Evaluable evaluable = evaluableFor(outputArgIndex);
 		if (evaluable == null || evaluable instanceof FixedEvaluable) return null;
 
 		MemoryData output = (MemoryData) evaluable.createDestination(Math.toIntExact(ownKernelSize(args)));
@@ -640,10 +698,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return true if at least one argument is computed for each invocation
 	 */
 	public boolean hasComputedArguments() {
-		for (ArrayVariable<? extends T> argument : arguments) {
+		for (int i = 0; i < arguments.size(); i++) {
+			ArrayVariable<? extends T> argument = arguments.get(i);
 			if (argument == null || argument.getProducerArgumentReference() != null) continue;
 
-			Evaluable evaluable = getEvaluator().getEvaluable(argument);
+			Evaluable evaluable = evaluableFor(i);
 			if (evaluable == null || evaluable instanceof FixedEvaluable
 					|| evaluable instanceof MemoryDataDestination || evaluable.isConstant()) {
 				continue;
