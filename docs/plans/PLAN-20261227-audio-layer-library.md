@@ -561,6 +561,9 @@ The new behaviours are switched on per store, so the wave cache and the other st
 8. **A wave record is not rewritten before its entry is durable.** A rewrite by the released
    version drops fields 19, 20, 22 and 24-30, so the entry must be flushed first. Until the
    completion marker exists, a record whose entry is not yet durable is not rewritten at all.
+   A record that B.6 leaves without an entry is exempt: it has no rank, correction or origin, so
+   its old property fields hold only computed values, and analysis may rewrite it and drop them.
+   Without this exemption a drawing's analysis could never be saved.
 9. **Completion** is a marker written atomically, last, after a flush, and only when no record
    failed. Unreadable records are counted and reported, and block the marker, as
    `LegacyLibraryMigrator` does today with its failure count (`LegacyLibraryMigrator.java:153-192`).
@@ -615,10 +618,10 @@ earlier form.
 | Edit during migration | The edit survives |
 | Unreadable record, unreadable index, unwritable directory | C.4 |
 | Second run | No writes |
-| Old stores compared before and after | Unchanged, except records rewritten after their entry was durable |
+| Old stores compared before and after | Unchanged, except records rewritten after their entry was durable and records B.6 leaves without an entry |
 | What the released version writes | Encoded wave records contain none of 19, 20, 22, 24-30; renderings none of `RenderSettings` 3-5. Checked on the bytes of a migrated group too, unknown fields included |
 | Field coverage by descriptor | Every field of the legacy messages is handled by the legacy reader |
-| A record that never had a file (generated identifier): kept, not kept, and not kept but ranked | An entry for the first and third only; the frequency data of all three is untouched. The second is analysed once while the library is open |
+| A record that never had a file (generated identifier): kept, not kept, and not kept but ranked | An entry for the first and third only; the frequency data of all three is untouched. The second is analysed once while the library is open, and its wave record may be rewritten before the completion marker exists (C.3 step 8) |
 | A tagged and ranked record whose file is missing | An entry with its tags and rank |
 | A name filter over loose files | Selects the same files before and after |
 | The offer to delete old batch files | Withheld until the completion marker exists |
@@ -645,7 +648,7 @@ data if wrong.
 | **P6** | **Migration.** `LibraryEntryMigration` built on `LegacyLibraryMigrator`: C.3 steps 1-5, 7 and 9, the marker, failure counting; the batch-file path folded in. Not yet called by `AudioLibrary`. The present constructor, `hasLegacyData`, `migrateAsync` and `Result` of `LegacyLibraryMigrator` keep working until the application's switch, which replaces its use of them | P3, P4 | `LegacyLibraryMigrator.java`, `AudioLibraryMigration.java`, new migration class, C.7 migration tests | 2 | **Yes, the highest** |
 | **P7a** | **Records on entries.** `AudioLibrary` with a supplied entry store: plain entries created on include; `WaveDetails` accessors delegate (B.7); `update` writes each store only when changed; analysis writes computed values to layers; origins to entries; completeness split (C.5); clean-up keeps retained entries; records without an entry keep their computed properties in memory (B.6) | P3, P4 | `AudioLibrary`, `LibraryRecords`, `RecordWrites`, `LibraryRecordChanges`, `LibraryOrigins`, `RecordOwnership`, `CompleteIdentifierSet`, `DetailsCache`, `WaveDetails`, `WaveDetailsFactory`, `WaveDetailsJob` | 2-3 | **Yes**: corrections racing analysis |
 | **P7b** | **Groups on entries.** `AudioLayerGroupLibrary` over the entry store: saved-groups-only listing, placement and claims through the content index, name filters on plain entries, B.7 rules 4 and 5 | P3, P4 | `AudioLayerGroupLibrary`, `AudioLayerGroupPersistence`, `ProtobufLayerGroupStore` | 1-1.5 | Medium |
-| **P8** | **Cut-over.** `WaveDetailData` 19, 20, 22, 24-30 and `RenderSettings` 3-5 reserved; `PendingOrigins` moved to `audio_legacy.proto`; `encode` stops writing them; pending origins no longer written; C.3 steps 6 and 8 wired into `AudioLibrary`; a library given no entry store uses an in-memory one; `AudioLibraryPersistence.saveLibrary` refuses to write a library with properties (batch files would drop them); the old signature of `PatternLayers.rendering` removed; G.3 list tightened | P5, P6, P7a, P7b, and the dependent application's switch (D.3) | `audio.proto`, `audio_legacy.proto`, `ProtobufWaveDetailsStore.java`, `AudioLibraryPersistence.java`, `PatternLayers.java` and its test, the G.3 test | 1-1.5 | **Yes**: from here the old fields are no longer written |
+| **P8** | **Cut-over.** `WaveDetailData` 19, 20, 22, 24-30 and `RenderSettings` 3-5 reserved; `PendingOrigins` moved to `audio_legacy.proto`; `encode` stops writing them; pending origins no longer written; C.3 steps 6 and 8 wired into `AudioLibrary`; a library given no entry store uses an in-memory one; `AudioLibraryPersistence.saveLibrary` refuses to write a library with properties (batch files would drop them); the old signature of `PatternLayers.rendering` removed; G.3 list tightened | P5, P6, P7a, P7b, and both dependent-application changes in D.3 (its pattern change and its switch) | `audio.proto`, `audio_legacy.proto`, `ProtobufWaveDetailsStore.java`, `AudioLibraryPersistence.java`, `PatternLayers.java` and its test, the G.3 test | 1-1.5 | **Yes**: from here the old fields are no longer written |
 
 ### D.2 Order and parallel lanes
 
@@ -675,7 +678,7 @@ Framework first: each application change follows the framework piece it needs.
 
 | After | The application | Size |
 |---|---|---|
-| P5 | Writes and reads a generated pattern's tempo and duration on the rendering layer; stops calling the generated `RenderSettings` 3-5 accessors | Small |
+| P5 | Writes and reads a generated pattern's tempo and duration on the rendering layer; stops calling the generated `RenderSettings` 3-5 accessors and the present signature of `PatternLayers.rendering`. Must merge before P8 | Small |
 | P6, P7a, P7b | Supplies an entry store in a new directory, starts migration on opening, shows progress and failure, and opens saved groups from the entry store. Must merge before P8 | Medium; **risk: yes** |
 | P8 | Nothing required: it no longer calls any removed accessor | |
 
