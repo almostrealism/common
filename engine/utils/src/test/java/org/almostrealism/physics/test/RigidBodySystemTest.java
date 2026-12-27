@@ -431,6 +431,32 @@ public class RigidBodySystemTest extends TestSuiteBase {
 		assertTrue(bound.isDestroyed());
 	}
 
+	/**
+	 * The adjusted time step is the distance divided by the mean speed: speeds 6 and 2 average to
+	 * 4, so a distance of 2 gives a step of 0.5. When every body is at rest the step is the
+	 * distance itself rather than a division by zero.
+	 */
+	@Test(timeout = 60000)
+	public void adjustTimeStepFollowsMeanSpeed() {
+		RigidSphere fast = sphere(new Vector(0.0, 0.0, 0.0), new Vector(6.0, 0.0, 0.0), 1.0, 1.0);
+		RigidSphere slow = sphere(new Vector(0.0, 10.0, 0.0), new Vector(0.0, 0.0, -2.0), 1.0, 1.0);
+		RigidBodySystem moving = new RigidBodySystem(List.of(fast, slow), body -> zeros(shape(3)));
+		moving.setTimeStep(0.1);
+		assertEquals(0.1, moving.timeStep().evaluate().toDouble(0), TOLERANCE);
+
+		moving.adjustTimeStep(2.0).get().run();
+		assertEquals(0.5, moving.timeStep().evaluate().toDouble(0), TOLERANCE);
+
+		RigidSphere still = sphere(new Vector(0.0, 0.0, 0.0), ZERO, 1.0, 1.0);
+		RigidBodySystem resting = new RigidBodySystem(List.of(still), body -> zeros(shape(3)));
+		resting.setTimeStep(0.1);
+		resting.adjustTimeStep(3.0).get().run();
+		assertEquals(3.0, resting.timeStep().evaluate().toDouble(0), TOLERANCE);
+
+		moving.destroy();
+		resting.destroy();
+	}
+
 	/** A system without bodies has no bank to allocate and is rejected. */
 	@Test(timeout = 30000, expected = IllegalArgumentException.class)
 	public void systemNeedsABody() {

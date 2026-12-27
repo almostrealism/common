@@ -895,7 +895,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
 	public int extrudeFace(int face, double l) {
 		Producer<PackedCollection> normal = getTriangle(face).getNormalAt(Vector.blank());
-		return this.extrudeFace(face, new Vector(scale(normal, cp(pack(l))).evaluate(), 0));
+		return this.extrudeFace(face, scale(normal, c(l)));
 	}
 
 	/**
@@ -906,17 +906,24 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int face, Vector n) {
+		return this.extrudeFace(face, cp(n));
+	}
+
+	/**
+	 * Extrudes the specified face with an offset given as a computation, which is evaluated with
+	 * the offset vertices rather than on its own.
+	 *
+	 * @param face   Index of triangle to extrude.
+	 * @param offset The offset, shaped {@code (3)}.
+	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
+	 */
+	private int extrudeFace(int face, Producer<PackedCollection> offset) {
 		Vector[] v = this.getTriangle(face).getVertices();
-		return this.extrudeFace(this.indexOf(v[0]), this.indexOf(v[1]), this.indexOf(v[2]), n);
+		return this.extrudeFace(this.indexOf(v[0]), this.indexOf(v[1]), this.indexOf(v[2]), offset);
 	}
 
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
-	 *
-	 * <p>The three offset vertices are computed together by a single evaluation, directly into the
-	 * positions of the mesh. Each edge {@code (pi, pj)} of the face and its offset copy
-	 * {@code (ai, aj)} bound a side quad, which is split into {@code (pi, pj, ai)} and
-	 * {@code (pj, aj, ai)}.</p>
 	 *
 	 * @param p1  Index of first point of triangle to extrude.
 	 * @param p2  Index of second point of triangle to extrude.
@@ -925,11 +932,29 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
+		return this.extrudeFace(p1, p2, p3, cp(n));
+	}
+
+	/**
+	 * Extrudes the face with the given vertices by the given offset.
+	 *
+	 * <p>The three offset vertices are computed together, offset included, by a single evaluation
+	 * directly into the positions of the mesh. Each edge {@code (pi, pj)} of the face and its
+	 * offset copy {@code (ai, aj)} bound a side quad, which is split into {@code (pi, pj, ai)} and
+	 * {@code (pj, aj, ai)}.</p>
+	 *
+	 * @param p1     Index of first point of triangle to extrude.
+	 * @param p2     Index of second point of triangle to extrude.
+	 * @param p3     Index of third point of triangle to extrude.
+	 * @param offset The offset, shaped {@code (3)}.
+	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
+	 */
+	private int extrudeFace(int p1, int p2, int p3, Producer<PackedCollection> offset) {
 		// Appending may replace the vertex bank, so the corners are read from it afterwards
 		int a = appendVertices(3);
 		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
-		CollectionProducer offset = corners.add(repeat(3, cp(n)).reshape(3, 3));
-		Process.optimized(offset).get().into(vertexBank.range(shape(3, 3), a * 3)).evaluate();
+		CollectionProducer shifted = corners.add(repeat(3, offset).reshape(3, 3));
+		Process.optimized(shifted).get().into(vertexBank.range(shape(3, 3), a * 3)).evaluate();
 
 		int b = a + 1;
 		int c = a + 2;
