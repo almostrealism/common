@@ -16,6 +16,7 @@
 
 package org.almostrealism.heredity;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 
@@ -50,7 +51,7 @@ import java.util.function.LongSupplier;
  *
  * // Add a choice gene for discrete selection
  * PackedCollection choices = new PackedCollection(3);  // 3 choices
- * ChoiceGene choiceGene = chromosome.addChoiceGene(choices, 1);
+ * ChoiceGene choiceGene = chromosome.addChoiceGene(p(choices), 1);
  *
  * // Initialize weights and compute values
  * Random random = new Random(42);
@@ -245,7 +246,7 @@ public class ProjectedChromosome implements Chromosome<PackedCollection>, Collec
 	/**
 	 * Creates a new ProjectedGene with the specified number of factors.
 	 * <p>The gene is added to the projections list but not to the exposed genes list.
-	 * This is used internally by {@link #addGene(int)} and {@link #addChoiceGene(PackedCollection, int)}.
+	 * This is used internally by {@link #addGene(int)} and {@link #addChoiceGene(Producer, int)}.
 	 *
 	 * @param length the number of factors in the new gene
 	 * @return the newly created ProjectedGene
@@ -274,11 +275,11 @@ public class ProjectedChromosome implements Chromosome<PackedCollection>, Collec
 	 * Creates and adds a new {@link ChoiceGene} that wraps a ProjectedGene.
 	 * <p>The ChoiceGene maps continuous values to discrete choices from the provided collection.
 	 *
-	 * @param choices the collection of discrete choices
+	 * @param choices the producer of the discrete choices
 	 * @param length the number of factors in the underlying projected gene
 	 * @return the newly created and added ChoiceGene
 	 */
-	public ChoiceGene addChoiceGene(PackedCollection choices, int length) {
+	public ChoiceGene addChoiceGene(Producer<PackedCollection> choices, int length) {
 		ChoiceGene gene = new ChoiceGene(createGene(length), choices);
 		genes.add(gene);
 		return gene;
