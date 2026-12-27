@@ -428,7 +428,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 			PackedCollection conditional;
 			PackedCollection unconditional;
 			if (batched) {
-				if (output.getMemLength() != 2 * latentShape.getTotalSize()) {
+				if (output.getMemLength() != 2L * latentShape.getTotalSize()) {
 					throw new IllegalArgumentException("The model returned " + output.getShape() +
 							" for two batches of " + latentShape);
 				}
