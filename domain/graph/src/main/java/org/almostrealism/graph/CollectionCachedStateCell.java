@@ -36,6 +36,9 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class CollectionCachedStateCell extends CachedStateCell<PackedCollection> implements CodeFeatures {
+	/** The shape of the cached and output values. */
+	private final TraversalPolicy valueShape;
+
 	/**
 	 * Creates a new CollectionCachedStateCell with a single-element blank collection
 	 * for both the cached and output values.
@@ -51,7 +54,17 @@ public class CollectionCachedStateCell extends CachedStateCell<PackedCollection>
 	 * @param shape the shape of the value the cell holds
 	 */
 	public CollectionCachedStateCell(TraversalPolicy shape) {
-		super(() -> new PackedCollection(shape));
+		this.valueShape = shape;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Allocates a zeroed collection of the shape given to the constructor.</p>
+	 */
+	@Override
+	protected PackedCollection createValue() {
+		return new PackedCollection(valueShape);
 	}
 
 	/**

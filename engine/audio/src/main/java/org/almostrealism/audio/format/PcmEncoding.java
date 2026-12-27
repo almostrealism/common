@@ -18,17 +18,20 @@ package org.almostrealism.audio.format;
 
 /**
  * A byte layout of interleaved PCM samples, and the conversion from it to the
- * normalised planar floats every decoder produces.
+ * normalised values every decoder produces. It is the one place that conversion
+ * is defined: the AIFF and MP3 decoders convert whole blocks with
+ * {@link #deinterleave(byte[], int, int, float[][], int)}, and
+ * {@link org.almostrealism.audio.WavFile} converts each sample it reads with
+ * {@link #toNormalised(long, int)}.
  *
- * <p>Integer samples are scaled exactly as {@link org.almostrealism.audio.WavFile}
- * scales signed samples: a sample stored in {@code n} bytes is divided by
- * {@code 2^(8n - 1)}, so full scale maps to {@code [-1.0, 1.0)} and the same
- * master read from WAV and from another lossless container analyses the same.
- * A sample narrower than its container (for example 12 bits in two bytes) is
- * stored left-justified, so dividing by the container's range is correct for it
- * too.</p>
+ * <p>Integer samples stored in {@code n} bytes are divided by {@code 2^(8n - 1)},
+ * so full scale maps to {@code [-1.0, 1.0)} and the same master read from WAV and
+ * from another lossless container analyses the same. A sample narrower than its
+ * container (for example 12 bits in two bytes) is stored left-justified, so
+ * dividing by the container's range is correct for it too. Floating-point samples
+ * are stored normalised and are decoded without scaling.</p>
  */
-enum PcmEncoding {
+public enum PcmEncoding {
 	/** Two's-complement integers, most significant byte first. */
 	SIGNED_BIG_ENDIAN,
 
@@ -36,7 +39,10 @@ enum PcmEncoding {
 	SIGNED_LITTLE_ENDIAN,
 
 	/** IEEE 754 floating point (4 or 8 bytes), most significant byte first. */
-	FLOAT_BIG_ENDIAN;
+	FLOAT_BIG_ENDIAN,
+
+	/** IEEE 754 floating point (4 or 8 bytes), least significant byte first. */
+	FLOAT_LITTLE_ENDIAN;
 
 	/**
 	 * Converts interleaved samples to normalised planar floats.
@@ -50,30 +56,28 @@ enum PcmEncoding {
 	 */
 	void deinterleave(byte[] data, int frames, int bytesPerSample, float[][] out, int outOffset) {
 		int channels = out.length;
-		double scale = Math.scalb(1.0, 8 * bytesPerSample - 1);
 		int position = 0;
 
 		for (int f = 0; f < frames; f++) {
 			for (int c = 0; c < channels; c++) {
-				out[c][outOffset + f] = sample(data, position, bytesPerSample, scale);
+				out[c][outOffset + f] = (float) toNormalised(bits(data, position, bytesPerSample), bytesPerSample);
 				position += bytesPerSample;
 			}
 		}
 	}
 
 	/**
-	 * Reads one sample.
+	 * Assembles the stored bits of one sample in this encoding's byte order.
 	 *
 	 * @param data           the sample bytes
 	 * @param position       the index of the sample's first byte
 	 * @param bytesPerSample the size of the sample in bytes
-	 * @param scale          the integer full-scale divisor
-	 * @return the normalised sample
+	 * @return the sample's bits, zero-extended
 	 */
-	private float sample(byte[] data, int position, int bytesPerSample, double scale) {
+	private long bits(byte[] data, int position, int bytesPerSample) {
 		long bits = 0;
 
-		if (this == SIGNED_LITTLE_ENDIAN) {
+		if (isLittleEndian()) {
 			for (int b = bytesPerSample - 1; b >= 0; b--) {
 				bits = (bits << 8) | (data[position + b] & 0xFF);
 			}
@@ -83,14 +87,36 @@ enum PcmEncoding {
 			}
 		}
 
-		if (this == FLOAT_BIG_ENDIAN) {
-			return bytesPerSample == 8
-					? (float) Double.longBitsToDouble(bits)
+		return bits;
+	}
+
+	/**
+	 * Converts the stored bits of one sample to its normalised value. Integer bits
+	 * may be zero- or sign-extended from the sample's width; they are sign-extended
+	 * here either way. Floating-point bits are the 4- or 8-byte IEEE 754 pattern.
+	 *
+	 * @param bits           the sample's bits, in the low {@code 8 * bytesPerSample} bits
+	 * @param bytesPerSample the size of the sample in bytes, at most 8
+	 * @return the normalised sample
+	 */
+	public double toNormalised(long bits, int bytesPerSample) {
+		if (isFloatingPoint()) {
+			return bytesPerSample == Double.BYTES
+					? Double.longBitsToDouble(bits)
 					: Float.intBitsToFloat((int) bits);
 		}
 
 		int shift = 64 - 8 * bytesPerSample;
-		long signed = (bits << shift) >> shift;
-		return (float) (signed / scale);
+		return Math.scalb((double) ((bits << shift) >> shift), 1 - 8 * bytesPerSample);
+	}
+
+	/** Returns whether samples in this encoding are IEEE 754 floating point. */
+	public boolean isFloatingPoint() {
+		return this == FLOAT_BIG_ENDIAN || this == FLOAT_LITTLE_ENDIAN;
+	}
+
+	/** Returns whether the least significant byte of a sample is stored first. */
+	public boolean isLittleEndian() {
+		return this == SIGNED_LITTLE_ENDIAN || this == FLOAT_LITTLE_ENDIAN;
 	}
 }

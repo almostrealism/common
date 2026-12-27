@@ -72,9 +72,6 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public abstract class CachedStateCell<T> extends FilteredCell<T> implements Factor<T>, Source<T>, Temporal {
-	/** Allocates the values of this cell. */
-	private final Supplier<T> blank;
-
 	/** The buffer that accumulates pushed values between ticks, or null until it is first used. */
 	private T cachedValue;
 
@@ -85,16 +82,21 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	private T outValue;
 
 	/**
-	 * Creates a new CachedStateCell with blank values for the cache and output, each of which is
-	 * allocated when it is first used.
-	 *
-	 * @param blank allocates a new blank/empty value of type T each time
+	 * Creates a new CachedStateCell whose cache and output are each allocated, by
+	 * {@link #createValue()}, when they are first used.
 	 */
-	public CachedStateCell(Supplier<T> blank) {
+	public CachedStateCell() {
 		super(null);
-		this.blank = blank;
 		setFilter(this);
 	}
+
+	/**
+	 * Allocates a new blank value of type T, which the cell then owns. Called for the cached
+	 * and the output value when each is first used, and again after {@link #destroyValues()}.
+	 *
+	 * @return a new blank value
+	 */
+	protected abstract T createValue();
 
 	/**
 	 * Returns the current cached value, allocating it if this is its first use.
@@ -102,7 +104,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * @return the cached value that will be transferred to output on the next tick
 	 */
 	public synchronized T getCachedValue() {
-		if (cachedValue == null) cachedValue = blank.get();
+		if (cachedValue == null) cachedValue = createValue();
 		return cachedValue;
 	}
 
@@ -112,7 +114,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * @return the output value that is propagated downstream
 	 */
 	protected synchronized T getOutputValue() {
-		if (outValue == null) outValue = blank.get();
+		if (outValue == null) outValue = createValue();
 		return outValue;
 	}
 
