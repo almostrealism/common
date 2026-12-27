@@ -192,7 +192,7 @@ def classify_mentions(mentions: list[str], index) -> dict:
             # is rooted in a top-level directory the snapshot does have, so a
             # missing file there is genuinely gone rather than merely external.
             # Everything else — a branch name (qa/docs-, origin/master), another
-            # repository's path (ringsdesktop/docs/plan.md), a never-committed
+            # repository's path (downstream-app/docs/plan.md), a never-committed
             # runtime output under a dot-directory the tree lacks
             # (.flowtree/oop-review.md) — is left unchecked, so a correct note
             # that names it is never tiered stale.

@@ -650,4 +650,21 @@ public class AudioLayerGroupPersistenceTest extends TestSuiteBase {
 				.setPitchBend(Audio.PitchBendEvent.newBuilder().setValue(value))
 				.build();
 	}
+
+	/**
+	 * When a corrupt group repeats a layer id, the index and {@code findLayer} agree on the
+	 * first layer with it, and the index keeps the group's order.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedLayerIdIndexesTheLayerFindLayerFinds() {
+		Audio.AudioLayer first = Audio.AudioLayer.newBuilder().setLayerId("a").setAudioRef("first").build();
+		Audio.AudioLayer other = Audio.AudioLayer.newBuilder().setLayerId("b").setAudioRef("other").build();
+		Audio.AudioLayer repeated = Audio.AudioLayer.newBuilder().setLayerId("a").setAudioRef("repeated").build();
+		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+				.addLayers(first).addLayers(other).addLayers(repeated).build();
+
+		Assert.assertEquals(List.of(first, other),
+				List.copyOf(AudioLayerGroupPersistence.indexByLayerId(group).values()));
+		Assert.assertEquals(first, AudioLayerGroupPersistence.findLayer(group, "a").orElseThrow());
+	}
 }
