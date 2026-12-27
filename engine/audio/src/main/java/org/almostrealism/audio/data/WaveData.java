@@ -1031,7 +1031,11 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 				double l = leftFrames[i];
 				double r = rightFrames[i];
 
-				wav.writeFrames(new double[][]{{l}, {r}}, 1);
+				try {
+					wav.writeFrames(new double[][]{{l}, {r}}, 1);
+				} catch (IOException e) {
+					Console.root().warn(e.getMessage());
+				}
 			}
 
 			return true;
