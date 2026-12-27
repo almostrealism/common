@@ -18,6 +18,7 @@ package org.almostrealism.studio.persistence.test;
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import org.almostrealism.audio.api.Audio;
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.music.notes.PatternNote;
 import org.almostrealism.music.pattern.NoteDurationStrategy;
 import org.almostrealism.music.pattern.PatternElement;
@@ -26,14 +27,27 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Random;
+import java.util.stream.Stream;
 
 /**
  * Tests for {@link PatternLayers}: a pattern layer, the audio layer rendered from it and
  * variations made from it (two levels deep) survive a round trip through bytes with every
- * field, and the derivation between them is followed through {@code derived_from}.
+ * field, the derivation between them is followed through {@code derived_from}, and the
+ * rendered audio is referenced by content identifier, never by path.
  */
 public class PatternLayersTest extends TestSuiteBase {
+
+	/** Content identifier of the audio rendered from {@code p0} in the round trip. */
+	private static final String P0_AUDIO = "0cc175b9c0f1b6a831c399e269772661";
+
+	/** Content identifier of the audio rendered from {@code p1} in the round trip. */
+	private static final String P1_AUDIO = "92eb5ffee6ae2fec3ad71c777531578f";
 
 	/** Every field of a pattern, its rendering and two levels of variations survives a round trip. */
 	@Test(timeout = 30000)
@@ -50,9 +64,9 @@ public class PatternLayersTest extends TestSuiteBase {
 		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
 				.setKey("patterns")
 				.addLayers(PatternLayers.pattern("p0", elements, List.of(0.1, 0.25), null))
-				.addLayers(PatternLayers.rendering("a0", "p0", "/renders/p0.wav", settings, 1234L))
+				.addLayers(PatternLayers.rendering("a0", "p0", P0_AUDIO, settings, 1234L))
 				.addLayers(PatternLayers.pattern("p1", elements.subList(1, 3), List.of(0.9), "p0"))
-				.addLayers(PatternLayers.rendering("a1", "p1", "/renders/p1.wav",
+				.addLayers(PatternLayers.rendering("a1", "p1", P1_AUDIO,
 						Audio.RenderSettings.getDefaultInstance(), null))
 				.addLayers(PatternLayers.pattern("p2", (Audio.PatternData) null, null, "p1"))
 				.addLayers(PatternLayers.pattern("p3", List.of(), List.of(), "p0"))
@@ -72,7 +86,8 @@ public class PatternLayersTest extends TestSuiteBase {
 
 		Audio.AudioLayer rendering = layers.rendering("p0").orElseThrow();
 		Assert.assertEquals("a0", rendering.getLayerId());
-		Assert.assertEquals("/renders/p0.wav", rendering.getAudioFile());
+		Assert.assertEquals(Audio.AudioLayer.ContentCase.AUDIO_REF, rendering.getContentCase());
+		Assert.assertEquals(P0_AUDIO, rendering.getAudioRef());
 		Assert.assertTrue(PatternLayers.isRendering(rendering));
 		Assert.assertFalse(PatternLayers.isPattern(rendering));
 		Assert.assertEquals(1234L, rendering.getTransform().getElapsedMillis());
@@ -95,6 +110,7 @@ public class PatternLayersTest extends TestSuiteBase {
 		Assert.assertFalse("an unrecorded render time stays unrecorded",
 				variationRendering.getTransform().hasElapsedMillis());
 		Assert.assertFalse(variationRendering.getTransform().getRender().hasBpm());
+		Assert.assertEquals(P1_AUDIO, variationRendering.getAudioRef());
 
 		Audio.AudioLayer second = layers.variations("p1").get(0);
 		Assert.assertEquals("p2", second.getLayerId());
@@ -114,14 +130,14 @@ public class PatternLayersTest extends TestSuiteBase {
 	public void otherLayersAreNotPatternsOrRenderings() {
 		Audio.AudioLayer echo = Audio.AudioLayer.newBuilder()
 				.setLayerId("echo")
-				.setAudioFile("/renders/echo.wav")
+				.setAudioRef(P1_AUDIO)
 				.setTransform(Audio.TransformInfo.newBuilder()
 						.setTransformKind(Audio.TransformInfo.TransformKind.ECHO))
 				.addDerivedFrom(Audio.LayerRef.newBuilder().setLayerId("a0"))
 				.build();
 		Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
 				.addLayers(PatternLayers.pattern("p0", List.of(), null, null))
-				.addLayers(PatternLayers.rendering("a0", "p0", "/renders/p0.wav",
+				.addLayers(PatternLayers.rendering("a0", "p0", P0_AUDIO,
 						Audio.RenderSettings.getDefaultInstance(), null))
 				.addLayers(echo)
 				.build();
@@ -147,7 +163,7 @@ public class PatternLayersTest extends TestSuiteBase {
 				.addLayers(PatternLayers.pattern("p0", List.of(), List.of(0.5), "p0"))
 				.addLayers(PatternLayers.pattern("p1", List.of(), null, "p1"))
 				.addLayers(PatternLayers.pattern("p2", List.of(), null, "p2"))
-				.addLayers(PatternLayers.rendering("p1", "p0", "/renders/dup.wav",
+				.addLayers(PatternLayers.rendering("p1", "p0", P0_AUDIO,
 						Audio.RenderSettings.getDefaultInstance(), null))
 				.build();
 
@@ -160,6 +176,58 @@ public class PatternLayersTest extends TestSuiteBase {
 		Assert.assertTrue(layers.variations("p2").isEmpty());
 		Assert.assertTrue("a rendering repeating a pattern's id is ignored", layers.rendering("p0").isEmpty());
 		Assert.assertEquals(2, reachable(layers, layers.roots()));
+	}
+
+	/**
+	 * A rendering layer references rendered audio by the identifier of the file's content
+	 * ({@link FileWaveDataProvider#computeIdentifier}) and records nothing of where the file
+	 * is: the same audio in another folder, under another name, gives the same layer, and the
+	 * layer's bytes contain neither the file's path, its folder nor its name.
+	 */
+	@Test(timeout = 30000)
+	public void renderingLayerCarriesNoPath() throws IOException {
+		Path renders = Files.createTempDirectory("rendered-audio-folder");
+		Path other = Files.createTempDirectory("another-machine-folder");
+
+		try {
+			byte[] audio = new byte[4096];
+			new Random(7).nextBytes(audio);
+			Path rendered = Files.write(renders.resolve("rendered-take.wav"), audio);
+			Path moved = Files.write(other.resolve("renamed-copy.wav"), audio);
+
+			Audio.RenderSettings settings = Audio.RenderSettings.newBuilder().setBpm(120.0).build();
+			Audio.AudioLayer layer = PatternLayers.rendering("a0", "p0",
+					FileWaveDataProvider.computeIdentifier(rendered.toFile()), settings, 10L).build();
+
+			Assert.assertEquals(Audio.AudioLayer.ContentCase.AUDIO_REF, layer.getContentCase());
+			Assert.assertEquals(FileWaveDataProvider.computeIdentifier(rendered.toFile()), layer.getAudioRef());
+			Assert.assertEquals("the layer does not depend on where the audio is",
+					layer, PatternLayers.rendering("a0", "p0",
+							FileWaveDataProvider.computeIdentifier(moved.toFile()), settings, 10L).build());
+
+			String bytes = new String(layer.toByteArray(), StandardCharsets.ISO_8859_1);
+			for (String local : List.of(rendered.toString(), renders.toString(),
+					renders.getFileName().toString(), "rendered-take")) {
+				Assert.assertFalse("layer holds " + local, bytes.contains(local));
+			}
+
+			Audio.AudioLayer missing = PatternLayers.rendering("a1", "p0",
+					FileWaveDataProvider.computeIdentifier(renders.resolve("never-written.wav").toFile()),
+					settings, null).build();
+			Assert.assertEquals("audio that cannot be read is left out, not recorded by path",
+					Audio.AudioLayer.ContentCase.CONTENT_NOT_SET, missing.getContentCase());
+		} finally {
+			deleteTree(renders);
+			deleteTree(other);
+		}
+	}
+
+	/** Deletes a temporary directory and the files in it. */
+	private static void deleteTree(Path dir) throws IOException {
+		try (Stream<Path> files = Files.list(dir)) {
+			for (Path file : files.toList()) Files.delete(file);
+		}
+		Files.delete(dir);
 	}
 
 	/** Counts the pattern layers reached by following variations down from the given layers. */

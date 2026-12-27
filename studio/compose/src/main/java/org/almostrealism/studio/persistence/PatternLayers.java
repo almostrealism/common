@@ -17,8 +17,10 @@
 package org.almostrealism.studio.persistence;
 
 import org.almostrealism.audio.api.Audio;
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.music.pattern.PatternElement;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -37,10 +39,13 @@ import java.util.Optional;
  * parameters alone names none. A pattern layer whose pattern is unknown keeps the
  * transform and has no content, so the provenance survives without the elements.</p>
  *
- * <p>A <em>rendering layer</em> carries the rendered audio (here as an
- * {@code audio_file}) and a {@link Audio.TransformInfo.TransformKind#RENDER RENDER}
- * transform holding the {@link Audio.RenderSettings} and the time the render took. Its
- * {@code derived_from} names the pattern layer it was rendered from.</p>
+ * <p>A <em>rendering layer</em> references the rendered audio by its content identifier
+ * ({@code audio_ref}, see {@link FileWaveDataProvider#computeIdentifier(File)}) and carries a
+ * {@link Audio.TransformInfo.TransformKind#RENDER RENDER} transform holding the
+ * {@link Audio.RenderSettings} and the time the render took. Its {@code derived_from} names
+ * the pattern layer it was rendered from. A group is meant to move between machines, so
+ * the rendered audio is never recorded by path: whoever reads the group finds the audio by
+ * its identifier, wherever that reader keeps audio.</p>
  *
  * <p>The static methods build such layers. An instance indexes a group so the
  * derivation can be followed: {@link #roots()}, {@link #variations(String)} and
@@ -156,20 +161,21 @@ public final class PatternLayers {
 	}
 
 	/**
-	 * Builds a rendering layer: the rendered audio file as content and a
-	 * {@link Audio.TransformInfo.TransformKind#RENDER RENDER} transform deriving it from
-	 * a pattern layer.
+	 * Builds a rendering layer: the rendered audio, referenced by its content identifier,
+	 * as content and a {@link Audio.TransformInfo.TransformKind#RENDER RENDER} transform
+	 * deriving it from a pattern layer.
 	 *
 	 * @param layerId        the layer's id, unique within its group
 	 * @param patternLayerId the {@code layer_id} of the pattern layer that was rendered
-	 * @param audioFile      the path of the rendered audio, or {@code null} when there is
-	 *                       none (the layer then has no content)
+	 * @param audioRef       the content identifier of the rendered audio (as
+	 *                       {@link FileWaveDataProvider#computeIdentifier(File)} computes it),
+	 *                       or {@code null} when it is not known (the layer then has no content)
 	 * @param settings       the settings the render used
 	 * @param elapsedMillis  the milliseconds the render took, or {@code null} when not
 	 *                       recorded
 	 * @return the layer, still open for further fields
 	 */
-	public static Audio.AudioLayer.Builder rendering(String layerId, String patternLayerId, String audioFile,
+	public static Audio.AudioLayer.Builder rendering(String layerId, String patternLayerId, String audioRef,
 													 Audio.RenderSettings settings, Long elapsedMillis) {
 		Audio.TransformInfo.Builder transform = Audio.TransformInfo.newBuilder()
 				.setTransformKind(Audio.TransformInfo.TransformKind.RENDER)
@@ -177,7 +183,7 @@ public final class PatternLayers {
 		if (elapsedMillis != null) transform.setElapsedMillis(elapsedMillis);
 
 		Audio.AudioLayer.Builder layer = layer(layerId, transform, patternLayerId);
-		if (audioFile != null) layer.setAudioFile(audioFile);
+		if (audioRef != null && !audioRef.isEmpty()) layer.setAudioRef(audioRef);
 		return layer;
 	}
 

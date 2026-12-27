@@ -302,8 +302,10 @@ message SynthesizerModelData {
 
 // AudioLayerGroup is a peer of WaveRecording carrying layer relationships,
 // production lineage, and AU parameter state. Each layer is an AudioLayer
-// whose payload is audio (inline, by library reference or by file), a
-// MidiPattern (MIDI) or a PatternData (a note pattern).
+// whose payload is audio (inline, or by content identifier), a MidiPattern
+// (MIDI) or a PatternData (a note pattern). A group is meant to move between
+// machines, so no field of it holds a file path or anything else that only
+// has meaning on one machine.
 message AudioLayerGroup {
   // Stable identifier for this group. Distinct from per-buffer identifiers.
   string key = 1;
@@ -334,11 +336,14 @@ message AudioLayer {
     // MIDI payload. See MidiPattern.
     MidiPattern midi = 3;
 
-    // Library reference. The MD5 identifier (same namespace as
-    // WaveDetailData.identifier) of an audio buffer stored as a first-class
-    // entry in the main library details index. Used by layers in saved
-    // groups: the bulky inline `audio` payload is stripped to this reference
-    // once the buffer is a standalone, similarity-indexed library entry.
+    // Audio by reference: the content identifier, the MD5 of the audio
+    // file's bytes (same namespace as WaveDetailData.identifier). Audio is
+    // always referenced this way, whether or not it is a library entry; the
+    // reader resolves it by finding the file with that identifier wherever it
+    // keeps audio (a library, a folder of rendered audio, ...). Used by layers
+    // in saved groups: the bulky inline `audio` payload is stripped to this
+    // reference once the buffer is a standalone, similarity-indexed library
+    // entry, and audio rendered from a pattern layer is referenced this way.
     string audio_ref = 9;
 
     // Note pattern payload: the elements of a pattern, in the same form a
@@ -349,12 +354,6 @@ message AudioLayer {
     // A present pattern with no elements is a pattern that plays nothing, which
     // is distinct from a layer with no content.
     PatternData pattern = 11;
-
-    // Audio payload held as a file on disk, by path: audio that exists only as
-    // a rendered file and is not (or not yet) an entry of the library, so it
-    // has no `audio_ref` identifier to resolve, and is too large to carry
-    // inline as `audio`.
-    string audio_file = 12;
   }
 
   // Transform that produced this layer from its parents, when applicable.
@@ -455,7 +454,7 @@ message TransformInfo {
     GENERATE = 10;
 
     // Audio rendered from the pattern layer named in `derived_from`, with the
-    // settings in `render`.
+    // settings in `render`. The rendered audio is the layer's `audio_ref`.
     RENDER   = 11;
   }
   optional TransformKind transform_kind = 1;

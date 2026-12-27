@@ -244,16 +244,18 @@ free that memory.
 ## Patterns and Their Renderings as Audio Layers
 
 An `AudioLayer` can carry a note pattern: its `content` may be a `PatternData` (the same
-form `PatternElementPersistence` writes), beside inline audio, a library reference, MIDI or
-an `audio_file` path for rendered audio that is not a library entry. How a layer was made is
-recorded with the existing provenance fields rather than a separate structure:
+form `PatternElementPersistence` writes), beside inline audio, audio referenced by content
+identifier (`audio_ref`) or MIDI. How a layer was made is recorded with the existing
+provenance fields rather than a separate structure:
 
 - A **pattern layer** has a `GENERATE` transform whose `parameters` are the values the
   pattern was produced from (for example a genome). If it was made as a variation of another
   pattern, `derived_from` names that pattern layer; a pattern made from parameters alone
   names none. A pattern layer whose elements are not known keeps its transform and has no
   content.
-- A **rendering layer** holds the rendered audio and has a `RENDER` transform: `derived_from`
+- A **rendering layer** references the rendered audio by its content identifier
+  (`audio_ref`, the MD5 of the file's bytes as `FileWaveDataProvider.computeIdentifier`
+  computes it) and has a `RENDER` transform: `derived_from`
   names the pattern layer, `render` (`RenderSettings`) records the arrangement channels,
   channel name, tempo, measures and the length of the audio, and `elapsed_millis` the time
   the render took.
@@ -264,7 +266,7 @@ followed:
 ```java
 Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
         .addLayers(PatternLayers.pattern("p0", elements, genome, null))
-        .addLayers(PatternLayers.rendering("a0", "p0", "/renders/p0.wav", settings, 1234L))
+        .addLayers(PatternLayers.rendering("a0", "p0", renderedAudioRef, settings, 1234L))
         .addLayers(PatternLayers.pattern("p1", variedElements, variedGenome, "p0"))
         .build();
 
@@ -274,6 +276,17 @@ layers.variations("p0");   // [p1]
 layers.rendering("p0");    // a0
 PatternLayers.elements(layers.roots().get(0));
 ```
+
+A group is meant to move between machines, so it never records where a file is: no field
+of an `AudioLayer` holds a file path, a directory, a host or user name. Audio is always
+referenced by `audio_ref`, whether or not it is a library entry, and a reader resolves it by
+searching wherever it keeps audio for the file with that identifier.
+`LibraryFiles` resolves identifiers in any folder of audio files that way (`fileFor`, from
+its content index once `indexFiles` has run and by searching the folder otherwise); every
+`AudioLibrary` keeps its files in one, and a folder of rendered audio can be given its own,
+so it is searched exactly as a library is. `PatternLayers.rendering` takes the identifier
+(`FileWaveDataProvider.computeIdentifier` of the rendered file); the file's location is
+not recorded.
 
 The index keeps `layer_id` unique, through `AudioLayerGroupPersistence.indexByLayerId`: when a
 corrupt group repeats an id, only the first layer with it is indexed, and a layer naming its
