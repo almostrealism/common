@@ -637,6 +637,14 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * repeated up to the same size has other axes: {@code max(c(1.0), x)} has the shape of
 	 * {@code x}, as {@code max(x, c(1.0))} does.
 	 *
+	 * <p>An extremum with zero does not depend on the order of its operands or on how the zero
+	 * is written. A zero first operand is taken as the second. A zero no larger than the other
+	 * operand is replaced, before the operands are aligned, by the zeros of that operand's shape,
+	 * so a single zero is not repeated up to the other operand's size, and any other zero operand
+	 * is held as the zeros of the result shape (when that shape has a fixed count). So
+	 * {@code max(0, x)}, {@code max(x, 0)} and {@code max(x, zeros(shape(x)))} build the same
+	 * computation, with the same signature and derivative.</p>
+	 *
 	 * @param maximum true for the maximum, false for the minimum
 	 * @param a       the first collection producer
 	 * @param b       the second collection producer
@@ -644,11 +652,38 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	private CollectionProducer extremum(boolean maximum, Producer<PackedCollection> a,
 										Producer<PackedCollection> b) {
-		int larger = shape(a).getTotalSizeLong() < shape(b).getTotalSizeLong() ? 1 : 0;
-		return compute((shape, args) ->
-						new CollectionExtremumComputation(shape(args.get(larger)), maximum,
-								args.get(0), args.get(1)),
-				null, a, b);
+		Producer<PackedCollection> first = Algebraic.isZero(a) ? b : a;
+		Producer<PackedCollection> second = Algebraic.isZero(a) ? a : b;
+
+		TraversalPolicy firstShape = shape(first);
+		if (Algebraic.isZero(second) && firstShape.isFixedCount()
+				&& shape(second).getTotalSizeLong() <= firstShape.getTotalSizeLong()) {
+			second = zeros(firstShape);
+		}
+
+		int larger = firstShape.getTotalSizeLong() < shape(second).getTotalSizeLong() ? 1 : 0;
+		return compute((shape, args) -> {
+					TraversalPolicy resultShape = shape(args.get(larger));
+					return new CollectionExtremumComputation(resultShape, maximum,
+							extremumOperand(resultShape, args.get(0)),
+							extremumOperand(resultShape, args.get(1)));
+				},
+				null, first, second);
+	}
+
+	/**
+	 * Returns the form in which an operand of an {@link #max(Producer, Producer) extremum} is
+	 * held: the zeros of the result shape for an operand that is {@link Algebraic#isZero() zero},
+	 * and otherwise the operand itself. A result whose count is variable has no zeros of a
+	 * definite size, so its operands are held as given.
+	 *
+	 * @param shape   the shape of the result
+	 * @param operand the operand, already aligned with the result
+	 * @return the operand to compute with
+	 */
+	private Producer<PackedCollection> extremumOperand(TraversalPolicy shape,
+													   Producer<PackedCollection> operand) {
+		return shape.isFixedCount() && Algebraic.isZero(operand) ? zeros(shape) : operand;
 	}
 
 	/**
