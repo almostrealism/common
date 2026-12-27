@@ -593,6 +593,14 @@ the prototype index all stay with the wave store. Completeness changes: tags, ke
 checked on the entry, and spectra and features on the wave record. The "validated" marker covers
 the wave record only, and a sort rank no longer clears it.
 
+Today the marker also records the tag, key and tempo versions the library was validated under, and
+that is what lets a relaunch with nothing changed skip reading every record
+(`engine/audio/docs/KEY_TEMPO_ESTIMATION.md`). Once it covers only the wave record, P7a must decide
+the other three from the entries, which are small, or from a marker kept with the entry store,
+without opening wave records. Otherwise either
+every start reads the whole wave store, or a changed estimator version goes unnoticed. A test covers
+both: a relaunch with nothing changed, and one with only the key estimator's version changed (C.7).
+
 ### C.6 Where legacy reading lives, and for how long
 
 In one read-only class in `persistence/`, which turns the `audio_legacy.proto` messages (B.2) into
@@ -625,6 +633,7 @@ earlier form.
 | A tagged and ranked record whose file is missing | An entry with its tags and rank |
 | A name filter over loose files | Selects the same files before and after |
 | The offer to delete old batch files | Withheld until the completion marker exists |
+| A relaunch with nothing changed, and one where only the key estimator's version changed | The first reads no wave record to decide completeness; the second estimates only the key (C.5) |
 | Many thousands of small entries | Opening, listing and a single correction stay within a stated bound |
 
 ---
@@ -649,6 +658,17 @@ data if wrong.
 | **P7a** | **Records on entries.** `AudioLibrary` with a supplied entry store: plain entries created on include; `WaveDetails` accessors delegate (B.7); `update` writes each store only when changed; analysis writes computed values to layers; origins to entries; completeness split (C.5); clean-up keeps retained entries; records without an entry keep their computed properties in memory (B.6) | P3, P4 | `AudioLibrary`, `LibraryRecords`, `RecordWrites`, `LibraryRecordChanges`, `LibraryOrigins`, `RecordOwnership`, `CompleteIdentifierSet`, `DetailsCache`, `WaveDetails`, `WaveDetailsFactory`, `WaveDetailsJob` | 2-3 | **Yes**: corrections racing analysis |
 | **P7b** | **Groups on entries.** `AudioLayerGroupLibrary` over the entry store: saved-groups-only listing, placement and claims through the content index, name filters on plain entries, B.7 rules 4 and 5 | P3, P4 | `AudioLayerGroupLibrary`, `AudioLayerGroupPersistence`, `ProtobufLayerGroupStore` | 1-1.5 | Medium |
 | **P8** | **Cut-over.** `WaveDetailData` 19, 20, 22, 24-30 and `RenderSettings` 3-5 reserved; `PendingOrigins` moved to `audio_legacy.proto`; `encode` stops writing them; pending origins no longer written; C.3 steps 6 and 8 wired into `AudioLibrary`; a library given no entry store uses an in-memory one; `AudioLibraryPersistence.saveLibrary` refuses to write a library with properties (batch files would drop them); the old signature of `PatternLayers.rendering` removed; G.3 list tightened | P5, P6, P7a, P7b, and both dependent-application changes in D.3 (its pattern change and its switch) | `audio.proto`, `audio_legacy.proto`, `ProtobufWaveDetailsStore.java`, `AudioLibraryPersistence.java`, `PatternLayers.java` and its test, the G.3 test | 1-1.5 | **Yes**: from here the old fields are no longer written |
+
+**Documents.** Some module documents describe the present stored form. Each is corrected by the
+piece that makes it wrong, not afterwards:
+
+| Document | Says today | Corrected by |
+|---|---|---|
+| `studio/compose/docs/COMPOSE_MODULE.md` (rendering layer) | `RenderSettings` records tempo, measures and length | P5 |
+| `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` (estimator versions) | The store's marker holds the validated estimator versions | P7a |
+| `engine/audio/docs/AUDIO_LIBRARY.md` (origins; "Protobuf Schema"; "Sample metadata and backward compatibility") | Early origins are held pending; `WaveDetailData` has fields 22 and 24-30; every write of them goes through `ProtobufWaveDetailsStore.encode` | P8 |
+
+<!-- TODO(review): AUDIO_LIBRARY.md "Descriptive tags" also describes the validated marker (tag, key and tempo versions); P7a makes it wrong, but the table lists it only under P8. -->
 
 ### D.2 Order and parallel lanes
 
