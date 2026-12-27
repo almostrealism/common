@@ -26,10 +26,10 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.TrajectoryModel;
 import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.time.Temporal;
+import org.almostrealism.util.GradientRecorder;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -143,14 +143,11 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 
 			PackedCollection gradient = rand(shape(HORIZON / READOUT_INTERVAL, n), new Random(7))
 					.multiply(2.0).subtract(1.0).evaluate();
-			List<PackedCollection> captured = new ArrayList<>();
+			GradientRecorder recorder = new GradientRecorder();
 			TrajectoryModel model = new TrajectoryModel(population, DT, HORIZON,
 					cp(population.getState()), READOUT_INTERVAL, profile);
 			for (String name : List.of("gain", "bias")) {
-				PackedCollection g = new PackedCollection(population.getParameters().get(name).getShape());
-				captured.add(g);
-				model.setParameterUpdate(name, (ParameterUpdate<PackedCollection>)
-						(label, weights, grad) -> a("capture", cp(g), grad));
+				model.setParameterUpdate(name, recorder);
 			}
 
 			long compileStart = System.nanoTime();
@@ -180,8 +177,9 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 					+ " adjointStepMicros=" + backwardMillis * 1e3 / HORIZON);
 
 			double norm = 0.0;
-			for (PackedCollection g : captured) {
-				for (double v : g.toArray()) {
+			Assert.assertEquals(List.of("gain", "bias"), recorder.getNames());
+			for (String name : recorder.getNames()) {
+				for (double v : recorder.gradientOf(name)) {
 					Assert.assertTrue("non-finite gradient", Double.isFinite(v));
 					norm += Math.abs(v);
 				}
@@ -193,7 +191,7 @@ public class CellTypeTrajectoryTest extends CellTypeRateChecks {
 			releases.add(model::destroy);
 			releases.add(drive::destroy);
 			releases.add(gradient::destroy);
-			captured.forEach(g -> releases.add(g::destroy));
+			releases.add(recorder::destroy);
 			Try.runAll(releases);
 		} finally {
 			profile.save("results/cellTypeTrajectory.xml");

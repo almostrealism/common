@@ -48,10 +48,11 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <h2>Utility Methods</h2>
- * <p>This interface provides two key static utility methods:</p>
+ * <p>This interface provides these static utility methods:</p>
  * <ul>
  *   <li>{@link #nameOf(Object)} - Safe name extraction from any object</li>
  *   <li>{@link #removeDuplicates(List)} - Deduplication based on names</li>
+ *   <li>{@link #compareNames(Named, Named)} - Ordering by name that respects trailing numbers</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -247,6 +248,44 @@ public interface Named {
 		});
 
 		return names.stream().map(chosen::get).collect(Collectors.toList());
+	}
+
+	/**
+	 * Compares two {@link Named} objects by the text before the number their names end with,
+	 * then by that number, so {@code item9} is before {@code item10}. An object that is null
+	 * or has no name is before every object with a non-empty name.
+	 *
+	 * <p>Numbers are compared by their count of digits and then as text. This is their numeric
+	 * order, whatever their size, provided they have no leading zeros.</p>
+	 *
+	 * @param a The first object, may be null
+	 * @param b The second object, may be null
+	 * @return A negative value, zero or a positive value as the name of the first object is
+	 *         before, equal to or after the name of the second
+	 */
+	static int compareNames(Named a, Named b) {
+		String first = a == null || a.getName() == null ? "" : a.getName();
+		String second = b == null || b.getName() == null ? "" : b.getName();
+
+		int result = first.substring(0, trailingNumberIndex(first))
+				.compareTo(second.substring(0, trailingNumberIndex(second)));
+		if (result != 0) return result;
+
+		result = Integer.compare(first.length(), second.length());
+		return result != 0 ? result : first.compareTo(second);
+	}
+
+	/**
+	 * Returns the position in a name where the number it ends with starts.
+	 *
+	 * @param name The name to examine, not null
+	 * @return The index of the first digit of the trailing number, or the length of the name
+	 *         if it does not end with a digit
+	 */
+	private static int trailingNumberIndex(String name) {
+		int index = name.length();
+		while (index > 0 && name.charAt(index - 1) >= '0' && name.charAt(index - 1) <= '9') index--;
+		return index;
 	}
 }
 

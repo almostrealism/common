@@ -153,6 +153,11 @@ public class Argument<T> implements Named, Delegated<Argument<T>> {
 	 * <p>Arguments without sort hints are placed at the end. Arguments with
 	 * null or empty names are sorted before named arguments when hints are equal.</p>
 	 *
+	 * <p>Names are compared with {@link Named#compareNames(Named, Named)}, so generated
+	 * names keep the order they were created in. Comparing them as text would put
+	 * {@code _v100} before {@code _v99}, and the argument order of a program would depend
+	 * on how many names had been generated before it.</p>
+	 *
 	 * @param <T>       the type of argument
 	 * @param arguments the list of arguments to sort (modified in place)
 	 * @return true if the list was sorted, false if the list was null
@@ -161,8 +166,7 @@ public class Argument<T> implements Named, Delegated<Argument<T>> {
 		if (arguments != null) {
 			Comparator<T> c = Comparator.comparing(v -> Optional.ofNullable(v)
 					.map(Argument::getSortHint).orElse(Integer.MAX_VALUE));
-			c = c.thenComparing(v -> v == null || v.getName() == null ? "" : v.getName());
-			arguments.sort(c);
+			arguments.sort(c.thenComparing(Named::compareNames));
 			return true;
 		}
 

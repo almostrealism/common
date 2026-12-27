@@ -24,6 +24,7 @@ import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
+import io.almostrealism.uml.Named;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -41,7 +42,8 @@ import java.util.stream.Collectors;
  * statements: each of the variables is {@link Expectation#WILL_EVALUATE evaluated} by the code,
  * and every variable it depends on, through any length of delegate chain, is
  * {@link Expectation#EVALUATE_AHEAD evaluated ahead} of it, in the order the chain is followed
- * and without an argument being repeated.
+ * and without an argument being repeated. Also verifies the order that
+ * {@link Argument#sort(List)} gives arguments by name.
  */
 public class ArgumentDependenciesTests extends TestSuiteBase {
 
@@ -189,6 +191,53 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		Assert.assertTrue(plainArguments.contains("written"));
 		Assert.assertFalse(plainArguments.contains("bound"));
 		Assert.assertFalse(plainArguments.contains("step"));
+	}
+
+	/**
+	 * Generated names are sorted in the order of their numbers, including where the number
+	 * gains a digit, so the order does not depend on how many names were generated before.
+	 */
+	@Test(timeout = 30000)
+	public void generatedNamesSortInCreationOrder() {
+		assertSortedNames(Arrays.asList("_v100", "_v10", "_v99", "_v101", "_v9"),
+				Arrays.asList("_v9", "_v10", "_v99", "_v100", "_v101"));
+	}
+
+	/**
+	 * Names with different text before their number are sorted by that text, and an empty name
+	 * is before every other.
+	 */
+	@Test(timeout = 30000)
+	public void otherNamesSortByText() {
+		assertSortedNames(Arrays.asList("b2", "output", "a10", "", "b", "a"),
+				Arrays.asList("", "a", "a10", "b", "b2", "output"));
+	}
+
+	/** An object that is null or has no name is before every object with a name. */
+	@Test(timeout = 30000)
+	public void nullAndUnnamedCompareFirst() {
+		Named named = () -> "a";
+		Named unnamed = () -> null;
+
+		Assert.assertTrue(Named.compareNames(null, named) < 0);
+		Assert.assertTrue(Named.compareNames(named, unnamed) > 0);
+		Assert.assertEquals(0, Named.compareNames(null, unnamed));
+	}
+
+	/**
+	 * Asserts the order in which arguments with equal sort hints are sorted.
+	 *
+	 * @param names    the names of the arguments, in the order they are supplied
+	 * @param expected the names in the order they should be sorted
+	 */
+	private static void assertSortedNames(List<String> names, List<String> expected) {
+		List<Argument<?>> args = new ArrayList<>();
+		names.forEach(name -> args.add(new Argument<>(
+				new Variable<>(name, Double.class), Expectation.WILL_EVALUATE)));
+
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(expected,
+				args.stream().map(Argument::getName).collect(Collectors.toList()));
 	}
 
 	/**

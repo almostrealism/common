@@ -32,6 +32,7 @@ import org.almostrealism.model.TrajectoryModel;
 import org.almostrealism.optimize.MeanSquaredError;
 import org.almostrealism.time.DifferentiableTemporal;
 import org.almostrealism.time.SimulationRunner;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestDepth;
 import org.junit.Assert;
 import org.junit.Test;
@@ -53,7 +54,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 
 	/**
 	 * A model over a system together with a sample (drive sequence, initial state, target), the
-	 * loss and a capturing update per parameter.
+	 * loss and an update that records gradients.
 	 */
 	private class Harness implements Destroyable {
 		/** The model. */
@@ -66,8 +67,8 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		final PackedCollection target;
 		/** The loss. */
 		final MeanSquaredError mse;
-		/** The gradient each capturing update copied, by parameter name. */
-		final Map<String, PackedCollection> captured;
+		/** The update that records the gradient of every parameter it is installed on. */
+		final GradientRecorder recorder;
 		/** Loss gradients handed to the model, released with the harness. */
 		final List<PackedCollection> gradients;
 
@@ -85,25 +86,8 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 			this.initial = uniform(random, 0.0, 3.0, N);
 			this.target = uniform(random, 0.0, 0.5, steps / interval, 4);
 			this.mse = new MeanSquaredError(model.getOutputShape().traverseEach());
-			this.captured = new LinkedHashMap<>();
+			this.recorder = new GradientRecorder();
 			this.gradients = new ArrayList<>();
-			system.getParameters().forEach((name, values) ->
-					captured.put(name, new PackedCollection(values.getShape())));
-		}
-
-		/** Installs the capturing update on every parameter. */
-		void captureAll() {
-			model.setParameterUpdate(capture());
-		}
-
-		/**
-		 * Returns an update that copies the gradient into {@link #captured} and leaves the
-		 * parameter unchanged.
-		 *
-		 * @return the capturing update
-		 */
-		ParameterUpdate<PackedCollection> capture() {
-			return (name, weights, gradient) -> a("capture", cp(captured.get(name)), gradient);
 		}
 
 		/**
@@ -141,13 +125,13 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		}
 
 		/**
-		 * Returns the captured gradients, the drive gradient and the initial-state gradient.
+		 * Returns the recorded gradients, the drive gradient and the initial-state gradient.
 		 *
 		 * @return every gradient, by name
 		 */
 		Map<String, double[]> snapshot() {
 			Map<String, double[]> values = new LinkedHashMap<>();
-			captured.forEach((name, g) -> values.put(name, g.toArray()));
+			recorder.getNames().forEach(name -> values.put(name, recorder.gradientOf(name)));
 			values.put("drive", model.getDriveGradient().toArray());
 			values.put("initial", model.getInitialStateGradient().toArray());
 			return values;
@@ -160,7 +144,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 			releases.add(drive::destroy);
 			releases.add(initial::destroy);
 			releases.add(target::destroy);
-			captured.values().forEach(c -> releases.add(c::destroy));
+			releases.add(recorder::destroy);
 			gradients.forEach(g -> releases.add(g::destroy));
 			Try.runAll(releases);
 		}
@@ -180,7 +164,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	}
 
 	/**
-	 * The finite-difference harness: one forward and backward with every parameter captured, then
+	 * The finite-difference harness: one forward and backward with every parameter's gradient recorded, then
 	 * central differences of the loss for sampled weights, every gain and bias value, the initial
 	 * state and sampled drive entries (including {@code u_0}).
 	 *
@@ -203,14 +187,14 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	private void checkGradients(Population p, int steps, int interval) {
 		boolean perUnit = p.gain.getMemLength() == N;
 		Harness h = new Harness(p.population, steps, interval, identityReadout(p.population), 7 * steps);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 
 		h.loss();
 		h.backward();
 
-		double[] weights = h.captured.get("weights").toArray();
-		double[] gain = h.captured.get("gain").toArray();
-		double[] bias = h.captured.get("bias").toArray();
+		double[] weights = h.recorder.gradientOf("weights");
+		double[] gain = h.recorder.gradientOf("gain");
+		double[] bias = h.recorder.gradientOf("bias");
 		double[] drive = h.model.getDriveGradient().toArray();
 		double[] initial = h.model.getInitialStateGradient().toArray();
 		Assert.assertEquals(perUnit ? N : 1, gain.length);
@@ -219,7 +203,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		assertGradients("gain", gain, p.gain, allIndices(gain.length), h::loss);
 		assertGradients("bias", bias, p.bias, allIndices(N), h::loss);
 		if (p.population.isLogTimeConstant()) {
-			double[] rho = h.captured.get("logTimeConstant").toArray();
+			double[] rho = h.recorder.gradientOf("logTimeConstant");
 			Assert.assertEquals(perUnit ? N : 1, rho.length);
 			assertGradients("logTimeConstant", rho, p.tau, allIndices(rho.length), h::loss);
 		}
@@ -311,7 +295,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	public void oneStepMatchesDirectDelta() {
 		Population p = new Population(55, true);
 		Harness h = new Harness(p.population, 1, 1, identityReadout(p.population), 3);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		h.loss();
 		h.backward();
 
@@ -320,7 +304,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		CollectionProducer loss = p.population.nextState().subset(shape(4), 0)
 				.subtract(cp(h.target).reshape(shape(4))).pow(2.0).sum().divide(4.0);
 		double[] direct = loss.delta(cp(p.bias)).evaluate().toArray();
-		double[] analytic = h.captured.get("bias").toArray();
+		double[] analytic = h.recorder.gradientOf("bias");
 		for (int i = 0; i < N; i++) {
 			assertGradient("bias[" + i + "]", analytic[i], direct[i]);
 		}
@@ -347,19 +331,19 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		none.destroy();
 
 		Harness one = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-		one.model.setParameterUpdate("gain", one.capture());
+		one.model.setParameterUpdate("gain", one.recorder);
 		one.loss();
 		one.backward();
 		Assert.assertEquals(1, one.model.getAdjoint().getTargets().size());
 		Assert.assertTrue(one.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
 		double norm = 0.0;
-		for (double v : one.captured.get("gain").toArray()) norm += Math.abs(v);
+		for (double v : one.recorder.gradientOf("gain")) norm += Math.abs(v);
 		Assert.assertTrue("gain gradient is zero", norm > 0.0);
-		Assert.assertEquals(0.0, Math.abs(one.captured.get("bias").toArray()[0]), 0.0);
+		Assert.assertEquals(List.of("gain"), one.recorder.getNames());
 		one.destroy();
 
 		Harness some = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-		some.captureAll();
+		some.model.setParameterUpdate(some.recorder);
 		some.model.setParameterUpdate("weights", ParameterUpdate.disabled());
 		some.loss();
 		some.backward();
@@ -367,6 +351,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Assert.assertTrue(some.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
 		Assert.assertTrue(some.model.getAdjoint().getTargets().get(1).refersTo(cp(p.bias)));
 		Assert.assertEquals(2, some.model.getAdjoint().getAccumulators().size());
+		Assert.assertEquals(List.of("gain", "bias"), some.recorder.getNames());
 		some.destroy();
 
 		p.destroy();
@@ -383,22 +368,22 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Population p = new Population(63, true);
 
 		Harness frozen = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-		frozen.model.setParameterUpdate(frozen.capture().excluding(List.of(p.weights)));
+		frozen.model.setParameterUpdate(frozen.recorder.excluding(List.of(p.weights)));
 		frozen.loss();
 		frozen.backward();
 		Assert.assertEquals(2, frozen.model.getAdjoint().getTargets().size());
 		Assert.assertTrue(frozen.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
 		Assert.assertTrue(frozen.model.getAdjoint().getTargets().get(1).refersTo(cp(p.bias)));
 		Assert.assertEquals(2, frozen.model.getAdjoint().getAccumulators().size());
-		for (double v : frozen.captured.get("weights").toArray()) Assert.assertEquals(0.0, v, 0.0);
+		Assert.assertEquals(List.of("gain", "bias"), frozen.recorder.getNames());
 		double norm = 0.0;
-		for (double v : frozen.captured.get("gain").toArray()) norm += Math.abs(v);
+		for (double v : frozen.recorder.gradientOf("gain")) norm += Math.abs(v);
 		Assert.assertTrue("gain gradient is zero", norm > 0.0);
 		frozen.destroy();
 
 		try (PackedCollection unrelated = new PackedCollection(1)) {
 			Harness all = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-			all.model.setParameterUpdate(all.capture().excluding(List.of(unrelated)));
+			all.model.setParameterUpdate(all.recorder.excluding(List.of(unrelated)));
 			all.loss();
 			all.backward();
 			Assert.assertEquals(3, all.model.getAdjoint().getTargets().size());
@@ -426,14 +411,13 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 				p.tau, DT, RMAX);
 
 		Harness h = new Harness(mapped, 5, 5, identityReadout(mapped), 1);
-		ParameterUpdate<PackedCollection> capture = h.capture();
 		List<String> applied = new ArrayList<>();
 		h.model.setParameterUpdate(new ParameterUpdate<>() {
 			@Override
 			public Supplier<Runnable> apply(String name, Producer<PackedCollection> weights,
 											Producer<PackedCollection> gradient) {
 				applied.add(name);
-				return capture.apply(name, weights, gradient);
+				return h.recorder.apply(name, weights, gradient);
 			}
 
 			@Override
@@ -447,9 +431,9 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Assert.assertTrue(h.model.getAdjoint().getTargets().get(0).refersTo(cp(p.gain)));
 		Assert.assertTrue(h.model.getAdjoint().getTargets().get(1).refersTo(cp(p.bias)));
 		Assert.assertEquals(2, h.model.getAdjoint().getAccumulators().size());
-		for (double v : h.captured.get("weights").toArray()) Assert.assertEquals(0.0, v, 0.0);
+		Assert.assertEquals(List.of("gain", "bias"), h.recorder.getNames());
 		double norm = 0.0;
-		for (double v : h.captured.get("bias").toArray()) norm += Math.abs(v);
+		for (double v : h.recorder.gradientOf("bias")) norm += Math.abs(v);
 		Assert.assertTrue("bias gradient is zero", norm > 0.0);
 
 		h.destroy();
@@ -466,7 +450,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Harness h = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
 
 		try {
-			h.model.setParameterUpdate("nonexistent", h.capture());
+			h.model.setParameterUpdate("nonexistent", h.recorder);
 			Assert.fail("An unknown name must be rejected");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage().contains("gain"));
@@ -476,14 +460,14 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		h.backward();
 
 		try {
-			h.model.setParameterUpdate("gain", h.capture());
+			h.model.setParameterUpdate("gain", h.recorder);
 			Assert.fail("A setter after the first backward must throw");
 		} catch (IllegalStateException expected) {
 			log(expected.getMessage());
 		}
 
 		try {
-			h.model.setParameterUpdate(h.capture());
+			h.model.setParameterUpdate(h.recorder);
 			Assert.fail("A setter after the first backward must throw");
 		} catch (IllegalStateException expected) {
 			log(expected.getMessage());
@@ -503,7 +487,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	public void failedAdjointBuildCanBeRetried() {
 		Population p = new Population(64, true);
 		Harness reference = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-		reference.captureAll();
+		reference.model.setParameterUpdate(reference.recorder);
 		reference.loss();
 		reference.backward();
 		Map<String, double[]> expected = reference.snapshot();
@@ -522,7 +506,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		}
 
 		Assert.assertNull("a failed build must not leave an adjoint", h.model.getAdjoint());
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		h.backward();
 		Assert.assertNotNull(h.model.getAdjoint());
 		Assert.assertEquals(3, h.model.getAdjoint().getTargets().size());
@@ -604,7 +588,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	public void backwardReadsOnlyRecordings() {
 		Population p = new Population(71, true);
 		Harness h = new Harness(p.population, 10, 5, identityReadout(p.population), 2);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		h.loss();
 		h.backward();
 		Map<String, double[]> untouched = h.snapshot();
@@ -628,7 +612,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	public void forwardsWithoutInitialStateStartFromZero() {
 		Population p = new Population(72, true);
 		Harness first = new Harness(p.population, 10, 5, identityReadout(p.population), 3);
-		first.captureAll();
+		first.model.setParameterUpdate(first.recorder);
 		PackedCollection secondDrive = driveSequence(new Random(99), 10);
 
 		complete(first.model.submitForward(null, first.drive));
@@ -645,7 +629,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 
 	/**
 	 * Two backward passes after one forward, given two distinct gradient collections, with the
-	 * non-linear readout and parameters left unchanged by the capturing updates: the second pass's
+	 * non-linear readout and parameters left unchanged by the recording update: the second pass's
 	 * gradients equal those of the second gradient on a fresh model. This checks both that the
 	 * once-compiled injection reads the owned loss-gradient buffer and that the final state is
 	 * restored before the first injection (the first sweep leaves the state at {@code r_0}).
@@ -655,7 +639,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Population p = new Population(73, true);
 		PackedCollection projection = uniform(new Random(5), -0.1, 0.1, 4, N);
 		Harness h = new Harness(p.population, 10, 5, tanhReadout(p.population, projection), 4);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		Random random = new Random(12);
 		PackedCollection g1 = uniform(random, -1.0, 1.0, 2, 4);
 		PackedCollection g2 = uniform(random, -1.0, 1.0, 2, 4);
@@ -666,7 +650,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Map<String, double[]> repeated = h.snapshot();
 
 		Harness fresh = new Harness(p.population, 10, 5, tanhReadout(p.population, projection), 4);
-		fresh.captureAll();
+		fresh.model.setParameterUpdate(fresh.recorder);
 		complete(fresh.model.submitForward(null, h.drive, h.initial));
 		complete(fresh.model.submitBackward(null, g2));
 		assertSameGradients(fresh.snapshot(), repeated, 1e-9);
@@ -685,8 +669,8 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Population p = new Population(74, true);
 		Harness waited = new Harness(p.population, 10, 5, identityReadout(p.population), 5);
 		Harness chained = new Harness(p.population, 10, 5, identityReadout(p.population), 5);
-		waited.captureAll();
-		chained.captureAll();
+		waited.model.setParameterUpdate(waited.recorder);
+		chained.model.setParameterUpdate(chained.recorder);
 		Random random = new Random(13);
 		PackedCollection otherDrive = driveSequence(random, 10);
 		PackedCollection g1 = uniform(random, -1.0, 1.0, 2, 4);
@@ -719,7 +703,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		Population p = new Population(74, true);
 		PackedCollection projection = uniform(new Random(6), -0.1, 0.1, 4, N);
 		Harness h = new Harness(p.population, 10, 5, tanhReadout(p.population, projection), 5);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		h.loss();
 		h.backward();
 		Map<String, double[]> untouched = h.snapshot();
@@ -769,8 +753,8 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		HookedLinearSystem hooked = new HookedLinearSystem(matrix);
 		Harness a = new Harness(plain, 10, 2, identityReadout(plain), 8);
 		Harness b = new Harness(hooked, 10, 2, identityReadout(hooked), 8);
-		a.captureAll();
-		b.captureAll();
+		a.model.setParameterUpdate(a.recorder);
+		b.model.setParameterUpdate(b.recorder);
 
 		assertEquals(a.loss(), b.loss(), 1e-9);
 		Assert.assertArrayEquals(a.model.getOutput().toArray(), b.model.getOutput().toArray(), 1e-9);
@@ -800,7 +784,7 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 		early.model.destroy();
 
 		Harness h = new Harness(p.population, 5, 5, identityReadout(p.population), 1);
-		h.captureAll();
+		h.model.setParameterUpdate(h.recorder);
 		h.loss();
 		h.backward();
 		PackedCollection output = h.model.getOutput();

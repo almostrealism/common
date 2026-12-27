@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -65,6 +66,36 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 		this.sampleRate = sampleRate;
 	}
 
+	/** Returns the number of notes in each batch. */
+	public int getN() { return n; }
+
+	/** Returns the samples per note after resampling, the width of each note's row. */
+	public int getTargetLength() { return targetLength; }
+
+	/** Returns the audio sample rate in Hz. */
+	public int getSampleRate() { return sampleRate; }
+
+	/**
+	 * Returns the note each flat output sample belongs to: element {@code i} of the
+	 * {@code [n * targetLength]} result is the row of sample {@code i} in the
+	 * {@code [n, targetLength]} batch (see {@link #gridIndex(TraversalPolicy, int)}).
+	 *
+	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
+	 */
+	public CollectionProducer noteIndex() {
+		return gridIndex(shape(n, targetLength), 0).reshape(shape(n * targetLength));
+	}
+
+	/**
+	 * Returns the position of each flat output sample within its note's row, before any sampling
+	 * offset (see {@link #effectiveSampleIdx}).
+	 *
+	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
+	 */
+	public CollectionProducer frameIndex() {
+		return gridIndex(shape(n, targetLength), 1).reshape(shape(n * targetLength));
+	}
+
 	/**
 	 * Generates the batched ADSR volume-envelope gain curves for all {@code n}
 	 * notes from per-note scalar parameters, reproducing the shape of
@@ -99,10 +130,8 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 									 PackedCollection samplingOffsets) {
 		int total = n * targetLength;
 
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
-		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
+		CollectionProducer noteIdx = noteIndex();
+		CollectionProducer sampleIdx = effectiveSampleIdx(frameIndex(), noteIdx, samplingOffsets, total);
 		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
 
 		CollectionProducer att = c(shape(total), cp(attack), noteIdx);
@@ -156,10 +185,8 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 									PackedCollection samplingOffsets) {
 		int total = n * targetLength;
 
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
-		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
+		CollectionProducer noteIdx = noteIndex();
+		CollectionProducer sampleIdx = effectiveSampleIdx(frameIndex(), noteIdx, samplingOffsets, total);
 		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
 
 		CollectionProducer dr = c(shape(total), cp(mainDuration), noteIdx);

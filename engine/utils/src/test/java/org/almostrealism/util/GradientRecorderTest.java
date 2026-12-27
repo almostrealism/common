@@ -26,8 +26,8 @@ import java.util.List;
 /**
  * Tests for {@link GradientRecorder} and {@link TestFeatures#assertGradientMatches}: the recorder
  * copies each gradient it is wired with into a buffer of the weight's shape without touching the
- * weight, overwrites that buffer on every pass, and identifies a weight's gradient by its size only
- * when exactly one recorded gradient has that size; the assertion rejects a gradient that differs
+ * weight, overwrites that buffer on every pass, and identifies a weight's gradient by its size or
+ * its name only when exactly one recorded gradient has it; the assertion rejects a gradient that differs
  * from its estimate and one that is trivially zero.
  */
 public class GradientRecorderTest extends TestSuiteBase implements ModelTestFeatures {
@@ -101,6 +101,39 @@ public class GradientRecorderTest extends TestSuiteBase implements ModelTestFeat
 		recorder.apply("b", p(new PackedCollection(shape(2, 2))), p(new PackedCollection(shape(2, 2))));
 
 		assertFails("2 gradients were recorded", () -> recorder.gradientOfSize(4));
+	}
+
+	/**
+	 * Weights of the same size are told apart by the name each was wired with; a name that was not
+	 * wired, or was wired twice, identifies no gradient.
+	 */
+	@Test(timeout = 60000)
+	public void identifiesEachGradientByName() {
+		PackedCollection weight = new PackedCollection(shape(2));
+		GradientRecorder recorder = new GradientRecorder();
+		recorder.apply("a", p(weight), p(PackedCollection.of(1.0, -1.0))).get().run();
+		recorder.apply("b", p(weight), p(PackedCollection.of(2.0, -3.0))).get().run();
+
+		Assert.assertEquals(List.of("a", "b"), recorder.getNames());
+		Assert.assertArrayEquals(new double[] {1.0, -1.0}, recorder.gradientOf("a"), 1e-6);
+		Assert.assertArrayEquals(new double[] {2.0, -3.0}, recorder.gradientOf("b"), 1e-6);
+		assertFails("no gradient was recorded", () -> recorder.gradientOf("c"));
+
+		recorder.apply("a", p(weight), p(PackedCollection.of(0.0, 0.0)));
+		assertFails("2 gradients were recorded", () -> recorder.gradientOf("a"));
+	}
+
+	/** Destroying the recorder releases the gradients it recorded, and not the weight. */
+	@Test(timeout = 60000)
+	public void destroyReleasesTheRecordedGradients() {
+		PackedCollection weight = PackedCollection.of(1.0, 2.0);
+		List<PackedCollection> recorded = new ArrayList<>();
+		GradientRecorder recorder = gradientRecorder(recorded);
+		recorder.apply("w", p(weight), p(PackedCollection.of(1.0, -1.0))).get().run();
+
+		recorder.destroy();
+		Assert.assertTrue(recorded.get(0).isDestroyed());
+		Assert.assertFalse(weight.isDestroyed());
 	}
 
 	/** A gradient within the relative tolerance of a non-trivial estimate passes. */

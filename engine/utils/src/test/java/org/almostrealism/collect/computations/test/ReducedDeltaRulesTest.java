@@ -592,6 +592,49 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * An extremum with any constant, not only zero, is one computation in either operand order and
+	 * however the constant is written, and has one derivative: zero where the operands are equal.
+	 */
+	@Test(timeout = 60000)
+	public void extremumWithConstantIgnoresOperandOrder() {
+		PackedCollection values = PackedCollection.of(-1.5, 0.25, 2.5, 0.25, 0.0);
+		CollectionProducer x = cp(values).traverseEach();
+
+		for (CollectionProducer bound : new CollectionProducer[] {
+				c(0.25), constant(shape(x), 0.25), c(0.25).reshape(shape(1, 1)) }) {
+			String form = bound.describe() + " " + shape(bound);
+			Assert.assertNotNull(form, Signature.of(max(x, bound)));
+			Assert.assertEquals(form, Signature.of(max(x, c(0.25))), Signature.of(max(x, bound)));
+			Assert.assertEquals(form, Signature.of(max(x, c(0.25))), Signature.of(max(bound, x)));
+			Assert.assertEquals(form, Signature.of(min(x, c(0.25))), Signature.of(min(x, bound)));
+			Assert.assertEquals(form, Signature.of(min(x, c(0.25))), Signature.of(min(bound, x)));
+			Assert.assertEquals(form, shape(x), shape(max(bound, x)));
+		}
+
+		Assert.assertNotEquals(Signature.of(max(x, c(0.25))), Signature.of(max(x, c(0.5))));
+
+		assertElementwise(v -> max(v, c(0.25)), values, v -> v > 0.25 ? 1.0 : 0.0);
+		assertElementwise(v -> max(c(0.25), v), values, v -> v > 0.25 ? 1.0 : 0.0);
+		assertElementwise(v -> min(v, c(0.25)), values, v -> v < 0.25 ? 1.0 : 0.0);
+		assertElementwise(v -> min(c(0.25), v), values, v -> v < 0.25 ? 1.0 : 0.0);
+	}
+
+	/**
+	 * A constant operand whose shape does not broadcast with the other operand is rejected as any
+	 * other such operand is, rather than being stretched to fit because its value is known.
+	 */
+	@Test(timeout = 60000)
+	public void extremumRejectsMismatchedConstant() {
+		CollectionProducer x = cp(new PackedCollection(shape(4)).randnFill());
+
+		for (CollectionProducer mismatched : new CollectionProducer[] {
+				cp(new PackedCollection(shape(3))), zeros(shape(3)), constant(shape(3), 0.25) }) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> max(x, mismatched));
+			Assert.assertThrows(IllegalArgumentException.class, () -> min(mismatched, x));
+		}
+	}
+
+	/**
 	 * A zero operand that sets the shape of the result still does: a single value rectified
 	 * against a collection of zeros is repeated at every position, and its output-reduced delta
 	 * gathers the weight of all of them.

@@ -635,13 +635,15 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * aligned operands share, as every other element-wise operation does: {@code max(c(1.0), x)}
 	 * has the shape of {@code x}, as {@code max(x, c(1.0))} does.
 	 *
-	 * <p>An extremum with zero does not depend on the order of its operands or on how the zero
-	 * is written. A zero first operand is taken as the second. A zero no larger than the other
-	 * operand is replaced, before the operands are aligned, by the zeros of that operand's shape,
-	 * so a single zero is not repeated up to the other operand's size, and any other zero operand
-	 * is held as the zeros of the result shape (when that shape has a fixed count). So
-	 * {@code max(0, x)}, {@code max(x, 0)} and {@code max(x, zeros(shape(x)))} build the same
-	 * computation, with the same signature and derivative.</p>
+	 * <p>An extremum with a constant does not depend on the order of its operands or on how the
+	 * constant is written. A constant first operand is taken as the second. A constant that
+	 * broadcasts into the other operand is replaced, before the operands are aligned, by the
+	 * constant of that operand's shape, and any other constant operand is held as the constant of
+	 * the result shape once aligned (when that shape has a fixed count). So {@code max(c(v), x)},
+	 * {@code max(x, c(v))} and {@code max(x, constant(shape(x), v))} build the same computation,
+	 * with the same signature and derivative, for zero as for every other value. The order of two
+	 * operands that both vary is part of the request, as it is for a sum: it decides which of two
+	 * equal operands is selected.</p>
 	 *
 	 * @param maximum true for the maximum, false for the minimum
 	 * @param a       the first collection producer
@@ -650,13 +652,15 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	private CollectionProducer extremum(boolean maximum, Producer<PackedCollection> a,
 										Producer<PackedCollection> b) {
-		Producer<PackedCollection> first = Algebraic.isZero(a) ? b : a;
-		Producer<PackedCollection> second = Algebraic.isZero(a) ? a : b;
+		boolean exchange = constantValue(a).isPresent() && constantValue(b).isEmpty();
+		Producer<PackedCollection> first = exchange ? b : a;
+		Producer<PackedCollection> second = exchange ? a : b;
 
-		TraversalPolicy firstShape = shape(first);
-		if (Algebraic.isZero(second) && firstShape.isFixedCount()
-				&& shape(second).getTotalSizeLong() <= firstShape.getTotalSizeLong()) {
-			second = zeros(firstShape);
+		TraversalPolicy target = shape(first);
+		TraversalPolicy source = shape(second);
+		if (source.getCountLong() <= target.getCountLong() &&
+				(source.getTotalSizeLong() == 1 || source.broadcastsInto(target))) {
+			second = extremumOperand(target, second);
 		}
 
 		return compute((shape, args) ->
@@ -668,17 +672,30 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 
 	/**
 	 * Returns the form in which an operand of an {@link #max(Producer, Producer) extremum} is
-	 * held: the zeros of the result shape for an operand that is {@link Algebraic#isZero() zero},
-	 * and otherwise the operand itself. A result whose count is variable has no zeros of a
-	 * definite size, so its operands are held as given.
+	 * held: the constant of the given shape for an operand that has one value at every position,
+	 * and otherwise the operand itself. A shape whose count is variable has no constant of a
+	 * definite size, so an operand is then held as given.
 	 *
-	 * @param shape   the shape of the result
-	 * @param operand the operand, already aligned with the result
+	 * @param shape   the shape to hold a constant operand in
+	 * @param operand the operand, which broadcasts into {@code shape}
 	 * @return the operand to compute with
 	 */
 	private Producer<PackedCollection> extremumOperand(TraversalPolicy shape,
 													   Producer<PackedCollection> operand) {
-		return shape.isFixedCount() && Algebraic.isZero(operand) ? zeros(shape) : operand;
+		OptionalDouble value = constantValue(operand);
+		if (value.isEmpty() || !shape.isFixedCount()) return operand;
+		return value.getAsDouble() == 0.0 ? zeros(shape) : constant(shape, value.getAsDouble());
+	}
+
+	/**
+	 * Returns the value a producer is known to have at every position: zero for a producer that is
+	 * {@link Algebraic#isZero() zero}, and otherwise its {@link Algebraic#getConstant() constant}.
+	 *
+	 * @param value the producer to examine
+	 * @return the constant value, or empty if the producer is not known to be constant
+	 */
+	private OptionalDouble constantValue(Producer<PackedCollection> value) {
+		return Algebraic.isZero(value) ? OptionalDouble.of(0.0) : Algebraic.getConstant(value);
 	}
 
 	/**

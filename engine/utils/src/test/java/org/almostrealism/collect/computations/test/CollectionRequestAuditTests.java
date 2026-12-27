@@ -127,6 +127,18 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	}
 
 	/**
+	 * An extremum with any other constant is one program too: {@code max(c(v), x)} compiles to the
+	 * program of {@code max(x, c(v))}, and {@code min(c(v), x)} to that of {@code min(x, c(v))}.
+	 */
+	@Test(timeout = 60000)
+	public void extremumWithConstantIsOneProgram() {
+		PackedCollection x = values();
+		assertSameProgram(max(cp(x), c(0.25)), max(c(0.25), cp(x)));
+		assertSameProgram(max(cp(x), c(0.25)), max(constant(x.getShape(), 0.25), cp(x)));
+		assertSameProgram(min(cp(x), c(0.25)), min(c(0.25), cp(x)));
+	}
+
+	/**
 	 * Finding: the square of {@code x} is a product through {@code sq(x)} and a power through
 	 * {@code pow(x, 2)} (and {@code x.pow(2)}). The two are simplified to the same kernel source,
 	 * but they are different computations.

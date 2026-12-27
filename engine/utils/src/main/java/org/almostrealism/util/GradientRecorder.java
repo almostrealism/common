@@ -16,6 +16,8 @@
 
 package org.almostrealism.util;
 
+import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -24,6 +26,7 @@ import org.almostrealism.layers.ParameterUpdate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * A {@link ParameterUpdate} that leaves every weight unchanged and instead records the gradient it
@@ -45,12 +48,18 @@ import java.util.function.Supplier;
  * double[] gradient = recorder.gradientOfSize(weight.getShape().getTotalSize());
  * }</pre>
  *
+ * <p>A trainer that names each weight distinctly, as {@link org.almostrealism.model.TrajectoryModel}
+ * does, is asked for a gradient by that name instead (see {@link #gradientOf(String)}).</p>
+ *
  * @see ModelTestFeatures#gradientRecorder(List)
  */
-public class GradientRecorder implements ParameterUpdate<PackedCollection>, CodeFeatures {
+public class GradientRecorder implements ParameterUpdate<PackedCollection>, CodeFeatures, Destroyable {
 
 	/** The recorded gradients, one per weight, in the order the model wired their updates. */
 	private final List<PackedCollection> gradients;
+
+	/** The name each weight was wired with, in the order of {@link #gradients}. */
+	private final List<String> names;
 
 	/** Creates a recorder that holds the gradients it records itself. */
 	public GradientRecorder() {
@@ -67,6 +76,7 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 */
 	GradientRecorder(List<PackedCollection> gradients) {
 		this.gradients = gradients;
+		this.names = new ArrayList<>();
 	}
 
 	/**
@@ -83,6 +93,7 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 									Producer<PackedCollection> gradient) {
 		PackedCollection buffer = new PackedCollection(shape(weights));
 		gradients.add(buffer);
+		names.add(name);
 		return a(name + " (recorded gradient)", p(buffer.each()),
 				c(gradient).reshape(buffer.getShape()).each());
 	}
@@ -98,17 +109,58 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 * @throws AssertionError unless exactly one recorded gradient has {@code size} values
 	 */
 	public double[] gradientOfSize(int size) {
-		List<PackedCollection> matches = gradients.stream()
+		return only("weight of " + size + " values", gradients.stream()
 				.filter(gradient -> gradient.getShape().getTotalSize() == size)
-				.toList();
+				.toList());
+	}
 
+	/**
+	 * Returns the gradient most recently recorded for the one weight wired with the given name,
+	 * flattened. A weight that is frozen is never wired, so it has no gradient to return.
+	 *
+	 * @param name the name the model gave {@link #apply} for the weight
+	 * @return the weight's gradient, flattened
+	 * @throws AssertionError unless exactly one weight was wired with {@code name}
+	 */
+	public double[] gradientOf(String name) {
+		return only("weight named " + name, IntStream.range(0, names.size())
+				.filter(i -> names.get(i).equals(name))
+				.mapToObj(gradients::get)
+				.toList());
+	}
+
+	/**
+	 * Returns the name of every weight whose gradient is recorded, in the order the model wired them.
+	 *
+	 * @return the names, which a caller cannot modify
+	 */
+	public List<String> getNames() { return List.copyOf(names); }
+
+	/**
+	 * Returns the values of the only gradient that matches a description.
+	 *
+	 * @param description the weight that was asked for, used in the error message
+	 * @param matches     the recorded gradients that match it
+	 * @return the gradient, flattened
+	 * @throws AssertionError unless there is exactly one match
+	 */
+	private static double[] only(String description, List<PackedCollection> matches) {
 		if (matches.isEmpty()) {
-			throw new AssertionError("no gradient was recorded for a weight of " + size + " values");
+			throw new AssertionError("no gradient was recorded for a " + description);
 		} else if (matches.size() > 1) {
-			throw new AssertionError(matches.size() + " gradients were recorded for weights of " + size
-					+ " values, so the size does not identify the weight");
+			throw new AssertionError(matches.size() + " gradients were recorded for a " + description
+					+ ", so it does not identify the weight");
 		}
 
 		return matches.get(0).doubleStream().toArray();
+	}
+
+	/**
+	 * Releases the recorded gradients. The model that was wired with this recorder must not run
+	 * another backward pass.
+	 */
+	@Override
+	public void destroy() {
+		Try.runAll(gradients.stream().map(gradient -> (Runnable) gradient::destroy).toList());
 	}
 }

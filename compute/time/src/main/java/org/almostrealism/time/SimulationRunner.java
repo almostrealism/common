@@ -727,8 +727,8 @@ public class SimulationRunner extends TemporalRunner {
 	 * single compiled operation list: a {@link CollectionFeatures#withRow row write} that replaces
 	 * row {@code index} of the buffer with the recorded values, assigned back over the buffer,
 	 * then an advance of the index. Each output element of the row write reads only its own
-	 * element of the buffer, so writing the buffer in the kernel that reads it is safe. The cost of a write is proportional to
-	 * {@code capacity * width}.</p>
+	 * element of the buffer, so writing the buffer in the kernel that reads it is safe. The cost of
+	 * a write is proportional to {@code capacity * width}.</p>
 	 */
 	public static class Recording implements Destroyable {
 		/** The number of steps between samples. */

@@ -47,12 +47,12 @@ import java.util.List;
  * are equal the second is the one selected, so the derivative of {@code max(x, 0)} at zero is
  * zero.</p>
  *
- * <p>An extremum with zero does not depend on the order of its operands or on how the zero is
- * written: {@link org.almostrealism.collect.ArithmeticFeatures} takes a zero first operand as the
- * second and holds a zero operand as the zeros of the result shape, so {@code max(0, x)} and
- * {@code max(x, 0)} are the same computation, with the same signature and derivative, as are
- * {@code min(0, x)} and {@code min(x, 0)}, whether the zero is a single value or a collection of
- * zeros.</p>
+ * <p>An extremum with a constant does not depend on the order of its operands or on how the
+ * constant is written: {@link org.almostrealism.collect.ArithmeticFeatures} takes a constant first
+ * operand as the second and holds a constant operand as the constant of the result shape, so
+ * {@code max(0, x)} and {@code max(x, 0)} are the same computation, with the same signature and
+ * derivative, as are {@code min(0.25, x)} and {@code min(x, 0.25)}, whether the constant is a
+ * single value or a collection holding it at every position.</p>
  *
  * @see AggregatedExtremumComputation
  * @see org.almostrealism.collect.CollectionFeatures#max(Producer, Producer)
