@@ -307,6 +307,26 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 		}
 	}
 
+	/**
+	 * A model whose first block has no backward cell at all is refused in the same way when asked to
+	 * return the input gradient, and the refused compile leaves the model able to run forward.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void missingBackwardCellIsRefused() {
+		Model model = new Model(shape(SIZE), new GradientRecorder());
+		model.add(new DefaultBlock(shape(SIZE), shape(SIZE), Cell.of((in, next) -> next.push(in)), null));
+		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(103)).evaluate()));
+
+		IllegalArgumentException refused =
+				Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(true, true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("input gradient"));
+
+		try (CompiledModel inference = model.compile(false)) {
+			PackedCollection first = inference.forward(pack(1.0, 2.0, 3.0));
+			Assert.assertEquals(SIZE, first.getShape().getTotalSize());
+		}
+	}
+
 	/** A sum that would be part of itself has no order in which it could be computed. */
 	@Test(timeout = 60000)
 	public void selfContributionIsRejected() {

@@ -402,8 +402,9 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param returnGradient {@code true} to allocate and return the input gradient after backward
 	 * @param profile        operation profile for timing instrumentation; may be {@code null}
 	 * @return a compiled, ready-to-run model
-	 * @throws IllegalArgumentException if the input gradient is requested and the first block does not
-	 *                                  keep the receptor for it, so that it would never be written
+	 * @throws IllegalArgumentException if the input gradient is requested and the first block has no
+	 *                                  backward cell or does not keep the receptor for it, so that it
+	 *                                  would never be written
 	 */
 	public static CompiledModel compile(Model model,
 										boolean backprop, boolean returnGradient,
@@ -435,7 +436,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 		PackedCollection gradOut;
 		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
-		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
+		Receptor<PackedCollection> existingBackwardReceptor = firstBackward == null ? null : firstBackward.getReceptor();
 
 		Receptor<PackedCollection> gradientReceptor;
 
@@ -443,7 +444,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			gradOut = new PackedCollection(model.firstBlock().getInputShape());
 			gradientReceptor = out ->
 					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
-			firstBackward.setReceptor(gradientReceptor);
+			if (firstBackward != null) firstBackward.setReceptor(gradientReceptor);
 		} else {
 			gradOut = null;
 			gradientReceptor = null;
@@ -460,7 +461,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		MemorySharingRegime retainedMemory = null;
 
 		try {
-			if (returnGradient && firstBackward.getReceptor() != gradientReceptor) {
+			if (returnGradient && (firstBackward == null || firstBackward.getReceptor() != gradientReceptor)) {
 				throw new IllegalArgumentException("The input gradient cannot be returned, because "
 						+ Named.nameOf(model.firstBlock()) + " does not propagate a gradient to its input");
 			}
@@ -513,7 +514,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			output.destroy();
 
 			if (returnGradient) {
-				firstBackward.setReceptor(existingBackwardReceptor);
+				if (firstBackward != null) firstBackward.setReceptor(existingBackwardReceptor);
 				gradOut.destroy();
 			}
 
