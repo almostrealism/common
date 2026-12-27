@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
@@ -38,6 +39,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -149,8 +152,29 @@ public class SettledCiHandlerTest extends TestSuiteBase {
 
     /** Builds the handler under test over one workstream and a fixed request body. */
     private static SettledCiHandler handler(Workstream ws, GitHubProxyHandler github, String body) {
-        return new SettledCiHandler(id -> WORKSTREAM_ID.equals(id) ? ws : null, github,
+        return new SettledCiHandler(id -> WORKSTREAM_ID.equals(id) ? ws : null, () -> null, github,
                 new FixedBodyReader(body));
+    }
+
+    /** Opens an empty job store in a new directory. */
+    private static JobStatsStore jobStore() throws IOException {
+        JobStatsStore store = new JobStatsStore(
+                Files.createTempDirectory("settled-ci").resolve("stats").toString());
+        store.initialize();
+        return store;
+    }
+
+    /** Settles {@link #settledEvent} over a controller that dispatched its job to work in {@code repoUrl}. */
+    private static CiTrigger.Outcome settleJobIn(String repoUrl, Workstream ws, GitHubProxyHandler github)
+            throws IOException {
+        JobStatsStore store = jobStore();
+        try {
+            store.recordJobSubmitted("job-1", WORKSTREAM_ID, "review", null, null, Instant.now(), BRANCH, repoUrl);
+            return new SettledCiHandler(id -> ws, () -> store, github, new FixedBodyReader(null))
+                    .onJobCompleted(WORKSTREAM_ID, settledEvent());
+        } finally {
+            store.close();
+        }
     }
 
     /** The request body naming {@link #BRANCH}. */
@@ -306,15 +330,14 @@ public class SettledCiHandlerTest extends TestSuiteBase {
      * starts that repository's settled CI alone: the review of the workstream's
      * own pull request has not settled.
      */
-    @Test(timeout = 10000)
-    public void jobCompletionInADependentRepositoryStartsItsOwnRunAlone() {
+    @Test(timeout = 30000)
+    public void jobCompletionInADependentRepositoryStartsItsOwnRunAlone() throws IOException {
         String dependent = "https://github.com/almostrealism/dependent.git";
         Workstream ws = workstream("deployment:test");
         ws.setDependentRepos(List.of(dependent));
         RecordingGitHub github = new RecordingGitHub();
 
-        CiTrigger.Outcome outcome = handler(ws, github, null)
-                .onJobCompleted(WORKSTREAM_ID, settledEvent().withRepoUrl(dependent));
+        CiTrigger.Outcome outcome = settleJobIn(dependent, ws, github);
 
         assertEquals(CiTrigger.Outcome.STARTED, outcome);
         assertEquals(List.of("almostrealism/dependent@" + BRANCH), github.deployed);
@@ -324,15 +347,45 @@ public class SettledCiHandlerTest extends TestSuiteBase {
      * A job that worked in a repository the workstream does not list settles
      * that repository only: the workstream's own run is not started for it.
      */
-    @Test(timeout = 10000)
-    public void jobCompletionInAnUnlistedRepositoryDoesNotStartThePrimary() {
+    @Test(timeout = 30000)
+    public void jobCompletionInAnUnlistedRepositoryDoesNotStartThePrimary() throws IOException {
         RecordingGitHub github = new RecordingGitHub();
-        CiTrigger.Outcome outcome = handler(workstream("deployment:test"), github, null)
-                .onJobCompleted(WORKSTREAM_ID,
-                        settledEvent().withRepoUrl("https://github.com/almostrealism/unlisted.git"));
+        CiTrigger.Outcome outcome = settleJobIn("https://github.com/almostrealism/unlisted.git",
+                workstream("deployment:test"), github);
 
         assertEquals(CiTrigger.Outcome.STARTED, outcome);
         assertEquals(List.of("almostrealism/unlisted@" + BRANCH), github.deployed);
+    }
+
+    /** A job recorded for the workstream's own repository starts that repository's settled CI. */
+    @Test(timeout = 30000)
+    public void jobRecordedForTheOwnRepositoryStartsThePrimary() throws IOException {
+        RecordingGitHub github = new RecordingGitHub();
+        assertEquals(CiTrigger.Outcome.STARTED,
+                settleJobIn(COMMON_REPO, workstream("deployment:test"), github));
+        assertEquals(List.of("almostrealism/common@" + BRANCH), github.deployed);
+    }
+
+    /**
+     * When the job's record is missing or the store cannot be read, which
+     * repository settled is unknown: nothing is started, the workstream's own
+     * run least of all, and the outcome is a failure.
+     */
+    @Test(timeout = 30000)
+    public void jobWithoutAReadableRecordStartsNothing() throws IOException {
+        RecordingGitHub github = new RecordingGitHub();
+        JobStatsStore store = jobStore();
+        SettledCiHandler handler = new SettledCiHandler(id -> workstream("deployment:test"), () -> store,
+                github, new FixedBodyReader(null));
+        try {
+            assertEquals(CiTrigger.Outcome.FAILED,
+                    handler.onJobCompleted(WORKSTREAM_ID, settledEvent()));
+        } finally {
+            store.close();
+        }
+        assertEquals(CiTrigger.Outcome.FAILED,
+                handler.onJobCompleted(WORKSTREAM_ID, settledEvent()));
+        assertTrue(github.deployed.isEmpty());
     }
 
     /**

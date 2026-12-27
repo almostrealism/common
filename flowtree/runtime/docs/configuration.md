@@ -682,7 +682,7 @@ default: super.set(key, value);  // Delegates to GitManagedJob
 
 ### Factory Wire Protocol
 
-The `ClaudeCodeJob.Factory` also participates in wire serialization. It extends `AbstractJobFactory` which provides its own `encode()`/`set()` mechanism based on a properties map. The Factory stores its configuration as properties via `set(String, String)`, which both stores in the properties map and updates the local field:
+The `ClaudeCodeJob.Factory` also participates in wire serialization. It extends `GitManagedJobFactory`, and through it `AbstractJobFactory`, which provides its own `encode()`/`set()` mechanism based on a properties map. The Factory stores its configuration as properties via `set(String, String)`, which both stores in the properties map and updates the local field:
 
 ```java
 public void setTargetBranch(String targetBranch) {

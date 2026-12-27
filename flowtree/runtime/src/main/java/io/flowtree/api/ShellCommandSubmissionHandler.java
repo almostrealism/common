@@ -134,8 +134,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
         if (listener != null && listener.getDefaultWorkspacePath() != null) {
             factory.setDefaultWorkspacePath(listener.getDefaultWorkspacePath());
         }
-        Map<String, String> labels = workstream.requiredLabelsWith(requiredLabels);
-        for (Map.Entry<String, String> entry : labels.entrySet()) {
+        for (Map.Entry<String, String> entry : workstream.requiredLabelsWith(requiredLabels).entrySet()) {
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }
         String jobUrl = workstream.jobUrl(listeningPort.getAsInt(), jobId);
@@ -147,7 +146,7 @@ final class ShellCommandSubmissionHandler implements ConsoleFeatures {
                 jobId, ShellCommandJob.summarizeCommand(command));
         startEvent.withGitInfo(factory.getTargetBranch(), null, null, null, false);
         lifecycle.recordSubmitted(factory, null, workstream.getWorkstreamId(), startEvent.getDescription(),
-                null, labels, Instant.now());
+                null, Instant.now());
         notifiers.completionListener(workstream.getWorkstreamId())
                 .onJobSubmitted(workstream.getWorkstreamId(), startEvent);
 

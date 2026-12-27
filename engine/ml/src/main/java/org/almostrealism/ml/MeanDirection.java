@@ -18,6 +18,7 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.PackedCollection;
 
@@ -40,10 +41,12 @@ public class MeanDirection implements VectorFeatures, Destroyable {
 	private final TraversalPolicy vector;
 
 	/** The sum of the normalized embeddings added since the last {@link #clear()}. */
-	private final PackedCollection sum;
+	@Owned
+	private PackedCollection sum;
 
 	/** The normalized {@link #sum}, written by {@link #direction()}. */
-	private final PackedCollection direction;
+	@Owned
+	private PackedCollection direction;
 
 	/** The compiled assignment that writes the normalized {@link #sum} to {@link #direction}. */
 	private final Runnable finish;
@@ -97,11 +100,14 @@ public class MeanDirection implements VectorFeatures, Destroyable {
 		return direction;
 	}
 
+	/**
+	 * Forgets the embedding buffer last added, which belongs to the caller and is not released,
+	 * and releases the {@link Owned} sum and direction buffers.
+	 */
 	@Override
 	public void destroy() {
-		sum.destroy();
-		direction.destroy();
 		accumulated = null;
 		accumulate = null;
+		Destroyable.super.destroy();
 	}
 }

@@ -87,24 +87,6 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertFalse(factory.isPushToOrigin());
 	}
 
-	/**
-	 * {@link Workstream#branchFor} keeps a named branch and means the default
-	 * branch for a null or empty one, and both job factories follow it: an
-	 * empty target branch is not carried onto a job as a branch named "".
-	 */
-	@Test(timeout = 10000)
-	public void emptyTargetBranchMeansTheDefault() {
-		Workstream workstream = configuredWorkstream();
-		assertEquals("ci/explicit", workstream.branchFor("ci/explicit"));
-		assertEquals("feature/default", workstream.branchFor(null));
-		assertEquals("feature/default", workstream.branchFor(""));
-		assertNull("no default branch leaves an unnamed one unset", new Workstream("ws", "C", "#c").branchFor(""));
-
-		assertEquals("feature/default", workstream.newJobFactory("prompt", "", null).getTargetBranch());
-		assertEquals("feature/default", workstream.newShellJobFactory("echo hi", "", null).getTargetBranch());
-		assertEquals("ci/explicit", workstream.newShellJobFactory("echo hi", "ci/explicit", null).getTargetBranch());
-	}
-
 	/** A workstream with no branch and no wall-clock setting leaves those unset. */
 	@Test(timeout = 10000)
 	public void unsetDefaultsStayUnset() {
@@ -164,7 +146,7 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertEquals("https://github.com/owner/other.git", factory.getRepoUrl());
 		assertEquals(List.of("https://github.com/owner/repo.git", "https://github.com/owner/dep.git"),
 				factory.getDependentRepos());
-		assertEquals("https://github.com/owner/dep.git", workstream.repositoryNamed("git@github.com:owner/dep.git"));
+		assertEquals("https://github.com/owner/dep.git", workstream.repoFor("git@github.com:owner/dep.git"));
 	}
 
 	/** A shell-job factory carries the repository, branch, and checkout location. */
@@ -190,6 +172,42 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 	public void shellJobExplicitTargetBranchOverridesDefault() {
 		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", "ci/explicit", null);
 		assertEquals("ci/explicit", factory.getTargetBranch());
+	}
+
+	/** An empty target branch names no branch, so both factories use the workstream default. */
+	@Test(timeout = 10000)
+	public void emptyTargetBranchFallsBackToDefault() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("feature/default", workstream.newJobFactory("prompt", "", null).getTargetBranch());
+		assertEquals("feature/default", workstream.newShellJobFactory("echo hi", "", null).getTargetBranch());
+	}
+
+	/** A named branch wins; a null or empty one falls back to the default, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void branchForPrefersNamedBranch() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("ci/explicit", workstream.branchFor("ci/explicit"));
+		assertEquals("feature/default", workstream.branchFor(null));
+		assertEquals("feature/default", workstream.branchFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("ci/explicit", bare.branchFor("ci/explicit"));
+		assertNull(bare.branchFor(null));
+		assertNull(bare.branchFor(""));
+	}
+
+	/** A named repository wins; a null or empty one falls back to the workstream's, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void repoForPrefersNamedRepository() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("https://github.com/owner/dep.git", workstream.repoFor("https://github.com/owner/dep.git"));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(null));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("https://github.com/owner/dep.git", bare.repoFor("https://github.com/owner/dep.git"));
+		assertNull(bare.repoFor(null));
+		assertNull(bare.repoFor(""));
 	}
 
 	/** Submission labels replace the workstream defaults; absent ones fall back to them. */

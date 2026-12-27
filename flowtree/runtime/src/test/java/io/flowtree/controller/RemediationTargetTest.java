@@ -54,7 +54,7 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(own, RemediationTarget.of(workstream(), "git@github.com:acme/widgets.git"));
 
         Assert.assertEquals("a blank repository is the workstream's own", own, new RemediationTarget("ws-1", " "));
-        Assert.assertEquals(PRIMARY, workstream().repositoryNamed(own.repoUrl()));
+        Assert.assertEquals(PRIMARY, workstream().repoFor(own.repoUrl()));
         Assert.assertEquals(List.of(COMPANION), workstream().companions(own.repoUrl()));
     }
 
@@ -82,7 +82,7 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(target, RemediationTarget.of(workstream(), "git@github.com:acme/gadgets.git"));
 
         Assert.assertEquals("ws-1", target.workstreamId());
-        Assert.assertEquals(COMPANION, workstream().repositoryNamed(target.repoUrl()));
+        Assert.assertEquals(COMPANION, workstream().repoFor(target.repoUrl()));
         Assert.assertEquals(List.of(PRIMARY), workstream().companions(target.repoUrl()));
     }
 
@@ -98,7 +98,7 @@ public class RemediationTargetTest extends TestSuiteBase {
         Assert.assertEquals(target, RemediationTarget.of(workstream(), "git@github.com:acme/sprockets.git"));
         Assert.assertEquals("ws-1", target.workstreamId());
         Assert.assertEquals(other, target.repoUrl());
-        Assert.assertEquals(other, workstream().repositoryNamed(target.repoUrl()));
+        Assert.assertEquals(other, workstream().repoFor(target.repoUrl()));
         Assert.assertEquals(List.of(PRIMARY, COMPANION), workstream().companions(target.repoUrl()));
     }
 
@@ -110,6 +110,6 @@ public class RemediationTargetTest extends TestSuiteBase {
         Workstream relisted = workstream();
         relisted.setDependentRepos(List.of(ssh));
         Assert.assertEquals(before, RemediationTarget.of(relisted, COMPANION));
-        Assert.assertEquals(ssh, relisted.repositoryNamed(before.repoUrl()));
+        Assert.assertEquals(ssh, relisted.repoFor(before.repoUrl()));
     }
 }

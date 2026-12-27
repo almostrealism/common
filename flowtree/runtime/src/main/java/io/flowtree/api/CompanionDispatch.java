@@ -17,6 +17,7 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.controller.RemediationSubmission;
 import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.submission.SkippedSubmission;
@@ -47,13 +48,15 @@ import java.util.List;
  *       dependent-repository branch ({@link
  *       WorkstreamRegistrationHandler.Registration#matchedAsDependentRepo()})
  *       that declares its quality gates passed
- *       ({@link SettledCiHandler#declaresGatesPassed}), while the owner's primary repository has an open pull request on
- *       the branch, is skipped: that pull request's review loop covers both,
- *       and the response says so ({@code matchedAsDependentRepo}). When the
- *       owner's pull request cannot be looked up, nothing was decided: the
- *       submission fails with a {@code 503}, so an outage never starts a second
- *       agent and the submitter, or {@link BranchQueue} holding a queued entry,
- *       submits it again as it does after any other failure.</li>
+ *       ({@link RemediationSubmission#gatesPassed()}), while the owner's primary
+ *       repository has an open pull request on the branch, is skipped: that pull
+ *       request's review loop covers both, and the response says so
+ *       ({@code matchedAsDependentRepo}). When the owner's pull request cannot be
+ *       looked up, nothing was decided: the submission fails with a {@code 503},
+ *       so an outage never starts a second agent. The submitter sends it again;
+ *       an entry {@link BranchQueue} was starting is held until a person
+ *       releases it, since a lookup can fail for good (a missing token) as well
+ *       as for a moment.</li>
  *   <li><b>Companion work.</b> Any other companion submission — a check that
  *       failed on the companion pull request, a test failure, a merge
  *       conflict, a plan implementation, or a review the owner's loop does not
@@ -69,11 +72,10 @@ import java.util.List;
  * command checks out only the repository it names.</p>
  *
  * <p>Whether the submission may start beside the work already in flight on the
- * branch is not decided here: {@link BranchQueue#admit} — the one place a
- * submission is admitted to its branch — decides whether the branch is shared,
- * counts the work in flight there and holds a shared branch to one job at a time, honouring {@code queueOnBranch},
- * {@code concurrentOnBranch}, queue releases and blocked-job continuations as it
- * does on any branch.</p>
+ * branch is not decided here: {@link BranchQueue#admit}, the one place a
+ * submission is admitted to its branch, holds every branch to one job at a time.
+ * {@link BranchSubmissionGate} finds the work in flight across the workstreams
+ * that share the branch.</p>
  *
  * <p>Ordinary submissions for a branch nothing else commits to are unaffected.</p>
  */
@@ -98,7 +100,7 @@ final class CompanionDispatch implements ConsoleFeatures {
     /**
      * Decides a submission that resolved to {@code resolution}.
      *
-     * @param body         the raw submission body JSON
+     * @param submission   what the submission says of the remediation pass it may be
      * @param commits      whether the job commits to its branch
      * @param resolution   the successful resolution of the submission's workstream
      * @param branch       the branch the submission is for ({@link Workstream#branchFor})
@@ -106,8 +108,8 @@ final class CompanionDispatch implements ConsoleFeatures {
      * @return the response ending the submission, or {@code null} to dispatch it on
      *         the resolved workstream
      */
-    Response decide(String body, boolean commits, WorkstreamRegistrationHandler.Registration resolution,
-                    String branch, String repoUrl) {
+    Response decide(RemediationSubmission submission, boolean commits,
+                    WorkstreamRegistrationHandler.Registration resolution, String branch, String repoUrl) {
         Workstream workstream = resolution.workstream();
         String id = workstream.getWorkstreamId();
         List<String> peers = !commits || resolution.isNamed() ? List.of()
@@ -122,7 +124,7 @@ final class CompanionDispatch implements ConsoleFeatures {
         }
         if (!resolution.matchedAsDependentRepo()) return null;
 
-        BranchPullRequestState primaryPr = SettledCiHandler.declaresGatesPassed(body)
+        BranchPullRequestState primaryPr = submission.gatesPassed()
                 ? registrations.ownerPullRequestState(resolution, branch) : null;
         if (primaryPr == BranchPullRequestState.OPEN) {
             return skip(resolution.skipped("Branch " + branch + " of " + repoUrl

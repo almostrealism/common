@@ -379,10 +379,11 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         from another repository) means nobody was sent for this run's findings:
         the head is not marked a companion, it is marked as no agent sent."""
         result = self.submit_marking_the_cap(
-            '{"ok":true,"skipped":true,"matchedAsDependentRepo":true,'
-            '"workstreamId":"ws-owner","reason":"Work is in flight on branch '
-            'qa/defect-x (jobs j-running); a second agent is not dispatched beside it",'
-            '"inFlight":true,"inFlightJobIds":["j-running"]}')
+            '{"ok":true,"skipped":true,"reason":"Submission refused: branch '
+            'qa/defect-x of o/r (workstream ws-owner) is taken: work is already '
+            'in flight on it: job j-running on workstream ws-owner",'
+            '"refusal":"collision","blockingJobs":'
+            '[{"jobId":"j-running","workstreamId":"ws-owner"}]}')
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("submitted=false", self.outputs())
         calls = self._status_calls()

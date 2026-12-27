@@ -489,10 +489,10 @@ test check that failed on the companion pull request, a merge-conflict
 resolution, a review the owner's loop does not cover — is dispatched **on the
 owning workstream** (controller class `CompanionDispatch`), with this
 repository as the job's primary checkout, so the agent works where the
-findings are. It obeys the one-job-in-flight rule there: while the owner, or
-any other live workstream committing to the branch, has a job pending or
-running, the submission is skipped with `inFlight: true` and the job ids, and
-`submit-agent-job.sh` marks the commit as not sent. A submission resolved to a
+findings are. It obeys the one-job-in-flight rule there, as on every branch:
+while the owner, or any other workstream committing to the branch, has a job
+pending or running, the submission is skipped with `refusal: collision` and the
+`blockingJobs`, and `submit-agent-job.sh` marks the commit as not sent. A submission resolved to a
 workstream that shares the branch with another live workstream is refused
 with a 400 naming both. When GitHub could not say whether the owner's pull
 request is open, nothing is decided: the controller answers a companion's review

@@ -109,6 +109,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         statsStore = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
         statsStore.initialize();
         endpoint.setStatsStore(statsStore);
+        notifier.setStatsStore(statsStore);
         remediationStore = new RemediationStateStore(new File(dir, "remediation").getAbsolutePath());
         remediationStore.initialize();
         endpoint.setRemediationStore(remediationStore);
@@ -284,7 +285,10 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
                 remediationStore.get(PR).budgetExhausted(budget));
     }
 
-    /** A second review while the first is still waiting for a worker is refused, naming the job. */
+    /**
+     * A second review while the first is still waiting for a worker is refused
+     * by the submission path's branch gate, naming the job.
+     */
     @Test(timeout = 60000)
     public void reviewIsRefusedWhileAJobIsInFlight() {
         run("review", CHANNEL);
@@ -292,7 +296,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
         String reply = run("review", CHANNEL);
 
-        assertTrue(reply, reply.contains("already has a job in flight"));
+        assertTrue(reply, reply.contains("work is already in flight on it"));
         assertTrue(reply, reply.contains(first));
         assertEquals("only the first review is queued", 1, server.queued.size());
     }
@@ -300,12 +304,12 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
     /** A running job blocks the review the same way a pending one does. */
     @Test(timeout = 60000)
     public void reviewIsRefusedWhileAJobIsRunning() {
-        statsStore.recordJobSubmitted("job-running", WORKSTREAM_ID, "Earlier work", "test", null, Instant.now());
+        statsStore.recordJobSubmitted("job-running", WORKSTREAM_ID, "Earlier work", "test", null, Instant.now(), null, null);
         statsStore.recordJobStarted("job-running", WORKSTREAM_ID, "Earlier work", "node-1", Instant.now());
 
         String reply = run("review", CHANNEL);
 
-        assertTrue(reply, reply.contains("`job-running` running"));
+        assertTrue(reply, reply.contains("job job-running on workstream " + WORKSTREAM_ID));
         assertTrue(server.queued.isEmpty());
     }
 
@@ -405,9 +409,8 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
 
     /**
      * Two reviews requested at the same moment on the production submitter
-     * queue exactly one job: the workstream's reservation keeps the in-flight
-     * check and the submission that records the job from interleaving with
-     * another request's, so the second is refused.
+     * queue exactly one job: the workstream's reservation or the submission
+     * path's branch gate refuses the second.
      */
     @Test(timeout = 60000)
     public void concurrentReviewsQueueOneJob() throws InterruptedException {
@@ -443,7 +446,7 @@ public class StandardJobSubmitTest extends FlowTreeApiSubmitTestBase {
         String refusal = null;
         synchronized (concurrentReplies) {
             for (String reply : concurrentReplies) {
-                if (reply.contains("already has a job in flight")
+                if (reply.contains("work is already in flight on it")
                         || reply.contains("already being submitted")) {
                     refusal = reply;
                 }

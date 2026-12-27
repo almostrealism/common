@@ -706,10 +706,10 @@ repository and branch scope gate, because the workstream authorizes only its own
 and another workspace may own that one.
 
 A branch can also be shared through a workstream's `dependentRepos`, which its jobs check
-out on the same branch. The guard does not look for such workstreams: the controller
-does, for every submission from any source (`BranchQueue`), and answers `skipped: true`
-with `inFlightJobIds` when one of them has work in flight. The tool returns that answer
-with `next_steps` saying that no job was started.
+out on the same branch. The guard does not look for such workstreams: the controller's
+own check, described below, does. When the controller skips a submission for any other
+reason (`skipped: true`, for example a companion review its owner's pull request covers),
+the tool returns that answer with `next_steps` saying that no job was started.
 
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
@@ -747,6 +747,21 @@ reorder or wait: the job starts now, and the controller never queues it. Unlike
 caller decision, not a capability escalation, so an in-flight agent may set it. The
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
 refused by name.
+
+This guard is the early, readable refusal. The controller enforces the same rule itself,
+atomically, for every source that submits through `/api/submit` (this tool, CI, schedules,
+`/flowtree` commands; a person's channel message and a completion-listener wake-up do not): its
+`BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
+branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
+holds that branch, as its own branch or as a dependent repository's. Each job in flight is
+judged by the repository and branch recorded for it at submission, so a job sent to an
+explicit `targetBranch` on another workstream blocks that branch too. The tool forwards
+`concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
+and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
+`blocking_jobs`. When the controller cannot read which jobs are in flight it refuses with
+`refusal: "jobStateUnknown"` instead, reported as `ok=False` with that refusal: no job is
+known to block the branch, so the submission is retried once the controller's job store
+answers rather than queued or run beside one.
 
 ### Submission preflight
 
@@ -1550,7 +1565,7 @@ client on what to do next:
 {
     "ok": true,
     "job_id": "task-abc123",
-    "workstream_id": "ws-rings",
+    "workstream_id": "ws-app",
     "next_steps": [
         "Use workstream_get_status to check job progress",
         "The agent will push commits to branch 'feature/my-work'"

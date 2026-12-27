@@ -16,11 +16,10 @@
 
 package io.flowtree.controller;
 
-import io.flowtree.job.JobFactory;
+import io.flowtree.jobs.GitManagedJobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 
 import java.time.Instant;
-import java.util.Map;
 
 /**
  * Owns the controller-side writes to {@link JobStatsStore} across a job's
@@ -134,15 +133,13 @@ public final class JobLifecycleRecorder {
      * @param workstreamId   the workstream the job belongs to
      * @param description    human-readable description, or {@code null}
      * @param submittedBy    the submitter identity, or {@code null} when unknown
-     * @param requiredLabels the node-routing labels the job was submitted with
      * @param submittedAt    the moment the controller accepted the job
      */
-    public void recordSubmitted(JobFactory factory, String submission, String workstreamId,
-                                String description, String submittedBy, Map<String, String> requiredLabels,
-                                Instant submittedAt) {
+    public void recordSubmitted(GitManagedJobFactory factory, String submission, String workstreamId,
+                                String description, String submittedBy, Instant submittedAt) {
         if (statsStore == null) return;
         statsStore.recordJobSubmitted(factory, submission, workstreamId, description, submittedBy,
-                requiredLabels, submittedAt);
+                submittedAt);
     }
 
     /**

@@ -18,7 +18,6 @@ package io.flowtree.jobs;
 
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.git.GitOperations;
-import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.Job;
 import org.almostrealism.io.Truncation;
 
@@ -521,7 +520,7 @@ public class ShellCommandJob extends GitManagedJob {
 	 * encode/decode round-trip performed when the factory is dispatched to a
 	 * remote node.</p>
 	 */
-	public static class Factory extends AbstractJobFactory {
+	public static class Factory extends GitManagedJobFactory {
 
 		/** Whether the single job has already been produced by {@link #nextJob()}. */
 		private boolean dispatched;
@@ -560,65 +559,6 @@ public class ShellCommandJob extends GitManagedJob {
 		}
 
 		/**
-		 * Returns the working directory the command runs in.
-		 *
-		 * @return the working directory path, or {@code null} if unset
-		 */
-		public String getWorkingDirectory() {
-			return GitManagedJob.base64Decode(get("workDir"));
-		}
-
-		/**
-		 * Sets the working directory the command runs in. When unset and a repo
-		 * URL is configured, the repository is cloned to a resolved location.
-		 *
-		 * @param workingDirectory the working directory path
-		 */
-		public void setWorkingDirectory(String workingDirectory) {
-			set("workDir", GitManagedJob.base64Encode(workingDirectory));
-		}
-
-		/**
-		 * Returns the repository URL cloned before the command runs.
-		 *
-		 * @return the repository URL, or {@code null} if unset
-		 */
-		public String getRepoUrl() {
-			return GitManagedJob.base64Decode(get("repoUrl"));
-		}
-
-		/**
-		 * Sets the repository URL to clone before the command runs.
-		 *
-		 * @param repoUrl the repository URL
-		 */
-		public void setRepoUrl(String repoUrl) {
-			set("repoUrl", GitManagedJob.base64Encode(repoUrl));
-		}
-
-		/**
-		 * Returns the default workspace path used when a repo URL is
-		 * configured but no explicit working directory is provided.
-		 *
-		 * @return the default workspace path, or {@code null} if unset
-		 */
-		public String getDefaultWorkspacePath() {
-			return GitManagedJob.base64Decode(get("defaultWsPath"));
-		}
-
-		/**
-		 * Sets the default workspace path used when a repo URL is configured
-		 * but no explicit working directory is provided. This is the parent
-		 * directory under which the repository is cloned, matching the
-		 * location every coding-agent job on the same workstream clones into.
-		 *
-		 * @param defaultWorkspacePath the absolute path for repo checkouts
-		 */
-		public void setDefaultWorkspacePath(String defaultWorkspacePath) {
-			set("defaultWsPath", GitManagedJob.base64Encode(defaultWorkspacePath));
-		}
-
-		/**
 		 * Returns whether the job's own workstream should be notified with a
 		 * wake-up job when the command completes.
 		 *
@@ -637,42 +577,6 @@ public class ShellCommandJob extends GitManagedJob {
 		 */
 		public void setSelfNotify(boolean selfNotify) {
 			set("selfNotify", Boolean.toString(selfNotify));
-		}
-
-		/**
-		 * Returns the branch checked out before the command runs.
-		 *
-		 * @return the target branch, or {@code null} if unset
-		 */
-		public String getTargetBranch() {
-			return GitManagedJob.base64Decode(get("branch"));
-		}
-
-		/**
-		 * Sets the branch to check out before the command runs.
-		 *
-		 * @param targetBranch the target branch
-		 */
-		public void setTargetBranch(String targetBranch) {
-			set("branch", GitManagedJob.base64Encode(targetBranch));
-		}
-
-		/**
-		 * Returns the workstream URL used for status reporting.
-		 *
-		 * @return the workstream URL, or {@code null} if unset
-		 */
-		public String getWorkstreamUrl() {
-			return GitManagedJob.base64Decode(get("workstreamUrl"));
-		}
-
-		/**
-		 * Sets the workstream URL used for status reporting.
-		 *
-		 * @param workstreamUrl the workstream URL
-		 */
-		public void setWorkstreamUrl(String workstreamUrl) {
-			set("workstreamUrl", GitManagedJob.base64Encode(workstreamUrl));
 		}
 
 		/**

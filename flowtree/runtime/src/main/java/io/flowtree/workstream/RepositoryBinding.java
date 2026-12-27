@@ -25,7 +25,6 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.function.BiFunction;
 
@@ -198,7 +197,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      *         repository it names, or {@code repoUrl} itself, without surrounding
      *         blanks, when this binding lists no such repository
      */
-    String repositoryNamed(String repoUrl) {
+    String repoFor(String repoUrl) {
         if (repoUrl == null || repoUrl.isBlank() || matchesRepo(repoUrl)) return this.repoUrl;
         String dependent = dependentNamed(repoUrl);
         return dependent != null ? dependent : repoUrl.strip();
@@ -217,7 +216,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     List<String> companions(String primaryRepo) {
         List<RepositoryUrl> listed = new ArrayList<>();
-        listed.add(new RepositoryUrl(repositoryNamed(primaryRepo)));
+        listed.add(new RepositoryUrl(repoFor(primaryRepo)));
         List<String> bound = new ArrayList<>();
         if (repoUrl != null) bound.add(repoUrl);
         if (dependentRepos != null) bound.addAll(dependentRepos);
@@ -233,7 +232,7 @@ final class RepositoryBinding implements ConsoleFeatures {
 
     /**
      * Returns the repositories a job on this binding checks out: its
-     * {@link #repositoryNamed primary checkout}, when there is one, followed by
+     * {@link #repoFor primary checkout}, when there is one, followed by
      * its {@link #companions}.
      *
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
@@ -241,7 +240,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      */
     List<String> checkouts(String primaryRepo) {
         List<String> checkouts = new ArrayList<>();
-        String primary = repositoryNamed(primaryRepo);
+        String primary = repoFor(primaryRepo);
         if (primary != null) checkouts.add(primary);
         checkouts.addAll(companions(primaryRepo));
         return checkouts;
@@ -256,7 +255,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      * @param primaryRepo the repository the job works in, or {@code null} for this binding's own
      */
     void configureCheckouts(CodingAgentJob.Factory factory, String primaryRepo) {
-        String primary = repositoryNamed(primaryRepo);
+        String primary = repoFor(primaryRepo);
         if (primary != null) factory.setRepoUrl(primary);
         factory.setDependentRepos(companions(primaryRepo));
     }
@@ -348,7 +347,7 @@ final class RepositoryBinding implements ConsoleFeatures {
      *                     use; {@code null} to derive it from the repository URL
      * @param baseBranch   the workstream's base branch; {@code null} for {@code master}
      * @param branch       the branch whose review loop settled
-     * @param settledRepo  the repository whose review settled ({@link #repositoryNamed});
+     * @param settledRepo  the repository whose review settled ({@link #repoFor});
      *                     {@code null} for the primary
      * @param expectedHead the head commit of the settled repository the loop settled
      *                     on, or {@code null} to start CI for whatever the head is
@@ -361,8 +360,8 @@ final class RepositoryBinding implements ConsoleFeatures {
                 || branch.equals(baseBranch != null ? baseBranch : "master")) {
             return null;
         }
-        String settled = repositoryNamed(settledRepo);
-        if (!Objects.equals(settled, repoUrl)) {
+        String settled = repoFor(settledRepo);
+        if (settled != null && !matchesRepo(settled)) {
             return startSettledCiForRepo(github, settled, null, branch, null, expectedHead);
         }
         List<String> open = new ArrayList<>();

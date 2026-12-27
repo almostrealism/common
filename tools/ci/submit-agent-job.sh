@@ -222,8 +222,10 @@
 #                       conflict, a review nothing else covers) is dispatched
 #                       by the controller on the owning workstream and reported
 #                       like any other created job. A skip because work is in
-#                       flight on the branch (`inFlight`, on the owning or any
-#                       other workstream that commits to it) sent nobody and is
+#                       flight on the branch (`refusal: collision`, on the
+#                       owning or any other workstream that commits to it), or
+#                       because the controller cannot read which jobs are
+#                       (`refusal: jobStateUnknown`), sent nobody and is
 #                       recorded as a failing `remediation-submitted` status.
 #                       When the owner's pull request could not be looked up,
 #                       the controller decided nothing and answers 503, which
@@ -713,10 +715,10 @@ if [ "$SKIPPED" = "true" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
-    # Work in flight on the branch: nobody was sent and nothing is known to
-    # cover this commit, so it is not recorded as a companion.
-    if [ "$(echo "$BODY" | jq -r '.inFlight == true')" = "true" ]; then
-        DEPENDENT=""
+    # The controller's collision reason is longer than a status description may
+    # be, so the status below names the blocking jobs instead.
+    if [ "$(echo "$BODY" | jq -r '.refusal // empty')" = "collision" ]; then
+        REASON="in flight on the branch: $(echo "$BODY" | jq -r '[.blockingJobs[]?.jobId] | join(", ")')"
     fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
     # job in flight means an agent is working; an owner-action hold sent nobody

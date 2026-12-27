@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.controller.RemediationSubmission;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
@@ -175,10 +176,17 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         JsonNode response = ok(submitCompanion(""));
 
         assertTrue(response.get("skipped").asBoolean());
-        assertTrue(response.get("inFlight").asBoolean());
-        Assert.assertEquals("job-running", response.get("inFlightJobIds").get(0).asText());
-        Assert.assertEquals("ws-owner", response.get("workstreamId").asText());
+        Assert.assertEquals(response.toString(), "collision", response.get("refusal").asText());
+        assertBlockedBy("job-running", "ws-owner", response);
         assertTrue(server.queued.isEmpty());
+    }
+
+    /** Asserts that one job, on the named workstream, is all that blocks the submission. */
+    private static void assertBlockedBy(String jobId, String workstreamId, JsonNode response) {
+        Assert.assertEquals(response.toString(), 1, response.get("blockingJobs").size());
+        JsonNode blocking = response.get("blockingJobs").get(0);
+        Assert.assertEquals(jobId, blocking.get("jobId").asText());
+        Assert.assertEquals(workstreamId, blocking.get("workstreamId").asText());
     }
 
     /**
@@ -235,9 +243,8 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-stray\""));
 
         assertTrue(response.toString(), response.get("skipped").asBoolean());
-        assertTrue(response.get("inFlight").asBoolean());
-        Assert.assertEquals(List.of("job-owner"),
-                MAPPER.convertValue(response.get("inFlightJobIds"), List.class));
+        Assert.assertEquals(response.toString(), "collision", response.get("refusal").asText());
+        assertBlockedBy("job-owner", "ws-owner", response);
         assertFalse("the stray is not a companion match", response.has("matchedAsDependentRepo"));
         assertTrue(server.queued.isEmpty());
     }
@@ -326,8 +333,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
 
         JsonNode response = ok(submitCompanion(",\"workstreamId\":\"ws-owner\""));
 
-        assertTrue(response.toString(), response.get("inFlight").asBoolean());
-        assertTrue(response.get("matchedAsDependentRepo").asBoolean());
+        assertTrue(response.toString(), response.get("skipped").asBoolean());
+        Assert.assertEquals(response.toString(), "collision", response.get("refusal").asText());
+        assertBlockedBy("job-running", "ws-owner", response);
         assertTrue(server.queued.isEmpty());
     }
 
@@ -347,9 +355,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         String unnamed = "{\"remediationPass\":true,\"gatesPassed\":true}";
         WorkstreamRegistrationHandler handler = handler(registry, open);
 
-        Response byBody = dispatch(registry, open).decide(named, true,
+        Response byBody = dispatch(registry, open).decide(RemediationSubmission.from(named, false), true,
                 handler.resolveExisting(named, BRANCH, COMPANION_REPO, null), BRANCH, COMPANION_REPO);
-        Response byPath = dispatch(registry, open).decide(unnamed, true,
+        Response byPath = dispatch(registry, open).decide(RemediationSubmission.from(unnamed, false), true,
                 handler.resolveExisting(unnamed, null, COMPANION_REPO, "ws-owner"), owner.branchFor(null), COMPANION_REPO);
 
         for (Response answer : Arrays.asList(byBody, byPath)) {
@@ -411,9 +419,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         WorkstreamRegistrationHandler.Registration resolution =
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
-        Response unknown = dispatch(registry, null).decide(body, true, resolution, BRANCH, COMPANION_REPO);
+        Response unknown = dispatch(registry, null).decide(RemediationSubmission.from(body, false), true, resolution, BRANCH, COMPANION_REPO);
         Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
-                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
+                .decide(RemediationSubmission.from(body, false), true, resolution, BRANCH, COMPANION_REPO);
 
         Assert.assertEquals(Response.Status.SERVICE_UNAVAILABLE, unknown.getStatus());
         JsonNode unknownJson = MAPPER.readTree(unknown.getData());
@@ -457,9 +465,9 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner);
 
         Response closed = dispatch(registry, Collections.emptyList())
-                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
+                .decide(RemediationSubmission.from(body, false), true, resolution, BRANCH, COMPANION_REPO);
         Response open = dispatch(registry, List.of(new PullRequest(MAPPER.readTree("{\"state\":\"open\"}"))))
-                .decide(body, true, resolution, BRANCH, COMPANION_REPO);
+                .decide(RemediationSubmission.from(body, false), true, resolution, BRANCH, COMPANION_REPO);
 
         assertNull("no open primary PR: the review is dispatched", closed);
         assertNotNull("an open primary PR covers the review", open);
@@ -479,7 +487,7 @@ public class CompanionDispatchTest extends FlowTreeApiSubmitTestBase {
         String body = "{\"targetBranch\":\"" + BRANCH + "\",\"repoUrl\":\"" + COMPANION_REPO
                 + "\",\"remediationPass\":true,\"settleWithoutReview\":true}";
 
-        assertNull(dispatch(new NotifierRegistry(notifier, null), null).decide(body, true,
+        assertNull(dispatch(new NotifierRegistry(notifier, null), null).decide(RemediationSubmission.from(body, false), true,
                 WorkstreamRegistrationHandler.Registration.dependentRepoMatch(owner), BRANCH, COMPANION_REPO));
     }
 

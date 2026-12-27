@@ -19,8 +19,6 @@ package io.flowtree.controller;
 import io.flowtree.git.RepositoryUrl;
 import io.flowtree.workstream.Workstream;
 
-import java.util.Objects;
-
 /**
  * The pull request a remediation pass works on: the workstream the pass runs on
  * and the repository, of those the workstream's jobs check out, whose pull
@@ -39,7 +37,7 @@ import java.util.Objects;
  * host is one target and one record, whether or not the workstream lists the
  * repository, and a workstream whose list is rewritten in another spelling keeps
  * its records.
- * {@link Workstream#repositoryNamed} gives the URL the workstream lists for it.</p>
+ * {@link Workstream#repoFor} gives the URL the workstream lists for it.</p>
  *
  * @param workstreamId the workstream the pass runs on
  * @param repoUrl      the canonical URL of the pull request's repository, or
@@ -64,9 +62,9 @@ public record RemediationTarget(String workstreamId, String repoUrl) {
      * @return the target
      */
     public static RemediationTarget of(Workstream workstream, String repoUrl) {
-        String named = workstream.repositoryNamed(repoUrl);
+        String named = workstream.repoFor(repoUrl);
         return new RemediationTarget(workstream.getWorkstreamId(),
-                Objects.equals(named, workstream.getRepoUrl()) ? null : named);
+                workstream.matchesRepo(named) ? null : named);
     }
 
     /**

@@ -165,11 +165,11 @@ public class NotifierRegistryTest extends TestSuiteBase {
         Workstream wsCommon = newWorkstream("ws-common", "C-1",
                 "feature/audio-prototypes",
                 "git@github.com:almostrealism/common.git");
-        Workstream wsRings = newWorkstream("ws-rings", "C-2",
+        Workstream wsApp = newWorkstream("ws-app", "C-2",
                 "feature/audio-prototypes",
-                "git@github.com:almostrealism/ringsdesktop.git");
+                "git@github.com:almostrealism/downstream-app.git");
         SlackNotifier a = notifierWith(wsCommon);
-        SlackNotifier b = notifierWith(wsRings);
+        SlackNotifier b = notifierWith(wsApp);
         Map<String, SlackNotifier> byWs = new LinkedHashMap<>();
         byWs.put("TAAA", a);
         byWs.put("TBBB", b);
@@ -178,16 +178,16 @@ public class NotifierRegistryTest extends TestSuiteBase {
         List<Workstream> matches = registry.findAllByBranch("feature/audio-prototypes");
         assertEquals("Both workstreams share the branch", 2, matches.size());
         assertTrue(matches.contains(wsCommon));
-        assertTrue(matches.contains(wsRings));
+        assertTrue(matches.contains(wsApp));
 
         // findByBranchAndRepo must only return the matching repo, never
         // the other workstream that happens to share the branch.
         assertSame(wsCommon, registry.findByBranchAndRepo(
                 "feature/audio-prototypes",
                 "git@github.com:almostrealism/common.git"));
-        assertSame(wsRings, registry.findByBranchAndRepo(
+        assertSame(wsApp, registry.findByBranchAndRepo(
                 "feature/audio-prototypes",
-                "git@github.com:almostrealism/ringsdesktop.git"));
+                "git@github.com:almostrealism/downstream-app.git"));
 
         // A repo URL not registered on either workstream must miss.
         assertNull(registry.findByBranchAndRepo(
@@ -203,16 +203,16 @@ public class NotifierRegistryTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testDependentWorkstreamCommitsToBranchAcrossSpellings() {
-        Workstream wsRings = newWorkstream("ws-rings", "C-rings",
+        Workstream wsApp = newWorkstream("ws-app", "C-app",
                 "feature/shared",
-                "git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
-        SlackNotifier primary = notifierWith(wsRings);
+                "git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of("https://github.com/almostrealism/common.git"));
+        SlackNotifier primary = notifierWith(wsApp);
         NotifierRegistry registry = new NotifierRegistry(primary, null);
 
         // The registration names Common with a different-but-equivalent spelling.
         Assert.assertEquals("dependent-of match must hold across repo URL spellings",
-                List.of(wsRings), registry.findAllCommittingToBranch(
+                List.of(wsApp), registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/common.git"));
 
         // A repo nobody depends on misses, even on the shared branch.
@@ -236,14 +236,14 @@ public class NotifierRegistryTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testFindPeersOnBranchSkipsArchivedDependentWorkstream() {
-        Workstream wsRings = newWorkstream("ws-rings", "C-rings",
+        Workstream wsApp = newWorkstream("ws-app", "C-app",
                 "feature/shared",
-                "git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
-        wsRings.setArchived(true);
+                "git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
+        wsApp.setArchived(true);
         Workstream tracking = newWorkstream("ws-common", "C-common",
                 "feature/shared", "git@github.com:almostrealism/common.git");
-        SlackNotifier primary = notifierWith(wsRings, tracking);
+        SlackNotifier primary = notifierWith(wsApp, tracking);
         NotifierRegistry registry = new NotifierRegistry(primary, null);
 
         Assert.assertEquals("an archived workstream must not match as a dependent-of", List.of(),
@@ -257,18 +257,18 @@ public class NotifierRegistryTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void testDependentWorkstreamIsFoundOnAnotherWorkspace() {
         SlackNotifier a = notifierWith(newWorkstream("ws-a", "C-a"));
-        Workstream wsRings = newWorkstream("ws-rings", "C-rings",
+        Workstream wsApp = newWorkstream("ws-app", "C-app",
                 "feature/shared",
-                "git@github.com:almostrealism/ringsdesktop.git");
-        wsRings.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
-        SlackNotifier b = notifierWith(wsRings);
+                "git@github.com:almostrealism/downstream-app.git");
+        wsApp.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
+        SlackNotifier b = notifierWith(wsApp);
         Map<String, SlackNotifier> byWs = new LinkedHashMap<>();
         byWs.put("TAAA", a);
         byWs.put("TBBB", b);
         NotifierRegistry registry = new NotifierRegistry(a, byWs);
 
         Assert.assertEquals("dependent-of workstream on a second workspace must be discoverable",
-                List.of(wsRings), registry.findAllCommittingToBranch(
+                List.of(wsApp), registry.findAllCommittingToBranch(
                         "feature/shared", "git@github.com:almostrealism/common.git"));
     }
 
@@ -280,14 +280,14 @@ public class NotifierRegistryTest extends TestSuiteBase {
      */
     @Test(timeout = 10000)
     public void testFindPeersOnBranchAggregatesAcrossWorkspaces() {
-        Workstream wsRingsA = newWorkstream("ws-rings-a", "C-rings-a",
+        Workstream wsAppA = newWorkstream("ws-app-a", "C-app-a",
                 "feature/shared",
-                "git@github.com:almostrealism/ringsdesktop.git");
-        wsRingsA.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
-        Workstream wsRingsB = newWorkstream("ws-rings-b", "C-rings-b",
+                "git@github.com:almostrealism/downstream-app.git");
+        wsAppA.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
+        Workstream wsAppB = newWorkstream("ws-app-b", "C-app-b",
                 "feature/shared",
                 "git@github.com:almostrealism/downstream.git");
-        wsRingsB.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
+        wsAppB.setDependentRepos(List.of("git@github.com:almostrealism/common.git"));
         // An archived downstream in a third workspace must be excluded.
         Workstream wsArchived = newWorkstream("ws-archived", "C-archived",
                 "feature/shared",
@@ -298,8 +298,8 @@ public class NotifierRegistryTest extends TestSuiteBase {
         Workstream tracking = newWorkstream("ws-common", "C-common",
                 "feature/shared", "git@github.com:almostrealism/common.git");
 
-        SlackNotifier a = notifierWith(wsRingsA, tracking);
-        SlackNotifier b = notifierWith(wsRingsB);
+        SlackNotifier a = notifierWith(wsAppA, tracking);
+        SlackNotifier b = notifierWith(wsAppB);
         SlackNotifier c = notifierWith(wsArchived);
         Map<String, SlackNotifier> byWs = new LinkedHashMap<>();
         byWs.put("TAAA", a);
@@ -310,8 +310,8 @@ public class NotifierRegistryTest extends TestSuiteBase {
         List<Workstream> matches = registry.findPeersOnBranch(tracking, "feature/shared", null);
         assertEquals("both live downstream candidates across workspaces are aggregated",
                 2, matches.size());
-        assertTrue("candidate from the first workspace is present", matches.contains(wsRingsA));
-        assertTrue("candidate from the second workspace is present", matches.contains(wsRingsB));
+        assertTrue("candidate from the first workspace is present", matches.contains(wsAppA));
+        assertTrue("candidate from the second workspace is present", matches.contains(wsAppB));
         assertTrue("archived candidate is excluded", !matches.contains(wsArchived));
 
         // A repo nobody depends on yields no matches across any workspace.

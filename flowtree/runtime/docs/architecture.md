@@ -119,7 +119,7 @@ Job (interface)
  |               overrides: createEvent() -> returns a populated CodingAgentJobEvent
  |               |
  |               +-- ClaudeCodeJob.Factory (static inner class)
- |                       extends: AbstractJobFactory
+ |                       extends: GitManagedJobFactory
  |                       holds: List<String> prompts
  |                       produces: ClaudeCodeJob instances via nextJob()
  |
@@ -128,7 +128,10 @@ Job (interface)
 
 AbstractJobFactory
  |
- +-- ClaudeCodeJob.Factory
+ +-- GitManagedJobFactory (abstract)
+         |
+         +-- ClaudeCodeJob.Factory
+         +-- ShellCommandJob.Factory
 ```
 
 ### Helper Classes
@@ -424,7 +427,9 @@ build upon:
 
 ### ClaudeCodeJob.Factory
 
-The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
+The `ClaudeCodeJob.Factory` extends `GitManagedJobFactory` (an `AbstractJobFactory` that holds the
+repository, target branch, working directories and workstream URL of any git-managed job, shared
+with the shell-command job's factory) and adds:
 
 - **Prompt list storage** -- Prompts are joined with the `;;PROMPT;;` separator, Base64-encoded,
   and stored under the `"prompts"` property key. On the receiving side, `getPrompts()` decodes

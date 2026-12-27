@@ -154,6 +154,23 @@ public class RepositoryUrlTest extends TestSuiteBase {
     }
 
     /**
+     * One canonical URL means one repository, but not the reverse: the same
+     * {@code owner/repo} on two hosts is the same project mirrored, while each
+     * host has pull requests of its own, so the canonical URLs differ.
+     */
+    @Test(timeout = 10000)
+    public void canonicalUrlKeepsTheHostSameRepositoryIgnores() {
+        RepositoryUrl github = new RepositoryUrl("git@github.com:acme/gadgets.git");
+        RepositoryUrl respelled = new RepositoryUrl("https://github.com/Acme/Gadgets");
+        RepositoryUrl mirror = new RepositoryUrl("https://gitlab.example/acme/gadgets.git");
+
+        Assert.assertEquals(github.getCanonicalUrl(), respelled.getCanonicalUrl());
+        Assert.assertTrue(github.isSameRepository(respelled));
+        Assert.assertTrue(github.isSameRepository(mirror));
+        Assert.assertNotEquals(github.getCanonicalUrl(), mirror.getCanonicalUrl());
+    }
+
+    /**
      * The {@code <transport>::<address>} remote-helper form is recognised, and
      * nothing else is: a recognised remote (including an IPv6 host whose own
      * {@code ::} must not be mistaken for the helper separator), a bare local

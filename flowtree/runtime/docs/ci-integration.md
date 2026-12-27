@@ -272,14 +272,15 @@ repository is answered `matchedAsDependentRepo` instead while its owner's pull
 request is open, since that pull request's submission starts the runs of both.
 A pass that worked in another repository than the workstream's own starts that
 repository's run alone when it settles, whether its review was withheld or its job
-ended without a change (`JobCompletionEvent.getRepoUrl()` says which repository the
-job worked in), and its `triggerCommit` is compared with that repository's head. The
+ended without a change (the repository is the one the controller recorded when it
+dispatched the job, `JobRecord.repoUrl`; when that record is missing or cannot be
+read, no run is started), and its `triggerCommit` is compared with that repository's head. The
 owner's run starts when the owner's own loop settles, or, when only the companion
 branch moved after that, when `companion-sync-run.yaml` restarts the owner's
 pipeline. With automated jobs on, a submission for
 such a companion branch, whether it was matched by the branch or names its owner,
 is decided by `CompanionDispatch`: a review whose gates passed
-(`SettledCiHandler.declaresGatesPassed`: a remediation pass that sets
+(`RemediationSubmission.gatesPassed`: a remediation pass that sets
 `settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
 is skipped as covered while the owner's primary pull request is
 open, and answered with a 503 when that cannot be looked up (a queued one whose lookup fails when its turn comes is held, not closed); a
@@ -292,9 +293,10 @@ repository it names. The companion pull request has its own remediation record
 (`RemediationTarget`; `RemediationStateStore` keys its tables by workstream and
 repository), so its passes neither count toward nor reset the cap of
 the owner's pull request, and a stopped pass is reported on the pull request it
-worked on. `BranchQueue` then holds the shared
-branch to one job at a time: work in flight on the owner, or on any other live
-workstream committing to the branch, skips the submission (`inFlight`) unless it
+worked on. `BranchQueue` then holds the
+branch to one job at a time, as it does every branch: work in flight on the
+owner, or on any other workstream committing to the branch, refuses the
+submission (`refusal: collision`, see `BranchSubmissionGate`) unless it
 asked to queue (`queueOnBranch`) or to run beside that work
 (`concurrentOnBranch`). Registration never creates
 a workstream for a companion branch: it answers with the one live owner, and

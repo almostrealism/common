@@ -33,8 +33,12 @@ public class GenerationManager {
 	/** Generation provider (back-end service) used by all managed generators. */
 	private final GenerationProvider generationProvider;
 
-	/** The ordered list of managed generators. */
-	private List<Generator> generators;
+	/**
+	 * The ordered list of managed generators. It exists from construction, empty until
+	 * a generator is added or settings are restored, so a manager whose settings were
+	 * never restored lists, adds and snapshots generators like any other.
+	 */
+	private final List<Generator> generators = new ArrayList<>();
 
 	/**
 	 * Creates a generation manager.
@@ -88,13 +92,17 @@ public class GenerationManager {
 
 	/**
 	 * Restores the generator list from a {@link Settings} snapshot, re-wiring each
-	 * generator to the shared providers.
+	 * generator to the shared providers. The manager's list is replaced in place by a
+	 * copy of the settings' generators, so later changes to {@code settings} do not
+	 * reach it; settings with no generator list restore as an empty list.
 	 *
 	 * @param settings the settings to restore from
 	 */
 	public void setSettings(Settings settings) {
-		generators = new ArrayList<>();
-		if (settings.getGenerators() != null) generators.addAll(settings.getGenerators());
+		List<Generator> restored = settings.getGenerators() == null
+				? List.of() : new ArrayList<>(settings.getGenerators());
+		generators.clear();
+		generators.addAll(restored);
 		generators.forEach(g -> g.setSourceProvider(sourceProvider));
 		generators.forEach(g -> g.setGenerationProvider(generationProvider));
 	}

@@ -20,7 +20,11 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
+import io.flowtree.controller.JobRecord;
+import io.flowtree.controller.JobStateUnavailableException;
+import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
+import io.flowtree.controller.RemediationSubmission;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.JobCompletionEvent;
@@ -29,6 +33,7 @@ import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.almostrealism.io.JsonString;
 
 /**
@@ -49,7 +54,7 @@ import org.almostrealism.io.JsonString;
  *       merges — still has the branch's test run started, with no job to end.</li>
  *   <li>the withheld-review path, {@link #automatedRejection} and
  *       {@link #onReviewWithheld}: a remediation pass whose gates passed — it
- *       says so with {@value #SETTLE_FIELD} — is refused because automated jobs
+ *       says so ({@link RemediationSubmission#settlesWithoutReview()}) — is refused because automated jobs
  *       are off, or skipped because the same pass already ran on the commit,
  *       ended without a change to review, and no review thread opened since.
  *       No review is coming, so the submission is treated as a clean review
@@ -88,23 +93,10 @@ final class SettledCiHandler implements ConsoleFeatures {
     /** Outcome name reported when {@link Workstream#startSettledCi} attempted nothing. */
     static final String NOT_ATTEMPTED = "NOT_ATTEMPTED";
 
-    /**
-     * The submission field by which a remediation pass declares that its
-     * validate run's gates passed, so that the test run may start when no
-     * review is dispatched for it. Only a trusted CI submit step sets it.
-     */
-    private static final String SETTLE_FIELD = "settleWithoutReview";
-
-    /**
-     * The submission field by which a remediation pass states that its validate
-     * run's gates passed without asking for the test run yet, because a further
-     * job of the run must succeed before {@value #SETTLE_FIELD} is sent. It
-     * starts nothing; see {@link #declaresGatesPassed}.
-     */
-    private static final String GATES_PASSED_FIELD = "gatesPassed";
-
     /** Resolves a workstream identifier to its workstream, or {@code null} when unknown. */
     private final Function<String, Workstream> workstreams;
+    /** Supplies the store of the jobs the controller dispatched; may supply {@code null}. */
+    private final Supplier<JobStatsStore> jobs;
     /** The GitHub operations the settled-CI trigger runs through. */
     private final GitHubProxyHandler github;
     /** Reads the POST body from a NanoHTTPD session. */
@@ -114,12 +106,15 @@ final class SettledCiHandler implements ConsoleFeatures {
      * Creates a handler.
      *
      * @param workstreams   resolves a workstream identifier, {@code null} when unknown
+     * @param jobs          supplies the store of the jobs the controller dispatched,
+     *                      which may be {@code null} when it keeps none
      * @param github        the GitHub operations, holding the per-organisation tokens
      * @param bodyReader    reads the POST body of a request
      */
-    SettledCiHandler(Function<String, Workstream> workstreams, GitHubProxyHandler github,
-                     RequestBodyReader bodyReader) {
+    SettledCiHandler(Function<String, Workstream> workstreams, Supplier<JobStatsStore> jobs,
+                     GitHubProxyHandler github, RequestBodyReader bodyReader) {
         this.workstreams = workstreams;
+        this.jobs = jobs;
         this.github = github;
         this.bodyReader = bodyReader;
     }
@@ -128,8 +123,15 @@ final class SettledCiHandler implements ConsoleFeatures {
      * Starts the settled CI of the event's target branch when the job ended
      * without a reviewable change — nothing committed, or only
      * {@code .ftignore}-marked paths — which ends the review loop. What settled
-     * is the repository the job worked in ({@link JobCompletionEvent#getRepoUrl()}):
-     * a job on a dependent repository starts that repository's run alone.
+     * is the repository the controller recorded when it dispatched the job
+     * ({@link JobRecord#repoUrl()}): a job on a dependent repository starts that
+     * repository's run alone.
+     *
+     * <p>When the controller keeps job records and this job's is missing or
+     * cannot be read, which repository settled is unknown. Unknown is not "the
+     * workstream's own", so nothing is started and the outcome is
+     * {@link CiTrigger.Outcome#FAILED}. A controller that keeps no records
+     * takes every job to work in its workstream's own repository.</p>
      *
      * @param workstreamId the workstream the status event was posted to
      * @param event        the job's status event
@@ -139,8 +141,24 @@ final class SettledCiHandler implements ConsoleFeatures {
     CiTrigger.Outcome onJobCompleted(String workstreamId, JobCompletionEvent event) {
         if (!event.isSettledWithoutReview()) return null;
         Workstream settled = workstreams.apply(workstreamId);
-        return settled == null ? null
-                : settled.startSettledCi(github, event.getTargetBranch(), event.getRepoUrl(), null);
+        if (settled == null || settled.getSettledCiTrigger() == null) return null;
+        String repoUrl = null;
+        JobStatsStore store = jobs.get();
+        if (store != null) {
+            try {
+                JobRecord job = store.getJobRecord(event.getJobId());
+                if (job == null) {
+                    warn("Settled CI not started: no record says which repository job "
+                            + event.getJobId() + " worked in");
+                    return CiTrigger.Outcome.FAILED;
+                }
+                repoUrl = job.repoUrl();
+            } catch (JobStateUnavailableException e) {
+                warn("Settled CI not started: " + e.getMessage());
+                return CiTrigger.Outcome.FAILED;
+            }
+        }
+        return settled.startSettledCi(github, event.getTargetBranch(), repoUrl, null);
     }
 
     /**
@@ -178,7 +196,7 @@ final class SettledCiHandler implements ConsoleFeatures {
     /**
      * Builds the response to an automated submission refused because automated
      * jobs are off. When the submission is a remediation pass whose gates passed
-     * ({@link #settlesWithoutReview}), the review it asked for is never coming,
+     * ({@link RemediationSubmission#settlesWithoutReview()}), the review it asked for is never coming,
      * so the branch's test run is started from here and its outcome reported as
      * {@code settledCi}. The workstream is resolved, never registered: with
      * automated jobs off nothing is created. A branch that resolves only as a
@@ -196,7 +214,7 @@ final class SettledCiHandler implements ConsoleFeatures {
                               WorkstreamRegistrationHandler registrations) {
         StringBuilder json = new StringBuilder("{\"ok\":false,"
                 + "\"error\":\"Automated job submissions are currently disabled\",\"automated\":true");
-        if (settlesWithoutReview(body)) {
+        if (RemediationSubmission.from(body, false).settlesWithoutReview()) {
             String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
             WorkstreamRegistrationHandler.Registration resolved = registrations.resolveExisting(body,
                     targetBranch, JsonFieldExtractor.extractString(body, "repoUrl"), pathWorkstreamId);
@@ -233,33 +251,8 @@ final class SettledCiHandler implements ConsoleFeatures {
      */
     String onReviewWithheld(String body, Workstream workstream,
                             RemediationBudgetGuard.Skip skip) {
-        if (!skip.settled() || !settlesWithoutReview(body)) return null;
+        if (!skip.settled() || !RemediationSubmission.from(body, false).settlesWithoutReview()) return null;
         return startWithoutReview(workstream, body);
-    }
-
-    /**
-     * Whether a submission asks for the test run when no review is dispatched:
-     * a remediation pass that sets {@value #SETTLE_FIELD}.
-     *
-     * @param body the submission body
-     * @return {@code true} when the submission settles without a review
-     */
-    private static boolean settlesWithoutReview(String body) {
-        return JsonFieldExtractor.getBoolean(body, "remediationPass", false)
-                && JsonFieldExtractor.getBoolean(body, SETTLE_FIELD, false);
-    }
-
-    /**
-     * Whether a submission is a remediation pass whose gates passed: a review of
-     * a clean commit rather than a fix for a finding. A pass that asks for the
-     * test run ({@value #SETTLE_FIELD}) says so too.
-     *
-     * @param body the submission body
-     * @return {@code true} when the submission declares that its gates passed
-     */
-    static boolean declaresGatesPassed(String body) {
-        return settlesWithoutReview(body) || (JsonFieldExtractor.getBoolean(body, "remediationPass", false)
-                && JsonFieldExtractor.getBoolean(body, GATES_PASSED_FIELD, false));
     }
 
     /**

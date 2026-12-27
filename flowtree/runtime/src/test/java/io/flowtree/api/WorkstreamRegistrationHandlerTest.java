@@ -431,6 +431,30 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * A submission naming the owner is for a companion branch only on the
+     * branch the owner tracks. On any other branch of a dependent repository
+     * the owner has no pull request that could cover it, so it is ordinary work
+     * the submitter asked that workstream to do.
+     */
+    @Test(timeout = 10000)
+    public void namingTheOwnerIsACompanionMatchOnItsOwnBranchOnly() {
+        SlackNotifier notifier = downstreamNotifier(false);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+        String owner = notifier.findWorkstreamByBranchAndRepo(BRANCH, DOWNSTREAM_REPO).getWorkstreamId();
+
+        WorkstreamRegistrationHandler.Registration companion =
+                handler.resolveExisting("{}", BRANCH, COMMON_REPO, owner);
+        assertTrue(companion.isNamed());
+        assertTrue(companion.matchedAsDependentRepo());
+
+        WorkstreamRegistrationHandler.Registration other =
+                handler.resolveExisting("{}", "feature/elsewhere", COMMON_REPO, owner);
+        assertTrue(other.isNamed());
+        assertFalse(other.matchedAsDependentRepo());
+        assertEquals(owner, other.workstream().getWorkstreamId());
+    }
+
+    /**
      * The submit path still honors a live companion: with an open PR on the
      * primary repo, {@code resolveOrRegister} reports the dependent-repo match so
      * {@code /api/submit} declines to queue a job on the wrong checkout.

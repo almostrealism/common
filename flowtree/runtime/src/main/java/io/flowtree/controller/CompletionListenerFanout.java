@@ -831,7 +831,7 @@ public class CompletionListenerFanout implements ConsoleFeatures {
             }
             if (statsStore != null) {
                 statsStore.recordJobSubmitted(factory, null, listenerId, factory.getDescription(),
-                        null, listener.getRequiredLabels(), Instant.now());
+                        null, Instant.now());
             }
             // Post the submission first so the wake-up has a Slack thread root.
             notifyWakeUpSubmitted(listenerId, factory);
