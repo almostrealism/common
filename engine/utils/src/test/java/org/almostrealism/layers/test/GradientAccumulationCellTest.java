@@ -128,6 +128,25 @@ public class GradientAccumulationCellTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The release reads the sum before it clears the buffer: the receptor gets the whole sum, and the
+	 * buffer is left empty after the pass, whether or not the cell has a receptor.
+	 */
+	@Test(timeout = 60000)
+	public void releaseClearsSumAfterReceptorReadsIt() {
+		PackedCollection received = new PackedCollection(shape(SIZE));
+		GradientAccumulationCell cell = new GradientAccumulationCell("cleared", shape(SIZE));
+		cell.setReceptor(gradient -> a("received", p(received.each()), gradient));
+
+		accumulationPass(cell).get().run();
+		Assert.assertArrayEquals(SUM, received.toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[SIZE], cell.getCachedValue().toArray(), 0.0);
+
+		GradientAccumulationCell unconnected = new GradientAccumulationCell("unconnected", shape(SIZE));
+		accumulationPass(unconnected).get().run();
+		Assert.assertArrayEquals(new double[SIZE], unconnected.getCachedValue().toArray(), 0.0);
+	}
+
 	/** After the cell is destroyed, a new pass allocates a new, cleared buffer and sums into it. */
 	@Test(timeout = 60000)
 	public void destroyedCellSumsIntoNewBuffer() {
