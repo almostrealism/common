@@ -26,23 +26,19 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.ml.StateDictionary;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -174,9 +170,9 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		}
 
 		this.tensors = tensors;
-		this.checksum = checksum;
 		this.bodyIds = bodyIds;
 		this.annotations = Collections.unmodifiableList(annotations);
+		this.checksum = checksum;
 
 		// The body ids are validated before the ordering allocates its index collections, so a
 		// duplicate id cannot leave those native buffers behind when it rejects the file
@@ -200,6 +196,8 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	 * @throws IOException              if a file cannot be read
 	 * @throws IllegalArgumentException if the neuron table is malformed, a tensor is missing, or
 	 *                                  the tensors disagree with the neuron table
+	 * @throws IllegalStateException    if the tensors were not loaded from exactly one file
+	 * @throws UncheckedIOException     if the tensors file cannot be read again for its digest
 	 */
 	public static NeuronConnectome load(File directory) throws IOException {
 		List<String> rows = Files.readAllLines(new File(directory, NEURONS_FILE).toPath(), StandardCharsets.UTF_8);
@@ -227,10 +225,16 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 		}
 
 		File tensorsFile = tensorsFile(directory);
-		String checksum = sha256(tensorsFile);
-		StateDictionary tensors = tensorsFile.getName().equals(TENSORS_FILE)
+		boolean binary = tensorsFile.getName().equals(TENSORS_FILE);
+		StateDictionary tensors = binary
 				? new StateDictionary(directory.getPath()) : readTextTensors(tensorsFile);
 		try {
+			// digest the tensors file as it was loaded; a text layout's dictionary has no source file
+			String checksum = binary ? tensors.getChecksum() : SystemUtils.digest(SystemUtils.SHA_256, tensorsFile);
+			if (checksum == null) {
+				throw new UncheckedIOException(new IOException("Unable to read " + tensorsFile + " to compute its digest"));
+			}
+
 			return new NeuronConnectome(tensors, bodyIds, annotations, checksum);
 		} catch (RuntimeException e) {
 			tensors.destroy();
@@ -297,32 +301,11 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	}
 
 	/**
-	 * Returns the SHA-256 digest of a file in hexadecimal, the form {@code sha256sum} prints and the
-	 * conversion script writes into {@code SHA256SUMS}.
-	 *
-	 * @param file the file
-	 * @return the digest
-	 * @throws IOException if the file cannot be read
-	 */
-	private static String sha256(File file) throws IOException {
-		MessageDigest digest;
-		try {
-			digest = MessageDigest.getInstance("SHA-256");
-		} catch (NoSuchAlgorithmException e) {
-			throw new IllegalStateException("SHA-256 is not available", e);
-		}
-
-		try (InputStream in = new DigestInputStream(Files.newInputStream(file.toPath()), digest)) {
-			in.transferTo(OutputStream.nullOutputStream());
-		}
-
-		return HexFormat.of().formatHex(digest.digest());
-	}
-
-	/**
 	 * Returns the SHA-256 digest of the {@value #TENSORS_FILE} (or {@value #TEXT_TENSORS_FILE}) this
 	 * connectome was loaded from, in hexadecimal, which identifies the connectome in anything
-	 * derived from it.
+	 * derived from it. {@link #load(File)} computes it as soon as the file is loaded: for
+	 * {@value #TENSORS_FILE} it is the digest of the {@link StateDictionary} that loaded the file,
+	 * and the text layout, read into a dictionary built from a map, is digested directly.
 	 *
 	 * @return the digest
 	 */
@@ -365,6 +348,15 @@ public class NeuronConnectome implements CollectionFeatures, Destroyable {
 	 * @return its body id in the source dataset
 	 */
 	public long getBodyId(int index) { return bodyIds[index]; }
+
+	/**
+	 * Returns the body id of every neuron in index order, which {@link #getChecksum()}, a digest of
+	 * the tensors alone, does not cover: two connectomes give an index the same meaning only when
+	 * these agree.
+	 *
+	 * @return a copy of the body ids in the source dataset
+	 */
+	public long[] getBodyIds() { return bodyIds.clone(); }
 
 	/**
 	 * Returns the cell type of a neuron.

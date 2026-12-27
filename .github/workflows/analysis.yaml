@@ -556,7 +556,7 @@ jobs:
           # validates the FlowTree agent docker-compose configuration and its
           # validator. Gate it on the specific inputs it checks so it is
           # skipped (treated as passing) when none of them change. DockerNode
-          # and DockerCliContainerLauncher own the per-job launch isolation the
+          # and the docker and podman launchers own the per-job isolation the
           # compose file used to express, so a change to them runs it too. They
           # are matched by file name in any flowtree module (a pathspec `*`
           # crosses `/`), so the gate still sees them if the controller
@@ -568,6 +568,7 @@ jobs:
             'flowtree/runtime/agent/entrypoint.sh' \
             'flowtree/*/DockerNode.java' \
             'flowtree/*/DockerCliContainerLauncher.java' \
+            'flowtree/*/PodmanCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
