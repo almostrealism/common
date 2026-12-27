@@ -316,6 +316,40 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A branch whose sum, once sent upstream, is pushed back into one of its own children forms a cycle
+	 * in the backward graph: building the pass is refused rather than ordering the release of the sum
+	 * before its own contribution. The refusal leaves no pass open, so once the cycle is removed the next
+	 * push forms a pass of its own and sends its sum upstream exactly once.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void cyclicBackwardGraphIsRejected() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+
+		try (PackedCollection grad = new PackedCollection(shape).fill(1.0);
+				PackedCollection received = new PackedCollection(shape)) {
+			SequentialBlock child = split.append(new SequentialBlock(shape));
+			split.getBackward().setReceptor(in -> child.getBackward().push(in));
+
+			try {
+				split.getBackward().push(cp(grad));
+				Assert.fail("a cycle in the backward graph was accepted");
+			} catch (IllegalStateException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("contributes to itself"));
+			}
+
+			split.getBackward().setReceptor(in ->
+					a("receive", p(received.each()), add(p(received.each()), in)));
+			child.getBackward().push(cp(grad)).get().run();
+			for (int j = 0; j < SIZE; j++) {
+				Assert.assertEquals("received after the cycle is removed", 1.0, received.toDouble(j), TOLERANCE);
+			}
+		} finally {
+			split.destroy();
+		}
+	}
+
+	/**
 	 * A {@link BranchBlock} compiled for inference only never builds a backward pass, so it never
 	 * allocates the gradient accumulation buffer that only the backward pass reads. The forward pass
 	 * still runs and the block destroys cleanly even though the buffer was never created.
