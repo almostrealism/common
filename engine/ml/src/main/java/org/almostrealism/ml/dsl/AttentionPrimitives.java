@@ -16,7 +16,6 @@
 
 package org.almostrealism.ml.dsl;
 
-import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -30,9 +29,9 @@ import org.almostrealism.ml.RotationFeatures;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.ToIntFunction;
 
 import static org.almostrealism.dsl.PdslPrimitiveContext.toDouble;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
@@ -43,9 +42,9 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  *
  * <p>The language core in {@code ar-graph} holds only domain-agnostic built-ins. These primitives
  * build the stages of attention ({@code attention_scores}, {@code causal_mask},
- * {@code weighted_values}, {@code sequence_causal_mask}, {@code sequence_window_mask},
- * {@code key_mask}, {@code attention_blocks}, {@code join_attention_blocks}) and of rotary position
- * embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
+ * {@code weighted_values}, {@code sequence_causal_mask}, {@code key_mask},
+ * {@code sequence_windows}, {@code windowed_attention})
+ * and of rotary position embedding ({@code rope_rotation}, {@code sequence_rope}, {@code mra_rope_rotation},
  * {@code split_half_rope}, {@code merge_half_rope}, {@code rope_freqs}), lowering each to the
  * {@link AttentionFeatures} and {@link RotationFeatures} method of the same purpose. This class is
  * a {@link PdslExtension} named in {@code META-INF/services}, so every {@link PdslInterpreter}
@@ -65,10 +64,9 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("causal_mask", this::causalMask);
 		interpreter.registerPrimitive("weighted_values", this::weightedValues);
 		interpreter.registerPrimitive("sequence_causal_mask", this::sequenceCausalMask);
-		interpreter.registerPrimitive("sequence_window_mask", this::sequenceWindowMask);
 		interpreter.registerPrimitive("key_mask", this::keyMask);
-		interpreter.registerPrimitive("attention_blocks", this::attentionBlocks);
-		interpreter.registerPrimitive("join_attention_blocks", this::joinAttentionBlocks);
+		interpreter.registerPrimitive("sequence_windows", this::sequenceWindows);
+		interpreter.registerPrimitive("windowed_attention", this::windowedAttention);
 		interpreter.registerPrimitive("rope_rotation", this::ropeRotation);
 		interpreter.registerPrimitive("sequence_rope", this::sequenceRope);
 		interpreter.registerPrimitive("mra_rope_rotation", this::mraRopeRotation);
@@ -148,74 +146,28 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * underflows to zero, and every other score is left unchanged, so each position attends only to
 	 * itself and the positions before it. It is the full-sequence counterpart of
 	 * {@code causal_mask(position)}, which masks the keys after the single query of one
-	 * autoregressive step, as {@code sequence_rope} is of {@code rope_rotation}.
+	 * autoregressive step, as {@code sequence_rope} is of {@code rope_rotation}. The layer is the one
+	 * {@code add(mask)} builds for the same {@code [queries, keys]} mask, which every batch entry and
+	 * head shares.
 	 *
 	 * @param args must be empty
 	 * @param ctx  the call context
 	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]}
 	 *         score shape
-	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowLogitMask
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#causalLogitMask
 	 */
 	private Function<TraversalPolicy, Block> sequenceCausalMask(List<Object> args, PdslPrimitiveContext ctx) {
 		if (!args.isEmpty()) {
 			throw new PdslParseException(
 					"sequence_causal_mask() expects no arguments, got " + args.size());
 		}
-		return sequenceMask("sequence_causal_mask", "causalMask",
-				scoresShape -> scoresShape.length(2) - 1, 0);
-	}
-
-	/**
-	 * {@code sequence_window_mask(left, right)}: the sliding-window mask of parallel (full-sequence)
-	 * attention. On a {@code [batch, heads, queries, keys]} score tensor, every key outside the
-	 * query's window (key {@code j < i - left} or {@code j > i + right} for query {@code i}) receives
-	 * a large negative bias so its softmax weight underflows to zero, and every key inside it is left
-	 * unchanged, so each position attends only to its neighbours. Over a whole sequence the scores it
-	 * masks grow with the square of the length; folded with {@code attention_blocks} into queries of
-	 * {@code block} positions and keys that start {@code halo} blocks earlier, the same window is
-	 * {@code (left - halo * block, right + halo * block)}. A window that excludes no key (one spanning
-	 * every chunk of chunked attention, for example) masks nothing, and the stage passes the scores
-	 * through.
-	 *
-	 * @param args two arguments: the number of positions before and after the query that are attended
-	 * @param ctx  the call context
-	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]}
-	 *         score shape
-	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowLogitMask
-	 */
-	private Function<TraversalPolicy, Block> sequenceWindowMask(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("sequence_window_mask", args, 2, "left, right");
-		int left = toInt(args.get(0));
-		return sequenceMask("sequence_window_mask", "windowMask", scoresShape -> left, toInt(args.get(1)));
-	}
-
-	/**
-	 * The band mask both {@code sequence_causal_mask()} and {@code sequence_window_mask(left, right)}
-	 * add to the scores of parallel attention, built by {@link #windowLogitMask}: a causal mask is the
-	 * window whose {@code left} spans the queries and whose {@code right} is zero, so both stages are
-	 * one construction and compile to one kernel. A window that excludes no key leaves the scores as
-	 * they are, and the stage passes them through.
-	 *
-	 * @param primitive the name of the calling primitive, for the error message
-	 * @param layerName the name of the mask layer
-	 * @param left      the positions attended before each query, for a score shape
-	 * @param right     the positions attended after each query
-	 * @return a factory that creates the mask layer for a {@code [batch, heads, queries, keys]} score shape
-	 * @throws PdslParseException if the score shape does not have four axes
-	 */
-	private Function<TraversalPolicy, Block> sequenceMask(String primitive, String layerName,
-														  ToIntFunction<TraversalPolicy> left, int right) {
 		return scoresShape -> {
 			if (scoresShape.getDimensions() != 4) {
-				throw new PdslParseException(primitive + "() expects a [batch, heads, queries, keys]"
+				throw new PdslParseException("sequence_causal_mask() expects a [batch, heads, queries, keys]"
 						+ " score shape, got " + scoresShape);
 			}
-			CollectionProducer mask = windowLogitMask(scoresShape, left.applyAsInt(scoresShape), right);
-			if (Algebraic.isZero(mask)) {
-				return passThrough(scoresShape);
-			}
-
-			return layer(layerName, scoresShape, scoresShape, logits -> add(c(logits), mask));
+			return addBroadcast(causalLogitMask(shape(scoresShape.length(2), scoresShape.length(3))))
+					.apply(scoresShape);
 		};
 	}
 
@@ -254,81 +206,90 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	}
 
 	/**
-	 * {@code attention_blocks(block, halo)}: folds the positions of a
-	 * {@code [batch, heads, positions, features]} input into blocks of {@code block} positions, each an
-	 * entry of the batch axis that also holds the {@code halo} blocks on either side of it:
-	 * {@code [batch * blocks, heads, (1 + 2 * halo) * block, features]}. Rows beyond the ends of the
-	 * sequence are zero. One block without a halo is the input itself, and the stage passes it through.
+	 * {@code sequence_windows(windows, size, stride, lead)}: the windows of a sequence laid out one row
+	 * per head, as batch entries. On a {@code [batch, heads, seq_len, head_dim]} input the result is
+	 * {@code [batch * windows, heads, size, head_dim]}, whose entry {@code b * windows + n} holds the
+	 * positions of batch entry {@code b} that begin at {@code n * stride - lead}, with zeros beyond
+	 * either end of the sequence. The last window must reach the end of the sequence.
 	 *
-	 * @param args two integer arguments: the block length and the halo, in blocks
+	 * @param args four integer arguments: windows, size, stride, lead
 	 * @param ctx  the call context
-	 * @return a factory that creates the layer for a {@code [batch, heads, positions, features]} input
-	 * @see org.almostrealism.ml.SequenceAttentionFeatures#attentionBlocks
+	 * @return a factory that creates the layer for a {@code [batch, heads, seq_len, head_dim]} input
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#sequenceWindows
 	 */
-	private Function<TraversalPolicy, Block> attentionBlocks(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("attention_blocks", args, 2, "block, halo");
-		int block = toInt(args.get(0));
-		int halo = toInt(args.get(1));
-		if (block <= 0 || halo < 0) {
-			throw new PdslParseException("attention_blocks() expects a positive block and a non-negative halo, got ("
-					+ block + ", " + halo + ")");
-		}
-
+	private Function<TraversalPolicy, Block> sequenceWindows(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("sequence_windows", args, 4, "windows, size, stride, lead");
 		return inputShape -> {
-			TraversalPolicy plain = attentionRows("attention_blocks", inputShape);
-			if (block == plain.length(2) && halo == 0) return passThrough(inputShape);
-
-			int blocks = (plain.length(2) + block - 1) / block;
-			return layer("attentionBlocks", plain,
-					shape(plain.length(0) * blocks, plain.length(1), (1 + 2 * halo) * block, plain.length(3)),
-					rows -> attentionBlocks(c(rows).reshape(plain), block, halo));
-		};
-	}
-
-	/**
-	 * {@code join_attention_blocks(batch, positions)}: the inverse of {@code attention_blocks(block, 0)}.
-	 * The {@code [batch * blocks, heads, block, features]} input becomes the
-	 * {@code [batch, heads, positions, features]} sequence it was folded from; a single block is that
-	 * sequence already, and the stage passes it through.
-	 *
-	 * @param args two integer arguments: the batch dimension and the length of the sequence
-	 * @param ctx  the call context
-	 * @return a factory that creates the layer for a {@code [batch * blocks, heads, block, features]} input
-	 * @see org.almostrealism.ml.SequenceAttentionFeatures#joinAttentionBlocks
-	 */
-	private Function<TraversalPolicy, Block> joinAttentionBlocks(List<Object> args, PdslPrimitiveContext ctx) {
-		requireArguments("join_attention_blocks", args, 2, "batch, positions");
-		int batch = toInt(args.get(0));
-		int positions = toInt(args.get(1));
-		return inputShape -> {
-			TraversalPolicy plain = attentionRows("join_attention_blocks", inputShape);
-			if (batch <= 0 || plain.length(0) % batch != 0
-					|| plain.length(0) / batch != (positions + plain.length(2) - 1) / plain.length(2)) {
-				throw new PdslParseException("join_attention_blocks() input " + inputShape + " is not a batch of "
-						+ batch + " sequences of " + positions + " positions");
+			if (inputShape.getDimensions() != 4) {
+				throw new PdslParseException("sequence_windows() expects a [batch, heads, seq_len, head_dim]"
+						+ " input shape, got " + inputShape);
 			}
-			if (batch == plain.length(0) && positions == plain.length(2)) return passThrough(inputShape);
-
-			return layer("joinAttentionBlocks", plain,
-					shape(batch, plain.length(1), positions, plain.length(3)),
-					rows -> joinAttentionBlocks(c(rows).reshape(plain), batch, positions));
+			return sequenceWindows(inputShape, toInt(args.get(0)), toInt(args.get(1)),
+					toInt(args.get(2)), toInt(args.get(3)));
 		};
 	}
 
 	/**
-	 * Requires the shape of per-head attention rows, {@code [batch, heads, positions, features]}.
+	 * {@code windowed_attention(keys, values, key_mask, before, after)}: banded attention over a whole
+	 * sequence. The {@code [batch, heads, seq_len, head_dim]} input holds the queries, and each attends
+	 * only to the keys from {@code before} positions before its own to {@code after} positions after
+	 * it; the result has the shape of the input. The scores are formed in blocks when that takes fewer
+	 * of them than full attention does, so their memory grows with the length of the sequence times
+	 * the window. A window that reaches every key is full attention with no mask but the key mask.
 	 *
-	 * @param primitive  the name of the calling primitive, for the error message
-	 * @param inputShape the shape the previous stage reports
-	 * @return the same extents, whatever traversal {@code inputShape} has
-	 * @throws PdslParseException if the shape does not have four axes
+	 * <p>The keys and the values are both branches of the calling layer, which a backward pass reaches,
+	 * or both tensors, which are constants to it. A branch feeds one product, as it does in
+	 * {@code scaled_dot_product}.</p>
+	 *
+	 * @param args the keys and the values, each {@code [batch, heads, seq_len, head_dim]}; the
+	 *             {@code [batch, seq_len]} validity of the keys; and the two sides of the window
+	 * @param ctx  the call context
+	 * @return a factory that creates the attention for a {@code [batch, heads, seq_len, head_dim]} input
+	 * @see org.almostrealism.ml.SequenceAttentionFeatures#windowedScaledDotProductAttention(int, int,
+	 *      int, int, int, int, Block, Block, io.almostrealism.relation.Producer)
 	 */
-	private TraversalPolicy attentionRows(String primitive, TraversalPolicy inputShape) {
-		if (inputShape.getDimensions() != 4) {
-			throw new PdslParseException(primitive + "() expects a [batch, heads, positions, features] input, got "
-					+ inputShape);
+	private Function<TraversalPolicy, Block> windowedAttention(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("windowed_attention", args, 5, "keys, values, key_mask, before, after");
+		PdslAxisValues keyMask = ctx.toAxisValues("windowed_attention() key_mask", args.get(2), 2);
+		int before = toInt(args.get(3));
+		int after = toInt(args.get(4));
+
+		if (args.get(0) instanceof Block && args.get(1) instanceof Block) {
+			Block keys = ctx.claimBranch("windowed_attention() keys", (Block) args.get(0));
+			Block values = ctx.claimBranch("windowed_attention() values", (Block) args.get(1));
+			return queries -> {
+				requireSequences(queries, keys.getOutputShape(), values.getOutputShape());
+				return windowedScaledDotProductAttention(queries.length(0), queries.length(2),
+						queries.length(1), queries.length(3), before, after,
+						keys, values, keyMask.forInput(queries));
+			};
 		}
-		return shape(inputShape.extent());
+
+		CollectionProducer keys = ctx.toProducer(args.get(0), null, "windowed_attention() keys");
+		CollectionProducer values = ctx.toProducer(args.get(1), null, "windowed_attention() values");
+		return queries -> {
+			requireSequences(queries, keys.getShape(), values.getShape());
+			return windowedScaledDotProductAttention(queries.length(0), queries.length(2),
+					queries.length(1), queries.length(3), before, after,
+					keys, values, keyMask.forInput(queries));
+		};
+	}
+
+	/**
+	 * Requires the queries, keys and values of {@code windowed_attention} to be sequences of the same
+	 * {@code [batch, heads, seq_len, head_dim]} extents, whatever traversal each has.
+	 *
+	 * @param queries the shape of the stage input
+	 * @param keys    the shape of the keys
+	 * @param values  the shape of the values
+	 * @throws PdslParseException if the queries do not have four axes or another shape differs from them
+	 */
+	private static void requireSequences(TraversalPolicy queries, TraversalPolicy keys, TraversalPolicy values) {
+		if (queries.getDimensions() != 4 || !Arrays.equals(queries.extent(), keys.extent())
+				|| !Arrays.equals(queries.extent(), values.extent())) {
+			throw new PdslParseException("windowed_attention() expects [batch, heads, seq_len, head_dim]"
+					+ " queries, keys and values of one shape, got " + queries + ", " + keys + " and " + values);
+		}
 	}
 
 	/**

@@ -96,8 +96,24 @@ public class SoftNormBottleneck implements Bottleneck, LayerFeatures {
 	 * @param dim     the latent channel dimensionality (input and output)
 	 */
 	public SoftNormBottleneck(StateDictionary weights, int dim) {
-		this(dim, weights.get(SCALING_FACTOR), weights.get(BIAS),
+		this(dim, requireWeights(weights, dim).get(SCALING_FACTOR), weights.get(BIAS),
 				weights.containsKey(RUNNING_STD) ? weights.get(RUNNING_STD) : null);
+	}
+
+	/**
+	 * Requires a checkpoint to hold the parameters {@link #weightShapes(int)} lists at those shapes; the
+	 * running standard deviation may be absent.
+	 *
+	 * @param weights loaded weights under the reference key layout
+	 * @param dim     the latent channel dimensionality
+	 * @return {@code weights}
+	 * @throws IllegalArgumentException if a weight is missing or has another shape
+	 */
+	private static StateDictionary requireWeights(StateDictionary weights, int dim) {
+		Map<String, TraversalPolicy> shapes = weightShapes(dim);
+		if (!weights.containsKey(RUNNING_STD)) shapes.remove(RUNNING_STD);
+		weights.requireShapes(shapes);
+		return weights;
 	}
 
 	/**

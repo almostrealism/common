@@ -863,7 +863,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		// Provide a zero tensor for null conditioning when the model expects the input
 		if (config.getGlobalCondDim() > 0 && globalCond == null) {
-			globalCond = new PackedCollection(config.getGlobalCondDim());
+			globalCond = new PackedCollection(getModel().getInputShape().length(0), config.getGlobalCondDim());
 		}
 
 		if (hasCrossAttn && config.getGlobalCondDim() > 0) {
@@ -875,6 +875,17 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		} else {
 			return compiled.forward(x, t);
 		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This model is compiled for one batch size, that of its latent input, and accepts no
+	 * other.</p>
+	 */
+	@Override
+	public boolean supportsBatchSize(int batchSize) {
+		return getModel().getInputShape().length(0) == batchSize;
 	}
 
 	@Override
@@ -1100,34 +1111,20 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Retrieves a weight tensor from the state dictionary with shape validation.
+	 * Retrieves a weight tensor from the state dictionary, which must hold it at the expected
+	 * shape ({@link StateDictionary#requireShapes(Map)}), or an empty one when there is no dictionary.
 	 *
 	 * @param key           Weight key in the state dictionary
 	 * @param expectedShape Expected tensor shape
 	 * @return The weight tensor, wrapped in a range view matching the expected shape
+	 * @throws IllegalArgumentException if the weight is missing or has another shape
 	 */
 	protected PackedCollection createWeight(String key, TraversalPolicy expectedShape) {
-		if (stateDictionary == null) {
-			return new PackedCollection(expectedShape);
-		} else if (!stateDictionary.containsKey(key)) {
-			throw new IllegalArgumentException(key + " not found in StateDictionary");
-		}
+		if (stateDictionary == null) return new PackedCollection(expectedShape);
 
-		PackedCollection weight = stateDictionary.get(key);
-
-		// Verify shape compatibility
-		if (!weight.getShape().trim().equalsIgnoreAxis(expectedShape.trim())) {
-			if (weight.getShape().getTotalSizeLong() != expectedShape.getTotalSizeLong()) {
-				throw new IllegalArgumentException("Expected " + expectedShape +
-						" for key " + key + " while " + weight.getShape() + " was provided");
-			} else {
-				warn("Expected " + expectedShape + " for key " + key +
-						" while " + weight.getShape() + " was provided");
-			}
-		}
-
+		stateDictionary.requireShapes(Map.of(key, expectedShape));
 		unusedWeights.remove(key);
-		return weight.range(expectedShape);
+		return stateDictionary.get(key).range(expectedShape);
 	}
 
 	/**

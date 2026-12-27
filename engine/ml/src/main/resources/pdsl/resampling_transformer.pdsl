@@ -46,10 +46,9 @@
  * lambda of one: out = W_o · merge_heads( softmax(Q1 K1ᵀ / √d) V − softmax(Q2 K2ᵀ / √d) V ). Both
  * maps weight the same value section. Every query and key row is normalized with DynamicTanh and then
  * rotated by its position within its chunk; the rotation turns the leading 2 · size(inv_freq)
- * features of each row and passes the rest through. The chunks carry no padding, so the masks of each
- * attention map are all ones, which changes no value and no score: every_position for the values and
- * every_key for the keys, where only the keys a block has beyond the ends of the sequence are zero.
- * The feed-forward is the glu_feed_forward layer of /pdsl/feed_forward.pdsl with dense projections and the gate the caller
+ * features of each row and passes the rest through. The chunks carry no padding, so both masks of each
+ * attention map are every_position, all ones, which changes no value and no score. The feed-forward is
+ * the glu_feed_forward layer of /pdsl/feed_forward.pdsl with dense projections and the gate the caller
  * binds as gate_activation: silu() for the SwiGLU of most layers, sine_gate() for the sinusoidal
  * layers of the SAME-L decoder. Its fused input projection holds the linear half and then the gate
  * half.
@@ -67,8 +66,7 @@ import "/pdsl/feed_forward.pdsl"
 layer resampling_transformer_layer(chunks: int, chunk_len: int, heads: int, head_dim: int,
                                    inner_dim: int, weights: checkpoint,
                                    ff_in: checkpoint, ff_out: checkpoint,
-                                   every_position: weight, every_key: weight,
-                                   window: int, block: int, halo: int,
+                                   every_position: weight, window: int,
                                    gate_activation: activation) {
     // Residual differential self-attention within each chunk, over each position's window.
     accum {
@@ -81,13 +79,11 @@ layer resampling_transformer_layer(chunks: int, chunk_len: int, heads: int, head
             attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 0, 1, 2,
                                  self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
                                  self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
-                                 weights.rope.inv_freq, every_position, every_key,
-                                 window, block, halo),
+                                 weights.rope.inv_freq, every_position, every_position, window),
             attention_map_qk_dyt(chunks, chunk_len, heads, head_dim, 3, 4, 2,
                                  self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
                                  self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
-                                 weights.rope.inv_freq, every_position, every_key,
-                                 window, block, halo),
+                                 weights.rope.inv_freq, every_position, every_position, window),
             dense(self_attn.to_out.weight), 1, null, null, null, null
         )
     }

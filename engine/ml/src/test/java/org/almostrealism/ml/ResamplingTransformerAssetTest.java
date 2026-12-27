@@ -23,15 +23,20 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.ModelTestFeatures;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
+import java.util.stream.Stream;
+
+import static org.junit.Assert.assertArrayEquals;
 
 /**
  * Pins the learned-resampling transformer layer — the {@code resampling_transformer_layer} of
@@ -291,7 +296,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		String key = layerKey(PREFIX, 0);
 
 		for (int length : new int[] {11, 13}) {
-			assertEquals("block length", 3, attentionBlockLength(length, config.getAttentionWindow(length)));
+			assertScoresHeldInBlocks(length, config.getAttentionWindow(length), 3);
 			PackedCollection input = seeded(shape(2, length, config.getDim()), INPUT_SEED);
 			double[] windowed = values(evalBlock(resamplingLayerBlock(2, length, 0, config, weights, key), input));
 			assertClose("windowed layer over " + length + " positions vs host reference",
@@ -309,14 +314,52 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		int window = ResamplingConfig.sliding(1536, 512, 24, 64, 16, 12, false, true, 3.0, 1, 1, 8)
 				.getAttentionWindow(340);
 		for (int length : new int[] {340, 3400, 17 * 4092}) {
-			int block = attentionBlockLength(length, window);
-			TraversalPolicy keys = attentionBlocks(
-					everyPositionValid(1, length).reshape(1, 1, length, 1), block, 1).getShape();
-			assertEquals("blocks of " + length, length / 17, keys.length(0));
-			assertEquals("keys per query of " + length, 51, keys.length(2));
+			assertScoresHeldInBlocks(length, window, 17);
 		}
 
-		assertEquals("three blocks or fewer", 51, attentionBlockLength(51, window));
+		assertArrayEquals("three blocks or fewer", new int[] {1, 1, 51, 51}, scoreExtent(51, window));
+	}
+
+	/**
+	 * Asserts that the attention of the sliding-window layers scores a sequence in blocks as long as
+	 * the window, each query against the keys of its own block and of the two next to it.
+	 *
+	 * @param length the sequence length
+	 * @param window the positions each query attends to on either side of its own
+	 * @param block  the expected length of a block
+	 */
+	private void assertScoresHeldInBlocks(int length, int window, int block) {
+		assertArrayEquals("scores of " + length + " positions",
+				new int[] {(length + block - 1) / block, 1, block, 3 * block}, scoreExtent(length, window));
+	}
+
+	/**
+	 * The extents of the largest tensor windowed attention with a single one-dimensional head forms,
+	 * which is its scores.
+	 *
+	 * @param length the sequence length
+	 * @param window the positions each query attends to on either side of its own
+	 * @return the {@code [batch, heads, queries, keys]} extents of the scores
+	 */
+	private int[] scoreExtent(int length, int window) {
+		TraversalPolicy shape = shape(1, 1, length, 1);
+		PackedCollection rows = new PackedCollection(shape);
+		return outputShapes(windowedScaledDotProductAttention(1, length, 1, 1,
+				window, window, cp(rows), cp(rows), null))
+				.max(Comparator.comparingLong(TraversalPolicy::getTotalSizeLong))
+				.orElseThrow().extent();
+	}
+
+	/**
+	 * The output shapes of a block and of every block nested in it.
+	 *
+	 * @param block the block
+	 * @return the shapes
+	 */
+	private Stream<TraversalPolicy> outputShapes(Block block) {
+		Stream<TraversalPolicy> output = Stream.of(block.getOutputShape());
+		return !(block instanceof SequentialBlock) ? output :
+				Stream.concat(output, ((SequentialBlock) block).getBlocks().stream().flatMap(this::outputShapes));
 	}
 
 	/**
@@ -344,16 +387,16 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	}
 
 	/**
-	 * Folding rows into blocks with a halo and joining blocks without one place every row where the
-	 * definition says: block {@code b} holds position {@code (b - 1) * 2 + k} at row {@code k}, or zero
-	 * outside the sequence, and joining the blocks gives the sequence back.
+	 * Cutting a sequence into the runs that blocks of queries read and joining the blocks again place
+	 * every row where the definition says: run {@code b} holds position {@code (b - 1) * 2 + k} at row
+	 * {@code k}, or zero outside the sequence, and joining the blocks gives the sequence back.
 	 */
 	@Test(timeout = 60000)
 	public void attentionBlocksHoldTheirNeighbours() {
 		int batch = 2, heads = 3, positions = 5, features = 2, block = 2, blocks = 3;
 		PackedCollection rows = seeded(shape(batch, heads, positions, features), INPUT_SEED);
 		double[] source = values(rows);
-		double[] folded = values(attentionBlocks(cp(rows), block, 1).evaluate());
+		double[] folded = values(sequenceWindows(blocks, 3 * block, block, block, cp(rows)).evaluate());
 		assertEquals("folded size", batch * blocks * heads * 3 * block * features, folded.length);
 
 		int index = 0;
@@ -370,8 +413,18 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 			}
 		}
 
-		PackedCollection plain = attentionBlocks(cp(rows), block, 0).evaluate();
-		assertClose("joined blocks", source, values(joinAttentionBlocks(cp(plain), batch, positions).evaluate()), 0.0);
+		PackedCollection plain = sequenceWindows(blocks, block, block, 0, cp(rows)).evaluate();
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batch);
+		args.put("heads", heads);
+		args.put("seq_len", positions);
+		args.put("dim_head", features);
+		args.put("blocks", blocks);
+		args.put("block_len", block);
+		PdslLoader loader = new PdslLoader();
+		Block merge = loader.buildLayer(loader.parseResource(SDPA_ASSET), "merge_sequence_windows",
+				plain.getShape(), args);
+		assertClose("joined blocks", source, values(evalBlock(merge, plain)), 0.0);
 	}
 
 	/**
@@ -423,7 +476,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	public void blockedAttentionDeliversEveryGradient() {
 		ResamplingConfig config = ResamplingConfig.sliding(4, 8, 2, 4, 2, 1, true, true, 2.0, 1, 1, 0);
 		int length = 11;
-		assertEquals("block length", 3, attentionBlockLength(length, config.getAttentionWindow(length)));
+		assertScoresHeldInBlocks(length, config.getAttentionWindow(length), 3);
 		assertLayerGradients(config, 1, length);
 	}
 
@@ -597,10 +650,7 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
 		args.put("every_position", new PackedCollection(shape(chunks, chunkLength)).fill(1.0));
-		args.put("every_key", new PackedCollection(shape(chunks, chunkLength)).fill(1.0));
 		args.put("window", chunkLength - 1);
-		args.put("block", chunkLength);
-		args.put("halo", 0);
 		args.put("gate_activation", silu());
 
 		PdslLoader loader = new PdslLoader();

@@ -970,6 +970,10 @@ Unlike autoregressive attention which processes one token at a time with KV cach
   `engine/ml/src/main/resources/pdsl/sdpa.pdsl` (with a causal mask when requested); the
   tensor-valued `scaledDotProductAttention` is a thin loader that binds the key and value tensors
   and chains that asset's score and `sdpa_context` layers
+- Accepts, in `scaledDotProductAttention`, an additive logit mask that says which key each query may
+  read, next to the key mask. `windowedScaledDotProductAttention` is the banded form for long
+  sequences: `sdpa_windowed` cuts the sequence into blocks and scores each against the keys within
+  reach, so memory grows with length times window
 - Applies full-sequence RoPE via `applyRotaryPositionEmbedding` instead of
   single-position `ropeRotation`
 - No KV cache — the full K and V tensors are computed for each forward pass
@@ -1009,10 +1013,10 @@ includes the head merge and the output projection, all inside an `accum`; then a
 binds (SiLU, or `sine_gate` for the sinusoidal layers of SAME-L). Every attention chunk is a batch
 entry of the attention, and each map restricts a position to a window of keys: a chunked block binds
 a window spanning its chunk, which masks nothing, and a sliding-window block makes the whole sequence
-one chunk with the reference's window. A sequence longer than three windows is scored in blocks as long
-as the window, each query against the keys of its own block and of the two next to it (the
-`attention_blocks` and `join_attention_blocks` stages), so the memory of the scores grows with the
-sequence rather than with its square. `resamplingLayerBlock` binds the chunk geometry, the window,
+one chunk with the reference's window. The maps attend through the `windowed_attention` stage
+(`SequenceAttentionFeatures.windowedScaledDotProductAttention`), which scores a sequence much longer
+than its window in blocks as long as the window, each query against the keys of its own block and of
+the two next to it, so the memory of the scores grows with the sequence rather than with its square. `resamplingLayerBlock` binds the chunk geometry, the window,
 the gate, the layer's group of the checkpoint (each stage reads its tensors by path), the groups of
 the two feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one
 layer per layer, for a chunked block with midpoint shift the second half of them over chunks shifted

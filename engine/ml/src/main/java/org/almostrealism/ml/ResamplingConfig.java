@@ -120,7 +120,8 @@ public class ResamplingConfig {
 	 * @param chunkMidpointShift whether the second half of the layer stack runs on midpoint-shifted chunks
 	 * @param ffMult             GLU feed-forward expansion factor; the inner width is {@code round(width * ffMult)}
 	 * @param mappingKernel      kernel size of the channel-mapping convolution ({@code 1} for encoder, {@code 3} for decoder)
-	 * @param window             attention windowing strategy
+	 * @param window             attention windowing strategy; a sliding window, which also needs its
+	 *                           extent, is created with {@link #sliding} and rejected here
 	 */
 	public ResamplingConfig(int inChannels, int outChannels, int heads, int dimHead,
 							int stride, int chunkSize, int depth,

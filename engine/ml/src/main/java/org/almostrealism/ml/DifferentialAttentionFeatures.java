@@ -194,14 +194,13 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @param kNormWeight       key normalization weights
 	 * @param kNormBias         key normalization biases ({@code null} for none)
 	 * @param contextInput      context block to attend over, output {@code [batch, contextSeqLen, dim]}
-	 * @param lambda            per-head lambda, {@code heads} values
+	 * @param lambda            per-head lambda, {@code [heads]} or {@code [batch, heads]}
 	 * @param projectionFactory factory for creating projection layers
 	 * @param normType          family of the query/key normalization ({@link NormalizationType#RMS} or
 	 *                          {@link NormalizationType#LAYER})
 	 * @return the differential cross-attention block, {@code [batch, querySeqLen, dim]} to the same
 	 * @throws IllegalArgumentException if a normalization weight is missing or the lambda does not hold
 	 *                                  one value per head
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Block differentialCrossAttention(int batchSize, int querySeqLen, int contextSeqLen,
 											 int dim, int heads,
@@ -213,13 +212,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 											 ProjectionFactory projectionFactory, NormalizationType normType) {
 		if (qNormWeight == null || kNormWeight == null) {
 			throw new IllegalArgumentException("Differential cross-attention requires query and key norms");
-		}
-		if (shape(lambda).getTotalSize() != heads) {
-			throw new IllegalArgumentException("Differential cross-attention requires one lambda per head ("
-					+ heads + "), got " + shape(lambda));
-		}
-		if (batchSize != 1) {
-			throw new UnsupportedOperationException("Batches of more than 1 are not currently supported");
 		}
 
 		int dimHead = dim / heads;
@@ -240,7 +232,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 				qNormWeight, qNormBias, normType, operands.get(0), operands.get(2).branch(), null));
 		args.put("map2", crossAttentionMap(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
 				qNormWeight, qNormBias, normType, operands.get(1), operands.get(2), null));
-		args.put("lambda", lambda);
+		args.put("lambda", batchLambda(batchSize, heads, lambda));
 
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
@@ -359,8 +351,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @throws IllegalArgumentException if {@code diffLambda} is {@code null} or does not hold one value
 	 *                                  per head, or only one of {@code qNormWeight} and
 	 *                                  {@code kNormWeight} is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1, or {@code variant} is not
-	 *                                       differential
+	 * @throws UnsupportedOperationException if {@code variant} is not differential
 	 */
 	default Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads,
 												AttentionVariant variant,
@@ -418,7 +409,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @return the differential self-attention block
 	 * @throws IllegalArgumentException if the lambda vectors do not hold one lambda per head, or only
 	 *                                  one of {@code qNormWeight} and {@code kNormWeight} is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	default Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads,
 												PackedCollection toQkvWeight, PackedCollection toOutWeight,
@@ -472,7 +462,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * @throws IllegalArgumentException if {@code diffLambda} is {@code null} or does not hold one value
 	 *                                  per head, or only one of {@code qNormWeight} and
 	 *                                  {@code kNormWeight} is supplied
-	 * @throws UnsupportedOperationException if {@code batchSize} is not 1
 	 */
 	private Block differentialSequenceAttention(int batchSize, int seqLen, int dim, int heads, int[] sections,
 												PackedCollection toQkvWeight, PackedCollection toOutWeight,
@@ -485,14 +474,6 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 												ProjectionFactory projectionFactory,
 												NormalizationType qkNorm,
 												Producer<PackedCollection> paddingMask) {
-		if (diffLambda == null) {
-			throw new IllegalArgumentException("Differential attention requires a lambda producer");
-		}
-		if (shape(diffLambda).getTotalSize() != heads) {
-			throw new IllegalArgumentException("Differential attention requires one lambda per head ("
-					+ heads + "), got " + shape(diffLambda));
-		}
-
 		Map<String, Object> args = sequenceAttentionArguments(batchSize, seqLen, dim, heads,
 				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
 				invFreq, projectionFactory, paddingMask, null);
@@ -501,7 +482,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		args.put("value", sections[2]);
 		args.put("q2", sections[3]);
 		args.put("k2", sections[4]);
-		args.put("lambda", diffLambda);
+		args.put("lambda", batchLambda(batchSize, heads, diffLambda));
 		args.put("lambda_q1", lambdaQ1);
 		args.put("lambda_k1", lambdaK1);
 		args.put("lambda_q2", lambdaQ2);
@@ -511,6 +492,29 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
 				"differential_attention" + queryKeyNormalization(qNormWeight, qkNorm),
 				shape(batchSize, seqLen, dim), args);
+	}
+
+	/**
+	 * The lambda of every head of every batch entry, {@code [batch, heads]}, which is the form the
+	 * layers of {@link #DIFFERENTIAL_ATTENTION_ASSET} declare: a lambda that already holds one value for
+	 * each is used as it is, and one value per head is shared by the batch entries.
+	 *
+	 * @param batchSize batch dimension
+	 * @param heads     number of attention heads
+	 * @param lambda    the lambda, {@code [heads]} or {@code [batch, heads]}
+	 * @return the lambda of each head of each batch entry
+	 * @throws IllegalArgumentException if {@code lambda} is {@code null} or of another size
+	 */
+	private Producer<PackedCollection> batchLambda(int batchSize, int heads, Producer<PackedCollection> lambda) {
+		if (lambda == null) {
+			throw new IllegalArgumentException("Differential attention requires a lambda producer");
+		}
+
+		int size = shape(lambda).getTotalSize();
+		if (size == batchSize * heads) return lambda;
+		if (size == heads) return c(lambda).reshape(heads).repeat(0, batchSize);
+		throw new IllegalArgumentException("Differential attention requires one lambda per head ("
+				+ heads + "), got " + shape(lambda));
 	}
 
 	/**

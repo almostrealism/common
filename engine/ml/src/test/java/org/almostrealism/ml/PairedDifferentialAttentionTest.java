@@ -31,6 +31,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
+import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -57,7 +58,7 @@ import java.util.function.DoubleSupplier;
  * match a double-precision host reference that reads the sections in the published order
  * {@code [Q1, K1, V, Q2, K2]}.</p>
  */
-public class PairedDifferentialAttentionTest extends TestSuiteBase implements DifferentialAttentionFeatures {
+public class PairedDifferentialAttentionTest extends TestSuiteBase implements DifferentialAttentionFeatures, ModelTestFeatures {
 
 	/** Batch size the attention supports. */
 	private static final int BATCH = 1;
@@ -336,10 +337,74 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		buildCross(1, null, null, constant(shape(BATCH, 2), 1.0));
 	}
 
-	/** The differential cross-attention supports a batch of one only. */
-	@Test(timeout = 60000, expected = UnsupportedOperationException.class)
-	public void crossAttentionRejectsLargerBatch() {
-		buildCross(2, null, PackedCollection.of(1.0, 1.0), constant(shape(1, 2), 1.0));
+	/**
+	 * Over a batch, each entry of the paired cross-attention attends to its own context: its output and
+	 * its input gradient are those it has alone, and the gradient of every weight is the sum over the
+	 * entries.
+	 */
+	@Test(timeout = 300000)
+	public void batchedCrossAttentionMatchesEachEntryAlone() {
+		int batch = 2;
+		int dim = 8;
+		int size = 3 * dim;
+		PackedCollection[] weights = { gaussian(2 * dim, dim), gaussian(3 * dim, dim), gaussian(dim, dim) };
+		PackedCollection input = gaussian(batch, 3, dim);
+		PackedCollection context = gaussian(batch, 4, dim);
+		PackedCollection outputGradient = gaussian(batch, 3, dim);
+
+		List<double[]> batched = pairedCrossResults(batch, weights, input, context, outputGradient);
+		List<List<double[]>> alone = new ArrayList<>();
+		for (int b = 0; b < batch; b++) {
+			alone.add(pairedCrossResults(1, weights, input.range(shape(1, 3, dim), b * size),
+					context.range(shape(1, 4, dim), b * 4 * dim),
+					outputGradient.range(shape(1, 3, dim), b * size)));
+			for (int i = 0; i < 2; i++) {
+				Assert.assertArrayEquals((i == 0 ? "output" : "input gradient") + " of entry " + b,
+						alone.get(b).get(i), Arrays.copyOfRange(batched.get(i), b * size, (b + 1) * size), 1e-4);
+			}
+		}
+
+		assertTrue("the three projections are trained", batched.size() >= 5);
+		for (int i = 2; i < batched.size(); i++) {
+			double[] expected = new double[batched.get(i).length];
+			double largest = 0.0;
+			for (int j = 0; j < expected.length; j++) {
+				for (int b = 0; b < batch; b++) expected[j] += alone.get(b).get(i)[j];
+				largest = Math.max(largest, Math.abs(expected[j]));
+			}
+			Assert.assertArrayEquals("weight gradient " + i, expected, batched.get(i),
+					1e-4 * Math.max(1.0, largest));
+		}
+	}
+
+	/**
+	 * Runs the paired cross-attention of three queries over four context positions forward and backward.
+	 *
+	 * @param batch          the batch entries
+	 * @param weights        the query, context and output projections
+	 * @param input          the queries' sequences
+	 * @param context        the contexts
+	 * @param outputGradient the gradient of the output
+	 * @return the output, the gradient of the queries' sequences, and the gradient of each weight
+	 */
+	private List<double[]> pairedCrossResults(int batch, PackedCollection[] weights, PackedCollection input,
+											  PackedCollection context, PackedCollection outputGradient) {
+		int dim = 8;
+		PackedCollection norm = PackedCollection.of(1.0, 0.8, 1.2, 0.9);
+		List<PackedCollection> recorded = new ArrayList<>();
+		SequentialBlock contextInput = new SequentialBlock(shape(batch, 4, dim));
+		Model model = new Model(shape(batch, 3, dim), gradientRecorder(recorded));
+		model.addInput(contextInput);
+		model.add(crossAttention(AttentionVariant.PAIRED_DIFFERENTIAL, batch, 3, 4, dim, 2,
+				weights[0], weights[1], weights[2], norm, null, norm, null,
+				contextInput, null, ProjectionFactory.dense(), NormalizationType.RMS));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			List<double[]> results = new ArrayList<>();
+			results.add(compiled.forward(input, context).doubleStream().toArray());
+			results.add(compiled.backward(outputGradient).doubleStream().toArray());
+			recorded.forEach(gradient -> results.add(gradient.doubleStream().toArray()));
+			return results;
+		}
 	}
 
 	/**
@@ -435,18 +500,23 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	}
 
 	/**
-	 * The sliding-window logit mask is zero exactly where {@code i - left <= j <= i + right} and the
-	 * masking penalty elsewhere, for every head, with an asymmetric window so that swapping the two
-	 * sides would be detected.
+	 * The banded logit mask of a sliding window is zero exactly where {@code i - left <= j <= i + right}
+	 * and the masking penalty elsewhere, for every head, with an asymmetric window so that swapping the
+	 * two sides would be detected. Built over the query and key axes alone, it is the mask of one head.
 	 */
 	@Test(timeout = 60000)
-	public void windowLogitMaskBandsEachQuery() {
+	public void bandedLogitMaskBandsEachQuery() {
 		int length = 5;
 		int left = 2;
 		int right = 1;
-		double[] mask = windowLogitMask(shape(1, 2, length, length), left, right).evaluate()
+		double[] mask = bandedLogitMask(shape(1, 2, length, length), -left, right).evaluate()
 				.doubleStream().toArray();
 		assertEquals(2 * length * length, mask.length);
+
+		PackedCollection shared = bandedLogitMask(shape(length, length), -left, right).evaluate();
+		assertEquals(shape(length, length), shared.getShape());
+		Assert.assertArrayEquals(Arrays.copyOf(mask, length * length),
+				shared.doubleStream().toArray(), 0.0);
 		for (int h = 0; h < 2; h++) {
 			for (int i = 0; i < length; i++) {
 				for (int j = 0; j < length; j++) {
@@ -459,14 +529,15 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	}
 
 	/**
-	 * The window that reaches every earlier key and no later one is the causal mask: it is zero exactly
-	 * where the key is not after the query. A window spanning every key excludes none and masks nothing.
+	 * The band that holds every earlier key and no later one is the causal mask: it is zero exactly
+	 * where the key is not after the query. A band holding every key excludes none and masks nothing.
 	 */
 	@Test(timeout = 60000)
-	public void causalMaskIsTheWindowWithNoLaterKeys() {
+	public void causalMaskIsTheBandWithNoLaterKeys() {
 		int length = 4;
 		TraversalPolicy scores = shape(1, 2, length, length);
-		double[] causal = windowLogitMask(scores, length - 1, 0).evaluate().doubleStream().toArray();
+		double[] causal = bandedLogitMask(scores, 1 - length, 0).evaluate().doubleStream().toArray();
+		Assert.assertArrayEquals(causal, causalLogitMask(scores).evaluate().doubleStream().toArray(), 0.0);
 		for (int h = 0; h < 2; h++) {
 			for (int i = 0; i < length; i++) {
 				for (int j = 0; j < length; j++) {
@@ -476,11 +547,11 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 			}
 		}
 
-		assertTrue(Algebraic.isZero(windowLogitMask(scores, length - 1, length - 1)));
-		assertFalse(Algebraic.isZero(windowLogitMask(scores, length - 1, length - 2)));
-		assertFalse(Algebraic.isZero(windowLogitMask(scores, length - 2, length - 1)));
-		double[] spanning = windowLogitMask(scores, length, length).evaluate().doubleStream().toArray();
-		assertClose("spanning window", new double[spanning.length], spanning, 0.0);
+		assertTrue(Algebraic.isZero(bandedLogitMask(scores, 1 - length, length - 1)));
+		assertFalse(Algebraic.isZero(bandedLogitMask(scores, 1 - length, length - 2)));
+		assertFalse(Algebraic.isZero(bandedLogitMask(scores, 2 - length, length - 1)));
+		double[] spanning = bandedLogitMask(scores, -length, length).evaluate().doubleStream().toArray();
+		assertClose("spanning band", new double[spanning.length], spanning, 0.0);
 	}
 
 	/**
@@ -498,7 +569,8 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 	/**
 	 * A per-axis scale by the constant one is a pass-through: it hands on the very producer it is given,
 	 * so differential attention with a lambda of one builds the operations of one that subtracts its
-	 * second map whole. A scale by any other constant, or one with a weight to train, computes.
+	 * second map whole. So is a scale of the whole input by one. A scale by any other constant, or one
+	 * with a weight to train, computes.
 	 */
 	@Test(timeout = 60000)
 	public void constantOneAxisScaleIsAPassThrough() {
@@ -507,7 +579,9 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		Producer<PackedCollection> map = cp(new PackedCollection(maps));
 
 		Assert.assertSame(map, forwarded(scale(maps, 1, ones), map));
+		Assert.assertSame(map, forwarded(scale(maps, 1.0), map));
 		Assert.assertNotSame(map, forwarded(scale(maps, 1, constant(shape(1, 2), 0.5)), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, 0.5), map));
 		Assert.assertNotSame(map, forwarded(scale(maps, 1, ones, List.of(PackedCollection.of(1.0))), map));
 	}
 
@@ -531,14 +605,16 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 
 	/** A window extending a negative number of positions before the query is rejected. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void windowLogitMaskRejectsNegativeLeft() {
-		windowLogitMask(shape(1, 1, 3, 3), -1, 0);
+	public void windowedAttentionRejectsNegativeBefore() {
+		CollectionProducer rows = cp(new PackedCollection(shape(1, 1, 3, 2)));
+		windowedScaledDotProductAttention(1, 3, 1, 2, -1, 0, rows, rows, null);
 	}
 
 	/** A window extending a negative number of positions after the query is rejected. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void windowLogitMaskRejectsNegativeRight() {
-		windowLogitMask(shape(1, 1, 3, 3), 0, -1);
+	public void windowedAttentionRejectsNegativeAfter() {
+		CollectionProducer rows = cp(new PackedCollection(shape(1, 1, 3, 2)));
+		windowedScaledDotProductAttention(1, 3, 1, 2, 0, -1, rows, rows, null);
 	}
 
 	/**

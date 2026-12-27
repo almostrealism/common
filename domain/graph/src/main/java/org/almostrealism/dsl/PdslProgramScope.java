@@ -39,10 +39,10 @@ final class PdslProgramScope extends PdslEnvironment {
 	/** Names of the layers whose bodies are being interpreted, outermost first. */
 	private final List<String> constructing = new ArrayList<>();
 	/**
-	 * Branch {@link Block}s already consumed as a {@code scaled_dot_product} operand in this
-	 * build, identified by reference. {@code compose} wires a branch in by replacing its forward
-	 * receptor, so a branch read by a second product would silently displace the first product's
-	 * consumer; {@code scaled_dot_product} adds each branch operand here and rejects a second use.
+	 * Branch {@link Block}s already consumed as an operand of a product in this build, identified by
+	 * reference. {@code compose} wires a branch in by replacing its forward receptor, so a branch read
+	 * by a second product would silently displace the first product's consumer;
+	 * {@link PdslBuiltins#claimBranch} adds each branch operand here and rejects a second use.
 	 */
 	private final Set<Block> consumedBranchOperands =
 			Collections.newSetFromMap(new IdentityHashMap<>());
@@ -71,8 +71,8 @@ final class PdslProgramScope extends PdslEnvironment {
 	}
 
 	/**
-	 * Returns the branches already consumed as a {@code scaled_dot_product} operand in this build,
-	 * the record that built-in adds each branch operand to so that a second use is rejected.
+	 * Returns the branches already consumed as an operand of a product in this build, the record
+	 * {@link PdslBuiltins#claimBranch} adds each branch operand to so that a second use is rejected.
 	 */
 	Set<Block> consumedBranchOperands() { return consumedBranchOperands; }
 

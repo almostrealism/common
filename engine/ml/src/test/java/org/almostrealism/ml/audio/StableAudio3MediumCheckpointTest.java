@@ -323,7 +323,8 @@ public class StableAudio3MediumCheckpointTest extends TestSuiteBase {
 
 		Map<String, PackedCollection> missing = weights(manifest);
 		missing.remove("model.model.transformer.layers.1.cross_attn.to_kv.weight");
-		assertRejected(config, missing, "not found");
+		assertRejected(config, missing,
+				"Missing weight model.model.transformer.layers.1.cross_attn.to_kv.weight");
 	}
 
 	/**

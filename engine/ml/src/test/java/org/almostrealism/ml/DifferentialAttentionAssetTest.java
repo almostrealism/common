@@ -549,16 +549,68 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 		}
 	}
 
-	/** Parallel attention supports a batch of one; a larger batch is rejected rather than misread. */
-	@Test(timeout = 60000)
-	public void batchesOfMoreThanOneAreRejected() {
-		Weights w = new Weights(null, false, true);
-		try {
-			differentialSequenceAttention(2, SEQ_LEN, DIM, HEADS, w.qkv, w.out,
-					null, null, null, null, w.invFreq, w.lambda());
-			Assert.fail("differential attention over a batch of two should be rejected");
-		} catch (UnsupportedOperationException expected) {
-			log("rejected: " + expected.getMessage());
+	/**
+	 * The backward pass over a batch gives each entry the input gradient it has alone, and every weight,
+	 * including the four vectors of the learned lambda that the entries share, the sum of the gradients
+	 * the entries give it.
+	 */
+	@Test(timeout = 300000)
+	public void batchedGradientsAreTheSumOverTheEntries() {
+		int batch = 2;
+		int size = SEQ_LEN * DIM;
+		Weights w = new Weights(NormalizationType.LAYER, true, false);
+		PackedCollection[] vectors = new PackedCollection[4];
+		for (int i = 0; i < vectors.length; i++) vectors[i] = random(HEADS, 3);
+		PackedCollection input = gaussian(shape(batch, SEQ_LEN, DIM));
+		PackedCollection outputGradient = gaussian(shape(batch, SEQ_LEN, DIM));
+
+		List<double[]> batched = trainedGradients(batch, w, vectors, input, outputGradient);
+		List<List<double[]>> alone = new ArrayList<>();
+		for (int b = 0; b < batch; b++) {
+			alone.add(trainedGradients(1, w, vectors,
+					input.range(shape(1, SEQ_LEN, DIM), b * size),
+					outputGradient.range(shape(1, SEQ_LEN, DIM), b * size)));
+			Assert.assertArrayEquals("input gradient of entry " + b, alone.get(b).get(0),
+					Arrays.copyOfRange(batched.get(0), b * size, (b + 1) * size), 1e-4);
+		}
+
+		assertTrue("the lambda vectors and both projections are trained", batched.size() >= 7);
+		for (int i = 1; i < batched.size(); i++) {
+			double[] expected = new double[batched.get(i).length];
+			double largest = 0.0;
+			for (int j = 0; j < expected.length; j++) {
+				for (int b = 0; b < batch; b++) expected[j] += alone.get(b).get(i)[j];
+				largest = Math.max(largest, Math.abs(expected[j]));
+			}
+			Assert.assertArrayEquals("weight gradient " + i, expected, batched.get(i),
+					1e-4 * Math.max(1.0, largest));
+		}
+	}
+
+	/**
+	 * Runs LayerNorm-normalized attention with a trained lambda forward and backward.
+	 *
+	 * @param batch          the batch entries
+	 * @param w              the weights
+	 * @param vectors        the four vectors of the lambda
+	 * @param input          the sequences, {@code [batch, SEQ_LEN, DIM]}
+	 * @param outputGradient the gradient of the output
+	 * @return the gradient of the input, followed by that of each weight
+	 */
+	private List<double[]> trainedGradients(int batch, Weights w, PackedCollection[] vectors,
+											PackedCollection input, PackedCollection outputGradient) {
+		List<PackedCollection> recorded = new ArrayList<>();
+		Model model = new Model(shape(batch, SEQ_LEN, DIM), gradientRecorder(recorded));
+		model.add(differentialSequenceAttention(batch, SEQ_LEN, DIM, HEADS, w.qkv, w.out,
+				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias, w.invFreq,
+				vectors[0], vectors[1], vectors[2], vectors[3], 0.2,
+				ProjectionFactory.dense(), NormalizationType.LAYER, null));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input);
+			List<double[]> gradients = new ArrayList<>();
+			gradients.add(compiled.backward(outputGradient).doubleStream().toArray());
+			recorded.forEach(gradient -> gradients.add(gradient.doubleStream().toArray()));
+			return gradients;
 		}
 	}
 

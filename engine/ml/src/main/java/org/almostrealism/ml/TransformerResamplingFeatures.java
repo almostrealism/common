@@ -431,10 +431,11 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * {@link ResamplingConfig#getAttentionWindow(int)}: with
 	 * {@link ResamplingConfig.AttentionWindow#CHUNKED chunked} attention it spans the chunk, so it masks
 	 * nothing; with {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention it is the
-	 * configured window, and the scores are computed in blocks of {@link #attentionBlockLength(int, int)}
-	 * positions, so that their memory grows with the length of the sequence. The gate is {@code sin(pi x)} (the asset's
-	 * {@value #SINE_GATE_LAYER}) for the layers {@link ResamplingConfig#isSinusoidal(int)} selects and
-	 * SiLU for every other.</p>
+	 * configured window, which
+	 * {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Block, Block,
+	 * io.almostrealism.relation.Producer) windowed attention} scores in blocks, so that the memory grows with the length of the sequence. The
+	 * gate is {@code sin(pi x)} (the asset's {@value #SINE_GATE_LAYER}) for the layers
+	 * {@link ResamplingConfig#isSinusoidal(int)} selects and SiLU for every other.</p>
 	 *
 	 * @param numChunks the attention batch: the chunk count, or the batch size for a sliding window
 	 * @param chunkLen  the attention sequence length: the effective chunk size, or the whole segmented
@@ -459,17 +460,8 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		args.put("weights", weights.group(key));
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
-		int window = config.getAttentionWindow(chunkLen);
-		int block = attentionBlockLength(chunkLen, window);
-		int halo = block < chunkLen ? 1 : 0;
-		CollectionProducer everyPosition = everyPositionValid(numChunks, chunkLen);
-		CollectionProducer everyKey = attentionBlocks(
-				everyPosition.reshape(numChunks, 1, chunkLen, 1), block, halo);
-		args.put("every_position", everyPosition);
-		args.put("every_key", everyKey.reshape(everyKey.getShape().length(0), everyKey.getShape().length(2)));
-		args.put("window", window);
-		args.put("block", block);
-		args.put("halo", halo);
+		args.put("every_position", everyPositionValid(numChunks, chunkLen));
+		args.put("window", config.getAttentionWindow(chunkLen));
 		Function<TraversalPolicy, ? extends Block> gate = config.isSinusoidal(layer)
 				? gated -> loader.buildLayer(program, SINE_GATE_LAYER, gated, new HashMap<>())
 				: silu();

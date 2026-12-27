@@ -384,8 +384,8 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	/**
 	 * Computes the RoPE inverse frequencies for full rotary embedding of a head:
 	 * {@code invFreq[i] = theta^(-2i / dimHead)} for {@code i} in {@code [0, dimHead / 2)},
-	 * evaluated as {@code exp(-2i * ln(theta) / dimHead)}. Passed to
-	 * {@link #applyRotaryPositionEmbedding}, these rotate all {@code dimHead} dimensions of each
+	 * the {@link #sinusoidalFrequencies(Producer, int, double, double) sinusoidal ladder} of width
+	 * {@code dimHead} with no frequency shift. Passed to {@link #applyRotaryPositionEmbedding}, these rotate all {@code dimHead} dimensions of each
 	 * head (a shorter array rotates only a leading part of each head).
 	 *
 	 * <p>This is the single definition of the RoPE inverse-frequency table; sinusoidal encodings
@@ -431,7 +431,7 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 					extremeExponent + ", which underflow single precision for head dimension " + dimHead);
 		}
 
-		return exp(integers(0, dimHead / 2).multiply(-2.0 * Math.log(theta) / dimHead));
+		return sinusoidalFrequencies(integers(0, dimHead / 2), dimHead, 0.0, theta);
 	}
 
 	/**

@@ -1149,12 +1149,8 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		}
 		boolean transpose = (Boolean) args.get(1);
 		if (args.get(0) instanceof Block) {
-			Block branch = (Block) args.get(0);
-			if (!consumedBranchOperands.add(branch)) {
-				throw new PdslParseException("scaled_dot_product() operand is a branch already consumed"
-						+ " by another product; a branch feeds one product, so split a separate branch"
-						+ " for each product that reads it");
-			}
+			Block branch = claimBranch("scaled_dot_product() operand", (Block) args.get(0),
+					consumedBranchOperands);
 			return scaledDotProductLayer(branch.getOutputShape(), transpose, (inputShape, outputShape) ->
 					compose("scaledDotProduct", inputShape, branch, outputShape,
 							(input, other) -> scaledDotProduct(
@@ -1166,6 +1162,27 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		return scaledDotProductLayer(shape(other), transpose, (inputShape, outputShape) ->
 				layer("scaledDotProduct", inputShape, outputShape,
 						input -> scaledDotProduct(c(input), other, transpose)));
+	}
+
+	/**
+	 * Records that a product reads a branch as its operand, rejecting a branch another product
+	 * already reads. The check {@code scaled_dot_product} makes, and the one a registered primitive
+	 * makes through {@link PdslPrimitiveContext#claimBranch}.
+	 *
+	 * @param contextName            human-readable identifier of the operand, for the error message
+	 * @param branch                 the branch
+	 * @param consumedBranchOperands the branches already consumed as an operand in this build, to
+	 *                               which the branch is added
+	 * @return the branch
+	 * @throws PdslParseException if the branch is already consumed by another product
+	 */
+	Block claimBranch(String contextName, Block branch, Set<Block> consumedBranchOperands) {
+		if (!consumedBranchOperands.add(branch)) {
+			throw new PdslParseException(contextName + " is a branch already consumed"
+					+ " by another product; a branch feeds one product, so split a separate branch"
+					+ " for each product that reads it");
+		}
+		return branch;
 	}
 
 	/**

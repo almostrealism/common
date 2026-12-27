@@ -24,7 +24,6 @@ import org.almostrealism.ml.ResamplingConfig;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerResamplingFeatures;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.WeightGroup;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -235,40 +234,43 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * tensor shape: both resampling blocks and the latent projections with their biases. The
 	 * {@link Bottleneck} is given to the autoencoder already built, so its parameters are its own and
 	 * are not listed (see {@link SoftNormBottleneck#weightShapes(int)} for the released ones). The
-	 * structure alone determines the map.
+	 * structure alone determines the map. {@link #encoder} and {@link #decoder} require the weights of
+	 * their side to have these shapes; only the projection biases may be absent from a checkpoint.
 	 *
 	 * @return weight key to shape, insertion-ordered
 	 */
 	public Map<String, TraversalPolicy> weightShapes() {
-		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
-		TraversalPolicy encoderProjection = encoderProjectionShape();
-		shapes.put(ENCODER_PROJECTION + ".weight", encoderProjection);
-		shapes.put(ENCODER_PROJECTION + ".bias", new TraversalPolicy(encoderProjection.length(0)));
-		TraversalPolicy decoderProjection = decoderProjectionShape();
-		shapes.put(DECODER_PROJECTION + ".weight", decoderProjection);
-		shapes.put(DECODER_PROJECTION + ".bias", new TraversalPolicy(decoderProjection.length(0)));
-		shapes.putAll(decoderConfig.weightShapes(DECODER_RESAMPLING));
+		Map<String, TraversalPolicy> shapes = encoderShapes();
+		shapes.putAll(decoderShapes());
 		return shapes;
 	}
 
 	/**
-	 * The weight shape of the encoder's latent projection, from the encoder's output channels to the
-	 * latent: {@code [latentDim, encoderOutChannels]}.
+	 * The encoder's part of {@link #weightShapes()}: its resampling block, and its latent projection
+	 * from the block's output channels to the latent.
 	 *
-	 * @return the weight shape
+	 * @return weight key to shape, insertion-ordered
 	 */
-	private TraversalPolicy encoderProjectionShape() {
-		return new TraversalPolicy(latentDim, encoderConfig.getOutChannels());
+	private Map<String, TraversalPolicy> encoderShapes() {
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>(encoderConfig.weightShapes(ENCODER_RESAMPLING));
+		shapes.put(ENCODER_PROJECTION + ".weight", new TraversalPolicy(latentDim, encoderConfig.getOutChannels()));
+		shapes.put(ENCODER_PROJECTION + ".bias", new TraversalPolicy(latentDim));
+		return shapes;
 	}
 
 	/**
-	 * The weight shape of the decoder's latent projection, from the latent to the decoder's input
-	 * channels: {@code [decoderInChannels, latentDim]}.
+	 * The decoder's part of {@link #weightShapes()}: its latent projection from the latent to the
+	 * input channels of its resampling block, and that block.
 	 *
-	 * @return the weight shape
+	 * @return weight key to shape, insertion-ordered
 	 */
-	private TraversalPolicy decoderProjectionShape() {
-		return new TraversalPolicy(decoderConfig.getInChannels(), latentDim);
+	private Map<String, TraversalPolicy> decoderShapes() {
+		int width = decoderConfig.getInChannels();
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+		shapes.put(DECODER_PROJECTION + ".weight", new TraversalPolicy(width, latentDim));
+		shapes.put(DECODER_PROJECTION + ".bias", new TraversalPolicy(width));
+		shapes.putAll(decoderConfig.weightShapes(DECODER_RESAMPLING));
+		return shapes;
 	}
 
 	/**
@@ -359,8 +361,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @param batchSize batch size
 	 * @param samples   aligned audio length (see {@link #alignedAudioLength(int)})
 	 * @return the encoder block
-	 * @throws IllegalArgumentException if {@code samples} is not aligned, or the latent projection's
-	 *                                  weight does not have the shape {@code [latentDim, width]}
+	 * @throws IllegalArgumentException if {@code samples} is not aligned, or a weight of the encoder is
+	 *                                  missing or not of the shape {@link #weightShapes()} gives it
 	 */
 	public Block encoder(int batchSize, int samples) {
 		if (alignedAudioLength(samples) != samples) {
@@ -368,6 +370,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 					" is not aligned; use " + alignedAudioLength(samples));
 		}
 
+		requireWeights(encoderShapes(), ENCODER_PROJECTION);
 		int frames = samples / pretransform.getPatchSize();
 		int latentLen = latentLength(samples);
 
@@ -377,7 +380,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("samples", samples);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("resampling", transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING));
-		args.put("projection", latentProjection(ENCODER_PROJECTION, encoderProjectionShape()));
+		args.put("projection", weights.group(ENCODER_PROJECTION));
 		args.put("bottleneck", bottleneck.bottleneck(batchSize, latentLen));
 		return buildStages("same_encoder", ENCODER_PROJECTION, shape(batchSize, getChannels(), samples), args);
 	}
@@ -393,8 +396,8 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	 * @param batchSize batch size
 	 * @param latentLen latent length, a multiple of the decoder's alignment
 	 * @return the decoder block
-	 * @throws IllegalArgumentException if {@code latentLen} is not aligned, or the latent projection's
-	 *                                  weight does not have the shape {@code [width, latentDim]}
+	 * @throws IllegalArgumentException if {@code latentLen} is not aligned, or a weight of the decoder is
+	 *                                  missing or not of the shape {@link #weightShapes()} gives it
 	 */
 	public Block decoder(int batchSize, int latentLen) {
 		if (decoderConfig.getPaddedInputLength(latentLen) != latentLen) {
@@ -402,6 +405,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 					" is not aligned; use " + decoderConfig.getPaddedInputLength(latentLen));
 		}
 
+		requireWeights(decoderShapes(), DECODER_PROJECTION);
 		int frames = latentLen * decoderConfig.getStride();
 
 		Map<String, Object> args = new HashMap<>();
@@ -410,28 +414,24 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("frames", frames);
 		args.put("patch_size", pretransform.getPatchSize());
 		args.put("bottleneck_decode", bottleneck.decode(batchSize, latentLen));
-		args.put("projection", latentProjection(DECODER_PROJECTION, decoderProjectionShape()));
+		args.put("projection", weights.group(DECODER_PROJECTION));
 		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
 		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
 	}
 
 	/**
-	 * The weights of a per-frame latent projection: the group under {@code key}, holding
-	 * {@code weight} of the given shape and, when the checkpoint stores one, {@code bias}, as
-	 * {@link #weightShapes()} lists them. The projection itself is the {@code channel_projection} layer
-	 * that {@value #AUTOENCODER_ASSET} calls, and its dense layer rejects a weight whose row width is
-	 * not the input's channel count. {@link StateDictionary#requireShapes(Map)} checks the weight here,
-	 * before the layer is built. The bias is not required, since a checkpoint may store none.
+	 * Requires the weights to hold every parameter of one side of the autoencoder at its shape
+	 * ({@link StateDictionary#requireShapes(Map)}), before anything is built from them. A checkpoint may
+	 * store no bias for the latent projection, which then has none.
 	 *
-	 * @param key      weight key prefix
-	 * @param expected the weight shape, {@code [out, in]}
-	 * @return the projection's group of weights
-	 * @throws IllegalArgumentException if {@code key.weight} is missing or its shape is not
-	 *                                  {@code expected}
+	 * @param shapes        the shapes of the side's parameters
+	 * @param projectionKey weight key prefix of the side's latent projection
+	 * @throws IllegalArgumentException if a weight is missing or has another shape
 	 */
-	private WeightGroup latentProjection(String key, TraversalPolicy expected) {
-		weights.requireShapes(Map.of(key + ".weight", expected));
-		return weights.group(key);
+	private void requireWeights(Map<String, TraversalPolicy> shapes, String projectionKey) {
+		String bias = projectionKey + ".bias";
+		if (!weights.containsKey(bias)) shapes.remove(bias);
+		weights.requireShapes(shapes);
 	}
 
 	/**

@@ -280,9 +280,11 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 	 *
 	 * <p>The memory of a decode grows with the length of the clip. Each SAME-L decoder layer scores
 	 * every position against the 51 keys of its own block and the two next to it (see
-	 * {@link org.almostrealism.ml.SequenceAttentionFeatures#attentionBlockLength(int, int)}), so one
-	 * score tensor holds {@code 24 * 17 * 51 * frames} values, for frames of 4096 samples and including
-	 * the {@link #HEADROOM_SECONDS headroom}: in single precision about 340 MB at
+	 * {@link org.almostrealism.ml.SequenceAttentionFeatures#windowedScaledDotProductAttention(int, int, int,
+	 * int, int, int, org.almostrealism.model.Block, org.almostrealism.model.Block,
+	 * io.almostrealism.relation.Producer) windowed attention}), so one score tensor holds
+	 * {@code 24 * 17 * 51 * frames} values, for frames of 4096 samples and including the
+	 * {@link #HEADROOM_SECONDS headroom}: in single precision about 340 MB at
 	 * {@link #MEDIUM_MAX_SAMPLES}. Decoding a clip of that length has not been measured.</p>
 	 *
 	 * @param transformerWeights   the transformer weights, as extracted with the {@code dit} target

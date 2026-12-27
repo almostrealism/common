@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.model.Block;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -119,6 +120,19 @@ public interface PdslPrimitiveContext {
 	default PdslAxisValues toAxisValues(String contextName, Object value, int axis) {
 		return new PdslAxisValues(contextName, toProducer(value, null, contextName), axis);
 	}
+
+	/**
+	 * Claims a branch of the calling layer as the operand of a product this primitive builds. Wiring
+	 * a branch into a product replaces the branch's forward receptor, so a branch feeds one product:
+	 * a branch that a {@code scaled_dot_product} or another primitive of the same build already reads
+	 * is rejected, rather than silently taken away from it.
+	 *
+	 * @param contextName human-readable identifier of the operand, for the error message
+	 * @param branch      the branch, as evaluated by the interpreter
+	 * @return the branch
+	 * @throws PdslParseException if another product already reads the branch
+	 */
+	Block claimBranch(String contextName, Block branch);
 
 	/**
 	 * Reads an integer from a PDSL argument value, accepting any boxed numeric.
