@@ -234,7 +234,7 @@ class EvaluationPass implements AutoCloseable {
 			if (source == null) return null;
 
 			Evaluable<?> evaluable = factory.getComputedArgument(index);
-			int size = evaluable.isSizedByReader() ?prepared.getKernelSize() : -1;
+			int size = evaluable.isSizedByReader() ? prepared.getKernelSize() : -1;
 			Map<Integer, SharedResult> sizes =
 					found.computeIfAbsent(size < 0 ? source : evaluable, e -> new HashMap<>());
 			if (use(index, evaluable, sizes.get(size))) return null;
