@@ -26,7 +26,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies that {@link BatchedPatternRenderer#buildVolumeEnvelopeCurve} generates
+ * Verifies that {@link BatchedEnvelopeCurveFactory#volume} generates
  * per-note ADSR volume-envelope gain curves matching the production
  * {@code AudioProcessingUtils.getVolumeEnv} envelope (applied to a unit signal).
  * Durations are short so every ADSR phase — attack, decay, sustain, release, and
@@ -45,14 +45,39 @@ public class BatchedEnvelopeTest extends TestSuiteBase implements TemporalFeatur
 
 
 	/**
+	 * {@link BatchedEnvelopeCurveFactory#noteIndex()} and {@link BatchedEnvelopeCurveFactory#frameIndex()}
+	 * split every flat sample of the {@code [n * targetLength]} batch into its note row and its frame
+	 * within that row. A target length of 237 is one whose floor-of-quotient split is inexact, so the
+	 * boundary frames of every row are checked along with the rest.
+	 */
+	@Test(timeout = 60000)
+	public void noteAndFrameIndexSplitEveryFlatSample() {
+		int notes = 3;
+		int targetLength = 237;
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(notes, targetLength, SAMPLE_RATE);
+
+		PackedCollection noteIdx = curves.noteIndex().evaluate();
+		PackedCollection frameIdx = curves.frameIndex().evaluate();
+		Assert.assertEquals(notes * targetLength, noteIdx.getMemLength());
+		Assert.assertEquals(notes * targetLength, frameIdx.getMemLength());
+
+		for (int note = 0; note < notes; note++) {
+			for (int frame = 0; frame < targetLength; frame++) {
+				int flat = note * targetLength + frame;
+				Assert.assertEquals("note of sample " + flat, note, noteIdx.toDouble(flat), 0.0);
+				Assert.assertEquals("frame of sample " + flat, frame, frameIdx.toDouble(flat), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * For each of {@value #N} notes, compares the batched volume-envelope curve to
 	 * the production {@code getVolumeEnv} applied to a unit (all-ones) signal.
 	 */
 	@Test(timeout = 120000)
 	@TestDepth(2)
 	public void testVolumeEnvelopeMatchesProduction() {
-		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
-				N, 2048, TARGET_LENGTH, SAMPLE_RATE, 2);
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(N, TARGET_LENGTH, SAMPLE_RATE);
 
 		// Short phases so attack+decay+sustain+release all fit in TARGET_LENGTH.
 		PackedCollection duration = linear(0.008, 0.016, N).evaluate().reshape(N);
@@ -73,8 +98,8 @@ public class BatchedEnvelopeTest extends TestSuiteBase implements TemporalFeatur
 		}
 
 		// ── Batched curve generation. ──
-		PackedCollection out = renderer.buildVolumeEnvelopeCurve(
-				attack, decay, sustain, release, duration)
+		PackedCollection out = curves.volume(
+				attack, decay, sustain, release, duration, null)
 				.get().evaluate();
 
 		assertRmsBelow("Batched volume envelope vs production getVolumeEnv", reference, out);
@@ -87,8 +112,7 @@ public class BatchedEnvelopeTest extends TestSuiteBase implements TemporalFeatur
 	@Test(timeout = 120000)
 	@TestDepth(2)
 	public void testLayerEnvelopeMatchesProduction() {
-		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
-				N, 2048, TARGET_LENGTH, SAMPLE_RATE, 2);
+		BatchedEnvelopeCurveFactory curves = new BatchedEnvelopeCurveFactory(N, TARGET_LENGTH, SAMPLE_RATE);
 
 		// Segment ends d0<d1<d2 all fall within TARGET_LENGTH frames.
 		PackedCollection md = linear(0.010, 0.018, N).evaluate().reshape(N);
@@ -112,8 +136,8 @@ public class BatchedEnvelopeTest extends TestSuiteBase implements TemporalFeatur
 			cp(ref).get().into(reference.range(shape(TARGET_LENGTH), n * TARGET_LENGTH)).evaluate();
 		}
 
-		PackedCollection out = renderer.buildLayerEnvelopeCurve(
-				md, f0, f1, f2, v0, v1, v2, v3)
+		PackedCollection out = curves.layer(
+				md, f0, f1, f2, v0, v1, v2, v3, null)
 				.get().evaluate();
 
 		assertRmsBelow("Batched layer envelope vs production getLayerEnv", reference, out);
