@@ -316,8 +316,8 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 
 		CollectionProducer previous = cp(buffer).subset(shape(pairs), 0);
 		CollectionProducer next = cp(buffer).subset(shape(pairs), 1);
-		CollectionProducer falling = greaterThanOrEqual(previous, c(0.0)).multiply(lessThan(next, c(0.0)));
-		CollectionProducer rising = lessThan(previous, c(0.0)).multiply(greaterThanOrEqual(next, c(0.0)));
+		CollectionProducer falling = and(greaterThanOrEqual(previous, c(0.0)), lessThan(next, c(0.0)));
+		CollectionProducer rising = and(lessThan(previous, c(0.0)), greaterThanOrEqual(next, c(0.0)));
 		return captured(1, falling.add(rising)).sum();
 	}
 
@@ -332,6 +332,6 @@ public class BufferOutputLine extends SimulatedOutputLine implements CodeFeature
 		CollectionProducer crossings = zeroCrossings();
 		CollectionProducer cyclesPerSecond = crossings.multiply(c(getSampleRate()))
 				.divide(cp(capturedFrameCount).multiply(c(2.0)));
-		return greaterThan(crossings, c(1.5), cyclesPerSecond, c(0.0));
+		return greaterThan(crossings, c(2.0), cyclesPerSecond, c(0.0), true);
 	}
 }
