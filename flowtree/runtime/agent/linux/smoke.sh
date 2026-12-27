@@ -107,7 +107,7 @@ job_status() {
     curl -fsS "${CONTROLLER}/api/jobs/$1" 2>/dev/null | json_field status || true
 }
 
-IN_CONTAINER='[ -f /.dockerenv ] || grep -qE "docker|containerd|kubepods" /proc/1/cgroup'
+IN_CONTAINER='[ -f /.dockerenv ] || [ -f /run/.containerenv ] || grep -qE "docker|containerd|kubepods" /proc/1/cgroup'
 NATIVE_JOB="$(submit "${NATIVE_LABEL}" "Linux host smoke: native Node" \
     "uname -a; if ${IN_CONTAINER}; then echo 'ran in a container' >&2; exit 1; fi")"
 DOCKER_JOB="$(submit "${DOCKER_LABEL}" "Linux host smoke: Docker Node" \
