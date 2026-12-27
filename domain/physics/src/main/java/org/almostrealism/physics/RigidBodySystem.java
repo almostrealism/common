@@ -191,12 +191,14 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	}
 
 	/**
-	 * Returns the mean linear speed of the bodies.
+	 * Returns the mean linear speed of the bodies: the mean of the lengths of the
+	 * {@link #LINEAR_VELOCITY linear velocities} in the states bank.
 	 *
 	 * @return the mean speed, shaped {@code (1)}
 	 */
 	public CollectionProducer meanSpeed() {
-		return meanSpeed(stateRow(cp(states), LINEAR_VELOCITY));
+		int n = bodies.size();
+		return length(1, stateRow(cp(states), LINEAR_VELOCITY)).reshape(shape(n).traverse(0)).mean();
 	}
 
 	/**

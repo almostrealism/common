@@ -19,7 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.Server;
 import io.flowtree.job.JobFactory;
-import io.flowtree.jobs.CompletionListenerFanout;
+import io.flowtree.controller.CompletionListenerFanout;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;

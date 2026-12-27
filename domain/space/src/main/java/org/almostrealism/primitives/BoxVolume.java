@@ -373,6 +373,12 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures {
 		return concat(walls().stream().map(value).toArray(CollectionProducer[]::new));
 	}
 
+	/**
+	 * The box carries no value field, so this returns null.
+	 *
+	 * @param point ignored
+	 * @return null
+	 */
 	@Override
 	public Producer getValueAt(Producer point) {
 		return null;

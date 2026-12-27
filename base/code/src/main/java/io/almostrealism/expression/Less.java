@@ -58,6 +58,13 @@ public class Less extends Comparison {
 				getChildren().get(1).getWrappedExpression(lang), orEqual);
 	}
 
+	/**
+	 * Returns whether this comparison also holds when its operands are equal.
+	 *
+	 * @return {@code true} for {@code <=}, {@code false} for {@code <}
+	 */
+	public boolean isOrEqual() { return orEqual; }
+
 	@Override
 	protected boolean compare(double left, double right) {
 		return holds(left, right, orEqual);

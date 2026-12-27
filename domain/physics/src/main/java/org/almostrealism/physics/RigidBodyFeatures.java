@@ -84,39 +84,27 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	int CONTACT_SIZE = 7;
 
 	/**
-	 * Returns one row of every body's state.
+	 * Returns one row of every body's state: the {@link #slice slice} of the states along the
+	 * row axis, without that axis.
 	 *
 	 * @param states the states of the bodies, shaped {@code (N, 8, 3)}
 	 * @param row    the row to select, such as {@link #LOCATION}
 	 * @return the selected row of every body, shaped {@code (N, 3)}
 	 */
 	default CollectionProducer stateRow(Producer<PackedCollection> states, int row) {
-		int n = shape(states).length(0);
-		return subset(shape(n, 1, 3), states, 0, row, 0).reshape(n, 3);
+		return slice(1, row, 1, states).reshape(shape(states).length(0), 3);
 	}
 
 	/**
-	 * Returns one scalar property of every body.
+	 * Returns one scalar property of every body: the {@link #slice slice} of the properties at
+	 * that position.
 	 *
 	 * @param properties the scalar properties of the bodies, shaped {@code (N, 2)}
 	 * @param property   the property to select, {@link #MASS} or {@link #RESTITUTION}
 	 * @return the selected property of every body, shaped {@code (N, 1)}
 	 */
 	default CollectionProducer bodyProperty(Producer<PackedCollection> properties, int property) {
-		int n = shape(properties).length(0);
-		return subset(shape(n, 1), properties, 0, property);
-	}
-
-	/**
-	 * Returns the mean of the lengths of the given velocities.
-	 *
-	 * @param velocities the velocities, shaped {@code (N, 3)}, such as the
-	 *                   {@link #LINEAR_VELOCITY} {@link #stateRow row} of the states of the bodies
-	 * @return the mean speed, shaped {@code (1)}
-	 */
-	default CollectionProducer meanSpeed(Producer<PackedCollection> velocities) {
-		int n = shape(velocities).length(0);
-		return length(1, velocities).reshape(shape(n).traverse(0)).mean();
+		return slice(1, property, 1, properties);
 	}
 
 	/**

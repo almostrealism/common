@@ -64,6 +64,22 @@ public class RigidPlaneTest extends TestSuiteBase {
 		assertEquals(0.0, contact.toDouble(5), TOLERANCE);
 	}
 
+	/**
+	 * The contact with a sphere whose centre (2, -0.5, 3) is half a unit below the plane y = 0 lies
+	 * on the plane directly over the centre, at (2, 0, 3), as it does for a sphere above the plane.
+	 */
+	@Test(timeout = 30000)
+	public void sphereBelowPlaneContactsOnPlane() {
+		RigidPlane plane = new RigidPlane();
+		PackedCollection contact = plane.contact(sphereAt(new Vector(2.0, -0.5, 3.0))).evaluate();
+
+		assertEquals(1.0, contact.toDouble(6), 0.0);
+		assertEquals(2.0, contact.toDouble(0), TOLERANCE);
+		assertEquals(0.0, contact.toDouble(1), TOLERANCE);
+		assertEquals(3.0, contact.toDouble(2), TOLERANCE);
+		assertEquals(-1.0, contact.toDouble(4), TOLERANCE);
+	}
+
 	/** A sphere whose centre is just above the plane is contacted with an upward normal. */
 	@Test(timeout = 30000)
 	public void sphereAbovePlaneContactsFromBelow() {

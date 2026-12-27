@@ -20,7 +20,9 @@ import org.almostrealism.music.arrange.ChannelSection;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.music.data.ChannelInfo;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.heredity.Chromosome;
 import org.almostrealism.heredity.ProjectedChromosome;
 import org.almostrealism.time.Frequency;
 
@@ -43,6 +45,9 @@ public class SceneSectionManager implements Setup, Destroyable {
 
 	/** The ordered list of scene sections. */
 	private final List<SceneSection> sections;
+
+	/** The factory each section's channel sections come from, parallel to {@link #sections}. */
+	private final List<DefaultChannelSectionFactory> factories;
 
 	/** Aggregated setup operations from all registered section factories. */
 	private final OperationList setup;
@@ -78,6 +83,7 @@ public class SceneSectionManager implements Setup, Destroyable {
 							   Supplier<Frequency> tempo,
 							   DoubleSupplier measureDuration, int sampleRate) {
 		this.sections = new ArrayList<>();
+		this.factories = new ArrayList<>();
 		this.setup = new OperationList("SceneSectionManager Setup");
 		this.chromosomes = chromosomes;
 		this.channels = channels;
@@ -123,10 +129,20 @@ public class SceneSectionManager implements Setup, Destroyable {
 																		c -> getWetChannels().contains(c),
 																		DEFAULT_REPEAT_CHANNELS,
 																		tempo, measureDuration, length, sampleRate);
-		SceneSection s = SceneSection.createSection(position, length, channels, () -> channelFactory.createSection(position));
+		SceneSection s = section(position, channelFactory);
 		sections.add(s);
+		factories.add(channelFactory);
 		setup.add(channelFactory.setup());
 		return s;
+	}
+
+	/**
+	 * Creates a scene section at the given position whose channel sections come from
+	 * the given factory, with the factory's length.
+	 */
+	private SceneSection section(int position, DefaultChannelSectionFactory channelFactory) {
+		return SceneSection.createSection(position, channelFactory.getLength(), channels,
+				() -> channelFactory.createSection(position));
 	}
 
 	/**
@@ -136,8 +152,64 @@ public class SceneSectionManager implements Setup, Destroyable {
 	 */
 	public void removeSection(int index) {
 		sections.remove(index).destroy();
+		factories.remove(index);
 		setup.remove(index);
 		chromosomes.get(0).removeAllGenes();
+	}
+
+	/**
+	 * Changes the length of the section at the given index in place, and moves every
+	 * later section by the change in length (so gaps between sections are kept).
+	 *
+	 * <p>Unlike removing and adding sections, this keeps each section's automation:
+	 * the resized section and the moved ones are rebuilt from factories that read the
+	 * very same genes ({@link DefaultChannelSectionFactory#withLength(int)}), so no
+	 * chromosome gains or loses a gene. Sections before the index are untouched.</p>
+	 *
+	 * @param index  zero-based index of the section to resize
+	 * @param length the new length in measures, at least one
+	 * @throws IllegalArgumentException if there is no section at the index, the length
+	 *                                  is less than one, or the change would move a
+	 *                                  later section before measure zero; nothing is
+	 *                                  changed in that case
+	 */
+	public void resizeSection(int index, int length) {
+		if (index < 0 || index >= sections.size())
+			throw new IllegalArgumentException("No section at index " + index);
+		if (length < 1)
+			throw new IllegalArgumentException("A section must be at least one measure long");
+
+		int shift = length - sections.get(index).getLength();
+		for (int i = index + 1; i < sections.size(); i++) {
+			if (sections.get(i).getPosition() + shift < 0)
+				throw new IllegalArgumentException("Section " + i + " would start before measure zero");
+		}
+
+		for (int i = index; i < sections.size(); i++) {
+			SceneSection old = sections.get(i);
+			DefaultChannelSectionFactory oldFactory = factories.get(i);
+
+			int position = i == index ? old.getPosition() : old.getPosition() + shift;
+			DefaultChannelSectionFactory factory = oldFactory.withLength(i == index ? length : old.getLength());
+
+			sections.set(i, section(position, factory));
+			factories.set(i, factory);
+			setup.set(i, factory.setup());
+
+			old.destroy();
+			oldFactory.destroy();
+		}
+	}
+
+	/**
+	 * Returns the gene chromosomes that shape the automation of the section at the
+	 * given index (see {@link DefaultChannelSectionFactory#getGenes()}).
+	 *
+	 * @param index zero-based index of the section
+	 * @return the section's gene chromosomes
+	 */
+	public List<Chromosome<PackedCollection>> getGenes(int index) {
+		return factories.get(index).getGenes();
 	}
 
 	@Override
@@ -148,5 +220,9 @@ public class SceneSectionManager implements Setup, Destroyable {
 		Destroyable.super.destroy();
 		sections.forEach(SceneSection::destroy);
 		sections.clear();
+		// Keep the factories parallel to the sections, so a section added afterwards is
+		// resized from, and reports the genes of, its own factory rather than a stale one.
+		factories.forEach(DefaultChannelSectionFactory::destroy);
+		factories.clear();
 	}
 }

@@ -20,7 +20,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.ShellCommandJob;
@@ -226,22 +226,8 @@ public class Workstream {
     /** Every canonical value {@link #setTrackerCapabilities(List)} stores. */
     public static final Set<String> TRACKER_CAPABILITIES = TrackerRoles.KNOWN;
 
-    /**
-     * Branch-name prefixes whose jobs may bypass the agent runtime's
-     * interactive permission prompts. Empty or unset means no branch may —
-     * which is the default, because the grant lets a session write the
-     * guardrails it runs under.
-     *
-     * <p>This exists so the policy is the workstream's own. Repositories have
-     * their own conventions for which branches are allowed to change their
-     * tooling — one names them {@code ci/}, another {@code infra/}, another
-     * has no such branch at all — and a platform that hard-coded any one of
-     * them would force every repository onto it. FlowTree supplies the
-     * mechanism and each workstream states the policy here.</p>
-     *
-     * @see #permitsAgentPermissionBypass(String)
-     */
-    private List<String> agentPermissionBypassBranches;
+    /** The branches whose jobs may bypass the agent runtime's permission prompts. */
+    private final PermissionBypassPolicy permissionBypass = new PermissionBypassPolicy();
 
     /**
      * Workstream-level default for {@code useTmux}: when {@code true},
@@ -272,7 +258,7 @@ public class Workstream {
     /**
      * Listener-side dormancy flag for the completion-listener wake-up
      * cascade. When {@code true}, the {@link
-     * io.flowtree.jobs.CompletionListenerFanout} drops every wake-up
+     * io.flowtree.controller.CompletionListenerFanout} drops every wake-up
      * it would otherwise submit to this workstream. The flag is the
      * listener's own declaration that it has reached a stable HOLD
      * state and does not want to be woken until something materially
@@ -414,6 +400,30 @@ public class Workstream {
      */
     public void setDefaultBranch(String defaultBranch) {
         this.defaultBranch = defaultBranch;
+    }
+
+    /**
+     * Returns the branch a job on this workstream commits to: the branch it
+     * names, or this workstream's {@link #getDefaultBranch() default} when it
+     * names none ({@code null} or empty).
+     *
+     * @param targetBranch the branch the job names, or {@code null} or empty
+     * @return the job's branch; {@code null} when neither is set
+     */
+    public String branchFor(String targetBranch) {
+        return targetBranch != null && !targetBranch.isEmpty() ? targetBranch : defaultBranch;
+    }
+
+    /**
+     * Returns the repository a job on this workstream checks out: the one it
+     * names, or this workstream's {@link #getRepoUrl() own} when it names none
+     * ({@code null} or empty).
+     *
+     * @param repoUrl the repository the job names, or {@code null} or empty
+     * @return the job's repository; {@code null} when neither is set
+     */
+    public String repoFor(String repoUrl) {
+        return repoUrl != null && !repoUrl.isEmpty() ? repoUrl : getRepoUrl();
     }
 
     /**
@@ -767,60 +777,35 @@ public class Workstream {
 
     /**
      * Returns the branch-name prefixes whose jobs may bypass the agent
-     * runtime's permission prompts.
+     * runtime's permission prompts; see {@link PermissionBypassPolicy}.
      *
      * @return the prefixes; empty when no branch is permitted
-     * @see #agentPermissionBypassBranches
      */
     public List<String> getAgentPermissionBypassBranches() {
-        if (agentPermissionBypassBranches == null) {
-            return Collections.emptyList();
-        }
-        return Collections.unmodifiableList(agentPermissionBypassBranches);
+        return permissionBypass.getPrefixes();
     }
 
     /**
      * Sets the branch-name prefixes whose jobs may bypass the agent runtime's
-     * permission prompts.
-     *
-     * <p>Blank entries are dropped rather than stored. An empty prefix is a
-     * prefix of every branch name, so keeping one would turn a typo or a
-     * trailing comma into a silent grant for the whole workstream — the one
-     * mistake this list must not be able to make.</p>
+     * permission prompts. Blank entries are dropped; see
+     * {@link PermissionBypassPolicy#setPrefixes(List)}.
      *
      * @param agentPermissionBypassBranches the prefixes, or {@code null} for none
      */
     public void setAgentPermissionBypassBranches(List<String> agentPermissionBypassBranches) {
-        List<String> copy = new ArrayList<>();
-        if (agentPermissionBypassBranches != null) {
-            for (String prefix : agentPermissionBypassBranches) {
-                if (prefix == null) continue;
-                String trimmed = prefix.trim();
-                if (trimmed.isEmpty()) continue;
-                copy.add(trimmed);
-            }
-        }
-        this.agentPermissionBypassBranches = copy;
+        permissionBypass.setPrefixes(agentPermissionBypassBranches);
     }
 
     /**
      * Returns whether a job targeting {@code branch} may bypass the agent
-     * runtime's interactive permission prompts.
-     *
-     * <p>True when {@code branch} starts with any configured prefix. A job
-     * with no target branch is never permitted: the grant is scoped to work
-     * that lands somewhere reviewable, and a branchless job has nowhere for
-     * the change to be reviewed.</p>
+     * runtime's interactive permission prompts; see
+     * {@link PermissionBypassPolicy#permits(String)}.
      *
      * @param branch the job's target branch; may be {@code null}
      * @return {@code true} when the bypass applies to this branch
      */
     public boolean permitsAgentPermissionBypass(String branch) {
-        if (branch == null || branch.isEmpty()) return false;
-        for (String prefix : getAgentPermissionBypassBranches()) {
-            if (branch.startsWith(prefix)) return true;
-        }
-        return false;
+        return permissionBypass.permits(branch);
     }
 
     /**
@@ -904,7 +889,7 @@ public class Workstream {
         factory.setMaxTurns(maxTurns);
         factory.setMaxBudgetUsd(maxBudgetUsd);
 
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) {
             factory.setTargetBranch(branch);
             factory.setPushToOrigin(pushToOrigin);
@@ -935,7 +920,7 @@ public class Workstream {
      */
     public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) factory.setTargetBranch(branch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
         if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());

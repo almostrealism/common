@@ -118,6 +118,17 @@ public record PackImportReport(String packName, ArchiveReport archive,
 	}
 
 	/**
+	 * Returns how many entries were skipped for the given reason, for example how many
+	 * were already present by content.
+	 *
+	 * @param reason the reason an entry was skipped
+	 * @return the number of {@link #skipped()} entries with that reason
+	 */
+	public long skippedCount(ArchiveReport.Reason reason) {
+		return skipped().stream().filter(entry -> entry.reason() == reason).count();
+	}
+
+	/**
 	 * Returns the entries refused as unsafe or unusable, and on an abort the entry
 	 * that triggered it.
 	 *

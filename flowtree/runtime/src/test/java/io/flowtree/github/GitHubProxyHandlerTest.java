@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.git.RepositoryUrl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

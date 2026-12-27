@@ -444,7 +444,7 @@ public class MemoryRegionList {
 	 * @param result   receives the regions read by isolated subtrees
 	 */
 	private static void collectDependentReads(Process<?, ?> node, boolean hoisted, MemoryRegionList result) {
-		boolean isolated = hoisted || node instanceof Isolated;
+		boolean isolated = hoisted || node.isIsolated();
 
 		if (isolated) {
 			MemoryData value = Provider.valueOf(node, MemoryData.class);

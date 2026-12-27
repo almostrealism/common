@@ -151,7 +151,6 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 		double a = cell.toDouble(1);
 		double b = cell.toDouble(2);
 
-
 		if (a > 0.0 && b > 0.0 && a < this.w && b < this.h) {
 			int i = (int) a;
 			int j = (int) b;
@@ -192,8 +191,8 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 	 */
 	private CollectionProducer cell(Producer<PackedCollection> x) {
 		return concat(shape(3), abs(elevation(x)),
-				dotProduct(x, getAcross()).divide(this.pixel).minus().add(this.h / 2.0),
-				dotProduct(x, up).divide(this.pixel).add(this.w / 2.0));
+				dotProduct(x, getAcross()).divide(this.pixel).minus().add(this.w / 2.0),
+				dotProduct(x, up).divide(this.pixel).add(this.h / 2.0));
 	}
 
 	/** Returns {@code null}: this absorber does not emit photons. */

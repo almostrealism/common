@@ -677,18 +677,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
   	public int[][] getTriangleData(boolean b) {
   		if (!b) return null;
-  		return IntStream.range(0, triangleCount).mapToObj(this::vertexIndices).toArray(int[][]::new);
+  		return IntStream.range(0, triangleCount).mapToObj(face -> VertexData.triangle(triangleBank, face)).toArray(int[][]::new);
   	}
-
-	/**
-	 * Returns the vertex indices of a triangle, read from {@link #triangleBank}.
-	 *
-	 * @param face the index of the triangle
-	 * @return the indices of its three vertices
-	 */
-	private int[] vertexIndices(int face) {
-		return VertexData.triangle(triangleBank, face);
-	}
   	
 	/**
 	 * Returns an iterable over all {@link Triangle} objects in this mesh.
@@ -767,7 +757,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		if (this.tcache[face] != null) return this.tcache[face];
 		
 		if (this.vertexData == null) {
-			int[] v = vertexIndices(face);
+			int[] v = VertexData.triangle(triangleBank, face);
 			
 			Vertex v1 = this.points.get(v[0]);
 			Vertex v2 = this.points.get(v[1]);
@@ -918,7 +908,10 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
-	 * <p>The three offset vertices are computed together by a single evaluation.</p>
+	 * <p>The three offset vertices are computed together by a single evaluation.
+	 * Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
+	 * bound a side quad, which is split into {@code (pi, pj, ai)} and
+	 * {@code (pj, aj, ai)}.</p>
 	 *
 	 * @param p1  Index of first point of triangle to extrude.
 	 * @param p2  Index of second point of triangle to extrude.
@@ -938,9 +931,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);
 		this.addTriangle(p2, p3, b);
-		this.addTriangle(p2, c, b);
+		this.addTriangle(p3, c, b);
 		this.addTriangle(p3, p1, c);
-		this.addTriangle(p3, a, c);
+		this.addTriangle(p1, a, c);
 
 		return this.addTriangle(a, b, c);
 	}

@@ -45,7 +45,7 @@ import java.util.stream.Stream;
  * </ul>
  *
  * <p>Used by both {@link CodingAgentJob} (for local servers) and
- * {@link io.flowtree.controller.FlowTreeController} (for centralized servers).</p>
+ * the process that hosts the centralized servers.</p>
  *
  * @author Michael Murray
  */
