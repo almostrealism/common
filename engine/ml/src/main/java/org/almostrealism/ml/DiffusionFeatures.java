@@ -190,15 +190,10 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @param downscaleFreqShift Shift applied when computing frequency spacing
 	 * @param scale Scaling factor applied to the arguments of the sinusoids
 	 * @param maxPeriod Maximum period for the sinusoidal functions (default 10000)
-	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings
-	 * @throws IllegalArgumentException if {@code inputCount} is smaller than two, too narrow for a
-	 *                                  single sine and cosine
+	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings; applying
+	 *         it throws {@link IllegalArgumentException} if {@code inputCount} is smaller than two
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
-		if (inputCount < 2) {
-			throw new IllegalArgumentException("Timestep embeddings require a width of at least two, not " + inputCount);
-		}
-
 		return input -> sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
 	}
 

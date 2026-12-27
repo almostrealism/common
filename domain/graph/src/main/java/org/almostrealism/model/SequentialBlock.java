@@ -25,6 +25,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.Component;
 import org.almostrealism.layers.LayerFeatures;
@@ -746,7 +747,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 					} else if (last.getBackward() == null) {
 						return new OperationList();
 					} else {
-						return BackwardPass.build(() -> last.getBackward().push(in));
+						return BackwardPass.join("SequentialBlock Backward",
+								pass -> last.getBackward().push(in));
 					}
 				}
 

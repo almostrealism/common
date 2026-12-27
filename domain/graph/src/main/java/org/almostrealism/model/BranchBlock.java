@@ -18,13 +18,14 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.GradientAccumulationCell;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
@@ -43,10 +44,11 @@ import java.util.function.Supplier;
  * receives the input directly.</p>
  *
  * <p>During the backward pass each child, and the main path (the downstream receptor of
- * {@link #getForward()}), pushes its gradient into a shared {@link GradientAccumulator}. The sum is
- * sent upstream once per {@link BackwardPass}, after all of them have contributed, so the order in
- * which they do so does not matter. One that delivers no gradient (a branch that only captures the
- * value, or a main path nothing reads) does not hold back the gradients of the others.</p>
+ * {@link #getForward()}), pushes its gradient into one {@link GradientAccumulationCell}. The sum is
+ * sent upstream once per {@link org.almostrealism.layers.BackwardPass}, after all of them have
+ * contributed, so the order in which they do so does not matter. One that delivers no gradient (a
+ * branch that only captures the value, or a main path nothing reads) does not hold back the
+ * gradients of the others.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -72,7 +74,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	private List<Block> children;
 
 	/** Sums the gradients of the children and of the main path; the backward cell of this block. */
-	private final GradientAccumulator gradient;
+	@Owned private GradientAccumulationCell backwards;
 
 	/**
 	 * Creates a new branch block for data of the given shape.
@@ -81,10 +83,9 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public BranchBlock(TraversalPolicy shape) {
 		this.shape = shape;
-		this.gradient = new GradientAccumulator("BranchBlock", shape);
+		this.backwards = new GradientAccumulationCell("BranchBlock", shape);
 
 		this.push = in -> {
-			gradient.reachForward();
 			OperationList op = new OperationList();
 			children.stream().map(CellularPropagation::getForward).forEach(r -> op.add(r.push(in)));
 			if (downstream != null) op.add(downstream.push(in));
@@ -184,18 +185,19 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Returns the accumulator of the gradients of the main path and of every child, which sends
+	 * <p>Returns the cell that sums the gradients of the main path and of every child, and sends
 	 * their sum to the receptor set on it.</p>
 	 */
 	@Override
-	public Cell<PackedCollection> getBackward() { return gradient; }
+	public Cell<PackedCollection> getBackward() { return backwards; }
 
 	/**
 	 * Appends a child block to this branch.
 	 *
-	 * <p>The child's backward cell is wired to push its gradient into the shared accumulator (see
-	 * {@link #getBackward()}). If this branch already holds a {@link ParameterUpdate} and the child
-	 * implements {@link Learning}, the child receives it too.</p>
+	 * <p>The child's backward cell is wired to push its gradient into the {@link #getBackward()
+	 * backward cell} of this block, as the main path does. If this branch already holds a
+	 * {@link ParameterUpdate} and the child implements {@link Learning}, the child receives it
+	 * too.</p>
 	 *
 	 * @param <T> the concrete type of the child block
 	 * @param l   the child to append
@@ -203,7 +205,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public <T extends Block> T append(T l) {
 		children.add(l);
-		l.getBackward().setReceptor(gradient);
+		l.getBackward().setReceptor(backwards);
 		if (parameterUpdate != null && l instanceof Learning) {
 			((Learning) l).setParameterUpdate(parameterUpdate);
 		}
@@ -219,15 +221,5 @@ public class BranchBlock implements Block, Learning, Tracking {
 	@Override
 	public void setComputeRequirements(List<ComputeRequirement> requirements) {
 		children.forEach(child -> child.setComputeRequirements(requirements));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the gradient accumulation buffer.</p>
-	 */
-	@Override
-	public void destroy() {
-		Destroyable.destroy(gradient);
 	}
 }

@@ -137,32 +137,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	}
 
 	/**
-	 * Builds a two-layer MLP timestep embedding that maps a scalar timestep
-	 * to a dense conditioning vector.
-	 * <p>
-	 * The pipeline is: Fourier features → linear → SiLU → linear.
-	 * Output shape is {@code [batchSize, embedDim]}.
-	 * </p>
-	 *
-	 * @param batchSize              batch dimension
-	 * @param embedDim               output embedding dimension
-	 * @param timestepFeaturesWeight Fourier projection weights of shape {@code [128, 1]}
-	 * @param weight0                first linear layer weights of shape {@code [embedDim, 256]}
-	 * @param bias0                  first linear layer bias of shape {@code [embedDim]}
-	 * @param weight2                second linear layer weights of shape {@code [embedDim, embedDim]}
-	 * @param bias2                  second linear layer bias of shape {@code [embedDim]}
-	 * @return a sequential block that produces the timestep embedding
-	 */
-	default Block timestepEmbedding(int batchSize, int embedDim,
-									PackedCollection timestepFeaturesWeight,
-									PackedCollection weight0, PackedCollection bias0,
-									PackedCollection weight2, PackedCollection bias2) {
-		return timestepEmbedding(batchSize, embedDim,
-				fourierFeatures(batchSize, 1, 2 * timestepFeaturesWeight.getShape().length(0), timestepFeaturesWeight),
-				weight0, bias0, weight2, bias2);
-	}
-
-	/**
 	 * The geometric frequency ladder of {@link #expoFourierFeatures}: {@code outFeatures / 2}
 	 * frequencies spaced uniformly in log space from {@code minFreq} to {@code maxFreq}, as a
 	 * {@code [outFeatures / 2, 1]} column. It is {@code minFreq} times the

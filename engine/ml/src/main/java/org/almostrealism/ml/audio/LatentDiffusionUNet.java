@@ -232,7 +232,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 				createWeight("conv_in.bias", firstChannels), 1, 1));
 
 		Deque<Block> skips = new ArrayDeque<>();
-		saveSkip(unet, skips);
+		skips.push(unet.branch());
 		addEncoder(unet, skips);
 		addMiddle(unet);
 		addDecoder(unet, skips);
@@ -289,14 +289,14 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 				if (config.hasCrossAttention(level)) {
 					addTransformer(unet, prefix + ".attentions." + j, config.getAttentionHeads(level));
 				}
-				saveSkip(unet, skips);
+				skips.push(unet.branch());
 			}
 
 			if (level < config.getLevels() - 1) {
 				unet.add(convolution2d(unet.getOutputShape(),
 						createWeight(prefix + ".downsamplers.0.conv.weight", channels, channels, 3, 3),
 						createWeight(prefix + ".downsamplers.0.conv.bias", channels), 2, 1));
-				saveSkip(unet, skips);
+				skips.push(unet.branch());
 			}
 		}
 	}
@@ -454,16 +454,5 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		shift.add(dense(createWeight(prefix + ".time_emb_proj.weight", outChannels, config.getBlocksTimeEmbedDim()),
 				createWeight(prefix + ".time_emb_proj.bias", outChannels)));
 		return shift;
-	}
-
-	/**
-	 * Branches the current map off the main path as a skip connection, which the decoder half
-	 * appends to its input along the channels.
-	 *
-	 * @param unet  the network's main path
-	 * @param skips the skip connections saved so far, to which the new one is pushed
-	 */
-	private void saveSkip(SequentialBlock unet, Deque<Block> skips) {
-		skips.push(unet.branch());
 	}
 }

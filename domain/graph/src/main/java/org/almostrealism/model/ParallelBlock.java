@@ -18,13 +18,13 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Named;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
-import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
+import org.almostrealism.layers.GradientAccumulationCell;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
@@ -44,8 +44,8 @@ import java.util.function.Supplier;
  * <p>The forward pass pushes the input to every child, captures each child's output via
  * {@link Cell.CaptureReceptor}, and pushes the {@link #combine(List) combined} result downstream.
  * The backward pass {@link #distribute(Producer, int) distributes} the output gradient to each
- * child's backward chain and sums every child's emitted input-gradient in a single shared
- * {@link GradientAccumulator}, which sends the sum upstream once every child has contributed.</p>
+ * child's backward chain, and every child emits its input-gradient into one
+ * {@link GradientAccumulationCell}, which sends the sum upstream once every child has contributed.</p>
  *
  * <p>The gradient buffer is allocated only when a gradient is first pushed into the backward cell
  * (that is, when a training graph is built), not when the backward cell is constructed: an
@@ -77,7 +77,7 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	private final List<Block> children;
 
 	/** Sums the input-gradients of the children and sends the sum upstream. */
-	private final GradientAccumulator gradient;
+	private final GradientAccumulationCell inputGradient;
 
 	/** The lazily constructed forward cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> forward;
@@ -111,7 +111,7 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 		}
 
 		this.children = new ArrayList<>(children);
-		this.gradient = new GradientAccumulator(name(), inputShape);
+		this.inputGradient = new GradientAccumulationCell(getClass().getSimpleName(), inputShape);
 	}
 
 	/**
@@ -185,8 +185,6 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	public Cell<PackedCollection> getForward() {
 		if (forward == null) {
 			forward = Cell.of((input, next) -> {
-				gradient.reachForward();
-
 				List<Cell.CaptureReceptor<PackedCollection>> outputs = new ArrayList<>();
 				for (Block child : children) {
 					Cell.CaptureReceptor<PackedCollection> receptor = new Cell.CaptureReceptor<>();
@@ -213,9 +211,10 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	 * {@inheritDoc}
 	 *
 	 * <p>Pushes the {@link #distribute(Producer, int) distributed} output gradient into every
-	 * child's backward chain. Each child's emitted input-gradient is added to the shared accumulator,
-	 * whose sum is sent upstream when the {@link BackwardPass} releases it: after the accumulators of
-	 * any {@link BranchBlock} within the children, which deliver the children's input-gradients.</p>
+	 * child's backward chain. Each child emits its input-gradient into one
+	 * {@link GradientAccumulationCell}, which sends the sum upstream when the last of them has been
+	 * added: a child that begins with a {@link BranchBlock} emits its gradient only when that
+	 * branch has been summed, which may be after every other child has.</p>
 	 *
 	 * <p>A child with no backward cell ({@link Block#getBackward()} returns {@code null}, as a
 	 * forward-only {@link DefaultBlock} does) is skipped exactly as {@link SequentialBlock#add(Block)}
@@ -228,37 +227,40 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 		if (backward == null) {
 			for (Block child : children) {
 				if (child.getBackward() != null) {
-					child.getBackward().setReceptor(gradient);
+					child.getBackward().setReceptor(inputGradient);
 				} else if (SequentialBlock.enableWarnings) {
 					warn("No backward Cell for " + Named.nameOf(child)
 							+ "; it contributes no input gradient");
 				}
 			}
 
-			backward = new Cell<>() {
-				@Override
-				public Supplier<Runnable> push(Producer<PackedCollection> outputGradient) {
-					return gradient.contribute(() -> {
-						OperationList ops = new OperationList(name() + "-backward");
-						for (int i = 0; i < children.size(); i++) {
-							Cell<PackedCollection> childBackward = children.get(i).getBackward();
-							if (childBackward != null) {
-								ops.add(childBackward.push(distribute(outputGradient, i)));
-							}
-						}
-						return ops;
-					});
-				}
-
-				@Override
-				public void setReceptor(Receptor<PackedCollection> r) { gradient.setReceptor(r); }
-
-				@Override
-				public Receptor<PackedCollection> getReceptor() { return gradient.getReceptor(); }
-			};
+			Cell<PackedCollection> pass = Cell.of((outputGradient, sum) -> BackwardPass.join(name() + " pass",
+					p -> pushToChildren(p, outputGradient)));
+			backward = pass.andThen(inputGradient);
 		}
 
 		return backward;
+	}
+
+	/**
+	 * Pushes this block's output gradient into the backward chain of every child that has one. The
+	 * sum of what they emit is sent upstream even if none of them emits anything.
+	 *
+	 * @param pass           the backward pass being built
+	 * @param outputGradient the gradient of this block's output
+	 * @return the operations of the children's backward chains
+	 */
+	private Supplier<Runnable> pushToChildren(BackwardPass pass, Producer<PackedCollection> outputGradient) {
+		pass.open(inputGradient);
+
+		OperationList ops = new OperationList(name() + "-backward");
+		for (int i = 0; i < children.size(); i++) {
+			Cell<PackedCollection> childBackward = children.get(i).getBackward();
+			if (childBackward != null) {
+				ops.add(childBackward.push(distribute(outputGradient, i)));
+			}
+		}
+		return ops;
 	}
 
 	/**
@@ -305,6 +307,6 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	@Override
 	public void destroy() {
 		children.forEach(child -> child.destroy());
-		Destroyable.destroy(gradient);
+		inputGradient.destroy();
 	}
 }

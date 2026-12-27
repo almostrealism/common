@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.CachedStateCell;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
@@ -359,10 +360,9 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	 * @return the branch's gradient buffer, or {@code null} if it has not been allocated
 	 */
 	private PackedCollection gradientBuffer(BranchBlock block) throws Exception {
-		Object accumulator = block.getBackward();
-		Field field = accumulator.getClass().getDeclaredField("gradient");
+		Field field = CachedStateCell.class.getDeclaredField("cachedValue");
 		field.setAccessible(true);
-		return (PackedCollection) field.get(accumulator);
+		return (PackedCollection) field.get(block.getBackward());
 	}
 
 	/**

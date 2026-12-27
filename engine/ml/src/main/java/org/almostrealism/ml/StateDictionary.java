@@ -151,26 +151,24 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	private GgufMetadata metadata;
 
 	/**
-	 * Whether this dictionary owns the native memory of its tensors. A dictionary that loads its
-	 * weights from files or is constructed with its own map owns them, so {@link #destroy()}
-	 * releases them. A {@link #group} shares another dictionary's tensors rather than copying them,
-	 * so it is non-owning: destroying a group clears its own view without touching the shared
-	 * weights the root dictionary (and any sibling group) still rely on.
+	 * The names of the weights a reader has accounted for, which {@link #requireAllRead} compares
+	 * against the names this dictionary holds: those read with {@link #get}, {@link #require} or
+	 * {@link #producer}, directly or through a {@link #group} or {@link #overlay} of it, and those
+	 * {@link #declareUnused declared unused}.
 	 */
-	private final boolean owning;
+	private final Set<String> accountedKeys = new HashSet<>();
 
 	/**
-	 * The names of the weights read from this dictionary with {@link #get}, {@link #require} or
-	 * {@link #producer}, directly or through a {@link #group} or {@link #overlay} of it, which
-	 * {@link #requireAllRead} compares against the names it holds.
+	 * Accounts for one of this view's weights in the dictionary the view was taken from, by the name
+	 * the weight has there; {@code null} for a dictionary that is not a view of another.
+	 *
+	 * <p>A dictionary that loads its weights from files or is constructed with its own map is not a
+	 * view, and owns the native memory of its tensors, so {@link #destroy()} releases them. A
+	 * {@link #group} or {@link #overlay} shares another dictionary's tensors rather than copying
+	 * them: destroying it clears its own view without touching the shared weights the root
+	 * dictionary (and any sibling view) still rely on.</p>
 	 */
-	private final Set<String> readKeys;
-
-	/**
-	 * Records a read of one of this view's weights, by the name it has in the dictionary the view
-	 * was taken from; {@code null} for a dictionary that is not a view of another.
-	 */
-	private final Consumer<String> sourceReads;
+	private final Consumer<String> source;
 
 	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
@@ -180,9 +178,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(String weightsDirectory) throws IOException {
 		super(weightsDirectory);
-		this.owning = true;
-		this.readKeys = new HashSet<>();
-		this.sourceReads = null;
+		this.source = null;
 		init();
 	}
 
@@ -194,9 +190,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(AssetGroupInfo assets) throws IOException {
 		super(assets);
-		this.owning = true;
-		this.readKeys = new HashSet<>();
-		this.sourceReads = null;
+		this.source = null;
 		init();
 	}
 
@@ -208,9 +202,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(List<Asset> assets) throws IOException {
 		super(assets);
-		this.owning = true;
-		this.readKeys = new HashSet<>();
-		this.sourceReads = null;
+		this.source = null;
 		init();
 	}
 
@@ -221,34 +213,32 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @param weights Map of weight names to PackedCollections
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
-		this(weights, new HashMap<>(), new HashMap<>(), null, true, null);
+		this(weights, new HashMap<>(), new HashMap<>(), null, null);
 	}
 
 	/**
-	 * Create a {@link StateDictionary} over the given weight map, owning or sharing them. A sharing
-	 * (non-owning) dictionary is the backing of {@link #group}: it exposes tensors held by another
-	 * dictionary without taking responsibility for their native memory.
+	 * Create a {@link StateDictionary} over the given weight map, owning the tensors or, as a view
+	 * of another dictionary, sharing them. A view is what {@link #group} and {@link #overlay}
+	 * return: it exposes tensors held by another dictionary without taking responsibility for their
+	 * native memory.
 	 *
 	 * @param weights         Map of weight names to PackedCollections
 	 * @param sourceEncodings the integer source encoding of each entry that has one
 	 * @param quantized       the weights held in a block-quantised form
 	 * @param metadata        the metadata of the GGUF file the weights came from, or {@code null}
-	 * @param owning          whether this dictionary owns the tensors' native memory
-	 * @param sourceReads     records a read in the dictionary this one is a view of, by the name
-	 *                        the weight has there, or {@code null} when it is not a view
+	 * @param source          accounts for a weight in the dictionary this one is a view of, by the
+	 *                        name the weight has there, or {@code null} when this dictionary is not
+	 *                        a view and owns the tensors' native memory
 	 */
 	private StateDictionary(Map<String, PackedCollection> weights,
 							Map<String, NumberSystem> sourceEncodings,
 							Map<String, BlockQuantizedTensor> quantized,
-							GgufMetadata metadata, boolean owning,
-							Consumer<String> sourceReads) {
+							GgufMetadata metadata, Consumer<String> source) {
 		this.weights = weights;
 		this.sourceEncodings = sourceEncodings;
 		this.quantized = quantized;
 		this.metadata = metadata;
-		this.owning = owning;
-		this.readKeys = new HashSet<>();
-		this.sourceReads = sourceReads;
+		this.source = source;
 	}
 
 	/**
@@ -590,7 +580,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public PackedCollection get(String key) {
 		requireUnquantized(key);
 		PackedCollection weight = weights.get(key);
-		if (weight != null) recordRead(key);
+		if (weight != null) accountFor(key);
 		return weight;
 	}
 
@@ -609,7 +599,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		BlockQuantizedTensor tensor = quantized.get(key);
 		if (tensor == null) return cp(require(key));
 
-		recordRead(key);
+		accountFor(key);
 		return tensor.dequantize();
 	}
 
@@ -627,7 +617,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	public PackedCollection require(String key) {
 		requireUnquantized(key);
 		PackedCollection weight = lookup(key);
-		recordRead(key);
+		accountFor(key);
 		return weight;
 	}
 
@@ -714,8 +704,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		quantized.forEach((key, tensor) -> {
 			if (key.startsWith(prefix)) memberQuantized.put(key.substring(prefix.length()), tensor);
 		});
-		return new StateDictionary(members, memberEncodings, memberQuantized, metadata, false,
-				member -> recordRead(prefix + member));
+		return new StateDictionary(members, memberEncodings, memberQuantized, metadata,
+				member -> accountFor(prefix + member));
 	}
 
 	/**
@@ -766,20 +756,27 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		Map<String, NumberSystem> encodings = new HashMap<>(sourceEncodings);
 		encodings.keySet().removeAll(replacements.keySet());
 		encodings.putAll(replacements.sourceEncodings);
-		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, false,
-				this::recordRead);
+		return new StateDictionary(overlaid, encodings, overlaidQuantized, metadata, this::accountFor);
 	}
 
 	/**
-	 * Records that the weight named {@code key} was read, in this dictionary and in every
-	 * dictionary it is a view of.
+	 * Accounts for the weight named {@code key}, because it was read or was declared unused, in this
+	 * dictionary and in every dictionary it is a view of.
 	 *
 	 * @param key the weight's name in this dictionary
 	 */
-	private void recordRead(String key) {
-		readKeys.add(key);
-		if (sourceReads != null) sourceReads.accept(key);
+	private void accountFor(String key) {
+		accountedKeys.add(key);
+		if (source != null) source.accept(key);
 	}
+
+	/**
+	 * Returns whether this dictionary owns the native memory of its tensors, which every dictionary
+	 * does but a view of another one.
+	 *
+	 * @return true unless this is a {@link #group} or {@link #overlay}
+	 */
+	private boolean isOwning() { return source == null; }
 
 	/**
 	 * Records that a reader deliberately leaves the weights named {@code keys} unused, so that
@@ -788,11 +785,14 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * weights are accounted for even though nothing reads them. Like a read, the declaration
 	 * reaches every dictionary this one is a view of.
 	 *
+	 * <p>The names are those the disabled feature may have in any checkpoint of the architecture, so
+	 * one this dictionary does not hold is accepted and has no effect.</p>
+	 *
 	 * @param keys the names of the weights, in this dictionary, that the reader does not use
 	 */
 	public void declareUnused(String... keys) {
 		for (String key : keys) {
-			recordRead(key);
+			accountFor(key);
 		}
 	}
 
@@ -804,7 +804,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @return the unread names, in alphabetical order
 	 */
 	public List<String> unreadKeys() {
-		return keySet().stream().filter(key -> !readKeys.contains(key)).sorted()
+		return keySet().stream().filter(key -> !accountedKeys.contains(key)).sorted()
 				.collect(Collectors.toList());
 	}
 
@@ -960,7 +960,7 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 		}
 
 		BlockQuantizedTensor replaced = quantized == null ? null : quantized.remove(key);
-		if (replaced != null && owning) {
+		if (replaced != null && isOwning()) {
 			replacedQuantized.add(replaced);
 		}
 
@@ -1061,13 +1061,13 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	@Override
 	public void destroy() {
 		if (weights != null) {
-			if (owning) weights.values().forEach(PackedCollection::destroy);
+			if (isOwning()) weights.values().forEach(PackedCollection::destroy);
 			weights.clear();
 			weights = null;
 		}
 
 		if (quantized != null) {
-			if (owning) quantized.values().forEach(BlockQuantizedTensor::destroy);
+			if (isOwning()) quantized.values().forEach(BlockQuantizedTensor::destroy);
 			quantized.clear();
 		}
 

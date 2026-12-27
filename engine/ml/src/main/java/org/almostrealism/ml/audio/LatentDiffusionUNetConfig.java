@@ -141,6 +141,47 @@ public final class LatentDiffusionUNetConfig {
 									 double layerNormEpsilon, int crossAttentionDim, int contextLength,
 									 int latentHeight, int latentWidth, boolean flipSinToCos,
 									 double freqShift, int trainTimesteps) {
+		this(inChannels, outChannels, blockOutChannels, crossAttention, attentionHeads, layersPerBlock,
+				normGroups, normEpsilon, transformerNormEpsilon, layerNormEpsilon, crossAttentionDim,
+				contextLength, latentHeight, latentWidth, flipSinToCos, freqShift, trainTimesteps,
+				0, false, false);
+	}
+
+	/**
+	 * Creates a fully specified configuration; the {@code with...} methods route through here.
+	 *
+	 * @param inChannels             the channels of the latent
+	 * @param outChannels            the channels of the prediction
+	 * @param blockOutChannels       the channels of each resolution level
+	 * @param crossAttention         whether each level has spatial transformers
+	 * @param attentionHeads         the attention heads of each level
+	 * @param layersPerBlock         the residual blocks of each encoder level
+	 * @param normGroups             the groups of every group normalization
+	 * @param normEpsilon            the epsilon of the residual and output group normalizations
+	 * @param transformerNormEpsilon the epsilon of the spatial transformers' group normalizations
+	 * @param layerNormEpsilon       the epsilon of the transformer blocks' LayerNorms
+	 * @param crossAttentionDim      the features of each context token
+	 * @param contextLength          the number of context tokens
+	 * @param latentHeight           the height of the latent
+	 * @param latentWidth            the width of the latent
+	 * @param flipSinToCos           whether the timestep features put the cosines first
+	 * @param freqShift              the frequency spacing shift of the timestep features
+	 * @param trainTimesteps         the number of timesteps of the training schedule
+	 * @param classEmbedInputDim     the features of the class conditioning vector, or zero for none
+	 * @param classEmbeddingsConcat  whether the class embedding is concatenated with the timestep
+	 *                               embedding rather than added to it
+	 * @param contextMask            whether every context token carries its validity
+	 * @throws IllegalArgumentException if the per-level arrays differ in length, or a level's
+	 *                                  channels are not divisible by its heads or by the
+	 *                                  normalization groups
+	 */
+	private LatentDiffusionUNetConfig(int inChannels, int outChannels, int[] blockOutChannels,
+									  boolean[] crossAttention, int[] attentionHeads, int layersPerBlock,
+									  int normGroups, double normEpsilon, double transformerNormEpsilon,
+									  double layerNormEpsilon, int crossAttentionDim, int contextLength,
+									  int latentHeight, int latentWidth, boolean flipSinToCos,
+									  double freqShift, int trainTimesteps, int classEmbedInputDim,
+									  boolean classEmbeddingsConcat, boolean contextMask) {
 		int levels = blockOutChannels.length;
 		if (levels == 0 || crossAttention.length != levels || attentionHeads.length != levels) {
 			throw new IllegalArgumentException("Every resolution level needs its channels, cross-attention flag and heads");
@@ -171,39 +212,6 @@ public final class LatentDiffusionUNetConfig {
 		this.flipSinToCos = flipSinToCos;
 		this.freqShift = freqShift;
 		this.trainTimesteps = trainTimesteps;
-		this.classEmbedInputDim = 0;
-		this.classEmbeddingsConcat = false;
-		this.contextMask = false;
-	}
-
-	/**
-	 * Creates a copy of {@code base} with the given class conditioning and context mask.
-	 *
-	 * @param base                  the configuration to copy
-	 * @param classEmbedInputDim    the features of the class conditioning vector, or zero for none
-	 * @param classEmbeddingsConcat whether the class embedding is concatenated with the timestep
-	 *                              embedding rather than added to it
-	 * @param contextMask           whether every context token carries its validity
-	 */
-	private LatentDiffusionUNetConfig(LatentDiffusionUNetConfig base, int classEmbedInputDim,
-									  boolean classEmbeddingsConcat, boolean contextMask) {
-		this.inChannels = base.inChannels;
-		this.outChannels = base.outChannels;
-		this.blockOutChannels = base.blockOutChannels;
-		this.crossAttention = base.crossAttention;
-		this.attentionHeads = base.attentionHeads;
-		this.layersPerBlock = base.layersPerBlock;
-		this.normGroups = base.normGroups;
-		this.normEpsilon = base.normEpsilon;
-		this.transformerNormEpsilon = base.transformerNormEpsilon;
-		this.layerNormEpsilon = base.layerNormEpsilon;
-		this.crossAttentionDim = base.crossAttentionDim;
-		this.contextLength = base.contextLength;
-		this.latentHeight = base.latentHeight;
-		this.latentWidth = base.latentWidth;
-		this.flipSinToCos = base.flipSinToCos;
-		this.freqShift = base.freqShift;
-		this.trainTimesteps = base.trainTimesteps;
 		this.classEmbedInputDim = classEmbedInputDim;
 		this.classEmbeddingsConcat = classEmbeddingsConcat;
 		this.contextMask = contextMask;
@@ -227,7 +235,10 @@ public final class LatentDiffusionUNetConfig {
 			throw new IllegalArgumentException("The class conditioning needs at least one feature, not " + inputDim);
 		}
 
-		return new LatentDiffusionUNetConfig(this, inputDim, concat, contextMask);
+		return new LatentDiffusionUNetConfig(inChannels, outChannels, blockOutChannels, crossAttention,
+				attentionHeads, layersPerBlock, normGroups, normEpsilon, transformerNormEpsilon,
+				layerNormEpsilon, crossAttentionDim, contextLength, latentHeight, latentWidth,
+				flipSinToCos, freqShift, trainTimesteps, inputDim, concat, contextMask);
 	}
 
 	/**
@@ -241,7 +252,10 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the configuration
 	 */
 	public LatentDiffusionUNetConfig withContextMask() {
-		return new LatentDiffusionUNetConfig(this, classEmbedInputDim, classEmbeddingsConcat, true);
+		return new LatentDiffusionUNetConfig(inChannels, outChannels, blockOutChannels, crossAttention,
+				attentionHeads, layersPerBlock, normGroups, normEpsilon, transformerNormEpsilon,
+				layerNormEpsilon, crossAttentionDim, contextLength, latentHeight, latentWidth,
+				flipSinToCos, freqShift, trainTimesteps, classEmbedInputDim, classEmbeddingsConcat, true);
 	}
 
 	/**
@@ -468,7 +482,7 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the width of the residual blocks' embedding
 	 */
 	public int getBlocksTimeEmbedDim() {
-		return hasClassEmbedding() && classEmbeddingsConcat ? 2 * getTimeEmbedDim() : getTimeEmbedDim();
+		return classEmbeddingsConcat ?2 * getTimeEmbedDim() : getTimeEmbedDim();
 	}
 
 	@Override

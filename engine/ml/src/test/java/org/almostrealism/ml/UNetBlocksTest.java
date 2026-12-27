@@ -138,14 +138,16 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 
 	/**
 	 * Timestep features hold a sine and a cosine per frequency, so a width too narrow for one pair
-	 * is rejected when the features are requested; an odd width is padded with a final zero.
+	 * is rejected when the features of a timestep are built; an odd width is padded with a final zero.
 	 */
 	@Test(timeout = 60000)
 	public void timestepFeaturesRejectAWidthBelowTwo() {
-		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(1, true, 0.0, 1.0));
-		Assert.assertThrows(IllegalArgumentException.class, () -> timesteps(0, true, 0.0, 1.0));
-
 		PackedCollection timesteps = new PackedCollection(shape(2, 1)).fill(3.0, 0.25);
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> timesteps(1, true, 0.0, 1.0).getResultant(cp(timesteps)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> timesteps(0, true, 0.0, 1.0).getResultant(cp(timesteps)));
+
 		double[] odd = run(timestepLayer(2, 7, true, 0.0, 1.0), timesteps);
 		double[] even = expectedTimestepFeatures(timesteps, 6, true, 0.0, 1.0);
 		for (int b = 0; b < 2; b++) {
