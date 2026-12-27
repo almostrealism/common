@@ -908,8 +908,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
-	 * <p>The three offset vertices are computed together by a single evaluation.
-	 * Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
+	 * <p>The three offset vertices are computed together by a single evaluation and
+	 * copied into the positions of the mesh in one copy. Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
 	 * bound a side quad, which is split into {@code (pi, pj, ai)} and
 	 * {@code (pj, aj, ai)}.</p>
 	 *
@@ -922,11 +922,15 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
 		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
 		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate();
+		int a;
 
-		int a = this.addVector(Vector.view(offset, 0));
-		int b = this.addVector(Vector.view(offset, 1));
-		int c = this.addVector(Vector.view(offset, 2));
+		try (PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate()) {
+			a = appendVertices(3);
+			vertexBank.setFrom(a * 3, offset, 0, 9);
+		}
+
+		int b = a + 1;
+		int c = a + 2;
 
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);

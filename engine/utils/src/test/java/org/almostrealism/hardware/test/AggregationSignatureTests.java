@@ -446,4 +446,62 @@ public class AggregationSignatureTests extends TestSuiteBase {
 		assertNotNull("Delta of a sum should have a signature", sumDeltaSignature);
 		assertNotEquals(sumDeltaSignature, maxDelta.signature());
 	}
+
+	/**
+	 * Verifies that reading one position of a collection with {@code c(producer, index)} has a
+	 * signature that records the position and the size of the collection read: the same read
+	 * rebuilt has the same signature, while a read of another position, or of the same position
+	 * in a collection of another size, has a different one. Without the position in the
+	 * signature, reads of different positions would share one cached kernel and return the
+	 * value of whichever position compiled first.
+	 */
+	@Test(timeout = 60000)
+	public void indexReadSignatureRecordsPosition() {
+		PackedCollection vector = pack(2.0, 3.0, 5.0);
+		PackedCollection wider = pack(2.0, 3.0, 5.0, 7.0);
+
+		String first = Signature.of(c(cp(vector), 0));
+		log("index read signature = " + first);
+		assertNotNull("An index read should have a signature", first);
+		assertEquals(first, Signature.of(c(cp(vector), 0)));
+		assertNotEquals(first, Signature.of(c(cp(vector), 1)));
+		assertNotEquals(first, Signature.of(c(cp(wider), 0)));
+	}
+
+	/**
+	 * Verifies that reads of different positions of one collection, compiled one after the
+	 * other, each return the value at their own position: {@code (2, 3, 5)} read at 0, 1 and 2
+	 * gives 2, 3 and 5, and the sum of the reads at 0 and 2 gives 7.
+	 */
+	@Test(timeout = 60000)
+	public void indexReadsReturnTheirOwnPosition() {
+		PackedCollection vector = pack(2.0, 3.0, 5.0);
+
+		assertEquals(2.0, c(cp(vector), 0).evaluate().toDouble(0));
+		assertEquals(3.0, c(cp(vector), 1).evaluate().toDouble(0));
+		assertEquals(5.0, c(cp(vector), 2).evaluate().toDouble(0));
+		assertEquals(7.0, c(cp(vector), 0).add(c(cp(vector), 2)).evaluate().toDouble(0));
+	}
+
+	/**
+	 * Verifies that {@code floor} and {@code crossProduct}, whose expressions are determined by
+	 * their name, shape and inputs, generate signatures that are stable when rebuilt and that
+	 * differ from each other's and from those of other inputs.
+	 */
+	@Test(timeout = 60000)
+	public void floorAndCrossProductHaveSignatures() {
+		PackedCollection a = pack(1.5, -2.5, 3.0);
+		PackedCollection b = pack(0.0, 1.0, 0.0);
+		PackedCollection pair = pack(1.5, -2.5);
+
+		String floor = Signature.of(floor(cp(a)));
+		assertNotNull("floor should have a signature", floor);
+		assertEquals(floor, Signature.of(floor(cp(a))));
+		assertNotEquals(floor, Signature.of(floor(cp(pair))));
+
+		String cross = Signature.of(crossProduct(cp(a), cp(b)));
+		assertNotNull("crossProduct should have a signature", cross);
+		assertEquals(cross, Signature.of(crossProduct(cp(a), cp(b))));
+		assertNotEquals(floor, cross);
+	}
 }
