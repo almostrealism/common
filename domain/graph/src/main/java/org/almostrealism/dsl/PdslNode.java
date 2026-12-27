@@ -93,14 +93,15 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 	/**
 	 * Returns whether {@code other} starts within this node's source span: at or after this node's
-	 * start and at or before its end. A statement written inside a block starts within it.
+	 * start and before its end, which is the position just past its last character. A statement
+	 * written inside a block starts within it; one written directly after the block does not.
 	 *
 	 * @param other the node to place
 	 * @return true when {@code other}'s start lies within this node's span
 	 */
 	public boolean encloses(PdslNode other) {
 		return comparePositions(line, column, other.getLine(), other.getColumn()) <= 0
-				&& comparePositions(other.getLine(), other.getColumn(), endLine, endColumn) <= 0;
+				&& comparePositions(other.getLine(), other.getColumn(), endLine, endColumn) < 0;
 	}
 
 	/**
@@ -236,6 +237,19 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** Returns the ordered, unmodifiable list of top-level definitions. */
 		public List<Definition> getDefinitions() { return definitions; }
+
+		/**
+		 * Returns the layer this program defines under the given name.
+		 *
+		 * @param name the layer name
+		 * @return the first layer with that name, or {@code null} when the program defines none
+		 */
+		public LayerDef getLayer(String name) {
+			return definitions.stream()
+					.filter(LayerDef.class::isInstance).map(LayerDef.class::cast)
+					.filter(layer -> layer.getName().equals(name))
+					.findFirst().orElse(null);
+		}
 
 		/**
 		 * Returns the program's imports followed by its definitions, in source order, so a parsed
