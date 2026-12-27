@@ -16,9 +16,12 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.ComparisonExpression;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -69,6 +72,30 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 			out[i] = c.toDouble(i);
 		}
 		return out;
+	}
+
+	/**
+	 * Builds the strict selection {@code a > b ? t : f} as an expression-level
+	 * {@link ComparisonExpression} rather than through {@code greaterThanConditional}, which now
+	 * produces a {@link org.almostrealism.collect.computations.GreaterThanCollection}. When either
+	 * branch is a literal zero, each element of this computation is a
+	 * {@link io.almostrealism.expression.Mask}, so its deltas take the masked-expression path.
+	 *
+	 * @param a the left operand of the comparison
+	 * @param b the right operand of the comparison
+	 * @param t the value selected where {@code a > b}
+	 * @param f the value selected elsewhere
+	 * @return the selection computed through a comparison expression
+	 */
+	// TODO(review): near-copy of GreaterThanProgramTests.expressionSelection; consider one shared test helper.
+	private CollectionProducer maskedSelection(Producer<PackedCollection> a, Producer<PackedCollection> b,
+											   Producer<PackedCollection> t, Producer<PackedCollection> f) {
+		return compute((shape, args) -> (Producer<PackedCollection>)
+						new DefaultTraversableExpressionComputation("maskedSelection", shape,
+								e -> new ComparisonExpression("maskedSelection", shape,
+										(l, r) -> greater(l, r, false), e[1], e[2], e[3], e[4]),
+								args.toArray(Producer[]::new)),
+				null, a, b, t, f);
 	}
 
 	/**
@@ -437,12 +464,57 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	 * conditional {@code x > 1 ? 2x : 0} — the gradient path taken during training. Before the fix
 	 * both contractions leak the masked branch's derivative through the switched-off elements.
 	 */
-	// TODO(review): greaterThanConditional is now GreaterThanCollection; no test covers the reduced deltas of a masked expression.
 	@Test(timeout = 120000)
 	public void zeroBranchConditionalReducedDelta() {
 		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
 		assertReducedDeltaMatchesCentralDifference("x > 1 ? 2x : 0",
 				x -> greaterThanConditional(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				pack(0.2, 0.7, 1.5, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced ({@link ReduceAxis#OUT} and {@link ReduceAxis#IN}) deltas of the zero-branch
+	 * selection {@code x > 1 ? 2x : 0} built as a masked expression, so that both contractions take
+	 * the {@code Mask.delta} path. A dropped mask leaks the derivative {@code 2} of the masked branch
+	 * through the two switched-off elements, which central differences report as zero.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionReducedDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x > 1, 2x)",
+				x -> maskedSelection(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				pack(0.2, 0.7, 1.5, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced deltas of the relu-like masked expression {@code x > 0 ? x : 0}, where the
+	 * selected branch is the differentiated input itself and the false branch is a literal zero.
+	 * Only the elements with {@code x > 0} may pass gradient in either contraction.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionReluReducedDelta() {
+		PackedCollection threshold = pack(0.0, 0.0, 0.0, 0.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x > 0, x)",
+				x -> maskedSelection(x, cp(threshold), x, c(0.0)),
+				pack(-1.5, -0.5, 0.7, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
+	}
+
+	/**
+	 * Tests the reduced deltas of a masked expression whose literal zero is the true branch,
+	 * {@code x > 1 ? 0 : 3x}: gradient must pass only where the condition fails, the opposite set of
+	 * elements from {@link #maskedExpressionReducedDelta()}.
+	 */
+	@Test(timeout = 120000)
+	public void maskedExpressionZeroTrueBranchReducedDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertReducedDeltaMatchesCentralDifference("mask(x <= 1, 3x)",
+				x -> maskedSelection(x, cp(threshold), c(0.0), x.multiply(3.0)),
 				pack(0.2, 0.7, 1.5, 2.5),
 				pack(0.5, -1.0, 2.0, 1.5),
 				pack(1.0, -2.0, 0.5, 3.0));
