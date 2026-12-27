@@ -306,6 +306,22 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 	}
 
 	/**
+	 * {@code largestMask} marks the same positions whether its search for several positions is
+	 * embedded in the kernel of the mask, as without optimization, or isolated in its own. The
+	 * rows are short because the embedded expression grows exponentially with their size.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedMaskMatchesIsolatedMask() {
+		PackedCollection values = pack(2.0, 7.0, 2.0, -1.0,
+				0.0, 5.0, 5.0, 5.0).reshape(shape(2, 4));
+		double[] expected = { 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0 };
+
+		CollectionProducer mask = largestMask(cp(values), 2);
+		Assert.assertArrayEquals(expected, mask.get().evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(expected, mask.evaluate().toArray(), 0.0);
+	}
+
+	/**
 	 * Regenerating a search for several positions over a new input, as the optimizer does when it
 	 * replaces a child, keeps the number of positions: the regenerated maximum and minimum report
 	 * the same count and output size, keep the signature of the original, and choose the positions

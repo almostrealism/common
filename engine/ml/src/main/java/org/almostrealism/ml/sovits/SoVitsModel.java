@@ -17,6 +17,7 @@
 package org.almostrealism.ml.sovits;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -143,7 +144,8 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	 * one length. The effective filters of weight-normalised convolutions, like the buffers the
 	 * auxiliary inputs are captured into, are {@link #state state} of this model, which releases
 	 * them when it is destroyed; {@link #setup()} computes the filters, reading the weights when it
-	 * runs. The weights belong to the caller and are not released.
+	 * runs. The weights belong to the caller and are not released. When a weight is missing, the
+	 * state allocated before it was read is released.
 	 *
 	 * @param config  the hyperparameters
 	 * @param weights the weights under the published names
@@ -158,64 +160,69 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 		this.batch = batch;
 		this.frames = frames;
 
-		this.contentProjection = convolution("pre");
-		this.encoderLayers = new EncoderLayer[config.getEncoderLayers()];
-		for (int i = 0; i < encoderLayers.length; i++) {
-			encoderLayers[i] = new EncoderLayer(i);
-		}
-
-		this.priorProjection = convolution("enc_p.proj");
-		this.couplings = new FlowCoupling[config.getFlowCouplings()];
-		for (int c = 0; c < couplings.length; c++) {
-			couplings[c] = new FlowCoupling("flow.flows." + config.getCouplingIndex(c) + ".");
-		}
-
-		this.decoderPre = convolution("dec.conv_pre");
-		this.speakerProjection = convolution("dec.cond");
-		this.decoderPost = convolution("dec.conv_post");
-
-		int stages = config.getUpsampleStages();
-		int blocks = config.getResidualBlocks();
-		this.upsampleFilters = new PackedCollection[stages];
-		this.excitation = new ConvolutionWeights[stages];
-		this.residualFirst = new ConvolutionWeights[stages][blocks][];
-		this.residualSecond = new ConvolutionWeights[stages][blocks][];
-		for (int i = 0; i < stages; i++) {
-			PackedCollection magnitude = weights.require("dec.ups." + i + ".weight_g");
-			PackedCollection direction = weights.require("dec.ups." + i + ".weight_v");
-			upsampleFilters[i] = state(direction.getShape(),
-					filters -> weightNorm(magnitude, direction, filters));
-			excitation[i] = convolution("dec.noise_convs." + i);
-			for (int j = 0; j < blocks; j++) {
-				String block = "dec.resblocks." + (i * blocks + j) + ".";
-				residualFirst[i][j] = convolutions(block + "convs1.", config.getResidualDilations(j).length);
-				residualSecond[i][j] = convolutions(block + "convs2.", config.getResidualDilations(j).length);
+		try {
+			this.contentProjection = convolution("pre");
+			this.encoderLayers = new EncoderLayer[config.getEncoderLayers()];
+			for (int i = 0; i < encoderLayers.length; i++) {
+				encoderLayers[i] = new EncoderLayer(i);
 			}
+
+			this.priorProjection = convolution("enc_p.proj");
+			this.couplings = new FlowCoupling[config.getFlowCouplings()];
+			for (int c = 0; c < couplings.length; c++) {
+				couplings[c] = new FlowCoupling("flow.flows." + config.getCouplingIndex(c) + ".");
+			}
+
+			this.decoderPre = convolution("dec.conv_pre");
+			this.speakerProjection = convolution("dec.cond");
+			this.decoderPost = convolution("dec.conv_post");
+
+			int stages = config.getUpsampleStages();
+			int blocks = config.getResidualBlocks();
+			this.upsampleFilters = new PackedCollection[stages];
+			this.excitation = new ConvolutionWeights[stages];
+			this.residualFirst = new ConvolutionWeights[stages][blocks][];
+			this.residualSecond = new ConvolutionWeights[stages][blocks][];
+			for (int i = 0; i < stages; i++) {
+				PackedCollection magnitude = weights.require("dec.ups." + i + ".weight_g");
+				PackedCollection direction = weights.require("dec.ups." + i + ".weight_v");
+				upsampleFilters[i] = state(direction.getShape(),
+						filters -> weightNorm(magnitude, direction, filters));
+				excitation[i] = convolution("dec.noise_convs." + i);
+				for (int j = 0; j < blocks; j++) {
+					String block = "dec.resblocks." + (i * blocks + j) + ".";
+					residualFirst[i][j] = convolutions(block + "convs1.", config.getResidualDilations(j).length);
+					residualSecond[i][j] = convolutions(block + "convs2.", config.getResidualDilations(j).length);
+				}
+			}
+
+			int samples = frames * config.getHopLength();
+			int harmonics = config.getHarmonics();
+			this.pitch = state(shape(batch, frames));
+			this.voicing = state(shape(batch, frames));
+			this.speaker = state(shape(batch, config.getSpeakers()));
+			this.priorNoise = state(shape(batch, config.getLatentChannels(), frames));
+			this.initialPhase = state(shape(batch, harmonics));
+			this.source = state(shape(batch, 1, samples));
+
+			// Added before the captures it reads: auxiliary inputs run in reverse order of addition (see Model.addInput).
+			SequentialBlock excitationInput = new SequentialBlock(shape(batch, harmonics, samples));
+			excitationInput.add(layer("harmonicSource", shape(batch, harmonics, samples), shape(batch, 1, samples),
+					noise -> harmonicSource(cp(pitch), cp(initialPhase), noise)));
+			excitationInput.andThen(into(source));
+			addInput(excitationInput);
+
+			capture("pitch", pitch);
+			capture("voicing", voicing);
+			capture("speaker", speaker);
+			capture("priorNoise", priorNoise);
+			capture("initialPhase", initialPhase);
+
+			addLayers();
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, this::destroy);
+			throw e;
 		}
-
-		int samples = frames * config.getHopLength();
-		int harmonics = config.getHarmonics();
-		this.pitch = state(shape(batch, frames));
-		this.voicing = state(shape(batch, frames));
-		this.speaker = state(shape(batch, config.getSpeakers()));
-		this.priorNoise = state(shape(batch, config.getLatentChannels(), frames));
-		this.initialPhase = state(shape(batch, harmonics));
-		this.source = state(shape(batch, 1, samples));
-
-		// Added before the captures it reads: auxiliary inputs run in reverse order of addition (see Model.addInput).
-		SequentialBlock excitationInput = new SequentialBlock(shape(batch, harmonics, samples));
-		excitationInput.add(layer("harmonicSource", shape(batch, harmonics, samples), shape(batch, 1, samples),
-				noise -> harmonicSource(cp(pitch), cp(initialPhase), noise)));
-		excitationInput.andThen(into(source));
-		addInput(excitationInput);
-
-		capture("pitch", pitch);
-		capture("voicing", voicing);
-		capture("speaker", speaker);
-		capture("priorNoise", priorNoise);
-		capture("initialPhase", initialPhase);
-
-		addLayers();
 	}
 
 	/** Returns the hyperparameters. */

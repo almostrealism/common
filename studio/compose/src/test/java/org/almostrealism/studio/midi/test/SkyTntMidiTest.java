@@ -40,12 +40,14 @@ import org.junit.Test;
 
 import java.lang.ref.Reference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
  * Milestones 4 and 5 tests: model assembly with synthetic weights and the
@@ -718,8 +720,6 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	 */
 	@Test(timeout = 60000)
 	public void generateRespectsDisabledPatchChangeWithTracks() {
-		if (skipLongTests) return;
-
 		SkyTntMidi model = buildSyntheticModel(new Random(51), new Random(53));
 
 		int[][] prompt = bosPrompt(model.getConfig());
@@ -735,6 +735,37 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		}
 
 		assertGeneratedTracksWithin(output, prompt.length, new int[]{2, 7});
+	}
+
+	/**
+	 * Verifies that one model respects the filters of each of its generations: the last track
+	 * alone, which excludes the most tokens, then every other track, which excludes the most
+	 * separate ranges of them, and then none, for which every track is permitted again. The
+	 * weights and the sampler are random, so that an unfiltered generation leaves the last track.
+	 */
+	@Test(timeout = 120000)
+	public void generateRespectsTheFiltersOfEachGeneration() {
+		SkyTntMidi model = buildSyntheticModel(new Random(57), new Random(59));
+		int last = SkyTntTokenizerV2.TRACK_RANGE - 1;
+		int[] odd = IntStream.rangeClosed(0, last).filter(track -> track % 2 == 1).toArray();
+		int[][] prompt = bosPrompt(model.getConfig());
+
+		for (int[] tracks : List.of(new int[]{last}, odd)) {
+			int[][] output = model.generate(prompt, 6,
+					SkyTntMidi.DEFAULT_TEMPERATURE, 1.0, 0, tracks, true);
+			for (int i = prompt.length; i < output.length; i++) {
+				Assert.assertNotEquals("event " + i + " is a patch_change",
+						SkyTntTokenizerV2.EVENT_PATCH_CHANGE, output[i][0]);
+			}
+
+			assertGeneratedTracksWithin(output, prompt.length, tracks);
+		}
+
+		int[][] unfiltered = model.generate(prompt, 6, SkyTntMidi.DEFAULT_TEMPERATURE, 1.0, 0);
+		int lastToken = SkyTntTokenizerV2.TRACK_OFFSET + last;
+		Assert.assertTrue("the filter of an earlier generation still applies",
+				Arrays.stream(unfiltered).skip(prompt.length)
+						.anyMatch(row -> row[3] != 0 && row[3] != lastToken && (row[3] - lastToken) % 2 != 0));
 	}
 
 	/**

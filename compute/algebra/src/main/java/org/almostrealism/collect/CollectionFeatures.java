@@ -339,8 +339,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * exactly {@code k} positions of every row are marked, and the work grows with
 	 * {@code size * k}.</p>
 	 *
-	 * <p>The search needs a kernel of its own when {@code k} is more than one, so the mask must be
-	 * evaluated through an entry point that optimizes, as {@code evaluate()} does.</p>
+	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
+	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
+	 * isolates it when {@code k} is more than one. For all but the smallest rows, evaluate the mask
+	 * through an entry point that optimizes, as {@code evaluate()} does.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size

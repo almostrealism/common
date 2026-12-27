@@ -370,12 +370,17 @@ public class HardwareEvaluable<T> implements
 	 * @param destination Memory bank to write results into
 	 * @return Evaluable targeting the specified destination, dispatched through the same
 	 *         {@link #async(Executor) executor} as this evaluable when one is set
+	 * @throws IllegalArgumentException if {@code destination} is null, or if the
+	 *         {@link #setDestinationProcessor destination processor} has no view of it
 	 */
 	public Evaluable<T> withDestination(MemoryBank destination) {
+		if (destination == null) {
+			throw new IllegalArgumentException("There is no destination to hold the result of "
+					+ getKernel().getValue());
+		}
+
 		if (destinationProcessor != null) {
 			MemoryBank view = destinationProcessor.apply(destination);
-
-			// TODO(review): a null destination now reaches this branch and the message NPEs; it used to pass through as null
 			if (view == null) {
 				throw new IllegalArgumentException("A destination " + destination
 						+ " of " + destination.getMemLength() + " values cannot hold the result of "

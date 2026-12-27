@@ -17,6 +17,7 @@
 package org.almostrealism.studio.midi;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.almostrealism.music.midi.MidiNoteEvent;
 
@@ -107,7 +109,8 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
  * a step computes is compiled before the first step, with the token IDs as an argument, so
  * generation compiles nothing per token: the transformers and embeddings when the model is built,
- * and the filter of the logits, which is built for one top-k limit, when a generation starts. The
+ * and the filter of the logits, which is built for one top-k limit, when a generation starts, as
+ * are the flags of the tokens that the event and track filters permit, computed once. The
  * validity mask and the top-k limit are applied on the device. A greedy token is selected there
  * too, and only its ID is read back; at a positive temperature the logits are read back once per
  * token, which is then drawn on the host.</p>
@@ -194,10 +197,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/** Embeds one token of an event into {@link #netTokenInput}. */
 	@Owned
 	private AutoregressiveModel.TokenLoader<Integer> tokenLoader;
-
-	/** Clears the flag of one token in {@link #permittedTokens} (see {@link #excluding(Producer)}). */
-	@Owned
-	private AutoregressiveModel.TokenLoader<Integer> tokenFilter;
 
 	/** The input of {@link #netCompiledModel}, shape {@code [1, hiddenSize]}. */
 	@Owned(order = 2)
@@ -303,8 +302,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 
 	/**
 	 * Builds both transformers from {@code weights}, and compiles everything a generation step
-	 * runs whatever the settings of a generation: the transformers, the embedding of an event and of
-	 * a token, and the token filter.
+	 * runs whatever the settings of a generation: the transformers and the embedding of an event and
+	 * of a token.
 	 *
 	 * @param weights the model weights, which are borrowed
 	 */
@@ -352,9 +351,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.tokenLoader = AutoregressiveModel.tokenLoader(netTokenInput, 1,
 				(token, id) -> id.fill(token),
 				id -> rows(shape(1, config.hiddenSize), cp(tokenTable), id));
-		this.tokenFilter = AutoregressiveModel.tokenLoader(permittedTokens, 1,
-				(token, id) -> id.fill(token), this::excluding);
-
 		log("SkyTntMidi model loaded successfully");
 	}
 
@@ -522,9 +518,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			this.allowedTrackTokens = allowedTrackTokens;
 			this.disablePatchChange = disablePatchChange;
 			Destroyable.initialize(this, generator -> {
-				permittedTokens.fill(1.0);
-				excludeTokens(0, -1);
-				excludeTokens(3, SkyTntTokenizerV2.EVENT_NOTE);
+				Destroyable.runOnce(Process.optimized(
+						a("Permitted Tokens", cp(permittedTokens), permitting(excludedTokens()))).get());
 				logitsFilter = logitsFilter(topK);
 			});
 		}
@@ -538,20 +533,30 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		}
 
 		/**
-		 * Clears the flag in {@link #permittedTokens} of every token that the tokenizer allows at a
-		 * step and the filters of this generation exclude, as {@link #validTokenIds(int, int)}, which
-		 * alone applies the filters, reports them. Only the event type and the track are filtered, and
-		 * the tokenizer allows the same track tokens for every event type, so those of a note stand
-		 * for all of them. A generation without filters excludes nothing.
+		 * Returns the tokens that the tokenizer allows at some step and the filters of this
+		 * generation exclude. Only the event type and the track are filtered, and the tokenizer
+		 * allows the same track tokens for every event type, so those of a note stand for all of them.
+		 *
+		 * @return the IDs of the excluded tokens in ascending order, none for a generation without
+		 *         filters
+		 */
+		private int[] excludedTokens() {
+			return IntStream.concat(excludedTokens(0, -1),
+					excludedTokens(3, SkyTntTokenizerV2.EVENT_NOTE)).toArray();
+		}
+
+		/**
+		 * Returns the tokens that the tokenizer allows at one step and the filters of this generation
+		 * exclude, as {@link #validTokenIds(int, int)}, which alone applies the filters, reports them.
 		 *
 		 * @param step        the position within the event's token row
 		 * @param eventTypeId the event type chosen at step 0, ignored at that step
+		 * @return the IDs of the excluded tokens
 		 */
-		private void excludeTokens(int step, int eventTypeId) {
+		private IntStream excludedTokens(int step, int eventTypeId) {
 			int[] permitted = validTokenIds(step, eventTypeId);
-			for (int id : tokenizer.getValidTokenIds(step, eventTypeId)) {
-				if (!containsToken(permitted, id)) tokenFilter.accept(id);
-			}
+			return IntStream.of(tokenizer.getValidTokenIds(step, eventTypeId))
+					.filter(id -> !containsToken(permitted, id));
 		}
 
 		@Override
@@ -936,13 +941,28 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	}
 
 	/**
-	 * The {@link #permittedTokens} flags, with zero for one more token and every other flag as it is.
+	 * The {@link #permittedTokens} flags of a generation: zero for every excluded token and one for
+	 * every other. Consecutive excluded IDs are compared as one range, so the computation has two
+	 * comparisons for each run of them, however many tokens a run holds.
 	 *
-	 * @param token the ID of the token to exclude
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
 	 * @return the flags, shape {@code [vocabSize]}
 	 */
-	private CollectionProducer excluding(Producer<PackedCollection> token) {
-		return equals(integers(0, config.vocabSize), c(token, 0), c(0.0), cp(permittedTokens));
+	private CollectionProducer permitting(int[] excluded) {
+		CollectionProducer ids = integers(0, config.vocabSize);
+		List<Producer<?>> memberships = new ArrayList<>();
+		memberships.add(zeros(shape(config.vocabSize)));
+
+		int first = 0;
+		for (int i = 1; i <= excluded.length; i++) {
+			if (i == excluded.length || excluded[i] != excluded[i - 1] + 1) {
+				memberships.add(greaterThanOrEqual(ids, c(excluded[first]))
+						.and(lessThanOrEqual(ids, c(excluded[i - 1]))));
+				first = i;
+			}
+		}
+
+		return equals(add(memberships), c(0.0));
 	}
 
 	// -----------------------------------------------------------------------
