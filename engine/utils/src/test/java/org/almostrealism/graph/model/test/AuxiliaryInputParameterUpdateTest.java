@@ -353,6 +353,32 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A {@link BranchBlock} whose backward cell has summed a gradient holds a gradient buffer, and
+	 * destroying the block releases that buffer and the backward cell that owns it.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void destroyReleasesAllocatedGradientBuffer() throws Exception {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		split.append(new SequentialBlock(shape));
+
+		try (PackedCollection grad = new PackedCollection(shape).fill(1.0);
+				PackedCollection received = new PackedCollection(shape)) {
+			split.getBackward().setReceptor(in -> a("receive", p(received.each()), in));
+			split.getBackward().push(cp(grad)).get().run();
+			Assert.assertArrayEquals(grad.toArray(), received.toArray(), TOLERANCE);
+
+			PackedCollection buffer = gradientBuffer(split);
+			Assert.assertNotNull("backward pass did not allocate a gradient buffer", buffer);
+			Assert.assertFalse(buffer.isDestroyed());
+
+			split.destroy();
+			Assert.assertTrue("destroy left the gradient buffer allocated", buffer.isDestroyed());
+			Assert.assertNull("destroy kept the backward cell", split.getBackward());
+		}
+	}
+
+	/**
 	 * Reads the private gradient accumulation buffer of a {@link BranchBlock} by reflection, so the
 	 * test can assert that an inference-only branch never allocates it.
 	 *

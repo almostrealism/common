@@ -236,6 +236,8 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * evaluate it later, during its own tick. By then the cache has been reset, but
 	 * outValue holds the value of the frame until the next tick.</p>
 	 *
+	 * <p>Whether the copy is skipped is decided by {@link #forwardsDirectly(Receptor)}.</p>
+	 *
 	 * @return operations to perform the tick
 	 */
 	@Override
@@ -245,12 +247,26 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 		OperationList tick = new OperationList("CachedStateCell (" + name + ") Tick");
 
 		Receptor<T> receptor = getReceptor();
-		boolean direct = receptor instanceof SummationCell;
+		boolean direct = forwardsDirectly(receptor);
 
 		if (!direct) tick.add(assign(p(getOutputValue()), p(getCachedValue())));
 		if (receptor != null) tick.add(receptor.push(p(direct ? getCachedValue() : getOutputValue())));
 		tick.add(reset(p(getCachedValue())));
 
 		return tick;
+	}
+
+	/**
+	 * Returns whether {@link #tick()} pushes the cached value to the given receptor directly,
+	 * without first copying it to the output value. That is safe only when every operation the
+	 * receptor returns reads the pushed value when it runs, before the cache is reset, and does
+	 * not keep the producer to evaluate later. A {@link SummationCell} adds the value as soon
+	 * as it is pushed, so it is forwarded directly.
+	 *
+	 * @param receptor the receptor of this cell, or null
+	 * @return true if the cached value is pushed without copying it to the output value
+	 */
+	protected boolean forwardsDirectly(Receptor<T> receptor) {
+		return receptor instanceof SummationCell;
 	}
 }
