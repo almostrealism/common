@@ -830,7 +830,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			Function<List<String>, String> description,
 			Producer<PackedCollection>... arguments) {
 		return compute((shape, args) -> (Producer<PackedCollection>) new DefaultTraversableExpressionComputation(
-				name, largestTotalSize(args), true, expression.apply(shape),
+				name, shape, true, expression.apply(shape),
 				args.toArray(Producer[]::new)), description, arguments);
 	}
 

@@ -542,7 +542,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		}
 
 		return CollectionFeatures.getInstance().compute((shape, args) ->
-						new CollectionExponentComputation(largestTotalSize(args), args.get(0), args.get(1)),
+						new CollectionExponentComputation(shape, args.get(0), args.get(1)),
 				args -> CollectionFeatures.getInstance().applyParentheses(args.get(0)) + " ^ " + CollectionFeatures.getInstance().applyParentheses(args.get(1)),
 				base, exp);
 	}
@@ -631,11 +631,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
-	 * Computes the element-wise maximum or minimum of two collection producers in the shape of
-	 * the larger of them, or of the first when they are the same size. The shape is that of the
-	 * operand rather than of whichever aligned operand comes first, because a smaller operand
-	 * repeated up to the same size has other axes: {@code max(c(1.0), x)} has the shape of
-	 * {@code x}, as {@code max(x, c(1.0))} does.
+	 * Computes the element-wise maximum or minimum of two collection producers in the shape the
+	 * aligned operands share, as every other element-wise operation does: {@code max(c(1.0), x)}
+	 * has the shape of {@code x}, as {@code max(x, c(1.0))} does.
 	 *
 	 * <p>An extremum with zero does not depend on the order of its operands or on how the zero
 	 * is written. A zero first operand is taken as the second. A zero no larger than the other
@@ -661,13 +659,10 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			second = zeros(firstShape);
 		}
 
-		int larger = firstShape.getTotalSizeLong() < shape(second).getTotalSizeLong() ? 1 : 0;
-		return compute((shape, args) -> {
-					TraversalPolicy resultShape = shape(args.get(larger));
-					return new CollectionExtremumComputation(resultShape, maximum,
-							extremumOperand(resultShape, args.get(0)),
-							extremumOperand(resultShape, args.get(1)));
-				},
+		return compute((shape, args) ->
+						new CollectionExtremumComputation(shape, maximum,
+								extremumOperand(shape, args.get(0)),
+								extremumOperand(shape, args.get(1))),
 				null, first, second);
 	}
 
@@ -727,7 +722,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	default CollectionProducer mod(Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		return compute((shape, args) ->
-						new CollectionModuloComputation(largestTotalSize(args), args.get(0), args.get(1)),
+						new CollectionModuloComputation(shape, args.get(0), args.get(1)),
 				null, a, b);
 	}
 
