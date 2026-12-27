@@ -71,8 +71,8 @@ gather at `indexOfMax(x)`).
 
 `CollectionFeatures.argmax(double[])` and `CollectionFeatures.topK(double[], int)` are Java loops
 over host arrays that answer the requests of `indexOfMax` and `indicesOfMax`. They are not
-programs, so `assertSameProgram` cannot compare them; they differ in behaviour at the edges (a
-run of negative infinities yields fewer than `k` positions from `topK`, and NaN is never chosen),
+programs, so `assertSameProgram` cannot compare them; `topK` differs from `indicesOfMax` at the
+edges (a run of negative infinities yields fewer than `k` positions, and NaN is never chosen),
 and they move the computation off the device.
 
 ## Pairs that only look alike

@@ -105,6 +105,22 @@ public class LargestMaskTest extends TestSuiteBase implements GradientTestFeatur
 	}
 
 	/**
+	 * The bounds of the count: one marks only the largest value of each row, and the row's size
+	 * marks every position. The shape of the input is kept.
+	 */
+	@Test(timeout = 60000)
+	public void smallestAndLargestCounts() {
+		PackedCollection values = pack(0.5, 0.2, 0.9, -3.0, -1.0, -2.0).reshape(shape(2, 3));
+
+		PackedCollection one = largestMask(cp(values), 1).evaluate();
+		Assert.assertEquals(shape(2, 3), one.getShape().traverse(0));
+		Assert.assertArrayEquals(new double[] { 0.0, 0.0, 1.0, 0.0, 1.0, 0.0 }, one.toArray(), 0.0);
+
+		Assert.assertArrayEquals(new double[] { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 },
+				largestMask(cp(values), 3).evaluate().toArray(), 0.0);
+	}
+
+	/**
 	 * A row holding {@code NaN} still has exactly {@code k} positions marked, where the rank grid
 	 * the mask used to be built from marked every {@code NaN} in addition to the {@code k} largest
 	 * values, since no value compares as larger than {@code NaN}.

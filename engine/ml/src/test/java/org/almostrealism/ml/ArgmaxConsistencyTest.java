@@ -17,7 +17,10 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -31,7 +34,7 @@ import org.junit.Test;
  * the first such index when the maximum is tied, a {@code NaN} chosen only when it is the
  * first element, and {@code -1} for an empty input.
  */
-public class ArgmaxConsistencyTest extends TestSuiteBase {
+public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationMeasurementFeatures {
 
 	/** Number of values in {@link #distinct()} and {@link #tied()}. */
 	private static final int SIZE = 5;
@@ -151,5 +154,50 @@ public class ArgmaxConsistencyTest extends TestSuiteBase {
 	public void emptyCollectionCannotExist() {
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> distinct().range(new TraversalPolicy(true, 0)));
+	}
+
+	/** A view that starts within another collection is searched from its own first element. */
+	@Test(timeout = 30000)
+	public void offsetView() {
+		PackedCollection view = pack(9.0, 1.0, 5.0, 2.0, 8.0).range(shape(3), 1);
+		Assert.assertEquals(1, view.argmax());
+		Assert.assertEquals(1, AutoregressiveModel.sampleToken(view, 3, 0.0, 1.0, null));
+	}
+
+	/**
+	 * A collection read through a {@link io.almostrealism.collect.TraversalOrdering} is searched in
+	 * its logical order, as the array form searches {@link PackedCollection#toArray()}: the index
+	 * names the logical element, not the stored one, and an absent element takes part as zero.
+	 */
+	@Test(timeout = 30000)
+	public void orderedCollectionIsSearchedLogically() {
+		PackedCollection permuted = new PackedCollection(shape(4), 0, pack(10.0, 20.0, 40.0, 30.0), 0,
+				new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		Assert.assertEquals(0, permuted.argmax());
+		Assert.assertEquals(argmax(permuted.toArray()), permuted.argmax());
+
+		PackedCollection sparse = new PackedCollection(shape(4), 0, pack(-2.0, -3.0), 0,
+				new ExplicitIndexTraversalOrdering(pack(0, -1, -1, 1)));
+		Assert.assertEquals(1, sparse.argmax());
+		Assert.assertEquals(argmax(sparse.toArray()), sparse.argmax());
+	}
+
+	/** A search of a second collection of the same shape reuses the kernel compiled for the first. */
+	@Test(timeout = 60000)
+	public void repeatedSearchesCompileOnce() {
+		PackedCollection first = distinct();
+		PackedCollection second = tied();
+
+		CompilationMeasurement cold = measureCompilation("argmax/first", () -> {
+			Assert.assertEquals(2, first.argmax());
+			return first;
+		});
+		CompilationMeasurement warm = measureWarmCompilation("argmax/second", () -> {
+			Assert.assertEquals(1, second.argmax());
+			return second;
+		});
+
+		Assert.assertTrue(cold.getKernels() > 0);
+		Assert.assertEquals(0, warm.getKernels());
 	}
 }

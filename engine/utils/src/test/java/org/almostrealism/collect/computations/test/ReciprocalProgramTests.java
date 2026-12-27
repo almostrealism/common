@@ -77,6 +77,22 @@ public class ReciprocalProgramTests extends TestSuiteBase implements Compilation
 				reciprocal(cp(pack(0.0, 2.0))).getClass());
 	}
 
+	/** An exponent of {@code -1} held in a collection is not known when the graph is built, so it remains a power. */
+	@Test(timeout = 60000)
+	public void exponentHeldInACollectionRemainsAPower() {
+		PackedCollection values = pack(1.0, 2.0, 4.0);
+		CollectionProducer power = pow(cp(values), cp(pack(-1.0, -1.0, -1.0)));
+		Assert.assertEquals(CollectionExponentComputation.class, power.getClass());
+		Assert.assertArrayEquals(new double[] { 1.0, 0.5, 0.25 }, power.evaluate().toArray(), 1e-6);
+	}
+
+	/** Measuring a program needs at least one timed run. */
+	@Test(timeout = 60000)
+	public void measuringWithoutRunsIsRejected() {
+		CollectionProducer reciprocal = cp(pack(1.0, 2.0)).reciprocal();
+		Assert.assertThrows(IllegalArgumentException.class, () -> measureProgram("reciprocal", reciprocal, 0));
+	}
+
 	/** Other constant exponents remain powers. */
 	@Test(timeout = 60000)
 	public void otherExponentsRemainPowers() {

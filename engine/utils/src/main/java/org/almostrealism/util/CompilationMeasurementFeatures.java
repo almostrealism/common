@@ -75,6 +75,11 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	 * with the median time of one of those runs. This is how two entry points for the same request
 	 * are compared by the size of the kernels they generate and the time they take.
 	 *
+	 * <p>The timed runs all write to one destination allocated here, so a run's time does not
+	 * include allocating its output, and the only memory released is that destination. What an
+	 * evaluation returns is never released: a producer that presents an existing collection, such
+	 * as {@code cp(x)} or a reshape of it, returns memory its caller owns.</p>
+	 *
 	 * @param label    name of the program, carried into the measurement
 	 * @param producer the producer whose program is measured; it is optimized before compiling
 	 * @param runs     how many timed runs follow the first, at least one
@@ -93,10 +98,13 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 		});
 
 		long[] nanos = new long[runs];
-		for (int i = 0; i < runs; i++) {
-			long start = System.nanoTime();
-			compiled.get().evaluate().destroy();
-			nanos[i] = System.nanoTime() - start;
+		try (PackedCollection destination = new PackedCollection(measurement.getOutput().getShape())) {
+			Evaluable<? extends PackedCollection> program = compiled.get().into(destination);
+			for (int i = 0; i < runs; i++) {
+				long start = System.nanoTime();
+				program.evaluate();
+				nanos[i] = System.nanoTime() - start;
+			}
 		}
 
 		Arrays.sort(nanos);
