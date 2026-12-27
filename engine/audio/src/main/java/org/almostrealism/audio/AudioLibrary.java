@@ -551,8 +551,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	public File confirmedFileFor(String identifier) {
 		File indexed = indexedFileFor(identifier);
 		if (indexed == null || !indexed.isFile() || !isWithinRoot(indexed)) return null;
-
-		FileWaveDataProvider.forget(indexed.toString());
 		return identifier.equals(indexFile(indexed)) ? indexed : null;
 	}
 
@@ -594,6 +592,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
 	 * for a large library is many minutes away. An unreadable file indexes nothing.
+	 * The file is identified by the bytes it holds now, never by what was cached for its
+	 * path, so a caller that has just written or replaced it need not forget it first.
 	 *
 	 * @param file the file just added to the library
 	 * @return the content identifier it was indexed under, or {@code null} if none
