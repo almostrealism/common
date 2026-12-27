@@ -67,20 +67,6 @@ public class DualClassifierFreeGuidance implements DiffusionGuidance, CodeFeatur
 	}
 
 	/**
-	 * Returns the guidance weight of the cross-attention conditioning.
-	 *
-	 * @return the weight
-	 */
-	public double getCrossAttnWeight() { return crossAttnWeight; }
-
-	/**
-	 * Returns the guidance weight of the global conditioning.
-	 *
-	 * @return the weight
-	 */
-	public double getGlobalWeight() { return globalWeight; }
-
-	/**
 	 * Whether guidance changes the prediction at all.
 	 *
 	 * @return true unless both weights are exactly zero

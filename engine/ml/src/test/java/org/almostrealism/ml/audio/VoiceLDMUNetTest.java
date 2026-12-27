@@ -501,20 +501,23 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 	 * dispatched by one guided step (four network evaluations, the guidance combination and the
 	 * DDIM update, through {@link DiffusionSampler}), the time of the first and a second step,
 	 * and the tracked device memory held after compilation and the peak a {@link MemoryPeakSampler}
-	 * records during the step. The weights are the network's own zero-initialized buffers,
-	 * which the measurement does not depend on. The measurement runs only where long-running,
-	 * high-memory tests are enabled.
+	 * records during the step. The weights are the synthetic ones of
+	 * {@link LatentDiffusionUNetWeightFixture}, so the network's prediction, which must be finite and
+	 * not vanish, has passed through every layer. The network held about 2 GiB of device memory on the
+	 * GPU host and 5 GiB on the CPU-only host it was measured on, so the test needs
+	 * {@code AR_HARDWARE_MEMORY_SCALE=7}, which the CI lanes that run this module set.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
-	@TestProperties(longRunning = true, highMemory = true)
+	@TestProperties(longRunning = true)
 	public void voiceLdmGuidedStepMeasurement() throws IOException {
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.voiceLdm(
 				LatentDiffusionUNetConfig.VOICELDM_M_CHANNELS, MEASURED_CONTENT_TOKENS);
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("voiceldm_unet_guided_step"));
-		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, true).weights(WEIGHT_SEED)));
 		MemoryPeakSampler memory = new MemoryPeakSampler();
 
 		try {
@@ -561,6 +564,11 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 
 			Assert.assertEquals(unet.getLatentShape().getTotalSize(), latent.getShape().getTotalSize());
 			for (double v : latent.toArray()) Assert.assertTrue("latent must be finite", Double.isFinite(v));
+
+			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(random);
+			double[] prediction = unet.forward(x, pack(0.5).reshape(shape(1, 1)), content, description).toArray();
+			for (double v : prediction) Assert.assertTrue("prediction must be finite", Double.isFinite(v));
+			Assert.assertTrue("prediction must not vanish", LatentDiffusionUNetTest.maxAbs(prediction) > 1e-4);
 		} finally {
 			memory.stop();
 			Hardware.getLocalHardware().clearProfile();

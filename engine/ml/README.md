@@ -719,7 +719,8 @@ family (residual blocks with timestep injection, spatial transformers with maske
 cross-attention, skip connections across four resolutions), built from the general layers of
 `UNetFeatures` and `unet_blocks.pdsl` and loading a checkpoint by its published key names.
 `LatentDiffusionUNetConfig.tango(contextLength)` is the denoiser of the Tango text-to-audio
-model; the replication's design, status and later stages are in
+model, whose context carries the validity of every token beside its features
+(`LatentDiffusionUNet.maskedContext`), so each guided pass excludes its own prompt's padding; the replication's design, status and later stages are in
 [docs/tango-replication.md](docs/tango-replication.md). It is a `DiffusionModel`, so
 `DiffusionSampler` drives it.
 

@@ -109,21 +109,39 @@ def load_unet_config(path):
     return {key: value for key, value in config.items() if not key.startswith("_")}
 
 
-def load_unet(checkpoint, config, prefix):
-    """Build the U-Net and load its tensors from ``checkpoint``, strictly."""
+def load_unet(checkpoint, config, prefix, keys=()):
+    """Build a ``UNet2DConditionModel`` and load its tensors from ``checkpoint``, strictly.
+
+    The checkpoint is read by ``safetensors_extractor.load_checkpoint``, whose loader for
+    pickled files executes nothing they contain; ``keys`` names the nested mapping holding
+    the weights, outermost key first."""
     from diffusers import UNet2DConditionModel
 
-    state = torch.load(checkpoint, map_location="cpu")
-    if "state_dict" in state and isinstance(state["state_dict"], dict):
-        state = state["state_dict"]
-
-    unet_state = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
+    state = core.load_checkpoint(checkpoint, keys)
+    unet_state = {key[len(prefix):]: torch.tensor(value)
+                  for key, value in state.items() if key.startswith(prefix)}
     if not unet_state:
         raise SystemExit("No tensor of %s starts with %r; pass the right --prefix" % (checkpoint, prefix))
 
     unet = UNet2DConditionModel(**config)
     unet.load_state_dict(unet_state, strict=True)
     return unet.float().eval()
+
+
+def write_unet(unet, out_dir):
+    """Write the U-Net's own ``state_dict`` as ``StateDictionary`` shards."""
+    weights = {key: value.detach().float().numpy() for key, value in unet.state_dict().items()}
+    written = core.write_state_dictionary(weights, out_dir)
+    print("Wrote %d U-Net tensors (%d parameters, %d shard(s)) to %s"
+          % (len(weights), sum(v.size for v in weights.values()), len(written), out_dir))
+
+
+def write_references(stages, out_dir):
+    """Write the reference activations and list their shapes."""
+    written = core.dump_reference_activations(stages, out_dir)
+    print("Wrote %d reference activations (%d shard(s)) to %s" % (len(stages), len(written), out_dir))
+    for name in sorted(stages):
+        print("  %-32s %s" % (name, list(stages[name].shape)))
 
 
 def reference_stages(unet, seed):
@@ -154,6 +172,9 @@ def main():
                         help="Path to a published Tango pytorch_model_main.bin")
     parser.add_argument("--prefix", default="unet.",
                         help="Prefix of the U-Net's tensors in the checkpoint (default %(default)s)")
+    parser.add_argument("--key", action="append", default=[],
+                        help="Key the checkpoint nests its weights under, such as state_dict; repeat it "
+                             "for deeper nesting (default: not nested)")
     parser.add_argument("--unet-config", default=None,
                         help="Optional diffusion_model_config.json to use instead of the built-in "
                              "published architecture")
@@ -164,19 +185,9 @@ def main():
     parser.add_argument("--seed", type=int, default=1234, help="Seed of the latent and the context")
     args = parser.parse_args()
 
-    unet = load_unet(args.checkpoint, load_unet_config(args.unet_config), args.prefix)
-
-    weights = {key: value.detach().float().numpy() for key, value in unet.state_dict().items()}
-    written = core.write_state_dictionary(weights, args.weights_out)
-    print("Wrote %d U-Net tensors (%d parameters, %d shard(s)) to %s"
-          % (len(weights), sum(v.size for v in weights.values()), len(written), args.weights_out))
-
-    stages = reference_stages(unet, args.seed)
-    written = core.dump_reference_activations(stages, args.references_out)
-    print("Wrote %d reference activations (%d shard(s)) to %s"
-          % (len(stages), len(written), args.references_out))
-    for name in sorted(stages):
-        print("  %-20s %s" % (name, list(stages[name].shape)))
+    unet = load_unet(args.checkpoint, load_unet_config(args.unet_config), args.prefix, args.key)
+    write_unet(unet, args.weights_out)
+    write_references(reference_stages(unet, args.seed), args.references_out)
 
 
 if __name__ == "__main__":

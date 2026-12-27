@@ -61,7 +61,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import safetensors_extractor as core  # noqa: E402
+from dump_tango_unet_reference import load_unet, write_references, write_unet  # noqa: E402
 
 TARGET = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "target", "test-classes"))
@@ -101,26 +101,13 @@ def voiceldm_unet_config(base):
     }
 
 
-def load_checkpoint(path, variant):
-    """Return the tensors of the published checkpoint, downloading it when no path is given."""
+def locate_checkpoint(path, variant):
+    """Return the path of the published checkpoint, downloading it when none is given."""
     if path is None:
         from huggingface_hub import hf_hub_download
         path = hf_hub_download(repo_id="glory20h/voiceldm-" + variant,
                                filename="voiceldm-" + variant + ".ckpt")
-    return path, torch.load(path, map_location="cpu")
-
-
-def load_unet(state, base, prefix):
-    """Build the U-Net and load its tensors from the checkpoint, strictly."""
-    from diffusers import UNet2DConditionModel
-
-    unet_state = {key[len(prefix):]: value for key, value in state.items() if key.startswith(prefix)}
-    if not unet_state:
-        raise SystemExit("No tensor of the checkpoint starts with %r; pass the right --prefix" % prefix)
-
-    unet = UNet2DConditionModel(**voiceldm_unet_config(base))
-    unet.load_state_dict(unet_state, strict=True)
-    return unet.float().eval()
+    return path
 
 
 def conditions(variant, checkpoint):
@@ -207,25 +194,16 @@ def main():
     args = parser.parse_args()
 
     base = BASE_CHANNELS[args.variant]
-    checkpoint, state = load_checkpoint(args.checkpoint, args.variant)
-    unet = load_unet(state, base, args.prefix)
-
-    weights = {key: value.detach().float().numpy() for key, value in unet.state_dict().items()}
-    written = core.write_state_dictionary(weights, args.weights_out)
-    print("Wrote %d U-Net tensors (%d parameters, %d shard(s)) to %s"
-          % (len(weights), sum(v.size for v in weights.values()), len(written), args.weights_out))
+    checkpoint = locate_checkpoint(args.checkpoint, args.variant)
+    unet = load_unet(checkpoint, voiceldm_unet_config(base), args.prefix)
+    write_unet(unet, args.weights_out)
 
     content, description = conditions(args.variant, checkpoint)
     stages = reference_step(unet, content, description,
                             (args.desc_guidance_scale, args.cont_guidance_scale), args.seed)
     stages["voiceldm_unet_settings"] = np.array(
         [base, content.shape[1], args.desc_guidance_scale, args.cont_guidance_scale], dtype=np.float32)
-
-    written = core.dump_reference_activations(stages, args.references_out)
-    print("Wrote %d reference activations (%d shard(s)) to %s"
-          % (len(stages), len(written), args.references_out))
-    for name in sorted(stages):
-        print("  %-32s %s" % (name, list(stages[name].shape)))
+    write_references(stages, args.references_out)
 
 
 if __name__ == "__main__":

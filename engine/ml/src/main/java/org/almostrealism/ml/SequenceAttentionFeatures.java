@@ -571,8 +571,9 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param wo            output projection, {@code [dim, inner]}
 	 * @param bo            output bias, {@code [dim]}, or {@code null}
 	 * @param context       the block producing the context, {@code [batch, contextSeqLen, contextDim]}
-	 * @param contextMask   one validity value per context token, {@code [batch, contextSeqLen]},
-	 *                      or {@code null} when every token is valid
+	 * @param contextMask   the block producing one validity value per context token,
+	 *                      {@code [batch, contextSeqLen]}, computed from an input of the same model
+	 *                      as the context, or {@code null} when every token is valid
 	 * @return the cross-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
 	 */
 	default Block projectedCrossAttention(int batchSize, int seqLen, int contextSeqLen, int heads,
@@ -580,8 +581,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 										  PackedCollection wk, PackedCollection bk,
 										  PackedCollection wv, PackedCollection bv,
 										  PackedCollection wo, PackedCollection bo,
-										  Block context,
-										  Producer<PackedCollection> contextMask) {
+										  Block context, Block contextMask) {
 		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
 		args.put("keys", contextHeads(context, heads, wk, bk));
 		args.put("values", contextHeads(context, heads, wv, bv));

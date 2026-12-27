@@ -86,14 +86,14 @@ public class TangoUNetParityTest extends SAMEResamplingTestBase {
 		int width = config.getLatentWidth();
 
 		PackedCollection mask = loadShaped(refDir, "tango_unet_mask", 1, CONTEXT_LENGTH);
-		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(weightDir.getPath()), mask);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, new StateDictionary(weightDir.getPath()));
 		try {
 			PackedCollection x = loadShaped(refDir, "tango_unet_x", 1, channels, height, width);
 			PackedCollection t = loadShaped(refDir, "tango_unet_t", 1, 1);
 			PackedCollection context = loadShaped(refDir, "tango_unet_context", 1, CONTEXT_LENGTH,
 					config.getCrossAttentionDim());
 
-			PackedCollection output = unet.forward(x, t, context, null);
+			PackedCollection output = unet.forward(x, t, unet.maskedContext(cp(context), cp(mask)).evaluate(), null);
 			assertWithinRelative("output", output, loadFlat(refDir, "tango_unet_output"), RELATIVE_TOLERANCE);
 		} finally {
 			unet.destroy();

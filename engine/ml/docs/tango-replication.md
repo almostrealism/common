@@ -85,8 +85,11 @@ Delivered:
 * **`LatentDiffusionUNet`**, a `DiffusionModel` assembled from those layers for any
   `LatentDiffusionUNetConfig`; `LatentDiffusionUNetConfig.tango(contextLength)` is the
   published configuration. Its inputs are the latent, the timestep as a fraction of the
-  training schedule (the convention of `DiffusionSampler`), the context and an optional
-  context mask.
+  training schedule (the convention of `DiffusionSampler`) and the context. For Tango the
+  context holds each token's features followed by its validity
+  (`LatentDiffusionUNetConfig.withContextMask()`, joined by
+  `LatentDiffusionUNet.maskedContext`), so the encoder's mask travels with the prompt it
+  belongs to: in a guided step the empty-prompt pass excludes the empty prompt's padding.
 * **Checkpoint key mapping** from the published `diffusers` names
   (`conv_in`, `time_embedding.linear_{1,2}`, `down_blocks.i.{resnets,attentions}.j...`,
   `mid_block...`, `up_blocks...`, `conv_norm_out`, `conv_out`). Every tensor is looked up by
@@ -99,7 +102,8 @@ Delivered:
   checkpoints are rejected; the published Tango layout totals 866M parameters; the shape
   after every level and every skip connection; determinism, sensitivity of the output to the
   context, the timestep and each valid context token, and insensitivity to a masked token;
-  one DDIM step through `DiffusionSampler`.
+  one DDIM step through `DiffusionSampler`; a guided step whose two passes each apply their
+  own mask.
 * **Parity test** (`TangoUNetParityTest`) against a reference forward pass of the published
   weights, which fails with a message naming the missing fixture on a host without it, and the
   script `engine/ml/scripts/dump_tango_unet_reference.py` with instructions in
@@ -107,8 +111,8 @@ Delivered:
   `AR_HARDWARE_MEMORY_SCALE=7`, which the CI lanes that run this module set.
 * **What CI covers.** CI runs the parity test, and it fails there until a lane provisions the
   fixture: CI does not hide that agreement with the published model is unchecked. The
-  measurement below is high-memory and long-running, so the `pipeline` profile excludes it; the
-  unit tests check the network at the small width. The key names and shapes the unit tests check
+  measurement below also runs there, on synthetic weights, so CI builds, compiles and runs the
+  network at the published size; the other unit tests check it at the small width. The key names and shapes the unit tests check
   come from an enumeration of the module's description, not from a published file; that a real
   checkpoint has exactly those names is established only by the parity test. **No run of the
   parity test against a published checkpoint has been recorded yet**, so agreement with the
@@ -136,8 +140,13 @@ of the graph, so the kernel and dispatch counts in particular may differ now. Tw
 The memory figures are what the memory providers hold when sampled
 (`DataContext.getAllocatedMemory`), not a high-water mark; the framework does not track a
 peak, so a transient within the step is not seen. The default memory scale (about 4 GB) is
-too small for the network, so the measurement is marked long-running and high-memory and
-runs only where those tests are enabled.
+too small for the network, so the measurement needs `AR_HARDWARE_MEMORY_SCALE=7`. It is marked
+long-running, so a local run includes it only where long tests are enabled.
+
+The present graph, whose context carries its mask, was measured on synthetic weights on a CPU-only
+host, where times and memory are not comparable with the table: it compiled in 34 s with 441
+distinct kernels, a step took 71 s and then 56 s with 1576 dispatches, and 9961 MiB were held after
+the step. The output was finite and not zero.
 
 The compile fits comfortably: no expression-depth or kernel-size problem appeared at the
 full size. The step time has not been optimized: at 3.2 s per step a clip sampled with 100

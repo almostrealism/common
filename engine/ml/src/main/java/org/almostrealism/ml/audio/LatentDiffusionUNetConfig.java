@@ -23,10 +23,11 @@ import java.util.Arrays;
  * models, as the widely used {@code UNet2DConditionModel} module describes it and as text-to-audio
  * latent diffusion models built on mel-spectrogram autoencoders publish it.
  *
- * <p>The network has one resolution level per entry of {@link #getBlockOutChannels()}. Each level of
- * the encoder half runs {@link #getLayersPerBlock()} residual blocks, each followed by a spatial
- * transformer when the level has cross-attention, and every level but the last halves the map with a
- * strided convolution, which rounds an odd size up. A middle block (residual block, spatial
+ * <p>The network has {@link #getLevels()} resolution levels, each with its own
+ * {@link #getChannels(int) channels}. Each level of the encoder half runs
+ * {@link #getLayersPerBlock()} residual blocks, each followed by a spatial transformer when the level
+ * has cross-attention, and every level but the last halves the map with a strided convolution, which
+ * rounds an odd size up. A middle block (residual block, spatial
  * transformer, residual block) joins the halves, and the decoder half mirrors the encoder with one
  * more residual block per level, each taking a skip connection from the encoder half, and an
  * upsampler on every level but the last, which ends at the size of the skip connection it leads to.
@@ -35,7 +36,9 @@ import java.util.Arrays;
  * <p>Every residual block receives the timestep embedding, {@link #getTimeEmbedDim()} wide, and every
  * spatial transformer attends to a context of {@link #getContextLength()} tokens of
  * {@link #getCrossAttentionDim()} features. The number of attention heads is given per level; the
- * head width is the level's channels divided by its heads.</p>
+ * head width is the level's channels divided by its heads. A network conditioned on the text
+ * encoder's attention mask as well ({@link #withContextMask()}) receives each token's validity as one
+ * more feature of the token.</p>
  *
  * <p>Instances are immutable; {@link #tango(int)} describes the published Tango U-Net, and the
  * constructor any other size, such as the small synthetic configurations the tests use.</p>
@@ -105,6 +108,9 @@ public final class LatentDiffusionUNetConfig {
 	/** Whether the class embedding is concatenated with the timestep embedding rather than added. */
 	private final boolean classEmbeddingsConcat;
 
+	/** Whether every context token carries its validity after its features. */
+	private final boolean contextMask;
+
 	/**
 	 * Creates a configuration.
 	 *
@@ -167,18 +173,20 @@ public final class LatentDiffusionUNetConfig {
 		this.trainTimesteps = trainTimesteps;
 		this.classEmbedInputDim = 0;
 		this.classEmbeddingsConcat = false;
+		this.contextMask = false;
 	}
 
 	/**
-	 * Creates a copy of {@code base} with the given class conditioning.
+	 * Creates a copy of {@code base} with the given class conditioning and context mask.
 	 *
 	 * @param base                  the configuration to copy
 	 * @param classEmbedInputDim    the features of the class conditioning vector, or zero for none
 	 * @param classEmbeddingsConcat whether the class embedding is concatenated with the timestep
 	 *                              embedding rather than added to it
+	 * @param contextMask           whether every context token carries its validity
 	 */
 	private LatentDiffusionUNetConfig(LatentDiffusionUNetConfig base, int classEmbedInputDim,
-									  boolean classEmbeddingsConcat) {
+									  boolean classEmbeddingsConcat, boolean contextMask) {
 		this.inChannels = base.inChannels;
 		this.outChannels = base.outChannels;
 		this.blockOutChannels = base.blockOutChannels;
@@ -198,6 +206,7 @@ public final class LatentDiffusionUNetConfig {
 		this.trainTimesteps = base.trainTimesteps;
 		this.classEmbedInputDim = classEmbedInputDim;
 		this.classEmbeddingsConcat = classEmbeddingsConcat;
+		this.contextMask = contextMask;
 	}
 
 	/**
@@ -218,7 +227,21 @@ public final class LatentDiffusionUNetConfig {
 			throw new IllegalArgumentException("The class conditioning needs at least one feature, not " + inputDim);
 		}
 
-		return new LatentDiffusionUNetConfig(this, inputDim, concat);
+		return new LatentDiffusionUNetConfig(this, inputDim, concat, contextMask);
+	}
+
+	/**
+	 * Returns a copy of this configuration whose cross-attention excludes the context tokens the
+	 * text encoder padded. Every token of the context then holds its features followed by its
+	 * validity, one for a token of the prompt and zero for padding (see
+	 * {@link LatentDiffusionUNet#maskedContext}). The validity is part of the conditioning because it
+	 * belongs to one prompt: in a guided step the pass under the null prompt must exclude that
+	 * prompt's padding rather than the intended prompt's.
+	 *
+	 * @return the configuration
+	 */
+	public LatentDiffusionUNetConfig withContextMask() {
+		return new LatentDiffusionUNetConfig(this, classEmbedInputDim, classEmbeddingsConcat, true);
 	}
 
 	/**
@@ -227,7 +250,7 @@ public final class LatentDiffusionUNetConfig {
 	 * autoencoder), four levels of 320, 640, 1280 and 1280 channels with cross-attention on the
 	 * first three, two residual blocks per level, 5, 10, 20 and 20 heads of 64 features, 32
 	 * normalization groups, and a 1024-feature context (the hidden states of the instruction-tuned
-	 * text encoder). Every published Tango and Tango 2 checkpoint shares this architecture.
+	 * text encoder) with the encoder's attention mask. Every published Tango and Tango 2 checkpoint shares this architecture.
 	 *
 	 * @param contextLength the number of text-encoder tokens the model attends to
 	 * @return the configuration
@@ -235,7 +258,8 @@ public final class LatentDiffusionUNetConfig {
 	public static LatentDiffusionUNetConfig tango(int contextLength) {
 		return new LatentDiffusionUNetConfig(8, 8, new int[] { 320, 640, 1280, 1280 },
 				new boolean[] { true, true, true, false }, new int[] { 5, 10, 20, 20 }, 2,
-				32, 1e-5, 1e-6, 1e-5, 1024, contextLength, 256, 16, true, 0.0, 1000);
+				32, 1e-5, 1e-6, 1e-5, 1024, contextLength, 256, 16, true, 0.0, 1000)
+				.withContextMask();
 	}
 
 	/**
@@ -282,13 +306,6 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the number of resolution levels
 	 */
 	public int getLevels() { return blockOutChannels.length; }
-
-	/**
-	 * Returns a copy of the channels of each resolution level.
-	 *
-	 * @return a copy of the channels of each resolution level
-	 */
-	public int[] getBlockOutChannels() { return blockOutChannels.clone(); }
 
 	/**
 	 * Returns the channels of one resolution level.
@@ -355,6 +372,21 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the features of each context token
 	 */
 	public int getCrossAttentionDim() { return crossAttentionDim; }
+
+	/**
+	 * Returns whether every context token carries its validity after its features.
+	 *
+	 * @return whether cross-attention excludes the tokens marked invalid
+	 */
+	public boolean hasContextMask() { return contextMask; }
+
+	/**
+	 * Returns the values the network's context input holds for each token: its features, and its
+	 * validity when the network is conditioned on a context mask.
+	 *
+	 * @return the width of the context input
+	 */
+	public int getContextWidth() { return contextMask ? crossAttentionDim + 1 : crossAttentionDim; }
 
 	/**
 	 * Returns the number of context tokens.
@@ -445,7 +477,7 @@ public final class LatentDiffusionUNetConfig {
 				+ ", heads=" + Arrays.toString(attentionHeads)
 				+ ", layersPerBlock=" + layersPerBlock
 				+ ", latent=" + inChannels + "x" + latentHeight + "x" + latentWidth
-				+ ", context=" + contextLength + "x" + crossAttentionDim
+				+ ", context=" + contextLength + "x" + crossAttentionDim + (contextMask ? " masked" : "")
 				+ (hasClassEmbedding() ? ", class=" + classEmbedInputDim
 						+ (classEmbeddingsConcat ? " concatenated" : " added") : "") + "]";
 	}

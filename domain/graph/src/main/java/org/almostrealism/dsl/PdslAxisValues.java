@@ -87,8 +87,8 @@ public final class PdslAxisValues {
 	 * @param inputShape  the stage's input shape
 	 * @throws PdslParseException if the axis or the shape of the values does not fit the input
 	 */
-	static void requireShape(String contextName, TraversalPolicy valueShape, int axis,
-							 TraversalPolicy inputShape) {
+	public static void requireShape(String contextName, TraversalPolicy valueShape, int axis,
+									TraversalPolicy inputShape) {
 		if (axis <= 0 || axis >= inputShape.getDimensions()) {
 			throw new PdslParseException(contextName + ": axis " + axis
 					+ " is not a non-batch axis of the input shape " + inputShape);

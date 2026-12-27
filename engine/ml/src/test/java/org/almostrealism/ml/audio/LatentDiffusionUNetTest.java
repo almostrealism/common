@@ -209,14 +209,16 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 	/**
 	 * The network is deterministic, and the context, the timestep and every valid context token
-	 * reach the output, while a token the mask excludes does not.
+	 * reach the output, while a token the context marks as padding does not. The mask belongs to the
+	 * context it came with: another mask for the same features changes the output, and only for the
+	 * call that was given it.
 	 */
 	@Test(timeout = 900000)
 	public void conditioningReachesTheOutput() {
-		LatentDiffusionUNetConfig config = smallConfig();
-		PackedCollection mask = pack(1.0, 1.0, 0.0).reshape(shape(1, CONTEXT_LENGTH));
+		LatentDiffusionUNetConfig config = smallConfig().withContextMask();
+		PackedCollection mask = pack(1.0, 1.0, 0.0);
 		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
-				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)), mask);
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)));
 
 		try {
 			Random random = new Random(7);
@@ -228,23 +230,63 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 			unet.compile(null);
 			log("Small U-Net compiled in " + (System.currentTimeMillis() - start) + " ms");
 
-			double[] reference = run(unet, x, t, context);
+			PackedCollection prompt = masked(unet, context, mask);
+			double[] reference = run(unet, x, t, prompt);
 			Assert.assertEquals(unet.getLatentShape().getTotalSize(), reference.length);
 			for (double v : reference) Assert.assertTrue("output must be finite", Double.isFinite(v));
 			Assert.assertTrue("output must not vanish", maxAbs(reference) > SENSITIVITY);
 
-			Assert.assertArrayEquals("changing nothing changes nothing", reference, run(unet, x, t, context), 0.0);
+			Assert.assertArrayEquals("changing nothing changes nothing", reference, run(unet, x, t, prompt), 0.0);
 
 			PackedCollection otherContext = new PackedCollection(context.getShape()).randnFill(new Random(8));
-			assertChanged("a different context", reference, run(unet, x, t, otherContext));
-			assertChanged("a different timestep", reference, run(unet, x, pack(0.9).reshape(shape(1, 1)), context));
+			assertChanged("a different context", reference, run(unet, x, t, masked(unet, otherContext, mask)));
+			assertChanged("a different timestep", reference, run(unet, x, pack(0.9).reshape(shape(1, 1)), prompt));
 
 			PackedCollection validTokenChanged = withToken(context, 1, new Random(9));
-			assertChanged("a different valid token", reference, run(unet, x, t, validTokenChanged));
+			assertChanged("a different valid token", reference, run(unet, x, t, masked(unet, validTokenChanged, mask)));
 
 			PackedCollection maskedTokenChanged = withToken(context, 2, new Random(10));
 			Assert.assertArrayEquals("a masked token must not reach the output",
-					reference, run(unet, x, t, maskedTokenChanged), 1e-6);
+					reference, run(unet, x, t, masked(unet, maskedTokenChanged, mask)), 1e-6);
+
+			assertChanged("a different mask", reference,
+					run(unet, x, t, masked(unet, context, pack(1.0, 1.0, 1.0))));
+			Assert.assertArrayEquals("a mask applies only to the context it came with",
+					reference, run(unet, x, t, prompt), 0.0);
+			Assert.assertThrows("a context without its mask is rejected", IllegalArgumentException.class,
+					() -> unet.forward(x, t, context, null));
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * Each pass of a guided step excludes the padding of the prompt it is conditioned on. The null
+	 * prompt has one token and the intended prompt two, so the second token of the null context is
+	 * padding although the second token of the intended context is not: replacing it leaves the
+	 * guided sample unchanged, while replacing a token of either prompt changes it.
+	 */
+	@Test(timeout = 900000)
+	public void guidedPassesApplyTheirOwnMask() {
+		LatentDiffusionUNetConfig config = smallConfig().withContextMask();
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)));
+
+		try {
+			PackedCollection mask = pack(1.0, 1.0, 0.0);
+			PackedCollection nullMask = pack(1.0, 0.0, 0.0);
+			PackedCollection features = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM)).randnFill(new Random(11));
+			PackedCollection nullFeatures = new PackedCollection(features.getShape()).randnFill(new Random(12));
+			PackedCollection prompt = masked(unet, features, mask);
+			PackedCollection nullPrompt = masked(unet, nullFeatures, nullMask);
+
+			double[] guided = guidedSample(unet, prompt, nullPrompt);
+			Assert.assertArrayEquals("the null prompt's padding must not reach the sample", guided,
+					guidedSample(unet, prompt, masked(unet, withToken(nullFeatures, 1, new Random(13)), nullMask)), 1e-6);
+			assertChanged("the null prompt's token", guided,
+					guidedSample(unet, prompt, masked(unet, withToken(nullFeatures, 0, new Random(14)), nullMask)));
+			assertChanged("the intended prompt's second token", guided,
+					guidedSample(unet, masked(unet, withToken(features, 1, new Random(15)), mask), nullPrompt));
 		} finally {
 			unet.destroy();
 		}
@@ -287,20 +329,22 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	 * U-Net on the 8x256x16 latent of 10.24 seconds of audio, 16 context tokens): the time to build
 	 * and compile it, the distinct kernels compiled and the kernels dispatched by one step, the time
 	 * of the first and of a second step, and the device memory held after compilation and after
-	 * the step. The weights are the network's own zero-initialized buffers, which the measurement
-	 * does not depend on. The output
-	 * must have the latent's shape and be finite. The weights alone take 3.5 GB of device memory,
-	 * so the measurement runs only where long-running, high-memory tests are enabled.
+	 * the step. The weights are the synthetic ones of {@link LatentDiffusionUNetWeightFixture}, so the
+	 * output, which must have the latent's shape, be finite and not vanish, has passed through every
+	 * layer. The network held about 4.9 GiB of device memory on the GPU host and 9.7 GiB on the
+	 * CPU-only host it was measured on, so the test needs {@code AR_HARDWARE_MEMORY_SCALE=7}, which
+	 * the CI lanes that run this module set.
 	 *
 	 * @throws IOException if the profile cannot be saved
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
-	@TestProperties(longRunning = true, highMemory = true)
+	@TestProperties(longRunning = true)
 	public void tangoDenoisingStepMeasurement() throws IOException {
 		LatentDiffusionUNetConfig config = LatentDiffusionUNetConfig.tango(16);
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("tango_unet_step"));
-		LatentDiffusionUNet unet = new LatentDiffusionUNet(config, null);
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(config,
+				new StateDictionary(new LatentDiffusionUNetWeightFixture(config, false).weights(WEIGHT_SEED)));
 
 		try {
 			long memoryBefore = allocatedMemory();
@@ -311,8 +355,10 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 			PackedCollection x = new PackedCollection(unet.getLatentShape()).randnFill(new Random(1));
 			PackedCollection t = pack(0.5).reshape(shape(1, 1));
-			PackedCollection context = new PackedCollection(
+			PackedCollection features = new PackedCollection(
 					shape(1, config.getContextLength(), config.getCrossAttentionDim())).randnFill(new Random(2));
+			PackedCollection context = masked(unet, features,
+					new PackedCollection(shape(config.getContextLength())).fill(1.0));
 
 			long runsBefore = profile.getRunCount();
 			start = System.currentTimeMillis();
@@ -335,6 +381,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 			Assert.assertEquals(unet.getLatentShape().getTotalSize(), output.length);
 			for (double v : output) Assert.assertTrue("output must be finite", Double.isFinite(v));
+			Assert.assertTrue("output must not vanish", maxAbs(output) > SENSITIVITY);
 		} finally {
 			Hardware.getLocalHardware().clearProfile();
 			unet.destroy();
@@ -354,6 +401,37 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	private static double[] run(LatentDiffusionUNet unet, PackedCollection x, PackedCollection t,
 								PackedCollection context) {
 		return unet.forward(x, t, context, null).toArray();
+	}
+
+	/**
+	 * Joins the features of a prompt and its mask into the network's context.
+	 *
+	 * @param unet     the network
+	 * @param features the features of every token
+	 * @param mask     the validity of every token
+	 * @return the context
+	 */
+	private PackedCollection masked(LatentDiffusionUNet unet, PackedCollection features, PackedCollection mask) {
+		return unet.maskedContext(cp(features), cp(mask)).evaluate();
+	}
+
+	/**
+	 * Samples one DDIM step with classifier-free guidance.
+	 *
+	 * @param unet        the network
+	 * @param context     the context of the intended prompt
+	 * @param nullContext the context of the null prompt
+	 * @return the values of the sampled latent
+	 */
+	private static double[] guidedSample(LatentDiffusionUNet unet, PackedCollection context,
+										 PackedCollection nullContext) {
+		int trainTimesteps = unet.getConfig().getTrainTimesteps();
+		return new DiffusionSampler(unet,
+				new DDIMSamplingStrategy(new DiffusionNoiseScheduler(trainTimesteps, new Random(3))),
+				trainTimesteps, unet.getLatentShape())
+				.setNumInferenceSteps(1).setVerbose(false)
+				.setGuidance(new ClassifierFreeGuidance(3.0, 0.0), nullContext, null)
+				.sample(5, context, null).toArray();
 	}
 
 	/**

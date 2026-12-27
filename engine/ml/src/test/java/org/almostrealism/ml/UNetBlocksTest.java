@@ -33,6 +33,7 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.BiFunction;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 
@@ -293,9 +294,9 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 
 		assertMatches("cross attention",
 				attention(values(input), seqLen, values(context), contextLen, values(mask), heads, w),
-				run(contextInput -> projectedCrossAttention(1, seqLen, contextLen, heads,
-						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, cp(mask)),
-						shape(1, seqLen, dim), input, context));
+				run((contextInput, maskInput) -> projectedCrossAttention(1, seqLen, contextLen, heads,
+						w.q, null, w.k, null, w.v, null, w.out, w.outBias, contextInput, maskInput),
+						shape(1, seqLen, dim), input, context, mask));
 	}
 
 	/**
@@ -709,6 +710,30 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 		model.add(attention.apply(contextInput));
 		try (CompiledModel compiled = model.compile(false)) {
 			return compiled.forward(input, context).toArray();
+		}
+	}
+
+	/**
+	 * Compiles a block that attends to a masked context into a model whose second and third inputs
+	 * are the context and its mask, and forwards the three once.
+	 *
+	 * @param attention  builds the block from the context and mask input blocks
+	 * @param inputShape the block's input shape
+	 * @param input      the input
+	 * @param context    the context
+	 * @param mask       the validity of every context token
+	 * @return the output values
+	 */
+	private double[] run(BiFunction<Block, Block, Block> attention, TraversalPolicy inputShape,
+						 PackedCollection input, PackedCollection context, PackedCollection mask) {
+		Model model = new Model(inputShape);
+		Block contextInput = passThrough(context.getShape());
+		Block maskInput = passThrough(mask.getShape());
+		model.addInput(contextInput);
+		model.addInput(maskInput);
+		model.add(attention.apply(contextInput, maskInput));
+		try (CompiledModel compiled = model.compile(false)) {
+			return compiled.forward(input, context, mask).toArray();
 		}
 	}
 

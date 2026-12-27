@@ -158,6 +158,25 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A weight stored with a trailing axis of size one is rejected, although the shape check other
+	 * models share accepts one: the asset reads the stored tensor, not a view of the expected shape.
+	 */
+	@Test(timeout = 120000)
+	public void weightWithTrailingUnitAxisIsRejected() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		String key = "encoder.layers.0.self_attn.o_proj.weight";
+		weights.put(key, new PackedCollection(shape(HIDDEN, HIDDEN, 1)).fill(1.0));
+
+		try {
+			new T5GemmaEncoder(config, new StateDictionary(weights)).block();
+			throw new AssertionError("a weight with a trailing unit axis must be rejected");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage().contains(key));
+		}
+	}
+
 	/** {@link T5GemmaEncoder#destroy()} releases the weight dictionary, not just the compiled graph. */
 	@Test(timeout = 120000)
 	public void destroyReleasesWeightDictionary() {

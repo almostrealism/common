@@ -17,6 +17,8 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.UNetFeatures;
@@ -34,12 +36,14 @@ import java.util.Deque;
  * diffusion models of the same family.
  *
  * <p>{@link #forward} takes the noisy latent {@code [1, inChannels, height, width]}, the timestep
- * {@code [1, 1]} and the context {@code [1, contextLength, crossAttentionDim]} (the hidden states of
- * the text encoder) and returns the network's prediction, of the latent's shape. The timestep is
+ * {@code [1, 1]} and the context {@code [1, contextLength, contextWidth]} (the hidden states of the
+ * text encoder) and returns the network's prediction, of the latent's shape. The timestep is
  * given as a fraction of the training schedule, the convention of {@link DiffusionSampler} and its
  * strategies; the model embeds it as the step index {@code t * trainTimesteps} the network was trained
- * on. The context tokens the encoder padded are excluded from cross-attention by a context mask the
- * caller owns and refreshes before each call; without one every token is valid.</p>
+ * on. With {@link LatentDiffusionUNetConfig#withContextMask()} the context also holds the validity of
+ * every token, which excludes the tokens the encoder padded from cross-attention
+ * ({@link #maskedContext}); without it every token is valid. The validity travels with the context, so
+ * each pass of a guided step excludes the padding of the prompt it is conditioned on.</p>
  *
  * <p>A configuration with class conditioning ({@link LatentDiffusionUNetConfig#withClassEmbedding})
  * also takes a global conditioning vector {@code [1, classEmbedInputDim]} as the {@code globalCond}
@@ -92,9 +96,6 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	/** The architecture. */
 	private final LatentDiffusionUNetConfig config;
 
-	/** The caller's validity of every context token, {@code [1, contextLength]}, or {@code null}. */
-	private final PackedCollection contextMask;
-
 	/**
 	 * The timestep input: the timestep embedding, joined with the projected global conditioning, if
 	 * any. Every residual block projects its shift on a branch of it.
@@ -109,41 +110,19 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 */
 	private SequentialBlock context;
 
+	/** The validity of every context token, {@code [1, contextLength]}, or {@code null} without a mask. */
+	private Block contextMask;
+
 	/**
-	 * Creates a U-Net whose cross-attention reads every context token. Nothing is built until the
-	 * first {@link #compile} or {@link #forward}.
+	 * Creates a U-Net. Nothing is built until the first {@link #compile} or {@link #forward}.
 	 *
 	 * @param config          the architecture
 	 * @param stateDictionary the weights under the module's own names, which this U-Net takes over
 	 *                        and destroys with itself, or {@code null} to allocate empty weights
 	 */
 	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary) {
-		this(config, stateDictionary, null);
-	}
-
-	/**
-	 * Creates a U-Net whose cross-attention reads the context tokens {@code contextMask} marks valid.
-	 * The mask stays the caller's: the network reads its current values on every call, so the caller
-	 * writes the mask of each prompt into it before running the network. Nothing is built until the
-	 * first {@link #compile} or {@link #forward}.
-	 *
-	 * @param config          the architecture
-	 * @param stateDictionary the weights under the module's own names, which this U-Net takes over
-	 *                        and destroys with itself, or {@code null} to allocate empty weights
-	 * @param contextMask     one for every token the text encoder produced and zero for every padding
-	 *                        token, {@code [1, contextLength]}, or {@code null} when every token is valid
-	 * @throws IllegalArgumentException if the mask does not hold one value per context token
-	 */
-	public LatentDiffusionUNet(LatentDiffusionUNetConfig config, StateDictionary stateDictionary,
-							   PackedCollection contextMask) {
 		super("the U-Net", stateDictionary);
-		if (contextMask != null && contextMask.getShape().getTotalSize() != config.getContextLength()) {
-			throw new IllegalArgumentException("The context mask must hold " + config.getContextLength()
-					+ " values, not " + contextMask.getShape().getTotalSize());
-		}
-
 		this.config = config;
-		this.contextMask = contextMask;
 	}
 
 	/**
@@ -162,11 +141,44 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		return shape(BATCH, config.getInChannels(), config.getLatentHeight(), config.getLatentWidth());
 	}
 
+	/**
+	 * Returns the shape of the context {@link #forward} takes.
+	 *
+	 * @return the context shape {@code [1, contextLength, contextWidth]}
+	 */
+	public TraversalPolicy getContextShape() {
+		return shape(BATCH, config.getContextLength(), config.getContextWidth());
+	}
+
+	/**
+	 * Joins the hidden states of a prompt and the text encoder's attention mask for it into the
+	 * context a network {@link LatentDiffusionUNetConfig#withContextMask() conditioned on a context
+	 * mask} takes: every token's features followed by its validity.
+	 *
+	 * @param features the hidden states, {@code [1, contextLength, crossAttentionDim]}
+	 * @param mask     one for every token of the prompt and zero for every padding token,
+	 *                 {@code [1, contextLength]}
+	 * @return a producer of the context, of the shape {@link #getContextShape()} returns
+	 * @throws IllegalStateException if the network is not conditioned on a context mask
+	 */
+	public CollectionProducer maskedContext(Producer<PackedCollection> features, Producer<PackedCollection> mask) {
+		if (!config.hasContextMask()) {
+			throw new IllegalStateException("The U-Net is not conditioned on a context mask");
+		}
+
+		int length = config.getContextLength();
+		return concat(2, c(features).reshape(BATCH, length, config.getCrossAttentionDim()),
+				c(mask).reshape(BATCH, length, 1));
+	}
+
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									PackedCollection crossAttnCond, PackedCollection globalCond) {
 		if (crossAttnCond == null) {
 			throw new IllegalArgumentException("The U-Net requires the cross-attention context");
+		} else if (crossAttnCond.getShape().getTotalSize() != getContextShape().getTotalSize()) {
+			throw new IllegalArgumentException("The context must have the shape " + getContextShape()
+					+ ", not " + crossAttnCond.getShape());
 		}
 
 		compile(null);
@@ -209,8 +221,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		embedding.add(time);
 		network.addInput(embedding);
 
-		context = new SequentialBlock(shape(BATCH, config.getContextLength(), config.getCrossAttentionDim()));
-		network.addInput(context);
+		network.addInput(contextInput());
 
 		if (config.hasClassEmbedding()) {
 			network.addInput(joinGlobalConditioning());
@@ -233,6 +244,32 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 
 		network.add(unet);
 		return network;
+	}
+
+	/**
+	 * Builds the context input and the {@link #context} every cross-attention branches: the input
+	 * itself, or, when its tokens carry their validity, the features of the tokens on one branch of
+	 * it and the {@link #contextMask} on another.
+	 *
+	 * @return the input, of the shape {@link #getContextShape()} returns
+	 */
+	private Block contextInput() {
+		SequentialBlock input = new SequentialBlock(getContextShape());
+		if (!config.hasContextMask()) {
+			context = input;
+			return input;
+		}
+
+		int length = config.getContextLength();
+		int features = config.getCrossAttentionDim();
+		context = input.branch();
+		context.add(subset(getContextShape(), shape(BATCH, length, features), 0, 0, 0));
+
+		SequentialBlock mask = input.branch();
+		mask.add(subset(getContextShape(), shape(BATCH, length, 1), 0, 0, features));
+		mask.reshape(BATCH, length);
+		contextMask = mask;
+		return input;
 	}
 
 	/**
@@ -368,7 +405,7 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 				createWeight(block + ".attn2.to_v.weight", channels, contextDim),
 				createWeight(block + ".attn2.to_out.0.weight", channels, channels),
 				createWeight(block + ".attn2.to_out.0.bias", channels),
-				context, contextMask == null ? null : cp(contextMask).reshape(BATCH, contextLength),
+				context, contextMask,
 				createWeight(block + ".norm3.weight", channels), createWeight(block + ".norm3.bias", channels),
 				createWeight(block + ".ff.net.0.proj.weight", 2 * inner, channels),
 				createWeight(block + ".ff.net.0.proj.bias", 2 * inner),

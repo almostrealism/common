@@ -136,7 +136,7 @@ Delivered:
   own encoders for neutral prompts, so the parity covers the network alone while using realistic
   inputs, including the padded null content.
 * **What CI covers.** As for Tango, CI runs the parity test, which fails there until a lane
-  provisions the fixture, and excludes the high-memory measurement; the names and shapes the unit
+  provisions the fixture, and the measurement below on synthetic weights; the names and shapes the unit
   tests check are enumerated from the module's description. Agreement with a published
   checkpoint is established only by the parity test, and **no run of it against a published
   checkpoint has been recorded yet**, so that agreement is not established.
@@ -169,8 +169,9 @@ Measured on an Apple silicon host (unified memory, the backend selected automati
 timestep and class embeddings were copied into buffers the residual blocks read, and have not been
 taken again on that host since they became edges of the graph, so the kernel and dispatch counts in
 particular may differ now. The full-size measurement of the present graph was run on a CPU-only
-host, where the figures are not comparable: it completes with a finite latent, compiling the
-network in 22 s, with 408 distinct kernels, 6473 dispatches and about 135 s per guided step.
+host, on synthetic weights, where the figures are not comparable: it completes with a finite latent
+and a prediction that is not zero, compiling the network in 27 s, with 443 distinct kernels, 6349
+dispatches, 86 s for the first guided step and 69 s for the second, and a sampled peak of 5024 MiB.
 The Apple silicon figures:
 
 | Quantity | Value |

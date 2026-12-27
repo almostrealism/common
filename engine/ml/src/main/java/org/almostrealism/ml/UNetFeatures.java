@@ -17,7 +17,6 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.NormalizationType;
@@ -217,8 +216,9 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 * @param crossOutBias  cross-attention output bias, {@code [dim]}
 	 * @param context       the block producing the context, {@code [batch, contextSeqLen, contextDim]},
 	 *                      an input of the same model as the block's sequence
-	 * @param contextMask   one validity value per context token, {@code [batch, contextSeqLen]},
-	 *                      or {@code null} when every token is valid
+	 * @param contextMask   the block producing one validity value per context token,
+	 *                      {@code [batch, contextSeqLen]}, computed from an input of the same model
+	 *                      as the context, or {@code null} when every token is valid
 	 * @param norm3Weight   feed-forward pre-norm scale, {@code [dim]}
 	 * @param norm3Bias     feed-forward pre-norm shift, {@code [dim]}
 	 * @param ffInWeight    fused feed-forward projection, {@code [2 * inner, dim]}
@@ -237,8 +237,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 												 PackedCollection crossQ, PackedCollection crossK,
 												 PackedCollection crossV, PackedCollection crossOut,
 												 PackedCollection crossOutBias,
-												 Block context,
-												 Producer<PackedCollection> contextMask,
+												 Block context, Block contextMask,
 												 PackedCollection norm3Weight, PackedCollection norm3Bias,
 												 PackedCollection ffInWeight, PackedCollection ffInBias,
 												 PackedCollection ffOutWeight, PackedCollection ffOutBias) {

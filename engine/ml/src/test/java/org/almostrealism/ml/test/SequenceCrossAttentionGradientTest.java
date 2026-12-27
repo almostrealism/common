@@ -134,6 +134,25 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 	 */
 	@Test(timeout = 10 * 60000)
 	public void projectedCrossAttentionKeyValueGradients() {
+		assertProjectedKeyValueGradients(false);
+	}
+
+	/**
+	 * The gradients of {@link #projectedCrossAttentionKeyValueGradients()} are as correct when a
+	 * context mask, itself an input of the model, excludes the last context token.
+	 */
+	@Test(timeout = 10 * 60000)
+	public void maskedProjectedCrossAttentionKeyValueGradients() {
+		assertProjectedKeyValueGradients(true);
+	}
+
+	/**
+	 * Asserts that the key and value projections of a projected cross-attention receive the gradient
+	 * finite differences give.
+	 *
+	 * @param masked whether a mask excludes the last context token
+	 */
+	private void assertProjectedKeyValueGradients(boolean masked) {
 		Random random = new Random(11);
 		int contextDim = 6;
 		TraversalPolicy queryShape = shape(1, QUERY_SEQ, DIM);
@@ -153,16 +172,24 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 		Model model = new Model(queryShape, gradientRecorder(captured));
 		SequentialBlock context = new SequentialBlock(contextShape);
 		model.addInput(context);
+
+		PackedCollection mask = new PackedCollection(shape(1, CONTEXT_SEQ)).fill(1.0);
+		mask.setMem(CONTEXT_SEQ - 1, 0.0);
+		SequentialBlock maskInput = masked ? new SequentialBlock(mask.getShape()) : null;
+		if (masked) model.addInput(maskInput);
+		PackedCollection[] inputs = masked ?
+				new PackedCollection[] { contextInput, mask } : new PackedCollection[] { contextInput };
+
 		model.sequential().add(projectedCrossAttention(1, QUERY_SEQ, CONTEXT_SEQ, HEADS,
-				wq, null, wk, bk, wv, bv, wo, null, context, null));
+				wq, null, wk, bk, wv, bv, wo, null, context, maskInput));
 
 		try (CompiledModel compiled = model.compile(true, true)) {
-			compiled.forward(queryInput, contextInput);
+			compiled.forward(queryInput, inputs);
 			compiled.backward(outputGradient);
 
 			Evaluable<PackedCollection> loss = multiply(cv(queryShape, 0), cv(queryShape, 1)).sum().get();
 			DoubleSupplier objective = () ->
-					loss.evaluate(compiled.forward(queryInput, contextInput), outputGradient).toDouble();
+					loss.evaluate(compiled.forward(queryInput, inputs), outputGradient).toDouble();
 
 			assertMatchingGradient("wk", centralDifferences(wk, EPS, objective), captured, DIM * contextDim);
 			assertMatchingGradient("wv", centralDifferences(wv, EPS, objective), captured, DIM * contextDim);
