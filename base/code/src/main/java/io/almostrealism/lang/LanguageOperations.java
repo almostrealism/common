@@ -102,12 +102,19 @@ public interface LanguageOperations {
 	 * approximate function. The decomposition of the exponent into the two parts is made by the
 	 * expression tree, not here.</p>
 	 *
+	 * <p>The default implementation emits {@code ldexp(exp2(fraction), (int) (whole))}, the
+	 * C99 form that C, OpenCL, CUDA and Metal share: {@code ldexp} scales exactly, and for an
+	 * integer exponent {@code exp2} receives zero and returns exactly one. A language without
+	 * these functions, or one that names them differently, overrides it.</p>
+	 *
 	 * @param fraction the fractional part of the exponent, an expression string
 	 * @param whole    the integer part of the exponent, an expression string with an integer value
 	 * @return the rendered power of two
 	 * @see io.almostrealism.expression.PowerOfTwo
 	 */
-	String powerOfTwo(String fraction, String whole);
+	default String powerOfTwo(String fraction, String whole) {
+		return "ldexp(exp2(" + fraction + "), (int) (" + whole + "))";
+	}
 
 	/**
 	 * Returns an expression for the integer modulo {@code a mod b} that is

@@ -63,12 +63,6 @@ public class LanguageOperationsStub implements LanguageOperations {
 		return "pow(" + a + ", " + b + ")";
 	}
 
-	/** {@inheritDoc} Returns {@code ldexp(exp2(fraction), (int) (whole))}. */
-	@Override
-	public String powerOfTwo(String fraction, String whole) {
-		return "ldexp(exp2(" + fraction + "), (int) (" + whole + "))";
-	}
-
 	@Override
 	public String min(String a, String b) {
 		return "min(" + a + ", " + b + ")";
