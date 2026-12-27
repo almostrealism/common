@@ -26,7 +26,7 @@ to ``/agent-transcripts`` and no other writable mount, and SSH keys are mounted
 read-only. Those properties are asserted in Java, by
 ``DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`` and
 ``DockerNodeTest.sshKeysAreMountedReadOnly``, against ``DockerNode`` and
-``DockerCliContainerLauncher``.
+``DockerCliContainerLauncher``, and for podman in ``PodmanNodeTest``.
 
 The agent ``docker-compose.yml`` therefore only builds that image. This script
 parses it and fails (exit 1) when any of the following is true:
