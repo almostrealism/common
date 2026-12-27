@@ -533,6 +533,46 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns the library's own file that holds the given content now, for a caller about
+	 * to rely on it: to skip adding a sound the library already has (a sample pack's
+	 * entry, a file from a watched folder), or to hand the library's file out in place of
+	 * another. Like {@link #indexedFileFor} it never walks the tree, but it trusts an
+	 * index hit only once that hit is confirmed.
+	 *
+	 * <p>The index is built from {@link FileWaveDataProvider}'s path-keyed identifier
+	 * cache, which a file rewritten in place since it was cached leaves stale, so a hit is
+	 * re-hashed from its current bytes (and re-indexed under them) before it is trusted.
+	 * The tree canonicalizes links, so an index entry can name a file outside the library
+	 * root; such a file is never returned.</p>
+	 *
+	 * @param identifier the content identifier
+	 * @return the file inside the library root holding that content, or {@code null}
+	 */
+	public File confirmedFileFor(String identifier) {
+		File indexed = indexedFileFor(identifier);
+		if (indexed == null || !indexed.isFile() || !isWithinRoot(indexed)) return null;
+
+		FileWaveDataProvider.forget(indexed.toString());
+		return identifier.equals(indexFile(indexed)) ? indexed : null;
+	}
+
+	/**
+	 * Returns whether a file's real path, following any links, lies inside the library
+	 * root. A file whose real path cannot be read is treated as outside.
+	 *
+	 * @param file the file to check
+	 * @return {@code true} if the file resolves to a location inside the library root
+	 */
+	private boolean isWithinRoot(File file) {
+		try {
+			return file.toPath().toRealPath()
+					.startsWith(new File(getRoot().getResourcePath()).toPath().toRealPath());
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	/**
 	 * Indexes the tree by content identifier, so that resolving many
 	 * identifiers costs one walk rather than one walk each.
 	 *

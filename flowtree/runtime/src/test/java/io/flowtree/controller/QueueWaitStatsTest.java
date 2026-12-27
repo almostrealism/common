@@ -68,7 +68,7 @@ public class QueueWaitStatsTest extends TestSuiteBase {
 
     /** Records a submission of {@code jobId} on {@code ws} at {@code at}. */
     private static void submit(JobStatsStore store, String jobId, String ws, Instant at) {
-        store.recordJobSubmitted(jobId, ws, jobId, "sub", null, at);
+        store.recordJobSubmitted(jobId, ws, jobId, "sub", null, at, null, null);
     }
 
     /** Records the completion of {@code jobId} with {@code status} at {@code at}. */

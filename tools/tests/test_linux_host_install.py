@@ -937,6 +937,131 @@ class WorkerImageTests(unittest.TestCase):
             self.assertLess(images, swap, installer)
 
 
+_FAKE_PODMAN = r"""#!/bin/bash
+echo "$*" >> "${FAKE_PODMAN_LOG:?}"
+case " $* " in
+    *" --version "*) echo "podman version ${FAKE_PODMAN_VERSION:-4.9.3}" ;;
+    *" info "*) exit "${FAKE_PODMAN_INFO_RC:-0}" ;;
+    *" build "*) exit "${FAKE_PODMAN_BUILD_RC:-0}" ;;
+esac
+"""
+
+# Logs its arguments, and answers the container check with ${FAKE_CHECK_RC:-0}.
+_FAKE_JAVA = r"""#!/bin/bash
+echo "$*" >> "${FAKE_JAVA_LOG:?}"
+case " $* " in
+    *ContainerEngine*)
+        echo "mounts ${SSH_KEY_DIR:-} ${TRANSCRIPT_DIR_HOST:-}" >> "${FAKE_JAVA_LOG}"
+        exit "${FAKE_CHECK_RC:-0}" ;;
+esac
+"""
+
+
+class PodmanNodeInstallTests(_InstallFixture):
+    """install.sh with podman Nodes: preconditions, the image build, and the check before the swap."""
+
+    def setUp(self):
+        super().setUp()
+        self.podman_log = os.path.join(self.tmp, "podman.log")
+        self.java_log = os.path.join(self.tmp, "java.log")
+        self.nodes = os.path.join(self.agent_home, "nodes.properties")
+        self.lib = os.path.join(self.agent_home, "lib")
+        self.socket = "--url unix:///run/user/test/podman/podman.sock "
+        _write(os.path.join(self.bin, "podman"), _FAKE_PODMAN, True)
+        _write(os.path.join(self.bin, "java"), _FAKE_JAVA, True)
+        with open(self.env_file, "a") as f:
+            f.write("FLOWTREE_AGENT_PATH=%s\n" % self.bin)
+
+    def install(self, nodes=1, extra="", cpus="0.5", memory="64m", **env):
+        text = "".join("nodes.%d.kind=docker\nnodes.%d.engine=Podman\n"
+                       "nodes.%d.image=localhost/flowtree/agent:latest\n" % (i, i, i)
+                       + ("nodes.%d.cpus=%s\n" % (i, cpus) if cpus else "")
+                       + ("nodes.%d.memory=%s\n" % (i, memory) if memory else "")
+                       for i in range(nodes))
+        _write(self.nodes, text + extra)
+        build = env.pop("build", False)
+        return self.run_install(build=build, FAKE_PODMAN_LOG=self.podman_log, FAKE_JAVA_LOG=self.java_log,
+                                XDG_RUNTIME_DIR="/run/user/test", **env)
+
+    def calls(self, log):
+        return _read(log).splitlines() if os.path.exists(log) else []
+
+    def assert_refused(self, result, *messages):
+        self.assertEqual(1, result.returncode, result.stderr)
+        for message in messages:
+            self.assertIn(message, result.stderr)
+        self.assertFalse(os.path.exists(self.lib))
+
+    def test_the_image_is_built_once_through_the_accounts_service(self):
+        result = self.install(nodes=2, build=True)
+        self.assertIn("is not registered", result.stderr)
+        repo = os.path.join(self.tmp, "repo")
+        self.assertEqual(
+            [self.socket + "build -f %s/flowtree/runtime/agent/Dockerfile "
+             "-t localhost/flowtree/agent:latest %s" % (repo, repo)],
+            [call for call in self.calls(self.podman_log) if " build " in call])
+
+    def test_docker_is_not_needed(self):
+        result = self.install(FAKE_DOCKER_INFO_RC="1")
+        self.assertIn("is not registered", result.stderr)
+        self.assertTrue(os.path.isdir(self.lib))
+
+    def test_the_nodes_are_checked_with_the_staged_runtime(self):
+        self.install()
+        self.assertEqual(["-cp %s/lib.staging/* io.flowtree.node.ContainerEngine %s"
+                          % (self.agent_home, self.nodes)],
+                         [call for call in self.calls(self.java_log) if "ContainerEngine" in call])
+
+    def test_the_check_mounts_what_the_env_file_gives_jobs(self):
+        with open(self.env_file, "a") as f:
+            f.write("SSH_KEY_DIR=/keys\nTRANSCRIPT_DIR_HOST=/transcripts\n")
+        self.install()
+        self.assertIn("mounts /keys /transcripts", self.calls(self.java_log))
+
+    def test_limits_are_read_in_every_form_podman_reads(self):
+        self.assert_refused(self.install(memory="100t"), "whole machine or more")
+        for memory in ("0.0625g", "64mb", "64MiB", "65536k", "67108864"):
+            self.assertIn("is not registered", self.install(cpus=".5", memory=memory).stderr, memory)
+
+    def test_a_node_that_fails_the_check_leaves_the_installed_runtime_alone(self):
+        self.assert_refused(self.install(FAKE_CHECK_RC="1"), "cannot run on this host")
+
+    def test_an_old_podman_is_refused(self):
+        self.assert_refused(self.install(FAKE_PODMAN_VERSION="3.4.4"), "podman 4.3 or later")
+        self.assert_refused(self.install(FAKE_PODMAN_VERSION="4.2.0"), "podman 4.3 or later")
+
+    def test_an_account_without_a_podman_service_is_told_to_linger(self):
+        self.assert_refused(self.install(FAKE_PODMAN_INFO_RC="125"),
+                            "/run/user/test/podman/podman.sock", "loginctl enable-linger")
+
+    def test_a_node_without_both_limits_is_refused(self):
+        self.assert_refused(self.install(cpus=None), "nodes.0.cpus", "nodes.0.limits=optional")
+        self.assert_refused(self.install(memory=None), "nodes.0.memory", "nodes.0.limits=optional")
+
+    def test_an_operator_can_accept_a_node_without_limits(self):
+        result = self.install(cpus=None, memory=None, extra="nodes.0.limits=optional\n")
+        self.assertIn("is not registered", result.stderr)
+
+    def test_nodes_that_may_take_the_whole_machine_are_refused(self):
+        half = str(os.cpu_count() / 2)
+        self.assert_refused(self.install(nodes=2, cpus=half), "whole machine or more")
+        self.assert_refused(self.install(memory="100000g"), "whole machine or more")
+
+    def test_an_unknown_engine_is_refused(self):
+        self.assert_refused(self.install(extra="nodes.1.kind=docker\nnodes.1.engine=containerd\n"),
+                            "unknown engine 'containerd'")
+
+    def test_docker_nodes_are_not_checked_with_podman(self):
+        _write(self.nodes, "nodes.0.kind=docker\nnodes.0.image=flowtree/agent:latest\n")
+        self.run_install(FAKE_PODMAN_LOG=self.podman_log, FAKE_JAVA_LOG=self.java_log)
+        self.assertEqual([], self.calls(self.podman_log))
+        self.assertFalse(any("ContainerEngine" in call for call in self.calls(self.java_log)))
+
+    def test_the_launcher_names_the_accounts_runtime_directory(self):
+        self.assertIn('export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"',
+                      _read(os.path.join(_LINUX_DIR, "run.sh")))
+
+
 class AccountNodeAccessTests(unittest.TestCase):
     """The shared helpers that list account Nodes and check each account can run a worker."""
 
