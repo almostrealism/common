@@ -17,6 +17,7 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.expression.ArithmeticGenerator;
 import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Constant;
 import io.almostrealism.expression.Difference;
@@ -1413,6 +1414,44 @@ public class ExpressionSimplificationTests extends TestSuiteBase implements Expr
 		Expression<?> row = k.imod(6).divide(3);
 		Assert.assertEquals(k.imod(6), Sum.of(row.multiply(2), lower, row));
 		Assert.assertEquals(k.imod(6), row.multiply(2).add(lower).add(row));
+	}
+
+	/**
+	 * Tests that adding an {@link ArithmeticGenerator} to another expression is one request
+	 * whichever operand is added to the other, whether the sum is requested from the operand or
+	 * from {@link Sum#of(Expression...)}, and whether or not a zero is among the terms.
+	 */
+	@Test(timeout = 30000)
+	public void generatorSumIsOneExpressionForEveryRequest() {
+		DefaultIndex x = new DefaultIndex("x", 64);
+		DefaultIndex y = new DefaultIndex("y", 4);
+		Expression<?> generator = ArithmeticGenerator.create(x, 4, 4, 16);
+		Expression<?> zero = new IntegerConstant(0);
+
+		Expression<?>[] operands = {
+				x.imod(4), x.imod(16), y, y.imod(2), new IntegerConstant(5), generator.minus(),
+				ArithmeticGenerator.create(x, 3, 4, 16), ArithmeticGenerator.create(x, 16, 16, 64),
+				ArithmeticGenerator.create(y, 3, 2, 4), x.imod(16).divide(4).multiply(y)
+		};
+
+		for (Expression<?> operand : operands) {
+			Expression<?> sum = Sum.of(generator, operand, zero);
+			Assert.assertEquals(sum, Sum.of(operand, zero, generator));
+			Assert.assertEquals(sum, Sum.of(generator, operand));
+			Assert.assertEquals(sum, Sum.of(operand, generator));
+			Assert.assertEquals(sum, generator.add(operand));
+			Assert.assertEquals(sum, operand.add(generator));
+
+			for (int i = 0; i < 64; i++) {
+				IndexValues values = new IndexValues().put(x, i).put(y, i % 4);
+				Assert.assertEquals(generator.value(values).longValue() + operand.value(values).longValue(),
+						sum.value(values).longValue());
+			}
+		}
+
+		Assert.assertEquals(x.imod(4), Sum.of(ArithmeticGenerator.create(x, -4, 4, 16), x.imod(16)));
+		Assert.assertEquals(ArithmeticGenerator.create(x, 7, 4, 16),
+				Sum.of(generator, ArithmeticGenerator.create(x, 3, 4, 16)));
 	}
 
 	/**

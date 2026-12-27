@@ -303,6 +303,27 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 		}
 	}
 
+	/** The gradients of several batches, with a kernel shorter than the stride along two axes. */
+	@Test(timeout = 240000)
+	public void shortKernelGradients() {
+		try (Case gaps = new Case(shape(2, 2, 2, 2, 2), shape(2, 2, 1, 2, 2),
+				new int[] { 3, 2, 3 }, new int[3], new int[3])) {
+			gaps.assertGradients("gaps");
+		}
+	}
+
+	/**
+	 * The gradients when one axis is extended past the full result and the crop of another removes
+	 * everything its first input position contributes to, whose gradient is therefore zero.
+	 */
+	@Test(timeout = 240000)
+	public void extendedGradients() {
+		try (Case extended = new Case(shape(1, 2, 2, 2, 3), shape(2, 2, 3, 2, 3),
+				new int[] { 2, 2, 1 }, new int[] { 0, 2, 1 }, new int[] { -2, 0, 0 })) {
+			extended.assertGradients("extended");
+		}
+	}
+
 	/**
 	 * Upsampling 64 channels of 4 frames of 16x16 by 2 on every axis with a 3x4x4 kernel, the size of
 	 * a video decoder stage, generates a kernel within {@link #SOURCE_LIMIT}.

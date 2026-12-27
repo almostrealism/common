@@ -75,10 +75,13 @@ import java.util.OptionalLong;
  * the arithmetic generator form where possible:
  * </p>
  * <ul>
- *   <li>{@link #add(Expression)}: Combines compatible arithmetic generators</li>
  *   <li>{@link #multiply(Expression)}: Scales the generator when multiplied by a constant</li>
  *   <li>{@link #divide(Expression)}: Adjusts granularity or scale when divided by a constant</li>
  * </ul>
+ * <p>
+ * Addition is not overridden: a generator is a term of a {@link Sum} like any other, and the
+ * sum combines generators that differ only in scale into one generator.
+ * </p>
  *
  * @param <T> the numeric type of this expression (typically {@code Integer} or {@code Long})
  *
@@ -197,55 +200,6 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	}
 
 	/**
-	 * Adds another expression to this arithmetic generator.
-	 * <p>
-	 * This method performs algebraic optimizations when possible:
-	 * </p>
-	 * <ul>
-	 *   <li>If the operand is zero, returns this generator unchanged</li>
-	 *   <li>If the operand is another {@code ArithmeticGenerator} with the same index,
-	 *       granularity, and modulus, the scales are combined</li>
-	 *   <li>If this generator and the operand hold adjacent places of the index, they are joined
-	 *       ({@link Sum#joinPlaces(List)})</li>
-	 *   <li>If the operand is a {@link Sum}, this generator becomes one more of its terms,
-	 *       through the {@link Sum#of(Expression...) factory}</li>
-	 * </ul>
-	 * <p>
-	 * For any other operand this falls back to the raw {@link Sum} constructor rather
-	 * than the factory: this method is the fallback
-	 * {@link Sum#create(Expression...) Sum.create} itself delegates to when one term of a
-	 * two-term sum is an {@code ArithmeticGenerator} and the other is not a sum, so calling the
-	 * factory here would re-enter this method without bound. The raw constructor is the terminal
-	 * base case of that delegation.
-	 * </p>
-	 *
-	 * @param operand the expression to add to this generator
-	 * @return an optimized expression if possible, otherwise a {@link Sum} containing
-	 *         this generator and the operand
-	 */
-	@Override
-	public Expression<? extends Number> add(Expression<?> operand) {
-		if (operand.intValue().orElse(1) == 0) {
-			return this;
-		} else if (operand instanceof ArithmeticGenerator) {
-			ArithmeticGenerator<?> ag = (ArithmeticGenerator<?>) operand;
-
-			if (Objects.equals(getIndex(), ag.getIndex()) &&
-					getGranularity() == ag.getGranularity() && getMod() == ag.getMod()) {
-				return ArithmeticGenerator.create(getIndex(), getScale() + ag.getScale(), getGranularity(), getMod());
-			}
-		} else if (operand instanceof Sum) {
-			return Sum.of(this, operand);
-		}
-
-		List<Expression<?>> joined = Sum.joinPlaces(List.of(this, operand));
-		if (joined != null) return (Expression<? extends Number>) joined.get(0);
-
-		// Raw constructor: the terminal base case of Sum.create's generator delegation
-		return new Sum(List.of(this, operand));
-	}
-
-	/**
 	 * Multiplies this arithmetic generator by another expression.
 	 * <p>
 	 * When the operand is a constant value, the multiplication is absorbed into the
@@ -256,7 +210,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * When the operand is not a constant, falls back to the inherited
 	 * {@link ExpressionArithmetic#multiply(Expression)}, which builds the product through the
 	 * {@link Product#of(Expression...) factory} so the product picks up zero-detection, {@code Mask} promotion and nested-product
-	 * merging. This is safe here, unlike {@link #add(Expression)}: {@link Product#create(Expression...)
+	 * merging. This does not recurse: {@link Product#create(Expression...)
 	 * Product.create} only delegates back to this method when the other operand is a constant, which
 	 * the branch above has already absorbed, so the factory does not re-enter this method.
 	 * </p>

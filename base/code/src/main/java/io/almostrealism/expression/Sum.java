@@ -518,8 +518,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 	/**
 	 * Creates a sum expression, applying all active simplification passes including
-	 * zero-pruning, arithmetic-generator combination, opposite-term cancellation,
-	 * constant collection, coefficient extraction, and mod-pattern detection.
+	 * zero-pruning, opposite-term cancellation, constant collection, coefficient
+	 * extraction, and mod-pattern detection.
 	 *
 	 * <p>A term that is itself a sum is merged into the sum being created (see
 	 * {@link NAryExpression#createMerged(Class, List, java.util.function.Function)}), so a
@@ -529,38 +529,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * they were given.</p>
 	 *
 	 * <p>Adjacent places of one integer are joined (see {@link #joinPlaces(List)}) among the
-	 * terms as given, among the merged terms, and again once like terms are combined, so the
-	 * result does not depend on how the terms were grouped or how a place was divided over
-	 * them.</p>
+	 * terms as given, among the merged terms, and again once like terms are combined, so they
+	 * are joined however the terms are grouped or ordered. A place divided over several terms
+	 * is joined once those terms are combined, which is done for the first
+	 * {@link #maxCoefficientExtractionWidth} distinct terms only; in a wider sum it may stay
+	 * divided.</p>
 	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
 	 * @return the simplified expression or a new {@link Sum}
 	 */
 	protected static <T> Expression<T> create(Expression<?>... values) {
-		if (values.length >= 2 &&
-				values[0] instanceof ArithmeticGenerator &&
-				values[1] instanceof ArithmeticGenerator) {
-			ArithmeticGenerator a = (ArithmeticGenerator) values[0];
-			ArithmeticGenerator b = (ArithmeticGenerator) values[1];
-
-			Expression<?> r = a.add(b);
-			if (!(r instanceof Sum)) {
-				List<Expression<?>> operands = new ArrayList<>();
-				operands.add(r);
-				Stream.of(values).skip(2).forEach(operands::add);
-				return Sum.of(operands.toArray(new Expression[0]));
-			}
-		}
-
-		if (values.length == 2 && Stream.of(values).noneMatch(Sum.class::isInstance)) {
-			if (values[0] instanceof ArithmeticGenerator) {
-				return (Expression) values[0].add(values[1]);
-			} else if (values[1] instanceof ArithmeticGenerator) {
-				return (Expression) values[1].add(values[0]);
-			}
-		}
-
 		Expression<T> repeated = checkRepeated(values);
 		if (repeated != null)
 			return repeated;
@@ -694,6 +673,10 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * Attempts to extract a scalar coefficient from the given target expression by examining
 	 * sibling terms in {@code children} that are multiples of the target.
 	 *
+	 * <p>The coefficient of an {@link ArithmeticGenerator} is its scale, so generators that
+	 * differ only in scale are like terms. Unless that leaves no scale, the term is of the
+	 * generator itself rather than the quotient it scales, so the result is a generator too.</p>
+	 *
 	 * @param target      the expression whose coefficient is being gathered
 	 * @param targetIndex the index of {@code target} in {@code children}, or {@code -1}
 	 * @param children    all sibling operands in the enclosing sum
@@ -705,6 +688,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		double constant = 0.0;
 
 		List<Expression<?>> processed = new ArrayList<>();
+		ArithmeticGenerator<?> generator =
+				target instanceof ArithmeticGenerator ? (ArithmeticGenerator<?>) target : null;
 
 		// Check if the target has a coefficient of its own
 		if (targetIndex >= 0 && target instanceof Product && target.getChildren().size() == 2) {
@@ -756,6 +741,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			children.removeAll(processed);
 		}
 
+		if (generator != null && constant != 1.0) {
+			target = ArithmeticGenerator.create(generator.getIndex(), 1,
+					generator.getGranularity(), generator.getMod());
+		}
+
 		return Optional.of(new Term(constant, target));
 	}
 
@@ -798,15 +788,15 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * Joins the first two terms of a sum that hold adjacent {@link Places places} of one
 	 * integer, wherever they are among the terms and in either order:
 	 * {@code (x / n) * n + x % n} is {@code x} when {@code x} is not negative, and
-	 * {@code ((x % m) / n) * n + x % n} is {@code x % m} when {@code n} divides {@code m}. An index that is separated into a position
-	 * and assembled again takes this form, as one term per axis; creating the sum of the result
-	 * joins the remaining places in turn.
+	 * {@code ((x % m) / n) * n + x % n} is {@code x % m} when {@code n} divides {@code m}.
+	 * An index that is separated into a position and assembled again takes this form, as one
+	 * term per axis; creating the sum of the result joins the remaining places in turn.
 	 *
 	 * @param terms the terms of the sum
 	 * @return the terms with the two joined into one, or {@code null} if no two of them are
 	 *         adjacent places of the same integer
 	 */
-	protected static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
+	private static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
 		if (terms.size() < 2) return null;
 
 		Places[] places = terms.stream().map(Places::of).toArray(Places[]::new);
