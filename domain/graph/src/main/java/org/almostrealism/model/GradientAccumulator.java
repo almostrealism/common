@@ -26,7 +26,6 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.DefaultGradientPropagation;
 
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -42,9 +41,6 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destroyable {
-	/** Source of the {@link #forwardPosition positions} at which forward passes reach accumulated values. */
-	private static final AtomicLong positions = new AtomicLong();
-
 	/** Label of the operations this accumulator emits. */
 	private final String name;
 
@@ -60,9 +56,6 @@ class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destr
 	/** Receives the sum when it is {@link #release() released}; may be {@code null}. */
 	private Receptor<PackedCollection> upstream;
 
-	/** When the most recent forward pass reached the accumulated value, relative to other values. */
-	private long forwardPosition;
-
 	/**
 	 * Creates an accumulator for gradients of the given shape.
 	 *
@@ -73,17 +66,6 @@ class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destr
 		this.name = name;
 		this.shape = shape;
 	}
-
-	/** Records that the forward pass being built has reached the value whose gradient is accumulated. */
-	void reachForward() { forwardPosition = positions.incrementAndGet(); }
-
-	/**
-	 * Returns when the most recent forward pass reached the accumulated value: a value computed from
-	 * another has the greater position.
-	 *
-	 * @return the position, or zero if no forward pass has reached the value
-	 */
-	long getForwardPosition() { return forwardPosition; }
 
 	/**
 	 * {@inheritDoc}
@@ -105,8 +87,8 @@ class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destr
 
 	/**
 	 * Builds a push that contributes to this accumulator within the {@link BackwardPass} open on this
-	 * thread (opening one if there is none), and schedules this accumulator to be released once the
-	 * pass has nothing else left to push. Every contribution, whether it adds a gradient directly
+	 * thread (opening one if there is none), which places the release of this accumulator after every
+	 * contribution to it. Every contribution, whether it adds a gradient directly
 	 * ({@link #push(Producer)}) or pushes into blocks whose gradients reach this accumulator (the
 	 * backward cell of a {@link ParallelBlock}), goes through this method.
 	 *
@@ -115,13 +97,14 @@ class GradientAccumulator implements Cell<PackedCollection>, CodeFeatures, Destr
 	 */
 	Supplier<Runnable> contribute(Supplier<Supplier<Runnable>> push) {
 		return BackwardPass.build(() -> {
-			BackwardPass.defer(this);
+			BackwardPass.open(this);
 			return push.get();
 		});
 	}
 
 	/**
-	 * Sends the sum upstream and clears it for the next step.
+	 * Sends the sum upstream and clears it for the next step. The {@link BackwardPass} builds this once
+	 * per pass, when the accumulator receives its first gradient, and runs it after every contribution.
 	 *
 	 * @return the operations that do so
 	 */

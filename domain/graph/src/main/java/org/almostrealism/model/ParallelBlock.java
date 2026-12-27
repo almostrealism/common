@@ -185,8 +185,6 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	public Cell<PackedCollection> getForward() {
 		if (forward == null) {
 			forward = Cell.of((input, next) -> {
-				gradient.reachForward();
-
 				List<Cell.CaptureReceptor<PackedCollection>> outputs = new ArrayList<>();
 				for (Block child : children) {
 					Cell.CaptureReceptor<PackedCollection> receptor = new Cell.CaptureReceptor<>();

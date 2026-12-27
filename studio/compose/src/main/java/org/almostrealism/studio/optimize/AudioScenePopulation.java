@@ -345,6 +345,14 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 	 * channel selection accepted by {@link #init(Genome, MultiChannelAudioOutput, List, int)}
 	 * and {@link AudioScene#runnerRealTime(MultiChannelAudioOutput, List, int)}.</p>
 	 *
+	 * <p>Genomes are rendered one after another on the thread that runs the returned
+	 * {@link Runnable}. For each genome whose audio was written to a destination,
+	 * {@code output} is called on that thread after the audio has been written and the
+	 * genome disabled, and <em>before</em> the next genome is enabled. A consumer may
+	 * therefore read the population's state for the result's genome (for example
+	 * {@link GenerationResult#getGenome()}) knowing that no later genome has been
+	 * assigned yet; callers rely on this order.</p>
+	 *
 	 * @param channels     the channel indices to render, or {@code null} for all channels
 	 * @param frames       the number of audio frames to generate per genome
 	 * @param destinations supplier of output file path strings, or {@code null} for no file output
@@ -427,6 +435,8 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 
 	/**
 	 * Immutable record of the result produced for a single genome during an audio generation run.
+	 * It is delivered by {@link #generate(List, int, Supplier, Consumer)} before the next genome
+	 * of the run is enabled.
 	 */
 	public static class GenerationResult {
 		/** File system path where the generated audio was written. */

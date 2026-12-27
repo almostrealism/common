@@ -16,10 +16,14 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.uml.Named;
 import org.almostrealism.hardware.OperationList;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -30,10 +34,17 @@ import java.util.function.Supplier;
  * the pass happens to reach the consumers, and some consumers (one that only captures the value, for
  * example) never deliver any. No single arrival can therefore be known to be the last while the
  * gradients are being pushed. Instead, a push into a backward cell only adds to the accumulators it
- * reaches, and they are released once nothing else is left to push. They are released in the reverse
- * of the order in which the forward pass reached them: every consumer of a value is reached after the
- * value itself, so when an accumulator is released, everything that could still contribute to it has
- * been released before.</p>
+ * reaches, and the operations that send each sum upstream (its {@link GradientAccumulator#release()
+ * release}) run after everything the pass pushes.</p>
+ *
+ * <p>The order of the releases is taken from the structure of the backward graph itself. The release
+ * of an accumulator reads only the accumulator's buffer, so it is built as soon as the accumulator is
+ * {@link #open(GradientAccumulator) opened} by its first contribution. Building it pushes the sum into
+ * the cells upstream, which may open further accumulators, whose releases are then completed first. So
+ * whenever the release of one accumulator contributes to another, the release of the other was
+ * completed before it, and running the releases in the reverse of the order in which they were
+ * completed runs each one after every release that contributes to it. The result depends neither on the
+ * order in which consumers report nor on when, or how often, any forward pass was built.</p>
  *
  * <p>The outermost push into a block opens the pass and releases its accumulators; a push made
  * while a pass is open on the same thread belongs to that pass.</p>
@@ -47,11 +58,21 @@ final class BackwardPass {
 	/** The pass being built on each thread, if any. */
 	private static final ThreadLocal<BackwardPass> current = new ThreadLocal<>();
 
-	/** The accumulators that have received a gradient and not yet been released, in order of arrival. */
-	private final List<GradientAccumulator> pending = new ArrayList<>();
+	/** The accumulators that have received a gradient in this pass, compared by identity. */
+	private final Set<GradientAccumulator> opened;
+
+	/** The accumulators whose release is being built, compared by identity. */
+	private final Set<GradientAccumulator> releasing;
+
+	/** The releases of the opened accumulators, in the order in which they must run. */
+	private final Deque<Supplier<Runnable>> releases;
 
 	/** Passes are opened only by {@link #build(Supplier)}. */
-	private BackwardPass() { }
+	private BackwardPass() {
+		this.opened = Collections.newSetFromMap(new IdentityHashMap<>());
+		this.releasing = Collections.newSetFromMap(new IdentityHashMap<>());
+		this.releases = new ArrayDeque<>();
+	}
 
 	/**
 	 * Builds the operations of a push of gradients. If no pass is open on this thread, one is opened
@@ -70,9 +91,7 @@ final class BackwardPass {
 		try {
 			OperationList ops = new OperationList("Backward Pass");
 			ops.add(push.get());
-			while (!pass.pending.isEmpty()) {
-				ops.add(pass.next().release());
-			}
+			pass.releases.forEach(ops::add);
 			return ops;
 		} finally {
 			current.remove();
@@ -80,31 +99,27 @@ final class BackwardPass {
 	}
 
 	/**
-	 * Records that the accumulator has a sum to send upstream before the pass open on this thread
-	 * ends. It must be called within {@link #build(Supplier)}.
+	 * Records that the accumulator receives a gradient in the pass open on this thread, so that its sum
+	 * is sent upstream after every contribution to it. Only the first call for an accumulator has an
+	 * effect: it builds the accumulator's release and places it before the releases completed earlier.
+	 * It must be called within {@link #build(Supplier)}.
 	 *
-	 * @param accumulator the accumulator to release
+	 * @param accumulator the accumulator that receives a gradient
+	 * @throws IllegalStateException if the gradient is computed from the sum the accumulator sends
+	 *                               upstream, which only a cycle in the backward graph can cause
 	 */
-	static void defer(GradientAccumulator accumulator) {
-		List<GradientAccumulator> pending = current.get().pending;
-		if (!pending.contains(accumulator)) pending.add(accumulator);
-	}
-
-	/**
-	 * Removes and returns the pending accumulator that the forward pass reached last. Among
-	 * accumulators that no forward pass has reached, the one deferred last is taken, since a block
-	 * defers its own accumulator before it pushes into the blocks within it.
-	 *
-	 * @return the accumulator to release next
-	 */
-	private GradientAccumulator next() {
-		int selected = 0;
-		for (int i = 1; i < pending.size(); i++) {
-			if (pending.get(i).getForwardPosition() >= pending.get(selected).getForwardPosition()) {
-				selected = i;
-			}
+	static void open(GradientAccumulator accumulator) {
+		BackwardPass pass = current.get();
+		if (pass.releasing.contains(accumulator)) {
+			throw new IllegalStateException("The gradient accumulated by " + Named.nameOf(accumulator)
+					+ " contributes to itself");
+		} else if (!pass.opened.add(accumulator)) {
+			return;
 		}
 
-		return pending.remove(selected);
+		pass.releasing.add(accumulator);
+		Supplier<Runnable> release = accumulator.release();
+		pass.releasing.remove(accumulator);
+		pass.releases.addFirst(release);
 	}
 }

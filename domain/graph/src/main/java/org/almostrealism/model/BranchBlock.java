@@ -84,7 +84,6 @@ public class BranchBlock implements Block, Learning, Tracking {
 		this.gradient = new GradientAccumulator("BranchBlock", shape);
 
 		this.push = in -> {
-			gradient.reachForward();
 			OperationList op = new OperationList();
 			children.stream().map(CellularPropagation::getForward).forEach(r -> op.add(r.push(in)));
 			if (downstream != null) op.add(downstream.push(in));

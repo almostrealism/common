@@ -1214,35 +1214,38 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * {@code (queries, keys)}, which every batch entry and head then share: a mask of the full logit
 	 * shape would occupy the memory of the logits again.</p>
 	 *
-	 * @param scoresShape the logit shape, whose last two axes are the query and key positions: those
-	 *                    two axes alone, or a shape whose first axis is the batch
+	 * <p>The band is built over the query and key axes, and repeated over any axes before them, so the
+	 * mask has the same definition at every rank.</p>
+	 *
+	 * @param scoresShape the logit shape, of at least two axes, whose last two are the query and key
+	 *                    positions
 	 * @param first       the first key of the band, relative to the query
 	 * @param last        the last key of the band, relative to the query
 	 * @return a producer of the mask with shape {@code scoresShape}
 	 */
 	default CollectionProducer bandedLogitMask(TraversalPolicy scoresShape, int first, int last) {
-		if (scoresShape.getDimensions() == 2) {
-			return bandedLogitMask(scoresShape.prependDimension(1), first, last).reshape(scoresShape);
-		}
-
-		int queryAxis = scoresShape.getDimensions() - 2;
-		int keyAxis = scoresShape.getDimensions() - 1;
-		int batch = scoresShape.length(0);
-		CollectionProducer queryIndex = broadcast(scoresShape, queryAxis,
-				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
-		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
-				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
+		int leading = scoresShape.getDimensions() - 2;
+		int queries = scoresShape.length(leading);
+		int keys = scoresShape.length(leading + 1);
+		CollectionProducer queryIndex = integers(0, queries).repeat(1, keys);
+		CollectionProducer keyIndex = integers(0, keys).repeat(0, queries);
 
 		CollectionProducer mask = null;
-		if (last < scoresShape.length(keyAxis) - 1) {
+		if (last < keys - 1) {
 			mask = greaterThan(keyIndex, queryIndex.add(c((double) last)),
 					c(-MASKED_LOGIT_PENALTY), c(0.0));
 		}
-		if (first > 1 - scoresShape.length(queryAxis)) {
+		if (first > 1 - queries) {
 			mask = greaterThan(queryIndex.add(c((double) first)), keyIndex,
 					c(-MASKED_LOGIT_PENALTY), mask == null ? c(0.0) : mask);
 		}
 
-		return mask == null ? zeros(scoresShape) : mask;
+		if (mask == null) return zeros(scoresShape);
+
+		for (int axis = leading - 1; axis >= 0; axis--) {
+			mask = mask.repeat(0, scoresShape.length(axis));
+		}
+
+		return mask.reshape(scoresShape);
 	}
 }
