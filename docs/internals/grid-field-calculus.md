@@ -25,8 +25,8 @@ Tests: `FieldCalculusTests` (`engine/utils`, package `org.almostrealism.calculus
 - **Grid spacing** is passed as `double... spacing`: one value per grid axis, or a single value
   for every axis (any other count is rejected with an `IllegalArgumentException`).
 - **Index convention.** Along axis `k`, grid index `i` is the point `origin_k + i * h_k`. Axis 0
-  is the slowest-varying (row-major). `gridIndex(shape, axis)` returns the index field along an
-  axis, from which coordinate fields and analytic initial conditions are built on the device:
+  is the slowest-varying (row-major). `gridIndex(shape, axis)`, inherited from
+  `CollectionCreationFeatures`, returns the index field along an axis, from which coordinate fields and analytic initial conditions are built on the device:
 
 ```java
 TraversalPolicy shape = shape(ny, nx);

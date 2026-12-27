@@ -18,6 +18,7 @@ package org.almostrealism.studio.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.audio.AudioAttentionConditioner;
@@ -28,6 +29,8 @@ import org.almostrealism.studio.ml.AudioDiffusionGenerator;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -132,6 +135,68 @@ public class AudioDiffusionGeneratorPipelineTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Audio whose peak (3.75) exceeds full scale is saved with every sample of both channels scaled
+	 * by the one factor that brings that peak to 0.95, and the decoded audio itself is not modified.
+	 */
+	@Test(timeout = 60000)
+	public void savesLoudAudioLimitedToTheTargetPeak() throws IOException {
+		assertSaved(0.25, 0.95 / 3.75);
+	}
+
+	/** Audio that never exceeds full scale (peak 0.75) is saved at its original level. */
+	@Test(timeout = 60000)
+	public void savesQuietAudioUnchanged() throws IOException {
+		assertSaved(0.05, 1.0);
+	}
+
+	/** A file that cannot be written is reported to the caller rather than logged as saved. */
+	@Test(timeout = 60000)
+	public void saveFailureIsReported() throws IOException {
+		File file = File.createTempFile("generated", ".tmp");
+
+		try {
+			// A path below a regular file can never be created
+			assertThrows(IOException.class, () -> generator(new RecordingConditioner(), new StubAutoEncoder())
+					.generateAndSave(3L, file.toPath().resolve("output.wav")));
+		} finally {
+			file.delete();
+		}
+	}
+
+	/**
+	 * Generates and saves the stub decoder's ramp, then reads the file back and compares every
+	 * sample, to within the resolution of the 24-bit file.
+	 *
+	 * @param step  the increment of the decoded ramp
+	 * @param scale the factor the saved samples are expected to be scaled by
+	 * @throws IOException if the file cannot be written or read
+	 */
+	private void assertSaved(double step, double scale) throws IOException {
+		StubAutoEncoder autoEncoder = new StubAutoEncoder(step);
+		File file = File.createTempFile("generated", ".wav");
+
+		try {
+			generator(new RecordingConditioner(), autoEncoder).generateAndSave(3L, file.toPath());
+
+			assertEquals(1, autoEncoder.decoded.size());
+			PackedCollection decoded = autoEncoder.decoded.get(0);
+
+			try (WaveData saved = WaveData.load(file)) {
+				assertEquals(44100, saved.getSampleRate());
+				assertEquals(2, saved.getChannelCount());
+				assertEquals(SAMPLES, saved.getFrameCount());
+
+				for (int i = 0; i < 2 * SAMPLES; i++) {
+					assertEquals(step * i * scale, saved.getData().toDouble(i), 1e-6);
+					assertEquals(step * i, decoded.toDouble(i), 1e-6);
+				}
+			}
+		} finally {
+			file.delete();
+		}
+	}
+
+	/**
 	 * Creates a two-step generator over the zero model.
 	 *
 	 * @param conditioner the conditioner
@@ -184,6 +249,19 @@ public class AudioDiffusionGeneratorPipelineTest extends TestSuiteBase {
 		/** Each collection a decode produced. */
 		private final List<PackedCollection> decoded = new ArrayList<>();
 
+		/** The increment between consecutive samples of the decoded ramp. */
+		private final double step;
+
+		/** Creates an autoencoder decoding a ramp that rises by 0.25 per sample. */
+		private StubAutoEncoder() { this(0.25); }
+
+		/**
+		 * Creates an autoencoder decoding a ramp with the given increment.
+		 *
+		 * @param step the increment between consecutive samples
+		 */
+		private StubAutoEncoder(double step) { this.step = step; }
+
 		@Override
 		public Producer<PackedCollection> encode(Producer<PackedCollection> input) {
 			throw new UnsupportedOperationException();
@@ -195,7 +273,7 @@ public class AudioDiffusionGeneratorPipelineTest extends TestSuiteBase {
 				throw new IllegalArgumentException("expected an unbatched latent but received " + shape(latent));
 			}
 
-			PackedCollection audio = integers(0, 2 * SAMPLES).multiply(0.25).evaluate();
+			PackedCollection audio = integers(0, 2 * SAMPLES).multiply(step).evaluate();
 
 			decoded.add(audio);
 			return cp(audio);
