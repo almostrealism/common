@@ -16,6 +16,8 @@
 
 package io.almostrealism.compute.test;
 
+import io.almostrealism.collect.Shape;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.test.TraversalCounts.Visit;
@@ -25,9 +27,11 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.StreamingEvaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.KernelBindingListener;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -497,6 +501,105 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		PackedCollection result = measure("equal length forms", counts, sum::evaluate);
 		assertEquals(pack(8.0, 16.0, 24.0, 32.0), result);
 		Assert.assertEquals(4, dispatches);
+	}
+
+	/**
+	 * A kernel read through two evaluables that are not sized by their reader, which hand it
+	 * destinations of different shapes, is evaluated once for each shape: the result of one is not
+	 * given to the other unless the destinations have the same form.
+	 */
+	@Test(timeout = 60000)
+	public void kernelReadThroughEvaluablesOfDifferentFormsIsEvaluatedForEach() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+
+		Producer<PackedCollection> sum = new CountedAddComputation(counts, true, shape(SIZE),
+				readThrough(shared, null), readThrough(shared, shape(2, 2)));
+		assertEquals(pack(4.0, 8.0, 12.0, 16.0), measure("different forms", counts, sum::evaluateExplicit));
+		Assert.assertEquals(3, dispatches);
+	}
+
+	/**
+	 * A kernel read through two evaluables that are not sized by their reader, which hand it
+	 * destinations of the same form, is evaluated once and its result is given to both.
+	 */
+	@Test(timeout = 60000)
+	public void kernelReadThroughEvaluablesOfTheSameFormIsEvaluatedOnce() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+
+		Producer<PackedCollection> sum = new CountedAddComputation(counts, true, shape(SIZE),
+				readThrough(shared, shape(2, 2)), readThrough(shared, shape(2, 2)));
+		assertEquals(pack(4.0, 8.0, 12.0, 16.0), measure("same form", counts, sum::evaluateExplicit));
+		Assert.assertEquals(2, dispatches);
+	}
+
+	/**
+	 * Returns a vector producer whose every evaluable is a new {@link HardwareEvaluable} that is not
+	 * sized by its reader and evaluates the given kernel, optionally handing it its destination in
+	 * another shape and presenting the result as a vector again.
+	 *
+	 * @param kernel the producer of the kernel
+	 * @param form   the shape the kernel is given its destination in, or null to leave it as it is
+	 * @return the producer
+	 */
+	private Producer<PackedCollection> readThrough(Producer<PackedCollection> kernel, TraversalPolicy form) {
+		return new KernelReader(shape(SIZE), kernel, form);
+	}
+
+	/**
+	 * A producer of a vector that reads a kernel through an evaluable of its own, as a reader that
+	 * re-views a result does, which a computation reads as a shaped argument.
+	 */
+	private static class KernelReader implements Producer<PackedCollection>, Shape<Producer<PackedCollection>> {
+		/** The shape of the result. */
+		private final TraversalPolicy shape;
+		/** The producer of the kernel. */
+		private final Producer<PackedCollection> kernel;
+		/** The shape the kernel is given its destination in, or null to leave it as it is. */
+		private final TraversalPolicy form;
+
+		/**
+		 * Creates a reader of a kernel.
+		 *
+		 * @param shape  the shape of the result
+		 * @param kernel the producer of the kernel
+		 * @param form   the shape the kernel is given its destination in, or null
+		 */
+		KernelReader(TraversalPolicy shape, Producer<PackedCollection> kernel, TraversalPolicy form) {
+			this.shape = shape;
+			this.kernel = kernel;
+			this.form = form;
+		}
+
+		@Override
+		public TraversalPolicy getShape() { return shape; }
+
+		@Override
+		public Producer<PackedCollection> reshape(TraversalPolicy shape) {
+			return new ReshapeProducer(shape, this);
+		}
+
+		@Override
+		public Producer<PackedCollection> traverse(int axis) {
+			return new ReshapeProducer(axis, this);
+		}
+
+		@Override
+		public Evaluable<PackedCollection> get() {
+			HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(kernel::get, null, null, false);
+
+			if (form != null) {
+				evaluable.setDestinationProcessor(destination -> ((PackedCollection) destination).reshape(form));
+				evaluable.setResultProcessor(result -> result.reshape(shape));
+			}
+
+			return evaluable;
+		}
 	}
 
 	/** A signature describes a node as it is when it is requested, not as it was the last time. */
