@@ -19,6 +19,7 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.DefaultCellularLayer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestDepth;
@@ -339,5 +340,27 @@ public class LayerTrackingTest extends TestSuiteBase {
 
 		trainingCompiled.destroy();
 		inferenceCompiled.destroy();
+	}
+
+	/**
+	 * Tests that a tracking layer creates its input buffer only when it is first needed, and that
+	 * a destroyed layer returns no input or output instead of creating buffers nothing releases.
+	 */
+	@Test(timeout = 120000)
+	public void testDestroyedLayerCreatesNoTrackingBuffers() {
+		CellularLayer created = dense(4, 3).apply(shape(4));
+		Assert.assertTrue("dense() should create a DefaultCellularLayer",
+				created instanceof DefaultCellularLayer);
+		DefaultCellularLayer layer = (DefaultCellularLayer) created;
+
+		layer.setInputTracking(true);
+		Assert.assertTrue(layer.isInputTracking());
+		Assert.assertNotNull("A tracking layer should provide an input buffer", layer.getInput());
+		Assert.assertNotNull("A tracking layer should provide an output buffer", layer.getOutput());
+
+		layer.destroy();
+		Assert.assertFalse("A destroyed layer should not track its input", layer.isInputTracking());
+		Assert.assertNull("A destroyed layer should not create an input buffer", layer.getInput());
+		Assert.assertNull("A destroyed layer should not create an output buffer", layer.getOutput());
 	}
 }

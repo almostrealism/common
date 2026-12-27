@@ -95,7 +95,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/** Whether the entry cell records forward-pass inputs for use during backpropagation. */
 	private boolean inputTrackingEnabled;
 
-	/** The recorded forward-pass input (when input tracking is enabled). */
+	/**
+	 * The recorded forward-pass input. Like the {@link #output}, it is created when it is first
+	 * needed while input tracking is enabled rather than by {@link #init}: by the first push of the
+	 * entry cell, or by {@link #getInput()}. A layer that is only ever compiled for inference, which
+	 * turns input tracking off, therefore never allocates it.
+	 */
 	private PackedCollection input;
 
 	/**
@@ -222,9 +227,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * <p>When {@code outputTracking} is true, the forward cell is wrapped so that every push
 	 * copies its result into an output buffer. That buffer is not allocated here: it is created
 	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it.
-	 * When {@code inputTracking} is additionally true, a buffer is allocated for the input and
-	 * the entry cell copies each incoming value before forwarding it. If neither is requested
-	 * the method returns immediately without allocating buffers.</p>
+	 * When {@code inputTracking} is additionally true, the entry cell copies each incoming value
+	 * into an input buffer before forwarding it; that buffer, too, is created when it is first
+	 * needed. No buffer is allocated here.</p>
 	 *
 	 * <p>Inputs and outputs are recorded with kernel assignments. The input record is a
 	 * computation, and a list of computations with one count is compiled into a single kernel
@@ -248,7 +253,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		}
 
 		this.inputTrackingEnabled = inputTracking;
-		this.input = inputTracking ? new PackedCollection(inputShape) : null;
+		if (!inputTracking) releaseInput();
 		this.outputTracking = outputTracking;
 
 		this.entry = new EntryCell();
@@ -275,15 +280,16 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		@Override
 		public Supplier<Runnable> push(Producer<PackedCollection> in) {
 			Receptor<PackedCollection> next = getReceptor();
-			if (input == null) return next.push(in);
+			PackedCollection recorded = getInput();
+			if (recorded == null) return next.push(in);
 
 			OperationList op = new OperationList(DefaultCellularLayer.this.getName() + " layer (Entry)");
-			op.add(into(DefaultCellularLayer.this.getName() + " layer (Input Record)", in, p(input),
+			op.add(into(DefaultCellularLayer.this.getName() + " layer (Input Record)", in, p(recorded),
 					false, getComputeRequirements()));
 			if (HardwareFeatures.outputMonitoring) {
 				op.add(new MonitorReceptor(DefaultCellularLayer.this.getName() + " layer (Input Monitor)",
 						getInputShape(), getOutputShape())
-						.push(p(input)));
+						.push(p(recorded)));
 			}
 
 			op.add(next.push(in));
@@ -315,13 +321,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * input. When {@code false}, the entry cell passes input through without copying,
 	 * eliminating overhead for inference-only execution.
 	 *
-	 * <p>The entry cell uses a runtime check on {@code this.input} to decide whether to
-	 * copy or pass through. This method updates the {@code input} field so the existing
-	 * entry cell automatically uses the correct path on the next forward pass. No cell
-	 * rebuild is needed.</p>
+	 * <p>The entry cell decides on every push, from {@link #getInput()}, whether to copy or pass
+	 * through, so the existing entry cell automatically uses the correct path on the next forward
+	 * pass. No cell rebuild is needed.</p>
 	 *
-	 * <p>Turning tracking off releases the input buffer, and turning it on again creates a new
-	 * one. A backward cell that reads the recorded input must therefore obtain it from
+	 * <p>Turning tracking off releases the input buffer, and turning it on again lets a new one be
+	 * created when it is next needed. A backward cell that reads the recorded input must therefore obtain it from
 	 * {@link #getInput()} when it is pushed, as the {@link BackPropagationCell}s wired by
 	 * {@link LayerFeatures} do, rather than keep the buffer it saw when it was wired.</p>
 	 *
@@ -343,13 +348,15 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		}
 
 		this.inputTrackingEnabled = inputTracking;
+		if (!inputTracking) releaseInput();
+	}
 
-		if (inputTracking && this.input == null) {
-			this.input = new PackedCollection(this.inputShape);
-		} else if (!inputTracking && this.input != null) {
-			this.input.destroy();
-			this.input = null;
-		}
+	/** Destroys the input buffer, if one has been created, so that the next one is created anew. */
+	private void releaseInput() {
+		if (input == null) return;
+
+		input.destroy();
+		input = null;
 	}
 
 	/**
@@ -384,10 +391,18 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/**
 	 * Returns the recorded forward-pass input, or {@code null} if input tracking is disabled.
+	 * The buffer is created by this call if input tracking is enabled and no push has created
+	 * it yet.
 	 *
 	 * @return the input buffer populated during the last forward pass, or {@code null}
 	 */
-	public PackedCollection getInput() { return input; }
+	public PackedCollection getInput() {
+		if (input == null && inputTrackingEnabled) {
+			input = new PackedCollection(inputShape);
+		}
+
+		return input;
+	}
 
 	/**
 	 * Returns the recorded forward-pass output, or {@code null} if output tracking is disabled.
@@ -579,13 +594,17 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * the input/output tracking buffers, the setup operation, and all weight collections.
 	 * An output that shares memory belongs to the {@link MemorySharingRegime} that shares it,
 	 * and is released with it rather than here.
-	 * After this call the layer is no longer usable.</p>
+	 * After this call the layer is no longer usable: input and output tracking are turned off,
+	 * so {@link #getInput()} and {@link #getOutput()} return {@code null} instead of creating a
+	 * new buffer that nothing would release.</p>
 	 */
 	@Override
 	public void destroy() {
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
-		Destroyable.destroy(input);
+		inputTrackingEnabled = false;
+		releaseInput();
+		outputTracking = false;
 		if (!isOutputShared()) Destroyable.destroy(output);
 		Destroyable.destroy(setup);
 
@@ -596,7 +615,6 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 		forward = null;
 		backward = null;
-		input = null;
 		output = null;
 		entry = null;
 	}
