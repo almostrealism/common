@@ -18,6 +18,7 @@ package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.CachedStateCell;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
@@ -386,17 +387,31 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
-	 * Reads the private gradient accumulation buffer of a {@link BranchBlock} by reflection, so the
-	 * test can assert that an inference-only branch never allocates it.
+	 * Reads the private buffers of the {@link CachedStateCell} that accumulates the gradient of a
+	 * {@link BranchBlock} by reflection, so the test can assert that an inference-only branch never
+	 * allocates either of them.
 	 *
 	 * @param block the branch to inspect
-	 * @return the branch's gradient buffer, or {@code null} if it has not been allocated
+	 * @return the cell's cached value, or else its output value, or {@code null} if neither has been
+	 *         allocated
 	 */
 	private PackedCollection gradientBuffer(BranchBlock block) throws Exception {
 		Object accumulator = block.getBackward();
-		Field field = accumulator.getClass().getDeclaredField("gradient");
+		Object cached = cachedStateField("cachedValue").get(accumulator);
+		Object output = cachedStateField("outValue").get(accumulator);
+		return (PackedCollection) (cached != null ? cached : output);
+	}
+
+	/**
+	 * Returns an accessible private field of {@link CachedStateCell}.
+	 *
+	 * @param name the name of the field
+	 * @return the field
+	 */
+	private Field cachedStateField(String name) throws Exception {
+		Field field = CachedStateCell.class.getDeclaredField(name);
 		field.setAccessible(true);
-		return (PackedCollection) field.get(accumulator);
+		return field;
 	}
 
 	/**

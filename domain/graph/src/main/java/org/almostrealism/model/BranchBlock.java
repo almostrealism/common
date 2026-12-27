@@ -25,6 +25,7 @@ import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.GradientAccumulationCell;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
@@ -43,10 +44,11 @@ import java.util.function.Supplier;
  * receives the input directly.</p>
  *
  * <p>During the backward pass each child, and the main path (the downstream receptor of
- * {@link #getForward()}), pushes its gradient into a shared {@link GradientAccumulator}. The sum is
- * sent upstream once per {@link BackwardPass}, after all of them have contributed, so the order in
- * which they do so does not matter. One that delivers no gradient (a branch that only captures the
- * value, or a main path nothing reads) does not hold back the gradients of the others.</p>
+ * {@link #getForward()}), pushes its gradient into one {@link GradientAccumulationCell}. The sum is
+ * sent upstream once per {@link org.almostrealism.layers.BackwardPass}, after all of them have
+ * contributed, so the order in which they do so does not matter. One that delivers no gradient
+ * (a branch that only captures the value, or a main path nothing reads) does not hold back the
+ * gradients of the others.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -72,7 +74,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	private List<Block> children;
 
 	/** Sums the gradients of the children and of the main path; the backward cell of this block. */
-	private final GradientAccumulator gradient;
+	private final GradientAccumulationCell gradient;
 
 	/**
 	 * Creates a new branch block for data of the given shape.
@@ -81,7 +83,7 @@ public class BranchBlock implements Block, Learning, Tracking {
 	 */
 	public BranchBlock(TraversalPolicy shape) {
 		this.shape = shape;
-		this.gradient = new GradientAccumulator("BranchBlock", shape);
+		this.gradient = new GradientAccumulationCell("BranchBlock", shape);
 
 		this.push = in -> {
 			OperationList op = new OperationList();
