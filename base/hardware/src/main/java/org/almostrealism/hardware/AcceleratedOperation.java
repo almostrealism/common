@@ -738,31 +738,23 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	}
 
 	/**
-	 * Retains the compiled instructions the arguments of this operation are bound from, first
-	 * obtaining them if this operation does not have them or if they have been evicted, so that the
-	 * {@link #getDetailsFactory() details factory} is not replaced until a matching
-	 * {@link InstructionSetManager#releaseAfterDispatch()}. An {@link EvaluationPass} retains every
-	 * kernel it reads the factory of for as long as the pass lasts, so that each invocation it
-	 * prepares with a factory is constructed by that same factory.
+	 * Retains the {@link InstructionSetManager} the arguments of this operation are bound from, so
+	 * that neither it nor the {@link #getDetailsFactory() details factory} is replaced until a
+	 * matching {@link InstructionSetManager#releaseAfterDispatch()}. If the bindings are absent, or
+	 * are cleared before the manager is retained, they are obtained again, so the manager retained is
+	 * always the one the bindings come from.
+	 *
+	 * <p>Every invocation retains its instructions from before it is constructed until it completes.
+	 * An {@link EvaluationPass} also retains those of every kernel it reads the factory of for as long
+	 * as the pass lasts, so that each invocation it prepares with a factory is constructed by that
+	 * same factory.</p>
 	 *
 	 * @return the retained manager, which the caller releases
 	 * @throws UnsupportedOperationException if the operation was not compiled
 	 */
-	synchronized InstructionSetManager<?> retainForEvaluation() {
+	synchronized InstructionSetManager<?> retainInstructions() {
 		requireLiveContext();
-		return retainInstructions();
-	}
 
-	/**
-	 * Retains the {@link InstructionSetManager} the arguments of this operation are bound from, so
-	 * that it is not destroyed until a matching {@link InstructionSetManager#releaseAfterDispatch()}.
-	 * If the bindings are absent, or are cleared before the manager is retained, they are obtained
-	 * again, so the manager retained is always the one the bindings come from.
-	 *
-	 * @return the retained manager
-	 * @throws UnsupportedOperationException if the operation was not compiled
-	 */
-	private InstructionSetManager<?> retainInstructions() {
 		while (true) {
 			if (getArguments() == null) {
 				if (getInstructionSetManager() == null) {
@@ -954,7 +946,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * {@link #apply(MemoryBank, Object[], Semaphore)} applies it to arguments it prepares itself.
 	 *
 	 * @param prepared  the arguments, prepared by the {@link #getDetailsFactory() details factory}
-	 *                  while its instructions were {@link #retainForEvaluation() retained}
+	 *                  while its instructions were {@link #retainInstructions() retained}
 	 * @param dependsOn the prior operation's completion to chain on, or null
 	 * @return process details containing execution state and the completion semaphore
 	 * @throws UnsupportedOperationException if the operation was not compiled
@@ -974,8 +966,6 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 */
 	private AcceleratedProcessDetails apply(MemoryBank output, Semaphore dependsOn,
 											Supplier<AcceleratedProcessDetails> details) {
-		requireLiveContext();
-
 		// An eviction firing mid-dispatch defers destroying the manager until completion
 		InstructionSetManager<?> manager = retainInstructions();
 

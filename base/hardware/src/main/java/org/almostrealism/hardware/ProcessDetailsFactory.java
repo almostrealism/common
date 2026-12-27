@@ -885,10 +885,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * all when an {@link EvaluationPass} has evaluated them. The outermost construction performs the
 	 * pass, over every kernel beneath it, and each of those kernels is then constructed from a
 	 * snapshot that already holds its {@link PreparedArguments#withResults results}: a kernel that
-	 * several others read is dispatched once, and constructions are not nested. A pass issues its
-	 * requests on the calling thread, so on a bounded executor thread it is not performed; each
-	 * argument then moves to a thread of its own as described above, and is the root of a pass
-	 * there.</p>
+	 * several others read is dispatched once, and constructions are not nested. A pass waits for
+	 * each kernel to be issued, which a bounded executor thread must not do, so when the construction
+	 * takes place on one, the whole pass moves to a single thread of its own and delivers its results
+	 * to the details from there. The same kernels are dispatched, each once, on either thread.</p>
 	 *
 	 * <p>A snapshot describes the arguments of the factory that prepared it, so it is constructed
 	 * only by that factory. A pass retains the instructions of every factory it prepares a snapshot
@@ -903,18 +903,43 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
 		if (prepared.getFactory() != this) {
 			throw new IllegalArgumentException("Arguments prepared by another factory");
-		} else if (prepared.hasResults() || Hardware.getLocalHardware().isAsync() && isExecutorThread.getAsBoolean()) {
+		} else if (prepared.hasResults()) {
 			return constructDetails(prepared, dependsOn);
+		} else if (Hardware.getLocalHardware().isAsync() && isExecutorThread.getAsBoolean()) {
+			AcceleratedProcessDetails details = constructDetails(prepared, dependsOn);
+
+			// Results are delivered in order, so a failure always precedes the delivery of the last
+			IntStream.range(0, arguments.size()).filter(i -> isProvidedByPass(prepared, i)).max()
+					.ifPresent(last -> new Thread(() -> details.request(last, () -> {
+						try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
+							prepared.withResults(pass.evaluateArguments()).deliverResults(details);
+						}
+					}), "Async Evaluable").start());
+
+			return details;
 		}
 
-		try (EvaluationPass pass = new EvaluationPass(prepared.getArgs(), dependsOn)) {
-			return constructDetails(prepared.withResults(pass.evaluateArguments(this, prepared)), dependsOn);
+		try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
+			return constructDetails(prepared.withResults(pass.evaluateArguments()), dependsOn);
 		}
 	}
 
 	/**
-	 * Performs {@link #construct(PreparedArguments, Semaphore)} once the snapshot holds every
-	 * argument an {@link EvaluationPass} provides, requesting the others.
+	 * Returns whether an {@link EvaluationPass} provides an argument: whether it is the result of a
+	 * compiled kernel and was not resolved when the snapshot was prepared.
+	 *
+	 * @param prepared the argument snapshot
+	 * @param index    the argument index
+	 * @return true if the argument is delivered by a pass rather than requested
+	 */
+	private boolean isProvidedByPass(PreparedArguments prepared, int index) {
+		return prepared.getResolved(index) == null && getArgumentKernel(index) != null;
+	}
+
+	/**
+	 * Performs {@link #construct(PreparedArguments, Semaphore)} for every argument except those an
+	 * {@link EvaluationPass} provides, which are delivered here if the snapshot already holds them
+	 * and are otherwise left for the pass to deliver to the details.
 	 *
 	 * @param prepared  the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
@@ -943,8 +968,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		// See this method's javadoc: marks the indices resolved directly on the calling thread.
 		boolean[] direct = new boolean[arguments.size()];
 
+		// The arguments an evaluation pass delivers, which are neither bound nor requested here
+		boolean[] provided = new boolean[arguments.size()];
+
 		i: for (int i = 0; i < arguments.size(); i++) {
-			if (kernelArgs[i] != null || prepared.isEvaluated(i)) continue i;
+			provided[i] = isProvidedByPass(prepared, i);
+			if (kernelArgs[i] != null || provided[i]) continue i;
 
 			// A fixed value is bound directly (see this method's javadoc)
 			kernelArgs[i] = fixedArgument(prepared.getEvaluable(i), prepared.getArgs());
@@ -953,7 +982,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			// An argument that depends on the kernel size is evaluated in the
 			// second pass, into a destination of that size; any other can be
 			// evaluated immediately
-			evaluateAhead[i] = !prepared.isSized(i);
+			evaluateAhead[i] = !prepared.getEvaluable(i).isSizedByReader();
 
 			if (evaluateAhead[i]) {
 				Evaluable evaluable = prepared.getEvaluable(i);
@@ -984,17 +1013,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		boolean outputEscapes = enablePortableResults && prepared.getOutput() == null;
 
 		for (int i = 0; i < arguments.size(); i++) {
-			if (kernelArgs[i] != null || asyncEvaluables[i] != null || prepared.isEvaluated(i)) continue;
+			if (kernelArgs[i] != null || asyncEvaluables[i] != null || provided[i]) continue;
 
-			MemoryData result = null;
-
-			DestinationSlot slot = i == outputArgIndex && outputEscapes ? null : destinationSlot(i);
-
-			if (slot != null) {
-				Evaluable allocator = prepared.getEvaluable(i);
-				result = slot.acquire(size, s -> (MemoryData) allocator.createDestination(s));
-				if (result != null) details.addDestinationLease(slot::release);
-			}
+			MemoryData result = i == outputArgIndex && outputEscapes ? null : leaseDestination(i, size);
+			if (result != null) details.addDestinationLease(destinationSlot(i)::release);
 
 			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
@@ -1038,9 +1060,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 		}
 
-		for (int i = 0; i < arguments.size(); i++) {
-			if (prepared.isEvaluated(i)) prepared.getResult(i).deliver(i, details);
-		}
+		prepared.deliverResults(details);
 
 		/* The details are ready */
 		return details;
@@ -1245,6 +1265,21 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		}
 
 		return declaredCount * batchFactor;
+	}
+
+	/**
+	 * Leases the destination for an argument from its {@link #destinationSlot(int) reuse slot}, which
+	 * the caller {@link DestinationSlot#release() releases} once nothing reads the destination.
+	 *
+	 * @param index the argument index
+	 * @param size  the size of the destination
+	 * @return the destination, or null if there is no slot or its memory is already leased, in which
+	 *         case the caller allocates one of its own
+	 */
+	MemoryData leaseDestination(int index, int size) {
+		DestinationSlot slot = destinationSlot(index);
+		return slot == null ? null :
+				slot.acquire(size, s -> (MemoryData) resolveEvaluable(index).createDestination(s));
 	}
 
 	/**

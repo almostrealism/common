@@ -61,7 +61,7 @@ import java.util.Map;
  * <h2>Instructions</h2>
  * <p>The factory of every kernel beneath the root is read while the readers are counted and used
  * again when the kernel is issued. The instructions each factory is bound from are therefore
- * {@link AcceleratedOperation#retainForEvaluation() retained} from the moment it is read until the
+ * {@link AcceleratedOperation#retainInstructions() retained} from the moment it is read until the
  * pass is {@link #close() closed}, so an eviction during the pass is deferred and every kernel is
  * constructed by the factory that prepared its arguments.</p>
  *
@@ -76,8 +76,8 @@ import java.util.Map;
  * @author Michael Murray
  */
 class EvaluationPass implements AutoCloseable {
-	/** The positional arguments of the evaluation, which every kernel in the pass receives. */
-	private final Object[] args;
+	/** The arguments prepared for the outermost kernel, whose positional arguments every kernel receives. */
+	private final PreparedArguments root;
 	/** The completion every kernel in the pass is ordered after, or null. */
 	private final Semaphore dependsOn;
 
@@ -97,11 +97,11 @@ class EvaluationPass implements AutoCloseable {
 	/**
 	 * Creates a pass that has evaluated nothing.
 	 *
-	 * @param args      the positional arguments of the evaluation
+	 * @param root      the arguments prepared for the outermost kernel
 	 * @param dependsOn the completion that must fire before any kernel reads memory, or null
 	 */
-	EvaluationPass(Object[] args, Semaphore dependsOn) {
-		this.args = args;
+	EvaluationPass(PreparedArguments root, Semaphore dependsOn) {
+		this.root = root;
 		this.dependsOn = dependsOn;
 		this.readers = new IdentityHashMap<>();
 		this.factories = new IdentityHashMap<>();
@@ -112,25 +112,23 @@ class EvaluationPass implements AutoCloseable {
 	}
 
 	/**
-	 * Issues every kernel beneath the given one, after the kernels it reads.
+	 * Issues every kernel beneath the outermost one, after the kernels it reads.
 	 *
 	 * <p>The readers are counted again for every evaluation, because nothing is shared between
 	 * passes. Counting visits each kernel beneath the root once and reads its factory, which is
 	 * then reused when the kernel is issued; a root with no kernel arguments ends the pass after
 	 * its own arguments are examined.</p>
 	 *
-	 * @param factory  the factory for the kernel whose arguments are needed
-	 * @param prepared the arguments prepared for that kernel
 	 * @return the arguments that were evaluated, by position, with null for each of the others; or
 	 *         null if there are none
 	 */
-	Argument[] evaluateArguments(ProcessDetailsFactory<?> factory, PreparedArguments prepared) {
-		countReaders(factory);
+	Argument[] evaluateArguments() {
+		countReaders();
 		if (readers.isEmpty()) return null;
 
 		Deque<Kernel> pending = new ArrayDeque<>();
-		Kernel root = new Kernel(factory, prepared, null, null);
-		pending.push(root);
+		Kernel outermost = new Kernel(root, null, null);
+		pending.push(outermost);
 
 		while (true) {
 			Kernel kernel = pending.peek();
@@ -142,20 +140,18 @@ class EvaluationPass implements AutoCloseable {
 			}
 
 			pending.pop();
-			if (kernel == root) return root.arguments;
+			if (kernel == outermost) return kernel.getArguments();
 			kernel.issue();
 		}
 	}
 
 	/**
-	 * Counts the arguments that read each kernel beneath the given one, visiting each kernel once
+	 * Counts the arguments that read each kernel beneath the outermost one, visiting each once
 	 * and recording its factory, whose instructions are retained until the pass is closed.
-	 *
-	 * @param root the factory for the outermost kernel
 	 */
-	private void countReaders(ProcessDetailsFactory<?> root) {
+	private void countReaders() {
 		Deque<ProcessDetailsFactory<?>> pending = new ArrayDeque<>();
-		pending.push(root);
+		pending.push(root.getFactory());
 
 		while (!pending.isEmpty()) {
 			ProcessDetailsFactory<?> factory = pending.pop();
@@ -164,7 +160,8 @@ class EvaluationPass implements AutoCloseable {
 				AcceleratedComputationEvaluable<?> kernel = factory.getArgumentKernel(i);
 				if (kernel == null || readers.merge(kernel, 1, Integer::sum) > 1) continue;
 
-				retained.add(kernel.retainForEvaluation());
+				kernel.confirmLoad();
+				retained.add(kernel.retainInstructions());
 				ProcessDetailsFactory<?> provider = kernel.getDetailsFactory();
 				factories.put(kernel, provider);
 				pending.push(provider);
@@ -207,19 +204,20 @@ class EvaluationPass implements AutoCloseable {
 		/**
 		 * Creates a kernel with no arguments resolved.
 		 *
-		 * @param factory   the factory for the invocation of the kernel
 		 * @param prepared  the arguments prepared for the invocation
 		 * @param operation the compiled kernel, or null for the outermost one
 		 * @param result    the result the kernel provides, or null for the outermost one
 		 */
-		private Kernel(ProcessDetailsFactory<?> factory, PreparedArguments prepared,
-					   AcceleratedComputationEvaluable<?> operation, SharedResult result) {
-			this.factory = factory;
+		private Kernel(PreparedArguments prepared, AcceleratedComputationEvaluable<?> operation, SharedResult result) {
+			this.factory = prepared.getFactory();
 			this.prepared = prepared;
 			this.operation = operation;
 			this.result = result;
 			this.arguments = new Argument[factory.getArgumentCount()];
 		}
+
+		/** Returns the arguments resolved so far, by position, with null for each that is not a result. */
+		private Argument[] getArguments() { return arguments; }
 
 		/** Returns whether there are arguments that have not been resolved. */
 		private boolean hasUnresolved() { return next < arguments.length; }
@@ -232,16 +230,16 @@ class EvaluationPass implements AutoCloseable {
 		private Kernel resolveNext() {
 			int index = next++;
 			AcceleratedComputationEvaluable<?> source =
-					prepared.isResolved(index) ? null : factory.getArgumentKernel(index);
+					prepared.getResolved(index) != null ? null : factory.getArgumentKernel(index);
 			if (source == null) return null;
 
 			Evaluable<?> evaluable = factory.getComputedArgument(index);
-			int size = prepared.isSized(index) ? prepared.getKernelSize() : -1;
+			int size = evaluable.isSizedByReader() ?prepared.getKernelSize() : -1;
 			Map<Integer, SharedResult> sizes =
 					found.computeIfAbsent(size < 0 ? source : evaluable, e -> new HashMap<>());
 			if (use(index, evaluable, sizes.get(size))) return null;
 
-			SharedResult provided = new SharedResult(factory, index, size, args,
+			SharedResult provided = new SharedResult(factory, index, size, root.getArgs(),
 					readers.getOrDefault(source, Integer.MAX_VALUE));
 			List<SharedResult> forms = results.computeIfAbsent(source, e -> new ArrayList<>());
 
@@ -257,8 +255,7 @@ class EvaluationPass implements AutoCloseable {
 			sizes.put(size, provided);
 			use(index, evaluable, provided);
 
-			ProcessDetailsFactory<?> provider = factories.get(source);
-			return new Kernel(provider, provided.prepare(provider, args), source, provided);
+			return new Kernel(provided.prepare(factories.get(source), root.getArgs()), source, provided);
 		}
 
 		/**
@@ -367,9 +364,8 @@ class EvaluationPass implements AutoCloseable {
 		 */
 		private SharedResult(ProcessDetailsFactory<?> reader, int index, int size, Object[] args, int expected) {
 			Evaluable<?> evaluable = reader.getComputedArgument(index);
-			DestinationSlot available = size < 0 ? null : reader.destinationSlot(index);
-			MemoryData provided = available == null ? null : available.acquire(size, s -> (MemoryData) evaluable.createDestination(s));
-			if (provided != null) this.slot = available;
+			MemoryData provided = size < 0 ? null : reader.leaseDestination(index, size);
+			if (provided != null) this.slot = reader.destinationSlot(index);
 
 			if (provided == null) {
 				this.memory = (MemoryData) (size < 0 ?

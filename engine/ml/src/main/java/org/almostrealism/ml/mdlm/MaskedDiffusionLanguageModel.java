@@ -141,8 +141,8 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 	 * @return the conditioning vector, {@code (batchSize, condDim)}
 	 */
 	private CollectionProducer conditioning(Producer<PackedCollection> sigma) {
-		int width = MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE;
-		int half = width / 2;
+		int features = MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE;
+		int half = features / 2;
 		double lowest = Math.pow(MaskedDiffusionConfig.MAX_PERIOD, -(half - 1.0) / half);
 
 		String prefix = MaskedDiffusionConfig.SIGMA_MAP_PREFIX;

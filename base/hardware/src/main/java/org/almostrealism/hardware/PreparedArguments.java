@@ -17,6 +17,7 @@
 package org.almostrealism.hardware;
 
 import io.almostrealism.relation.Evaluable;
+import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
 import java.util.Arrays;
 
@@ -113,39 +114,18 @@ class PreparedArguments {
 	boolean hasResults() { return results != null; }
 
 	/**
-	 * Returns the argument an {@link EvaluationPass} evaluated for a slot.
+	 * Delivers the arguments an {@link EvaluationPass} evaluated, if there are any, to the
+	 * invocation this snapshot was prepared for, in the order of their slots.
 	 *
-	 * @param index the argument slot
-	 * @return the evaluated argument, or null if the slot has none
-	 * @see #isEvaluated(int)
+	 * @param details the invocation
 	 */
-	EvaluationPass.Argument getResult(int index) { return results == null ? null : results[index]; }
+	void deliverResults(AcceleratedProcessDetails details) {
+		if (results == null) return;
 
-	/**
-	 * Returns whether an argument slot was resolved when this snapshot was prepared.
-	 *
-	 * @param index the argument slot
-	 * @return true if there is nothing to evaluate for the slot
-	 */
-	boolean isResolved(int index) { return kernelArgs[index] != null; }
-
-	/**
-	 * Returns whether an {@link EvaluationPass} has evaluated the argument for a slot.
-	 *
-	 * @param index the argument slot
-	 * @return true if this snapshot holds a result for the slot
-	 */
-	boolean isEvaluated(int index) { return results != null && results[index] != null; }
-
-	/**
-	 * Returns whether the argument for a slot is evaluated into a destination of the kernel
-	 * size, as opposed to one whose size its own evaluable determines, as the evaluable reports
-	 * with {@link Evaluable#isSizedByReader()}.
-	 *
-	 * @param index the argument slot
-	 * @return true if the destination has the kernel size
-	 */
-	boolean isSized(int index) { return kernelArgEvaluables[index].isSizedByReader(); }
+		for (int i = 0; i < results.length; i++) {
+			if (results[i] != null) results[i].deliver(i, details);
+		}
+	}
 
 	/** Returns the kernel size for the invocation. */
 	int getKernelSize() { return Math.toIntExact(kernelSize); }

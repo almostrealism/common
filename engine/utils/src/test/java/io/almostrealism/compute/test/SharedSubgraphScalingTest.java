@@ -36,6 +36,7 @@ import org.junit.Test;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -154,9 +155,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	 * @param value    the actual value
 	 */
 	private void assertElements(double expected, PackedCollection value) {
-		for (int i = 0; i < value.getMemLength(); i++) {
-			assertEquals(expected, value.toDouble(i));
-		}
+		assertEquals(new PackedCollection(value.getShape()).fill(expected), value);
 	}
 
 	/** Building a graph asks nothing of its nodes; describing it asks each of them once. */
@@ -348,34 +347,62 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
-	 * An evaluation that begins on an executor thread of a compute context cannot perform one pass
-	 * for the whole graph, but still dispatches no more than two kernels for each level.
+	 * An evaluation that begins on an executor thread of a compute context dispatches the same
+	 * kernels as one that begins on any other thread, each of them once.
 	 */
 	@Test(timeout = 120000)
-	public void evaluationOnExecutorThreadDispatchesLinearlyInDepth() throws Exception {
+	public void evaluationOnExecutorThreadDispatchesEachKernelOnce() throws Exception {
 		for (int depth : new int[] {4, 8, 16}) {
 			TraversalCounts counts = new TraversalCounts();
 			Evaluable<PackedCollection> evaluable =
 					((Producer<PackedCollection>) ((Process<?, ?>) chain(counts, true, depth)).optimize()).get();
 			evaluable.evaluate();
 
-			CompletableFuture<PackedCollection> result = new CompletableFuture<>();
-			CompletableFuture<PackedCollection> delivered = measure("executor depth=" + depth, counts, () -> {
-				Hardware.getLocalHardware().getComputeContext().runLater(() -> {
-					try {
-						((StreamingEvaluable<PackedCollection>) evaluable)
-								.request(new Object[0], null, (Consumer<PackedCollection>) result::complete);
-					} catch (Throwable t) {
-						result.completeExceptionally(t);
-					}
-				});
-				return result;
-			});
+			CompletableFuture<PackedCollection> delivered =
+					measure("executor depth=" + depth, counts, () -> requestOnExecutor(evaluable));
 
 			assertElements(Math.pow(2, depth), delivered.get(60, TimeUnit.SECONDS));
 			log("executor depth=" + depth + " dispatches=" + dispatches);
-			Assert.assertTrue(dispatches + " dispatches for " + depth + " kernels", dispatches <= 2 * depth);
+			Assert.assertEquals(depth, dispatches);
 		}
+	}
+
+	/**
+	 * A kernel that fails to be dispatched, during a pass performed for an evaluation on an executor
+	 * thread, fails that evaluation rather than leaving it to wait for an argument forever, and the
+	 * next evaluation is not affected.
+	 */
+	@Test(timeout = 120000)
+	public void failureDuringEvaluationOnExecutorThreadIsReported() throws Exception {
+		int depth = 4;
+		Evaluable<PackedCollection> evaluable = ((Producer<PackedCollection>)
+				((Process<?, ?>) chain(new TraversalCounts(), true, depth)).optimize()).get();
+		evaluable.evaluate();
+
+		atNextDispatch = () -> { throw new IllegalStateException("Dispatch refused"); };
+		CompletableFuture<PackedCollection> failed = requestOnExecutor(evaluable);
+		Assert.assertThrows(ExecutionException.class, () -> failed.get(60, TimeUnit.SECONDS));
+
+		assertElements(Math.pow(2, depth), requestOnExecutor(evaluable).get(60, TimeUnit.SECONDS));
+	}
+
+	/**
+	 * Requests an evaluation from an executor thread of the compute context.
+	 *
+	 * @param evaluable the evaluable to request
+	 * @return receives the result, or the failure of the request
+	 */
+	private CompletableFuture<PackedCollection> requestOnExecutor(Evaluable<PackedCollection> evaluable) {
+		CompletableFuture<PackedCollection> result = new CompletableFuture<>();
+		Hardware.getLocalHardware().getComputeContext().runLater(() -> {
+			try {
+				((StreamingEvaluable<PackedCollection>) evaluable)
+						.request(new Object[0], null, (Consumer<PackedCollection>) result::complete);
+			} catch (Throwable t) {
+				result.completeExceptionally(t);
+			}
+		});
+		return result;
 	}
 
 	/** The kernels beneath a kernel are dispatched from a call stack that does not grow with their depth. */
@@ -450,10 +477,26 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 				() -> c(shared).multiply(total).add(pairs).evaluate());
 
 		// The shared values are 2, 4, 6 and 8; their sum is 20, and the sums of the pairs are 6 and 14
-		double[] expected = {46, 86, 134, 174};
-		for (int i = 0; i < SIZE; i++) {
-			assertEquals(expected[i], result.toDouble(i));
-		}
+		assertEquals(pack(46.0, 86.0, 134.0, 174.0), result);
+	}
+
+	/** A result that one kernel reads as a vector and another as a matrix is still dispatched once. */
+	@Test(timeout = 60000)
+	public void sharedResultIsDispatchedOnceForFormsOfEqualLength() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+
+		CollectionProducer matrix = c(shared).reshape(shape(2, 2));
+		Producer<PackedCollection> a = new CountedAddComputation(counts, true, shape(SIZE), shared, shared);
+		Producer<PackedCollection> b = new CountedAddComputation(counts, true, shape(2, 2), matrix, matrix);
+		Producer<PackedCollection> sum =
+				new CountedAddComputation(counts, true, shape(SIZE), a, c(b).reshape(shape(SIZE)));
+
+		PackedCollection result = measure("equal length forms", counts, sum::evaluate);
+		assertEquals(pack(8.0, 16.0, 24.0, 32.0), result);
+		Assert.assertEquals(4, dispatches);
 	}
 
 	/** A signature describes a node as it is when it is requested, not as it was the last time. */
@@ -490,13 +533,13 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 			CollectionProducer state = cp(input);
 
 			for (int layer = 0; layer < layers[i]; layer++) {
-				CollectionProducer normalized = standardize(state, rows, columns);
+				CollectionProducer normalized = normalize(state, columns, 1, null, null, 1e-5).reshape(shape(rows, columns));
 				CollectionProducer projected = matmul(normalized, cp(weights));
 				for (int j = 1; j < 4; j++) {
 					projected = projected.add(matmul(normalized, cp(weights).multiply(j + 1.0)));
 				}
 
-				state = state.add(standardize(projected, rows, columns));
+				state = state.add(normalize(projected, columns, 1, null, null, 1e-5).reshape(shape(rows, columns)));
 			}
 
 			PackedCollection result = measure("residual layers=" + layers[i], counts, state::evaluate);
@@ -506,18 +549,5 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 
 		Assert.assertTrue("Twice the layers required " + kernels[1] + " dispatches rather than " + kernels[0],
 				kernels[1] <= 2 * kernels[0] + 4);
-	}
-
-	/**
-	 * Returns the rows of a matrix with their mean removed, divided by their standard deviation.
-	 *
-	 * @param values  the matrix
-	 * @param rows    the number of rows
-	 * @param columns the number of columns
-	 * @return the standardized matrix
-	 */
-	private CollectionProducer standardize(CollectionProducer values, int rows, int columns) {
-		CollectionProducer deviation = values.reshape(shape(rows, columns)).traverse(1).subtractMean();
-		return deviation.divide(deviation.sq().mean().add(c(1e-5)).sqrt()).reshape(shape(rows, columns));
 	}
 }

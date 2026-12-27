@@ -383,7 +383,9 @@ merged.
   result to every reader that needs it in the same form. It releases the result after the last of
   them, and keeps nothing for the next evaluation. The instructions of every kernel the pass reads
   stay retained until the pass ends, so an eviction cannot replace a kernel's argument bindings
-  between the time its arguments are prepared and the time it is dispatched.
+  between the time its arguments are prepared and the time it is dispatched. An evaluation that
+  begins on an executor thread of a `ComputeContext` performs the same pass on one thread of its
+  own, since a pass waits for each kernel to be issued and an executor thread must not.
 
 Some operations still repeat work for a node that is shared:
 
@@ -392,9 +394,6 @@ Some operations still repeat work for a node that is shared:
 - An argument that is evaluated on the host, rather than being the result of a compiled kernel, is
   evaluated once by each kernel that reads it, along with any kernels beneath it. When that is
   repeated at every level of a graph, the evaluations grow with the number of paths.
-- An evaluation that begins on an executor thread of a `ComputeContext` moves each argument to a
-  thread of its own, and each is the root of a separate pass. A kernel is then dispatched once for
-  each of those passes that reaches it.
 
 `SharedSubgraphScalingTest` pins the operations above as visits and dispatches per node. The traversals other
 than the evaluation and the argument map are still recursive, so a chain of a thousand or more
