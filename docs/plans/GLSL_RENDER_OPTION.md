@@ -71,7 +71,7 @@ Execution is the larger question:
   shaders or storage buffers, so only the fragment-shader route is available there.
 - **Text only.** Generate shaders for use elsewhere.
 
-What already exists for this is negligible. The rings repository's `gl` module has a
+What already exists for this is negligible. The downstream application repository's `gl` module has a
 `GLSLPrintWriter` that is an empty subclass of `CPrintWriter`, shader classes that are stubs, and
 two disabled or empty tests. Its working code is an OpenGL fixed-function renderer through a Java
 binding. None of it is worth moving; a backend would be written fresh. A new module needs the
