@@ -81,7 +81,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 		this.radialSample = radialSample;
 
 		this.state = new State();
-		this.state.init(x, r, v, w, f, t, mass, inertia(mass, radius), e);
+		this.state.init(x, r, v, w, f, t, mass, inertia(c(mass), radius), e);
 		super.setLocation(this.state.x);
 	}
 
@@ -89,14 +89,13 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 * Returns the inertia tensor of a uniform solid ball about its centre: {@code (2 / 5) m r^2}
 	 * about every axis.
 	 *
-	 * @param mass   the mass of the ball
+	 * @param mass   the mass of the ball, shaped {@code (1)}
 	 * @param radius the radius of the ball
 	 * @return the inertia tensor
 	 */
-	private static TransformMatrix inertia(double mass, double radius) {
-		double a = (2.0 / 5.0) * mass * radius * radius;
-		return new TransformMatrix(new double[][] {
-				{a, 0.0, 0.0, 0.0}, {0.0, a, 0.0, 0.0}, {0.0, 0.0, a, 0.0}, {0.0, 0.0, 0.0, 1.0}});
+	private TransformMatrix inertia(CollectionProducer mass, double radius) {
+		CollectionProducer moment = mass.multiply((2.0 / 5.0) * radius * radius);
+		return new TransformMatrix(scaleMatrix(vector(moment, moment, moment)).evaluate(), 0);
 	}
 
 	/**
@@ -135,7 +134,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 */
 	@Override
 	public void updateModel() {
-		this.state.setInertia(inertia(this.state.getMass(), getRadius()));
+		this.state.setInertia(inertia(this.state.mass(), getRadius()));
 
 		super.setLocation(this.state.getLocation());
 

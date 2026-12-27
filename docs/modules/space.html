@@ -215,29 +215,33 @@ coloredPlane.setRotationX(Math.PI / 6);  // Tilt 30 degrees
 coloredPlane.setReflectedPercentage(0.2);  // 20% reflective</code></pre>
 
                 <h3>Volume Interface</h3>
-                <pre><code class="language-java">import org.almostrealism.space.Volume;
-import org.almostrealism.algebra.Vector;
+                <pre><code class="language-java">import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.physics.Volume;
 import io.almostrealism.relation.Producer;
 
-// Volume defines a bounded 3D region
+// Volume defines a 3D region through computations
 public interface Volume&lt;T&gt; extends Curve&lt;T&gt; {
-    // Test if a point is inside the volume
-    boolean inside(Producer&lt;Vector&gt; point);
+    // 1 where the point is in the volume, 0 where it is not
+    CollectionProducer containment(Producer&lt;PackedCollection&gt; x);
 
-    // Calculate intersection distance along a ray
-    double intersect(Vector position, Vector direction);
+    // The distance along a line to the volume, and a flag that is 1 for a hit and 0 for a miss
+    CollectionProducer intersection(Producer&lt;PackedCollection&gt; p, Producer&lt;PackedCollection&gt; d);
 
     // Convert 3D point to 2D surface coordinates (UV mapping)
-    double[] getSurfaceCoords(Producer&lt;Vector&gt; xyz);
+    CollectionProducer surfaceCoordinates(Producer&lt;PackedCollection&gt; xyz);
 
     // Convert 2D surface coordinates to 3D position
-    double[] getSpatialCoords(double[] uv);
+    CollectionProducer spatialCoordinates(Producer&lt;PackedCollection&gt; uv);
+
+    // inside, intersect, getSurfaceCoords and getSpatialCoords evaluate these for one point
 }
 
-// Example: Check if a point is inside a volume
-Volume&lt;?&gt; sphere = createSphereVolume(center, radius);
-Producer&lt;Vector&gt; testPoint = v(new Vector(0.5, 0.5, 0.5));
-boolean isInside = sphere.inside(testPoint);</code></pre>
+// Example: the point where a line meets a ball, in one computation
+Volume&lt;?&gt; ball = new SphericalVolume(2.0);
+CollectionProducer p = vector(0.0, 0.0, 5.0);
+CollectionProducer d = vector(0.0, 0.0, -1.0);
+CollectionProducer hit = p.add(d.multiply(c(ball.intersection(p, d), 0)));</code></pre>
 
                 <h3>Surface Properties</h3>
                 <table class="comparison-table">

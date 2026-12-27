@@ -92,9 +92,9 @@ so a renderer can compose them without casts.
 
 The hierarchy suggests further connections that this branch does not make: an implicit
 surface bounds the region `f(p) < 0`, which is what a `Volume` is, and marching an implicit
-surface along a ray is a way to answer `Intersectable.intersectAt`. Both of those
-interfaces currently take host values (`Volume.intersect(Vector, Vector)` returns a
-`double`), so the connection is a matter of moving them onto producers first.
+surface along a ray is a way to answer `Volume.intersection` or `Intersectable.intersectAt`.
+`Volume` describes its containment and intersection as computations, so an implicit surface
+could provide them from `f` and the march.
 
 `f(p) / L` is a distance a ray can always advance without crossing the surface, which is
 what makes marching conservative. The bound is a producer so that it can follow data that

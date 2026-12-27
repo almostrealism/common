@@ -16,8 +16,6 @@
 
 package org.almostrealism.space;
 
-import io.almostrealism.compute.Process;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
 import org.almostrealism.collect.CollectionProducer;
@@ -40,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A physics-based animation engine that extends {@link Scene} to simulate rigid body
@@ -55,7 +54,8 @@ import java.util.function.Function;
  * executed per rendered frame.
  *
  * <p>If a velocity-dependent time step ({@code vdt}) is configured, the step size is
- * automatically adjusted each frame to keep the average object speed below a target value.
+ * the configured value divided by the average object speed, computed as part of each step for
+ * the one after it.
  *
  * @param <T> the type of surface objects in this animation, must extend {@link ShadableSurface}
  * @author Michael Murray
@@ -354,8 +354,9 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	/**
 	 * Runs the animation. The rigid bodies of the scene form a {@link RigidBodySystem}, or a system
 	 * with nothing to step when there are none, and a {@link SimulationRunner} owns the loop over
-	 * its steps. The host work of the animation is a boundary listener of that runner: before each
-	 * step it {@link #completeIteration completes} the iteration before it and sets the time step.
+	 * its {@link #step(RigidBodySystem) steps}. The host work of the animation is a boundary
+	 * listener of that runner: before each step it {@link #completeIteration completes} the
+	 * iteration before it.
 	 * The tick of the {@link #setListener(Temporal) listener} is an input of the runner, chained
 	 * with the steps, so it is dispatched before the first step of every frame.
 	 */
@@ -379,16 +380,13 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		String name = instance;
 
 		RigidBodySystem system = rigidBodySystem(getRigidBodies());
-		Evaluable<? extends PackedCollection> speed = system == null || this.vdt <= 0.0
-				? null : Process.optimized(system.meanSpeed()).get();
-		SimulationRunner runner = new SimulationRunner(
-				system == null ? () -> new OperationList("No Rigid Bodies") : system, this.dt);
+		if (system != null) system.setTimeStep(this.dt);
+		SimulationRunner runner = new SimulationRunner(() -> step(system), this.dt);
 
 		try {
 			runner.addBoundaryListener(1, step -> {
-				if (step > 0) completeIteration((int) step - 1, perFrame, name, speed);
+				if (step > 0) completeIteration((int) step - 1, perFrame, name, system);
 				awaitFrame((int) step);
-				if (system != null) system.setTimeStep(this.dt);
 			});
 
 			if (this.listener != null) {
@@ -396,12 +394,29 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			}
 
 			runner.run(this.itr);
-			if (this.itr > 0) completeIteration(this.itr - 1, perFrame, name, speed);
+			if (this.itr > 0) completeIteration(this.itr - 1, perFrame, name, system);
 		} finally {
 			runner.destroy();
 		}
 
 		this.writeEncodeScript(instance);
+	}
+
+	/**
+	 * Returns one step of the animation: the step of the rigid bodies and, with a
+	 * {@link #setVDT(double) velocity time step}, the
+	 * {@link RigidBodySystem#adjustTimeStep(double) adjustment} of the time step of the next one.
+	 *
+	 * @param system the system of the rigid bodies, or {@code null} when there are none
+	 * @return the operations of the step, empty when there are no rigid bodies
+	 */
+	private Supplier<Runnable> step(RigidBodySystem system) {
+		OperationList step = new OperationList("Animation Step", false);
+		if (system == null) return step;
+
+		step.add(system.tick());
+		if (this.vdt > 0.0) step.add(system.adjustTimeStep(this.vdt));
+		return step;
 	}
 
 	/**
@@ -439,24 +454,23 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	}
 
 	/**
-	 * Does the host work that follows an iteration: advances the total time, writes a frame when
-	 * the iteration ends one, and, with a velocity time step, reads the mean speed of the bodies to
-	 * choose the next time step.
+	 * Does the host work that follows an iteration: advances the total time and writes a frame when
+	 * the iteration ends one. With a velocity time step every iteration ends a frame, and the time
+	 * step that the iteration computed for the next one is read here, because the record of the
+	 * next frame holds it.
 	 *
 	 * @param i        the index of the iteration that has run
 	 * @param perFrame the number of iterations per frame
 	 * @param instance the simulation instance identifier
-	 * @param speed    the mean speed of the bodies, or null when it does not set the time step
+	 * @param system   the system of the rigid bodies, or null when there are none
 	 */
-	private void completeIteration(int i, int perFrame, String instance,
-								   Evaluable<? extends PackedCollection> speed) {
+	private void completeIteration(int i, int perFrame, String instance, RigidBodySystem system) {
 		this.totalTime = this.totalTime + this.dt;
 
 		if ((i + 1) % perFrame == 0 || this.vdt > 0.0) writeFrame(i, instance);
 
 		if (this.vdt > 0.0) {
-			double a = speed == null ? 0.0 : speed.evaluate().toDouble(0);
-			this.dt = a == 0.0 ? this.vdt : this.vdt / a;
+			this.dt = system == null ? this.vdt : system.timeStep().evaluate().toDouble(0);
 			log("dt = " + this.dt);
 		}
 	}

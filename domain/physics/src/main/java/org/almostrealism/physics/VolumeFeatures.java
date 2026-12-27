@@ -44,9 +44,10 @@ public interface VolumeFeatures extends CollectionFeatures {
 	 * distance, or a miss when none of them is a hit. A volume made of several parts (faces,
 	 * walls) intersects a line where the nearest of its parts does.
 	 *
-	 * <p>The candidates are ranked by distance, with every miss ranked one beyond the largest
-	 * distance among the candidates, so behind every hit, and the
-	 * {@link #indexOfMin(Producer) first} of the lowest is selected. The selected candidate is
+	 * <p>The candidates are ranked by distance, with every miss ranked at one more than twice the
+	 * largest distance among the candidates, and the {@link #indexOfMin(Producer) first} of the
+	 * lowest is selected. No distance is negative, so a miss ranks behind every hit at any
+	 * magnitude, where one more than a large distance would round to it. The selected candidate is
 	 * returned as it is, with its own hit flag, so whether the result is a hit never depends on
 	 * the value a miss is ranked at.</p>
 	 *
@@ -59,7 +60,7 @@ public interface VolumeFeatures extends CollectionFeatures {
 		CollectionProducer all = concat(candidates).reshape(candidates.length, 2);
 		CollectionProducer distances = subset(shape(candidates.length, 1), all, 0, 0);
 		CollectionProducer hits = subset(shape(candidates.length, 1), all, 0, 1);
-		CollectionProducer missed = max(distances.reshape(candidates.length)).add(1.0);
+		CollectionProducer missed = max(distances.reshape(candidates.length)).multiply(2.0).add(1.0);
 
 		CollectionProducer ranks = greaterThan(hits, c(0.0), distances, missed);
 		return rows(shape(2), all, indexOfMin(ranks.reshape(candidates.length)));

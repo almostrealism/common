@@ -114,7 +114,7 @@ extensions of `Curve`, and `SignedDistanceFunction` and `HeightField` specialize
 | `SignedDistanceFunction` | `extends ImplicitSurface` (`@FunctionalInterface`) | `compute/geometry` (`org.almostrealism.geometry`) | `getValueAt(Producer)`; `lipschitzBound()` fixed at `1` |
 | `HeightField` | `class implements ImplicitSurface` | `compute/geometry` (`org.almostrealism.geometry`) | bilinear height sampling, analytic normal and Lipschitz bound |
 | `ShadableCurve` | `extends Curve<PackedCollection>, Shadable` | `domain/color` (`org.almostrealism.color`) | none of its own — colour value plus shading |
-| `Volume<T>` | `extends Curve<T>` | `domain/physics` (`org.almostrealism.physics`) | `inside`, `intersect(Vector, Vector)`, `getSurfaceCoords`, `getSpatialCoords` |
+| `Volume<T>` | `extends Curve<T>` | `domain/physics` (`org.almostrealism.physics`) | computations `containment`, `intersection` (distance and hit flag), `surfaceCoordinates`, `spatialCoordinates`; host forms `inside`, `intersect(Vector, Vector)`, `getSurfaceCoords`, `getSpatialCoords` that evaluate them |
 
 Notes on the declarations:
 
@@ -137,15 +137,14 @@ Notes on the declarations:
   operation lives on `Gradient`/`Curve` instead. Open because no member that belongs on
   `Differentiable` itself (a value, or a derivative, independent of "normal") has been defined,
   and adding one would reshape every implementor; it needs design, not a mechanical change.
-- **`Volume.intersect(Vector, Vector)` is host-valued and parallels the intersection family.**
-  It returns a host `double`, and a source comment on the method asks for it to be replaced with
-  an intersectable; the producer-valued counterpart is `Intersectable.intersectAt` (family 2).
-  `Volume` is in `domain/physics`, which reaches `compute/geometry` transitively through
-  `domain/color` (`physics → color → geometry`), so the link would **not** need a new
-  dependency. It is open because the signature is host-valued (`double`, and
-  `getSurfaceCoords`/`getSpatialCoords` likewise return `double[]`, with a source comment on
-  `getSurfaceCoords` asking for a `Producer<Pair>` return): the concept must be moved onto producers before
-  `Volume` can satisfy `Intersectable`.
+- **`Volume.intersection` parallels the intersection family.** It is a computation of a distance
+  and a hit flag from a position and a direction, where `Intersectable.intersectAt` (family 2)
+  gives a `ContinuousField` for a ray. `Volume` is in `domain/physics`, which reaches
+  `compute/geometry` transitively through `domain/color` (`physics → color → geometry`), so the
+  link would **not** need a new dependency. It is open because the two report a miss differently
+  (a flag here, a negative distance there), and because absorbers, which decide about one photon
+  at a time on the host, still call the forms that evaluate one point (`inside`, `intersect`,
+  `getSurfaceCoords`, `getSpatialCoords`).
 
 ---
 

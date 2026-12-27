@@ -25,10 +25,9 @@ public class OscillatorBank implements Temporal, MatrixFeatures {   // MatrixFea
 
     @Override
     public Supplier<Runnable> tick() {
-        OperationList tick = new OperationList("Oscillator Bank");
-        tick.add(a(cp(next), matmul(cp(propagator), cp(state))));  // reads every element's state
-        tick.add(a(cp(state), cp(next)));                           // copy back: a later operation
-        return tick;
+        // assigns the next state, which reads every element's state, to a separate collection,
+        // and copies it back in a later operation
+        return advance("Oscillator Bank", cp(state), cp(next), matmul(cp(propagator), cp(state)));
     }
 }
 

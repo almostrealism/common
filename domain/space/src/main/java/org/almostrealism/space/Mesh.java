@@ -677,7 +677,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
   	public int[][] getTriangleData(boolean b) {
   		if (!b) return null;
-  		return IntStream.range(0, triangleCount).mapToObj(face -> VertexData.triangle(triangleBank, face)).toArray(int[][]::new);
+  		if (triangleCount == 0) return new int[0][];
+
+  		double[] t = triangleBank.toArray(0, triangleCount * 3);
+  		return IntStream.range(0, triangleCount)
+  				.mapToObj(i -> new int[] { (int) t[3 * i], (int) t[3 * i + 1], (int) t[3 * i + 2] })
+  				.toArray(int[][]::new);
   	}
   	
 	/**
@@ -908,9 +913,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
-	 * <p>The three offset vertices are computed together by a single evaluation and
-	 * copied into the positions of the mesh in one copy. Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
-	 * bound a side quad, which is split into {@code (pi, pj, ai)} and
+	 * <p>The three offset vertices are computed together by a single evaluation, directly into the
+	 * positions of the mesh. Each edge {@code (pi, pj)} of the face and its offset copy
+	 * {@code (ai, aj)} bound a side quad, which is split into {@code (pi, pj, ai)} and
 	 * {@code (pj, aj, ai)}.</p>
 	 *
 	 * @param p1  Index of first point of triangle to extrude.
@@ -920,14 +925,11 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
+		// Appending may replace the vertex bank, so the corners are read from it afterwards
+		int a = appendVertices(3);
 		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
-		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		int a;
-
-		try (PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate()) {
-			a = appendVertices(3);
-			vertexBank.setFrom(a * 3, offset, 0, 9);
-		}
+		CollectionProducer offset = corners.add(repeat(3, cp(n)).reshape(3, 3));
+		Process.optimized(offset).get().into(vertexBank.range(shape(3, 3), a * 3)).evaluate();
 
 		int b = a + 1;
 		int c = a + 2;

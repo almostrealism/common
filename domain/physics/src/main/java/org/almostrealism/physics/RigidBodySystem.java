@@ -39,7 +39,8 @@ import java.util.function.Supplier;
  * <p>The states of the {@code N} bodies are moved into one bank shaped {@code (N, 8, 3)} (see
  * {@link RigidBody.State#bind}), with the inverse inertia tensors in a bank shaped
  * {@code (N, 3, 3)} and the masses and coefficients of restitution in a bank shaped
- * {@code (N, 2)}. The time step is a collection of one value, set by {@link #setTimeStep(double)}.</p>
+ * {@code (N, 2)}. The time step is a collection of one value, set by {@link #setTimeStep(double)}
+ * or, from the speeds of the bodies, by the operation {@link #adjustTimeStep(double)}.</p>
  *
  * <h2>Step</h2>
  * <p>One step is two coupled updates, each over every body at once:</p>
@@ -58,8 +59,8 @@ import java.util.function.Supplier;
  * ends with the update listeners of every body.</p>
  *
  * <h2>Host decisions</h2>
- * <p>The host decides only the structure: which bodies take part, which pairs can touch (from the
- * declared contact radii), and the length of each time step. The geometry of each contact, such
+ * <p>The host decides only the structure: which bodies take part and which pairs can touch (from
+ * the declared contact radii). The geometry of each contact, such
  * as the radius of a sphere, is part of the step, so a change to it after the step is built is not
  * seen by it.</p>
  *
@@ -207,6 +208,28 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	 * @return the bodies
 	 */
 	public List<RigidBody> getBodies() { return bodies; }
+
+	/**
+	 * Returns the time step that the next {@link #tick() step} advances the bodies by.
+	 *
+	 * @return the time step, shaped {@code (1)}
+	 */
+	public CollectionProducer timeStep() { return cp(dt); }
+
+	/**
+	 * Returns the operation that sets the {@link #timeStep() time step} so that a body moving at
+	 * the {@link #meanSpeed() mean speed} travels the given distance during it. When every body is
+	 * at rest the time step is the given value itself. A simulation whose steps shorten as the
+	 * bodies speed up runs this after each {@link #tick() step}.
+	 *
+	 * @param distance the distance to travel in one step
+	 * @return the operation
+	 */
+	public Supplier<Runnable> adjustTimeStep(double distance) {
+		CollectionProducer speed = meanSpeed();
+		return a("Rigid Body Time Step", cp(dt),
+				greaterThan(speed, c(0.0), c(distance).divide(speed), c(distance)));
+	}
 
 	/**
 	 * Sets the time step that the next {@link #tick() step} advances the bodies by.

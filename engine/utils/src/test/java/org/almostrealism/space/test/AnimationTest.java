@@ -210,6 +210,31 @@ public class AnimationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A second run continues from the states of the first, also when a body was added between
+	 * them, which moves the states into the banks of a new system: at speed 4 the first body
+	 * moves by {@code 4 * 0.5 = 2} in each run of one step, and the body added after the first run,
+	 * at speed 2, moves by {@code 1} in the second run only.
+	 */
+	@Test(timeout = 120000)
+	public void addedBodyJoinsTheNextRun() throws IOException {
+		RigidSphere first = rigidSphere(4.0);
+		RigidSphere second = rigidSphere(2.0);
+		second.getState().setLocation(new Vector(0.0, 50.0, 0.0));
+
+		TickAnimation anim = tickAnimation(0.5, 1);
+		anim.add(first);
+		anim.run();
+		assertVector(2.0, 0.0, 0.0, first.getState().getLocation());
+
+		anim.add(second);
+		anim.run();
+		assertVector(4.0, 0.0, 0.0, first.getState().getLocation());
+		assertVector(1.0, 50.0, 0.0, second.getState().getLocation());
+		assertVector(4.0, 0.0, 0.0, first.getState().getLinearVelocity());
+		Assert.assertEquals(3.0, anim.getAverageLinearVelocity().evaluate().toDouble(0), 1e-6);
+	}
+
+	/**
 	 * The listener is ticked once per frame, on the device chain of the run: four steps of
 	 * {@code 0.5} at one frame per second are two frames, so a listener whose tick adds one to a
 	 * counter leaves it at two. With a velocity time step a frame is written every step, so the

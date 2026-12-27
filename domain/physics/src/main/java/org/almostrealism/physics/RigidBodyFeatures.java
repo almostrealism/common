@@ -22,7 +22,6 @@ import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 
 /**
  * Producer graphs for rigid-body dynamics over a batch of bodies.
@@ -31,8 +30,8 @@ import org.almostrealism.hardware.OperationList;
  * rows {@link #LOCATION}, {@link #ROTATION}, {@link #LINEAR_MOMENTUM}, {@link #ANGULAR_MOMENTUM},
  * {@link #LINEAR_VELOCITY}, {@link #ANGULAR_VELOCITY}, {@link #FORCE} and {@link #TORQUE}. The
  * constant properties of the bodies are two further collections: the inverse inertia tensors,
- * shaped {@code (N, 3, 3)}, and the scalar properties, shaped {@code (N, 2)}, holding
- * {@link #MASS} and {@link #RESTITUTION}. Every method here builds a computation of the
+ * shaped {@code (N, 3, 3)}, and the scalar properties, shaped {@code (N, 2)}, whose
+ * columns are {@link #MASS} and {@link #RESTITUTION}. Every method here builds a computation of the
  * next state from these collections; none of them evaluates anything, so a whole simulation step
  * compiles to kernels that run over all bodies at once.</p>
  *
@@ -93,37 +92,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 	 */
 	default CollectionProducer stateRow(Producer<PackedCollection> states, int row) {
 		return slice(1, row, 1, states).reshape(shape(states).length(0), 3);
-	}
-
-	/**
-	 * Returns one scalar property of every body: the {@link #slice slice} of the properties at
-	 * that position.
-	 *
-	 * @param properties the scalar properties of the bodies, shaped {@code (N, 2)}
-	 * @param property   the property to select, {@link #MASS} or {@link #RESTITUTION}
-	 * @return the selected property of every body, shaped {@code (N, 1)}
-	 */
-	default CollectionProducer bodyProperty(Producer<PackedCollection> properties, int property) {
-		return slice(1, property, 1, properties);
-	}
-
-	/**
-	 * Returns the operations that replace the states of the bodies by the given computation of
-	 * their next states: an assignment to a separate collection and a copy of it back over the
-	 * states, so that no element of a state is read after it has been written.
-	 *
-	 * @param name       the name of the change
-	 * @param states     the states of the bodies, shaped {@code (N, 8, 3)}
-	 * @param next       the collection the next states are assigned to, shaped {@code (N, 8, 3)}
-	 * @param nextStates the computation of the next states, shaped {@code (N, 8, 3)}
-	 * @return the operations of the change
-	 */
-	default OperationList advance(String name, Producer<PackedCollection> states,
-								  Producer<PackedCollection> next, Producer<PackedCollection> nextStates) {
-		OperationList op = new OperationList(name, false);
-		op.add(a(name, next, nextStates));
-		op.add(a(name, states, next));
-		return op;
 	}
 
 	/**
@@ -213,7 +181,7 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 									 Producer<PackedCollection> force,
 									 Producer<PackedCollection> torque) {
 		int n = shape(location).length(0);
-		CollectionProducer linearVelocity = c(linearMomentum).divide(bodyProperty(properties, MASS));
+		CollectionProducer linearVelocity = c(linearMomentum).divide(slice(1, MASS, 1, properties));
 		CollectionProducer angularVelocity = matmul(inverseInertia, angularMomentum).reshape(n, 3);
 
 		return concat(1,
@@ -272,10 +240,12 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		CollectionProducer closing = dotProduct(normal, pointVelocityA.subtract(pointVelocityB))
 				.reshape(pairs, 1);
 
-		CollectionProducer inverseMassA = rows(shape(pairs, 1), bodyProperty(properties, MASS), first).pow(-1.0);
-		CollectionProducer inverseMassB = rows(shape(pairs, 1), bodyProperty(properties, MASS), second).pow(-1.0);
-		CollectionProducer restitution = rows(shape(pairs, 1), bodyProperty(properties, RESTITUTION), first)
-				.add(rows(shape(pairs, 1), bodyProperty(properties, RESTITUTION), second)).multiply(0.5);
+		CollectionProducer masses = slice(1, MASS, 1, properties);
+		CollectionProducer restitutions = slice(1, RESTITUTION, 1, properties);
+		CollectionProducer inverseMassA = rows(shape(pairs, 1), masses, first).pow(-1.0);
+		CollectionProducer inverseMassB = rows(shape(pairs, 1), masses, second).pow(-1.0);
+		CollectionProducer restitution = rows(shape(pairs, 1), restitutions, first)
+				.add(rows(shape(pairs, 1), restitutions, second)).multiply(0.5);
 
 		CollectionProducer denominator = inverseMassA.add(inverseMassB)
 				.add(angularResistance(inverseInertia, first, armA, normal))

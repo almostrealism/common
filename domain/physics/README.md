@@ -75,8 +75,9 @@ A contact between two bodies is a computation (`RigidBody.contact`) built from t
 of every body, then the force on every body together with the impulse response to every
 contact (`RigidBodyFeatures`). Each update is assigned to a next-state collection and copied
 back over the bank by a later operation of the step, so no simulated value is read on the host.
-The host decides only the structure: which bodies take part, which pairs can touch, and the
-length of each step. A `SimulationRunner` owns the loop.
+The host decides only the structure: which bodies take part and which pairs can touch. The time
+step is set with `setTimeStep`, or computed from the speeds of the bodies by the operation
+`adjustTimeStep`, which a simulation runs after each step. A `SimulationRunner` owns the loop.
 
 ```java
 RigidBodySystem system = new RigidBodySystem(bodies, body -> vector(0.0, -9.8, 0.0));

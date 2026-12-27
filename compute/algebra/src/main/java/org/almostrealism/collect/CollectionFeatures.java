@@ -38,6 +38,7 @@ import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.collect.computations.IndexOfPositionComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.ReshapeProducer;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.io.Console;
 
@@ -224,6 +225,26 @@ public interface CollectionFeatures extends GradientFeatures {
 		Assignment<PackedCollection> a = a(result, value);
 		a.getMetadata().setShortDescription(shortDescription);
 		return a;
+	}
+
+	/**
+	 * Returns the operations that replace a state by a computation of its next value: an
+	 * assignment to a separate collection and a copy of that back over the state, so that no
+	 * element of the state is read after it has been written. A step in which elements read each
+	 * other's previous values is written this way; the two operations are dispatched separately.
+	 *
+	 * @param shortDescription a brief label for the change
+	 * @param state the state to replace
+	 * @param next the collection the next state is assigned to, with the shape of the state
+	 * @param nextState the computation of the next state, with the shape of the state
+	 * @return the operations of the change
+	 */
+	default OperationList advance(String shortDescription, Producer<PackedCollection> state,
+								  Producer<PackedCollection> next, Producer<PackedCollection> nextState) {
+		OperationList op = new OperationList(shortDescription, false);
+		op.add(a(shortDescription, next, nextState));
+		op.add(a(shortDescription + " Copy Back", state, next));
+		return op;
 	}
 
 	/**

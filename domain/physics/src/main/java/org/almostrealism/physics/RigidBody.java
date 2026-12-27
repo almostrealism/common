@@ -366,6 +366,14 @@ public interface RigidBody extends RigidBodyFeatures {
 			transformAsOffset(this.in, cp(this.w)).into(this.l).evaluate();
 		}
 
+		/**
+		 * Returns the mass as a computation over the memory of this state, from which values that
+		 * depend on the mass are computed.
+		 *
+		 * @return the mass, shaped {@code (1)}
+		 */
+		public CollectionProducer mass() { return cp(this.properties.get(MASS, shape(1))); }
+
 		public double getMass() { return this.properties.toDouble(MASS); }
 		public double getRestitution() { return this.properties.toDouble(RESTITUTION); }
 		public TransformMatrix getInertia() { return this.in; }
@@ -414,8 +422,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setLinearVelocity(Vector v) {
 			this.v.setFrom(0, v);
-			cp(this.v).multiply(bodyProperty(cp(this.properties), MASS).reshape(1))
-					.into(this.p).evaluate();
+			cp(this.v).multiply(mass()).into(this.p).evaluate();
 		}
 
 		/**

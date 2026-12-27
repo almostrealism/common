@@ -408,7 +408,9 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	/**
 	 * A node whose children are not visited counts as one leaf, and an isolated process, which
 	 * a kernel reads through the one argument holding its output, is bounded as one argument
-	 * however many leaves the process it wraps has.
+	 * however many leaves the process it wraps has. A kernel that reads an isolated sum of six
+	 * inputs, compiled for exactly that bound, folds nothing, binds no more arguments than the
+	 * bound, and computes the right values.
 	 */
 	@Test(timeout = 30000)
 	public void isolatedProcessIsBoundedAsOneArgument() {
@@ -424,6 +426,20 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		Process<?, ?> isolated = sum.isolate();
 		Assert.assertTrue(isolated.isIsolated());
 		Assert.assertEquals(1, Computation.getArgumentBound(isolated, 1000));
+
+		PackedCollection out = new PackedCollection(SIZE);
+		Producer<PackedCollection> total =
+				(Producer<PackedCollection>) ((Process<?, ?>) sumOfInputs(inputs(INPUTS))).isolate();
+		Computation<Void> assignment = a(cp(out).each(), multiply(total, cp(b)).each());
+		int bound = new FoldProbe(new LimitedComputeContext(OptionalInt.empty()), assignment)
+				.getBound(Integer.MAX_VALUE - 1);
+		Assert.assertTrue("bound=" + bound, bound < INPUTS);
+
+		FoldProbe reader = run(new LimitedComputeContext(OptionalInt.of(bound)), out, assignment,
+				2.0 * INPUT_SUM);
+		Assert.assertEquals(0, reader.getFolded());
+		Assert.assertTrue("arguments=" + reader.getArgumentCount() + " bound=" + bound,
+				reader.getArgumentCount() <= bound);
 	}
 
 	/**

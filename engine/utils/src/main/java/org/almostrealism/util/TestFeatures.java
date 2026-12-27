@@ -1234,12 +1234,7 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramT
 	 */
 	default Temporal coupledMatmulStep(String label, PackedCollection operator, PackedCollection state) {
 		PackedCollection next = new PackedCollection(state.getShape());
-		return () -> {
-			OperationList tick = new OperationList(label);
-			tick.add(a(label, cp(next), matmul(cp(operator), cp(state))));
-			tick.add(a("copyBack", cp(state), cp(next)));
-			return tick;
-		};
+		return () -> advance(label, cp(state), cp(next), matmul(cp(operator), cp(state)));
 	}
 
 	/**

@@ -82,6 +82,28 @@ public class VolumeComputationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The nearest intersection of a miss and a hit is the hit at any distance, including one so
+	 * large that adding one to it gives the same number in single and in double precision, and
+	 * the nearest of two misses is a miss.
+	 */
+	@Test(timeout = 60000)
+	public void nearestPrefersDistantHitToMiss() {
+		Plane faces = new Plane();
+		double distance = 1e17;
+
+		PackedCollection nearest = faces.nearest(
+				faces.intersectionAt(c(0.0), c(0.0)),
+				faces.intersectionAt(c(distance), c(1.0))).evaluate();
+		assertEquals(1.0, nearest.toDouble(1), 0.0);
+		assertEquals(1.0, nearest.toDouble(0) / distance, 1e-6);
+
+		PackedCollection none = faces.nearest(
+				faces.intersectionAt(c(0.0), c(0.0)),
+				faces.intersectionAt(c(distance), c(0.0))).evaluate();
+		assertEquals(0.0, none.toDouble(1), 0.0);
+	}
+
+	/**
 	 * Containment composes with a computed point: a box 4 wide, 2 high and 6 deep contains the
 	 * centre of its top wall, reached here by moving from the centre of the box along its normal,
 	 * and does not contain the centre of the box.

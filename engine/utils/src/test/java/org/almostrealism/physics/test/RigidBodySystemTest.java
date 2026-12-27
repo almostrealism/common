@@ -402,4 +402,38 @@ public class RigidBodySystemTest extends TestSuiteBase {
 			assertVector(i + 1.0, 0.0, 0.0, bodies.get(2 * i + 1).getState().getLinearVelocity());
 		}
 	}
+
+	/**
+	 * A state destroys the memory it allocated for its values when it moves into the bank of a
+	 * system, and never destroys the bank: after the sphere is destroyed the bank still holds its
+	 * values, a second destroy releases nothing further, and the bank is released by the system.
+	 */
+	@Test(timeout = 60000)
+	public void stateReleasesOnlyItsOwnMemory() {
+		RigidSphere s = sphere(new Vector(1.0, 2.0, 3.0), ZERO, 2.0, 0.5);
+		RigidBody.State state = s.getState();
+		Vector initial = state.getLocation();
+		assertFalse(initial.isDestroyed());
+
+		RigidBodySystem system = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
+		Vector bound = state.getLocation();
+		assertTrue(initial.isDestroyed());
+		assertVector(1.0, 2.0, 3.0, bound);
+		assertEquals(2.0, state.getMass(), 0.0);
+		assertEquals(0.5, state.getRestitution(), 0.0);
+
+		s.destroy();
+		s.destroy();
+		assertFalse(bound.isDestroyed());
+		assertVector(1.0, 2.0, 3.0, bound);
+
+		system.destroy();
+		assertTrue(bound.isDestroyed());
+	}
+
+	/** A system without bodies has no bank to allocate and is rejected. */
+	@Test(timeout = 30000, expected = IllegalArgumentException.class)
+	public void systemNeedsABody() {
+		new RigidBodySystem(List.of(), body -> zeros(shape(3)));
+	}
 }
