@@ -342,6 +342,9 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 			throw new IllegalArgumentException("Differential attention requires one lambda per head ("
 					+ heads + "), got " + shape(diffLambda));
 		}
+		if (batchSize != 1) {
+			throw new UnsupportedOperationException("Batches of more than 1 are not currently supported");
+		}
 
 		Map<String, Object> args = sequenceAttentionArguments(batchSize, seqLen, dim, heads,
 				toQkvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
