@@ -117,7 +117,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 		if (variant != null && variant.isDifferential()) {
 			Producer<PackedCollection> lambda = variant == AttentionVariant.PAIRED_DIFFERENTIAL
-					? constant(shape(batchSize, heads), 1.0) : diffLambda;
+					? pairedDifferentialLambda(batchSize, heads) : diffLambda;
 			return differentialSequenceAttention(batchSize, seqLen, dim, heads, variant,
 					toQkvWeight, toOutWeight,
 					qNormWeight, qNormBias, kNormWeight, kNormBias,
@@ -157,7 +157,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 			return differentialCrossAttention(batchSize, querySeqLen, contextSeqLen, dim, heads,
 					toQWeight, toKvWeight, toOutWeight, qNormWeight, qNormBias, kNormWeight, kNormBias,
-					contextInput, constant(shape(batchSize, heads), 1.0), projectionFactory, normType);
+					contextInput, pairedDifferentialLambda(batchSize, heads), projectionFactory, normType);
 		}
 
 		return AttentionFeatures.super.crossAttention(variant, batchSize, querySeqLen, contextSeqLen, dim, heads,
@@ -492,6 +492,19 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 		return loader.buildLayer(loader.parseResource(DIFFERENTIAL_ATTENTION_ASSET),
 				"differential_attention" + queryKeyNormalization(qNormWeight, qkNorm),
 				shape(batchSize, seqLen, dim), args);
+	}
+
+	/**
+	 * The lambda that defines {@link AttentionVariant#PAIRED_DIFFERENTIAL}: one for every head of every
+	 * batch entry, so the second map is subtracted unscaled. Its self-attention and its cross-attention
+	 * both use this one definition.
+	 *
+	 * @param batchSize batch dimension
+	 * @param heads     number of attention heads
+	 * @return the constant lambda of one, {@code [batch, heads]}
+	 */
+	private Producer<PackedCollection> pairedDifferentialLambda(int batchSize, int heads) {
+		return constant(shape(batchSize, heads), 1.0);
 	}
 
 	/**
