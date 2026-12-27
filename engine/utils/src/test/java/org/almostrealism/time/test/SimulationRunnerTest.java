@@ -577,6 +577,38 @@ public class SimulationRunnerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The operations returned by the inherited {@code setup()} and {@code tick()} are chained by a
+	 * list that composes them: what follows each is submitted on its completion rather than after
+	 * a host wait. Setup that has already been issued passes on the completion it is given.
+	 */
+	@Test(timeout = 120000)
+	public void inheritedEntryPointsAreChained() {
+		CountedSystem system = new CountedSystem();
+		SimulationRunner runner = new SimulationRunner(system, DT);
+		ChainProbe probe = new ChainProbe();
+
+		OperationList composed = new OperationList("Composed Simulation");
+		composed.add(runner.setup());
+		composed.add(() -> probe);
+		composed.add(runner.tick());
+		composed.add(() -> probe);
+		composed.get().run();
+
+		assertEquals(0, probe.hostRuns.get());
+		assertEquals(2, probe.received.size());
+		Assert.assertNotNull("setup did not hand on its completion", probe.received.get(0));
+		Assert.assertNotNull("the step did not hand on its completion", probe.received.get(1));
+		assertEquals(1, system.setups.get());
+		assertEquals(1, runner.getStepCount());
+		assertEquals(1, system.x.toDouble(0), 0.0);
+
+		Semaphore prior = probe.received.get(1);
+		Assert.assertSame(prior, Submittable.of(runner.setup().get()).submit(prior));
+		assertEquals(1, system.setups.get());
+		runner.destroy();
+	}
+
+	/**
 	 * {@code reset()} returns the counter, host count and recording to zero and re-runs setup on
 	 * the next run, without recompiling.
 	 */

@@ -613,10 +613,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer min(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return compute((shape, args) ->
-						new CollectionExtremumComputation(largestTotalSize(args), false,
-								args.get(0), args.get(1)),
-				null, a, b);
+		return extremum(false, a, b);
 	}
 
 	/**
@@ -630,8 +627,26 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer max(Producer<PackedCollection> a, Producer<PackedCollection> b) {
+		return extremum(true, a, b);
+	}
+
+	/**
+	 * Computes the element-wise maximum or minimum of two collection producers in the shape of
+	 * the larger of them, or of the first when they are the same size. The shape is that of the
+	 * operand rather than of whichever aligned operand comes first, because a smaller operand
+	 * repeated up to the same size has other axes: {@code max(c(1.0), x)} has the shape of
+	 * {@code x}, as {@code max(x, c(1.0))} does.
+	 *
+	 * @param maximum true for the maximum, false for the minimum
+	 * @param a       the first collection producer
+	 * @param b       the second collection producer
+	 * @return the element-wise extremum of {@code a} and {@code b}
+	 */
+	private CollectionProducer extremum(boolean maximum, Producer<PackedCollection> a,
+										Producer<PackedCollection> b) {
+		int larger = shape(a).getTotalSizeLong() < shape(b).getTotalSizeLong() ? 1 : 0;
 		return compute((shape, args) ->
-						new CollectionExtremumComputation(largestTotalSize(args), true,
+						new CollectionExtremumComputation(shape(args.get(larger)), maximum,
 								args.get(0), args.get(1)),
 				null, a, b);
 	}

@@ -26,6 +26,7 @@ import io.almostrealism.expression.Max;
 import io.almostrealism.expression.Min;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
@@ -48,9 +49,11 @@ import java.util.List;
  * are equal the second is the one selected, so the derivative of {@code max(x, 0)} at zero is
  * zero.</p>
  *
- * <p>A maximum with zero is the rectifier in either operand order, as {@link Max#of} makes it, so
- * a zero first operand of a maximum is taken as the second: {@code max(0, x)} and
- * {@code max(x, 0)} are the same computation, with the same signature and derivative.</p>
+ * <p>An extremum with zero does not depend on the order of its operands or on how the zero is
+ * written. A zero first operand is taken as the second, and a zero operand is held as the zeros
+ * of the result shape, so {@code max(0, x)} and {@code max(x, 0)} are the same computation, with
+ * the same signature and derivative, as are {@code min(0, x)} and {@code min(x, 0)}, whether the
+ * zero is a single value or a collection of zeros.</p>
  *
  * @see AggregatedExtremumComputation
  * @see org.almostrealism.collect.CollectionFeatures#max(Producer, Producer)
@@ -69,15 +72,30 @@ public class CollectionExtremumComputation extends TraversableExpressionComputat
 	 * @param shape   the shape of the result
 	 * @param maximum true to select the larger operand, false to select the smaller
 	 * @param a       the first operand
-	 * @param b       the second operand, selected where the two are equal; a maximum whose first
-	 *                operand is {@link Algebraic#isZero() zero} selects that operand instead
+	 * @param b       the second operand, selected where the two are equal; when the first operand
+	 *                is {@link Algebraic#isZero() zero} it is that operand which is selected
 	 */
 	public CollectionExtremumComputation(TraversalPolicy shape, boolean maximum,
 										 Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		super(maximum ? "max" : "min", shape,
-				maximum && Algebraic.isZero(a) ? b : a,
-				maximum && Algebraic.isZero(a) ? a : b);
+				operand(shape, Algebraic.isZero(a) ? b : a),
+				operand(shape, Algebraic.isZero(a) ? a : b));
 		this.maximum = maximum;
+	}
+
+	/**
+	 * Returns the form in which an operand is held: the zeros of the result shape for an operand
+	 * that is {@link Algebraic#isZero() zero}, and otherwise the operand itself. A result whose
+	 * count is variable has no zeros of a definite size, so its operands are held as given.
+	 *
+	 * @param shape   the shape of the result
+	 * @param operand the operand, already aligned with the result
+	 * @return the operand to compute with
+	 */
+	private static Producer<PackedCollection> operand(TraversalPolicy shape,
+													  Producer<PackedCollection> operand) {
+		return shape.isFixedCount() && Algebraic.isZero(operand) ?
+				CollectionFeatures.getInstance().zeros(shape) : operand;
 	}
 
 	/**

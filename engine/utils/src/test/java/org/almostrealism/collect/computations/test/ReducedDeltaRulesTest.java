@@ -554,6 +554,64 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * A minimum with zero is one computation in either operand order, as a maximum with zero is:
+	 * {@code min(0, x)} has the signature of {@code min(x, 0)} and the same derivative, which is
+	 * zero where {@code x} is zero.
+	 */
+	@Test(timeout = 60000)
+	public void minimumWithZeroIgnoresOperandOrder() {
+		PackedCollection values = PackedCollection.of(-1.5, 0.0, 2.5, 0.0, -0.25);
+		CollectionProducer x = cp(values);
+		Assert.assertEquals(Signature.of(min(x, c(0.0))), Signature.of(min(c(0.0), x)));
+
+		assertElementwise(v -> min(v, c(0.0)), values, v -> v < 0 ? 1.0 : 0.0);
+		assertElementwise(v -> min(c(0.0), v), values, v -> v < 0 ? 1.0 : 0.0);
+	}
+
+	/**
+	 * How a zero operand is written does not matter: an extremum with a collection of zeros, a
+	 * constant fill of zero or a reshaped zero is the computation of the extremum with
+	 * {@code c(0.0)}, with the same signature, whichever operand is the zero. The operand is
+	 * traversed to its elements, the axis at which a single value is broadcast, because the
+	 * traversal axis of the result is part of what is requested.
+	 */
+	@Test(timeout = 60000)
+	public void extremumWithAnyZeroIsOneComputation() {
+		CollectionProducer x = cp(new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill()).traverse(2);
+		CollectionProducer[] forms = {
+				zeros(shape(x)), constant(shape(x), 0.0), c(0.0).reshape(shape(1, 1)), zeros(shape(1))
+		};
+
+		for (CollectionProducer zero : forms) {
+			String form = zero.describe() + " " + shape(zero);
+			Assert.assertEquals(form, Signature.of(rectify(x)), Signature.of(max(x, zero)));
+			Assert.assertEquals(form, Signature.of(rectify(x)), Signature.of(max(zero, x)));
+			Assert.assertEquals(form, Signature.of(min(x, c(0.0))), Signature.of(min(x, zero)));
+			Assert.assertEquals(form, Signature.of(min(x, c(0.0))), Signature.of(min(zero, x)));
+		}
+	}
+
+	/**
+	 * A zero operand that sets the shape of the result still does: a single value rectified
+	 * against a collection of zeros is repeated at every position, and its output-reduced delta
+	 * gathers the weight of all of them.
+	 */
+	@Test(timeout = 60000)
+	public void extremumOfSingleValueWithZeros() {
+		PackedCollection value = PackedCollection.of(1.75);
+		PackedCollection gradient = new PackedCollection(shape(SIZE)).randnFill();
+		CollectionProducer v = cp(value);
+		double sum = Arrays.stream(gradient.toArray()).sum();
+
+		for (CollectionProducer f : new CollectionProducer[] {
+				max(v, zeros(shape(SIZE))), max(zeros(shape(SIZE)), v) }) {
+			Assert.assertEquals(SIZE, shape(f).getTotalSize());
+			assertMatches("value", new double[] { 1.75, 1.75, 1.75, 1.75, 1.75 }, evaluate(f));
+			assertMatches("out", new double[] { sum }, evaluate(f.delta(v, ReduceAxis.OUT, cp(gradient))));
+		}
+	}
+
+	/**
 	 * A single value broadcast by a product or a quotient collects the contribution of every
 	 * output: {@code s · x} has the output-reduced delta {@code Σ g x} with respect to {@code s},
 	 * and {@code x / s} has {@code -Σ g x / s²}, each in the shape of {@code s}.

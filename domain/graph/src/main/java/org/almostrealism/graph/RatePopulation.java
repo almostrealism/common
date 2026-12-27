@@ -28,7 +28,6 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.time.DifferentiableTemporal;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -103,8 +102,8 @@ import java.util.function.Supplier;
  * <p>The population owns its rates, next-state and input collections, declared {@link Owned},
  * and {@link #destroy()} releases them. It borrows the weight matrix and the row scale; the
  * caller manages their lifetime and must keep them alive while a compiled step that reads them
- * is in use. The scalar constructor allocates its own gain, bias and time constant and releases
- * them too; the collection constructor borrows them under the same rule as the weights.</p>
+ * is in use. The gain, bias and time constant the scalar constructor allocates are owned in the
+ * same way; the collection constructor borrows them under the same rule as the weights.</p>
  *
  * <p>It is a stateful system rather than a single-signal graph element, so it is neither a
  * {@link org.almostrealism.graph.Cell} nor a block.</p>
@@ -134,8 +133,12 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	/** Whether {@link #timeConstant} holds {@code log(tau)} rather than {@code tau}. */
 	private final boolean logTimeConstant;
 
-	/** Whether {@link #gain}, {@link #bias} and {@link #timeConstant} are owned by this population. */
-	private final boolean ownsParameters;
+	/**
+	 * The {@link #gain}, {@link #bias} and {@link #timeConstant} when the scalar constructor
+	 * allocated them, and empty when they are borrowed.
+	 */
+	@Owned
+	private List<PackedCollection> ownedParameters;
 
 	/** The time step. */
 	private final double dt;
@@ -249,6 +252,7 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 						   double dt, double rMax) {
 		TraversalPolicy shape = weights.getShape();
 		this.count = shape.length(0);
+		this.ownedParameters = ownsParameters ? List.of(gain, bias, timeConstant) : List.of();
 
 		try {
 			if (shape.getDimensions() != 2 || shape.length(0) != shape.length(1)) {
@@ -267,11 +271,8 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 			Shape.requireBroadcastsInto("timeConstant", timeConstant, shape(count));
 			Shape.requireShape("bias", bias, shape(count));
 		} catch (IllegalArgumentException e) {
-			if (ownsParameters) {
-				throw Try.runAfterFailure(e, gain::destroy, bias::destroy, timeConstant::destroy);
-			}
-
-			throw e;
+			throw Try.runAfterFailure(e, ownedParameters.stream()
+					.map(parameter -> (Runnable) parameter::destroy).toArray(Runnable[]::new));
 		}
 
 		this.weights = weights;
@@ -280,7 +281,6 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 		this.bias = bias;
 		this.timeConstant = timeConstant;
 		this.logTimeConstant = logarithmic;
-		this.ownsParameters = ownsParameters;
 		this.dt = dt;
 		this.rMax = rMax;
 		this.rates = new PackedCollection(shape(count));
@@ -417,23 +417,4 @@ public class RatePopulation implements DifferentiableTemporal, LayerFeatures, De
 	 */
 	@Override
 	public Map<String, PackedCollection> getParameters() { return parameters; }
-
-	/**
-	 * Releases the gain, bias and time constant when the scalar constructor allocated them and
-	 * then, through the overridden {@code destroy()}, the {@link Owned} rates, next-state and
-	 * input collections. Borrowed collections are not released, and every release is attempted
-	 * even when an earlier one fails.
-	 */
-	@Override
-	public void destroy() {
-		List<Runnable> releases = new ArrayList<>();
-		if (ownsParameters) {
-			releases.add(gain::destroy);
-			releases.add(bias::destroy);
-			releases.add(timeConstant::destroy);
-		}
-
-		releases.add(() -> Destroyable.super.destroy());
-		Try.runAll(releases);
-	}
 }

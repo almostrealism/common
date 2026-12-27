@@ -175,8 +175,10 @@ colour-mapped field visualisation of a 2D state see `RGBFeatures.saveHeatmap`. B
 `get()`, `getContinue()` and `tick()` all run one step through `run(1)`, so the counter, schedules
 and recordings stay consistent however the runner is driven. The system's setup and the counter
 reset are the supertype's setup, compiled and released by `TemporalRunner`; the runner dispatches
-them through `TemporalRunner.getCompiledSetup()` once per simulation, and its `setup()` supplies a
-runnable that does the same, so composing the runner as a `Setup` cannot re-run the system's setup.
+them through `TemporalRunner.getCompiledSetup()` once per simulation, and its `setup()` supplies an
+operation that does the same, so composing the runner as a `Setup` cannot re-run the system's setup.
+Each of these operations is `Submittable`: an `OperationList` that contains one chains what follows
+on its completion, and the host waits only when the operation is run on its own.
 
 ## Step Counter Precision
 

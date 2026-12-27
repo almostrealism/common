@@ -175,8 +175,8 @@ public class SimulationRunner extends TemporalRunner {
 	 */
 	private final List<Recording> recordings;
 
-	/** A runnable performing {@code run(1)}, returned by the inherited entry points. */
-	private final Runnable singleStep;
+	/** The issue of one step, returned by the inherited entry points. */
+	private final EntryPoint singleStep;
 
 	/**
 	 * Creates a runner that allocates and owns its step counter.
@@ -237,7 +237,7 @@ public class SimulationRunner extends TemporalRunner {
 		this.inputs = new ArrayList<>();
 		this.listeners = new ArrayList<>();
 		this.recordings = new ArrayList<>();
-		this.singleStep = () -> run(1);
+		this.singleStep = new EntryPoint(dependsOn -> submit(1, dependsOn));
 	}
 
 	/**
@@ -595,45 +595,45 @@ public class SimulationRunner extends TemporalRunner {
 	}
 
 	/**
-	 * Returns a supplier of a runnable that {@link #submitSetupIfPending submits} the setup only if
-	 * it is pending and waits for it, so that composing this runner as a {@link Setup} runs the
-	 * system's setup at most once per simulation. The wait is there because a {@link Runnable}
-	 * has no completion to hand to the operation that follows it.
+	 * Returns a supplier of an operation that {@link #submitSetupIfPending submits} the setup only
+	 * if it is pending, so that composing this runner as a {@link Setup} runs the system's setup
+	 * at most once per simulation. The operation is {@link Submittable}, so an
+	 * {@link OperationList} chains what follows it on the completion of the setup; the setup is
+	 * waited for only when the operation is run on its own.
 	 *
-	 * @return a supplier of a runnable that runs pending setup
+	 * @return a supplier of an operation that issues pending setup
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return () -> () -> {
-			Semaphore completion = submitSetupIfPending(null);
-			if (completion != null) completion.waitFor();
-		};
+		return () -> new EntryPoint(this::submitSetupIfPending);
 	}
 
 	/**
-	 * Returns a runnable that performs {@code run(1)}, so that a caller using this runner as a
+	 * Returns an operation that performs one step, so that a caller using this runner as a
 	 * {@link Supplier} keeps the step counter, schedules and recordings in step. The system's
-	 * setup still runs only once.
+	 * setup still runs only once. The operation is {@link Submittable}: submitted, it is
+	 * {@link #submit(long, Semaphore) submit(1, dependsOn)}, and run on its own it is
+	 * {@link #run(long) run(1)}.
 	 *
-	 * @return a runnable that runs one step through {@link #run(long)}
+	 * @return an operation that issues one step
 	 */
 	@Override
 	public Runnable get() { return singleStep; }
 
 	/**
-	 * Returns a runnable that performs {@code run(1)}.
+	 * Returns the operation that performs one step, as {@link #get()} does.
 	 *
-	 * @return a runnable that runs one step through {@link #run(long)}
+	 * @return an operation that issues one step
 	 */
 	@Override
 	public Runnable getContinue() { return singleStep; }
 
 	/**
-	 * Returns a supplier of the runnable that performs {@code run(1)}. It is a plain supplier,
+	 * Returns a supplier of the operation that performs one step. It is a plain supplier,
 	 * not a computation, so a {@link TemporalRunner} that wraps this runner with
 	 * {@code iter > 1} produces a host loop of full steps rather than an in-kernel loop.
 	 *
-	 * @return a supplier of a runnable that runs one step through {@link #run(long)}
+	 * @return a supplier of the operation returned by {@link #getContinue()}
 	 */
 	@Override
 	public Supplier<Runnable> tick() { return this::getContinue; }
@@ -655,6 +655,30 @@ public class SimulationRunner extends TemporalRunner {
 		inputs.clear();
 		recordings.clear();
 		listeners.clear();
+	}
+
+	/**
+	 * The executable form of an operation this runner issues, returned where the inherited
+	 * contract calls for a {@link Runnable}. Submitted, it is chained like any compiled operation;
+	 * run on its own, it submits with no dependency and waits once for the completion.
+	 */
+	private static final class EntryPoint implements Runnable, Submittable {
+		/** The operation this entry point issues. */
+		private final Submittable operation;
+
+		/**
+		 * @param operation the operation to issue
+		 */
+		EntryPoint(Submittable operation) { this.operation = operation; }
+
+		@Override
+		public Semaphore submit(Semaphore dependsOn) { return operation.submit(dependsOn); }
+
+		@Override
+		public void run() {
+			Semaphore completion = submit(null);
+			if (completion != null) completion.waitFor();
+		}
 	}
 
 	/**
