@@ -526,10 +526,10 @@ python tools/tracker/migrate_jira.py \
 
 ```bash
 python tools/tracker/migrate_jira.py \
-    --csv rings_export.csv \
+    --csv studio_export.csv \
     --tracker-url http://localhost:8030 \
     --tracker-token <token> \
-    --project-name "Rings"
+    --project-name "Studio"
 ```
 
 `--project-name` fills in a default for rows that lack a `Project Name`
@@ -558,7 +558,7 @@ flag to import every row regardless of type.
 ```bash
 # workstreams.json maps Jira issue-key prefixes or summary keywords to workstream IDs
 cat workstreams.json
-{"RINGS-": "ws-abc123", "flowtree": "ws-def456"}
+{"STUDIO-": "ws-abc123", "flowtree": "ws-def456"}
 
 python tools/tracker/migrate_jira.py \
     --csv jira_export.csv \
