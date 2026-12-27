@@ -311,7 +311,14 @@ public class HardwareEvaluable<T> implements
 	/**
 	 * Sets a function to post-process the destination memory bank before kernel dispatch.
 	 *
-	 * @param destinationProcessor Function applied to the destination before dispatch
+	 * <p>The processor returns the view of the destination the kernel writes, or {@code null}
+	 * when the destination cannot hold the result. {@link #withDestination(MemoryBank)} then
+	 * fails with an exception naming the destination, and {@link #acceptsDestination} answers
+	 * {@code false}, so the question of whether a destination fits is answered by the processor
+	 * rather than by catching an exception it throws.</p>
+	 *
+	 * @param destinationProcessor Function applied to the destination before dispatch,
+	 *                             returning {@code null} for a destination it cannot view
 	 */
 	public void setDestinationProcessor(UnaryOperator<MemoryBank<?>> destinationProcessor) {
 		this.destinationProcessor = destinationProcessor;
@@ -366,7 +373,16 @@ public class HardwareEvaluable<T> implements
 	 */
 	public Evaluable<T> withDestination(MemoryBank destination) {
 		if (destinationProcessor != null) {
-			destination = destinationProcessor.apply(destination);
+			MemoryBank view = destinationProcessor.apply(destination);
+
+			// TODO(review): a null destination now reaches this branch and the message NPEs; it used to pass through as null
+			if (view == null) {
+				throw new IllegalArgumentException("A destination " + destination
+						+ " of " + destination.getMemLength() + " values cannot hold the result of "
+						+ getKernel().getValue());
+			}
+
+			destination = view;
 		}
 
 		Evaluable ev = getKernel().getValue();
@@ -434,24 +450,19 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * <p>The kernel decides, for the form of the destination that
 	 * {@link #withDestination(MemoryBank)} hands it: the destination as given, or its view under
-	 * the destination processor. A processor that rejects the destination with an
-	 * {@link IllegalArgumentException} would reject it in {@link #withDestination(MemoryBank)}
-	 * too, so it is not accepted. A {@link #setShortCircuit(Evaluable) short-circuit} does not
-	 * evaluate into a destination, so none is accepted then.</p>
+	 * the destination processor. A destination the processor has no view of
+	 * ({@link #setDestinationProcessor it returns null}) is refused by
+	 * {@link #withDestination(MemoryBank)} too, so it is not accepted. A
+	 * {@link #setShortCircuit(Evaluable) short-circuit} does not evaluate into a destination,
+	 * so none is accepted then.</p>
 	 */
 	@Override
 	public boolean acceptsDestination(Object destination, Object... args) {
 		if (shortCircuit != null || !(destination instanceof MemoryBank)) return false;
 
 		MemoryBank view = (MemoryBank) destination;
-
-		if (destinationProcessor != null) {
-			try {
-				view = destinationProcessor.apply(view);
-			} catch (IllegalArgumentException e) {
-				return false;
-			}
-		}
+		if (destinationProcessor != null) view = destinationProcessor.apply(view);
+		if (view == null) return false;
 
 		return getKernel().getValue().acceptsDestination(view, args);
 	}

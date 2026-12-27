@@ -135,7 +135,7 @@ public class OobleckCodecStagesPdslTest extends TestSuiteBase {
 
 	/**
 	 * The codec asset declares its dependency on the residual unit with an {@code import}, so
-	 * parsing it alone — as {@code OobleckCodec.buildCodecLayer} does — yields a program holding
+	 * parsing it alone — as {@code OobleckCodec.buildLayer} does — yields a program holding
 	 * the residual unit and every stage, with the residual unit's definitions merged exactly once
 	 * ahead of the stages that call it.
 	 */

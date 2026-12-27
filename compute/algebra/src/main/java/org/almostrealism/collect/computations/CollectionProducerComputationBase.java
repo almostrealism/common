@@ -1287,7 +1287,7 @@ public abstract class CollectionProducerComputationBase
 					}
 
 					if (targetSize > 1 && ((Shape) destination).getShape().getSize() != targetSize) {
-						throw new IllegalArgumentException();
+						return null;
 					}
 				}
 
