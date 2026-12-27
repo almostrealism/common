@@ -104,6 +104,23 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	}
 
 	/**
+	 * For a single row, the layer that normalizes the whole tensor and the layer that normalizes each
+	 * row are the same request, and build the same computation.
+	 */
+	@Test(timeout = 60000)
+	public void singleRowLayersBuildOneProgram() {
+		PackedCollection input = pack(-1.0, 0.0, -2.0).reshape(shape(1, 3));
+		softmax(input.getShape());
+		Producer<PackedCollection> whole = operator.getResultant(cp(input));
+		softmax2d(input.getShape());
+		Producer<PackedCollection> rows = operator.getResultant(cp(input));
+
+		Assert.assertNotNull(Signature.of(whole));
+		Assert.assertEquals(Signature.of(rows), Signature.of(whole));
+		assertValues(new double[] { 0.2447285, 0.6652410, 0.0900306 }, whole.evaluate().toArray(), 1e-5);
+	}
+
+	/**
 	 * Both forms are finite and correct for a logit far above the point where {@code exp} overflows
 	 * and for a row of logits far below the point where it underflows; the quotient written without
 	 * subtracting the maximum overflows to a value that is not finite.

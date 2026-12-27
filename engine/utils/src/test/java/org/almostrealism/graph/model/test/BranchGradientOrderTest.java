@@ -17,12 +17,15 @@
 package org.almostrealism.graph.model.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Cell;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.CapturedGradientCell;
 import org.almostrealism.layers.GradientAccumulationCell;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
@@ -252,6 +255,56 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 	@Test(timeout = 5 * 60000)
 	public void childReportsBeforeAndAfterMain() {
 		assertReported(List.of(List.of(CHILD, MAIN, CHILD), List.of(CHILD, CHILD), List.of(MAIN, MAIN, CHILD)));
+	}
+
+	/**
+	 * A gradient pushed into a chain on its own, outside any model, is one pass: a block of the chain
+	 * whose backward cell delivers its input gradient in two parts still sends one sum upstream.
+	 */
+	@Test(timeout = 60000)
+	public void chainPushedAloneSendsOneSum() {
+		PackedCollection received = new PackedCollection(shape(SIZE));
+		int[] deliveries = new int[1];
+
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.branch();
+		Cell<PackedCollection> forward = Cell.of((in, next) -> next.push(in));
+		Cell<PackedCollection> backward = Cell.of((gradient, next) -> {
+			OperationList parts = new OperationList("parts");
+			parts.add(next.push(gradient));
+			parts.add(next.push(multiply(gradient, c(10.0))));
+			return parts;
+		});
+		chain.add(new DefaultBlock(shape(SIZE), shape(SIZE), forward, backward));
+		chain.getBackward().setReceptor(gradient -> {
+			deliveries[0]++;
+			return a("received", p(received.each()), gradient);
+		});
+
+		chain.getBackward().push(c(shape(SIZE), 1.0, 2.0, 3.0)).get().run();
+		Assert.assertEquals("the pass must deliver one sum", 1, deliveries[0]);
+		Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0 }, received.toArray(), 1e-6);
+	}
+
+	/**
+	 * A chain whose first block has no backward cell cannot deliver the gradient of its input. A model
+	 * asked to return that gradient is refused rather than returning a buffer nothing writes, and can
+	 * still be compiled for training without it.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void unreachableInputGradientIsRefused() {
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.add(new DefaultBlock(shape(SIZE), shape(SIZE), Cell.of((in, next) -> next.push(in)), null));
+		chain.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(101)).evaluate()));
+
+		Model model = new Model(shape(SIZE), new GradientRecorder());
+		model.add(chain);
+		Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(true, true));
+
+		try (CompiledModel compiled = model.compile(true)) {
+			compiled.forward(pack(1.0, 2.0, 3.0));
+			Assert.assertNull(compiled.backward(pack(1.0, 1.0, 1.0)));
+		}
 	}
 
 	/** A sum that would be part of itself has no order in which it could be computed. */

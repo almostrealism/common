@@ -98,8 +98,8 @@ import java.util.Set;
  * <h2>Conditioning Approach</h2>
  * The conditioning scheme is selected by {@link ConditioningMode}. Either way the conditioning is the
  * timestep embedding plus, when the model has global conditioning, the global embedding (see
- * {@link #adaptiveConditioning(CollectionProducer, CollectionProducer)}). The default {@link ConditioningMode#PREPEND} uses
- * <b>prepended conditioning</b>: that vector is placed in front of the sequence as an extra token
+ * {@link #adaptiveConditioning(CollectionProducer, CollectionProducer)}). The default
+ * {@link ConditioningMode#PREPEND} uses <b>prepended conditioning</b>: that vector is placed in front of the sequence as an extra token
  * before the transformer blocks (the {@code dit_input_conditioned} stages of the asset).
  * {@link ConditioningMode#ADALN} instead applies adaptive layer-normalization (adaLN-Zero)
  * modulation, deriving per-block scale/shift/gate vectors from the conditioning and modulating each

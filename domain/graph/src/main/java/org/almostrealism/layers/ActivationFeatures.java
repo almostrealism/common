@@ -88,15 +88,18 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * {@code shape}. For per-row normalization use
 	 * {@link #softmax2d(TraversalPolicy, ComputeRequirement...)} or
 	 * {@link #logSoftmax(Producer)}. The values are those of the framework's one softmax
-	 * computation, {@link #softmax(Producer)}.</p>
+	 * computation, {@link #softmax(Producer)}. For a shape that is already a single row, the
+	 * layer builds the same program as {@link #softmax2d(TraversalPolicy, ComputeRequirement...)}.</p>
 	 *
 	 * @param shape the input/output shape
 	 * @return the softmax {@link CellularLayer}
 	 */
 	default CellularLayer softmax(TraversalPolicy shape) {
 		TraversalPolicy flat = shape(1, shape.getTotalSize());
-		return layer("softmax", shape, shape,
-				input -> softmax(traverse(1, c(input).reshape(flat))).reshape(shape));
+		return layer("softmax", shape, shape, input -> {
+			CollectionProducer result = softmax(traverse(1, c(input).reshape(flat)));
+			return shape.equalsIgnoreAxis(flat) ? result : result.reshape(shape);
+		});
 	}
 
 	/**

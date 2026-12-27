@@ -23,6 +23,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.streams.Semaphore;
+import io.almostrealism.uml.Named;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
@@ -401,6 +402,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param returnGradient {@code true} to allocate and return the input gradient after backward
 	 * @param profile        operation profile for timing instrumentation; may be {@code null}
 	 * @return a compiled, ready-to-run model
+	 * @throws IllegalArgumentException if the input gradient is requested and the first block does not
+	 *                                  keep the receptor for it, so that it would never be written
 	 */
 	public static CompiledModel compile(Model model,
 										boolean backprop, boolean returnGradient,
@@ -434,12 +437,16 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
 		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
 
+		Receptor<PackedCollection> gradientReceptor;
+
 		if (returnGradient) {
 			gradOut = new PackedCollection(model.firstBlock().getInputShape());
-			firstBackward.setReceptor(out ->
-					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out));
+			gradientReceptor = out ->
+					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
+			firstBackward.setReceptor(gradientReceptor);
 		} else {
 			gradOut = null;
+			gradientReceptor = null;
 		}
 
 		if (!backprop) {
@@ -453,6 +460,11 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		MemorySharingRegime retainedMemory = null;
 
 		try {
+			if (returnGradient && firstBackward.getReceptor() != gradientReceptor) {
+				throw new IllegalArgumentException("The input gradient cannot be returned, because "
+						+ Named.nameOf(model.firstBlock()) + " does not propagate a gradient to its input");
+			}
+
 			List<Cell<PackedCollection>> cells = model.forward();
 			OperationList forward = new OperationList("CompiledModel Forward", model.getComputeRequirements());
 			for (int i = cells.size() - 1; i >= 0; i--) {

@@ -1,40 +1,4 @@
 {
   "about": "Justifications for new Java types that the new-type hook (.claude/hooks/warn-new-type-placement.py) found to duplicate existing types. Each entry covers every blocking candidate the hook listed: why the candidate cannot be extended, why the signature that seemed to need a new type cannot change, why an interface the candidate implements would not work, and a test, in the repository's test sources and referring to the new type, that demonstrates the distinction. The harness's type audit (DeduplicationRule) treats each entry as a claim to verify and records its own verdict under \"audit\". Schema: .claude/hooks/lib/type_equivalence.py.",
-  "types": [
-    {
-      "type": "org.almostrealism.studio.persistence.PatternLayers",
-      "test": "PatternLayersTest#otherLayersAreNotPatternsOrRenderings",
-      "candidates": {
-        "org.almostrealism.music.pattern.PatternLayer": {
-          "cannot_extend": "PatternLayer is the in-memory musical element hierarchy (ties to PatternElement, note choices); it has no protobuf Audio.AudioLayer content, derived_from or GENERATE/RENDER transform, and adding them would couple ar-music to the compose-only protobuf types.",
-          "cannot_change_signature": "No signature is involved: PatternLayers builds Audio.AudioLayer messages and indexes an AudioLayerGroup, and PatternLayer is never passed to or returned from it.",
-          "interface_would_not_work": "No shared interface: PatternLayer models notes in memory while PatternLayers is a codec and index over persisted layer messages."
-        },
-        "org.almostrealism.music.notes.PatternNoteLayer": {
-          "cannot_extend": "PatternNoteLayer wraps a PatternNoteAudio delegate with a NoteAudioFilter for synthesis; it has nothing to do with persisted layer provenance.",
-          "cannot_change_signature": "No signature is involved: no caller of PatternNoteLayer deals with Audio.AudioLayerGroup.",
-          "interface_would_not_work": "An interface would join an audio-filter wrapper to a message builder with no common operation."
-        },
-        "org.almostrealism.audio.BatchedPatternRenderer": {
-          "cannot_extend": "BatchedPatternRenderer renders audio in batches; PatternLayers only records the settings, time and audio identifier of a render, and engine/audio cannot see the protobuf types.",
-          "cannot_change_signature": "No signature is involved: the renderer produces audio and never reads or writes layer messages.",
-          "interface_would_not_work": "A renderer and a layer-message index share no operation an interface could express."
-        },
-        "org.almostrealism.music.pattern.PatternLayerManager": {
-          "cannot_extend": "PatternLayerManager manages the live layer structure of one pattern during composition, not persisted AudioLayer messages.",
-          "cannot_change_signature": "No signature is involved: its callers work with PatternLayer and PatternElement, never Audio.AudioLayer.",
-          "interface_would_not_work": "No common operation exists to put in an interface."
-        },
-        "org.almostrealism.music.pattern.PatternLayerSeeds": {
-          "cannot_extend": "PatternLayerSeeds generates seed PatternLayers for a note choice; PatternLayers does not generate anything, it builds and indexes persisted layers.",
-          "cannot_change_signature": "No signature is involved: seed generation has no use for Audio.AudioLayerGroup.",
-          "interface_would_not_work": "No common operation exists to put in an interface."
-        }
-      },
-      "audit": {
-        "verdict": "kept",
-        "reason": "Checked each candidate's source and grepped for Audio.AudioLayer: none of the five (all in ar-music or engine/audio) reference the protobuf layer types, which only ar-compose sees. PatternLayers builds and indexes GENERATE/RENDER layers with derived_from, a concept AudioLayerGroupPersistence (generic lookup, derivation walk) does not have; the lookup it needs (indexByLayerId) is reused from it. The name overlap with PatternLayer is the word 'layer' in different senses, and PatternLayersTest exercises the behaviour."
-      }
-    }
-  ]
+  "types": []
 }

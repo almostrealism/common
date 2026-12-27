@@ -1494,12 +1494,14 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
 	 * hardware epsilon. The returned block is a {@link SequentialBlock} holding that layer, whose
-	 * initialization draws the weights during its {@link Block#setup() setup}, as {@link #dense(int, int)} and {@link #convolution2d(TraversalPolicy, int, int, int, boolean,
-	 * ComputeRequirement...)} initialize their own, so building the block runs no operation.</p>
+	 * initialization draws the weights during its {@link Block#setup() setup}, as
+	 * {@link #dense(int, int)} and
+	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
+	 * initialize their own, so building the block runs no operation.</p>
 	 *
 	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
-	 * Until the block is built nothing else holds them: if drawing them or building the layer fails,
-	 * they are destroyed before the exception propagates.</p>
+	 * Until the block is built nothing else holds them: if building the layer fails, they are
+	 * destroyed before the exception propagates.</p>
 	 *
 	 * @param batchSize Batch dimension
 	 * @param dim Output dimension, which must equal the input channels

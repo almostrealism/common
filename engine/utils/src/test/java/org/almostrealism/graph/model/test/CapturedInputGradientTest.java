@@ -189,6 +189,21 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
+	 * Layers read the whole embedding through a view of its memory in another shape, one of them
+	 * together with the embedding itself. Such a view is the same variable to a delta.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void reshapedViewOfEmbedding() {
+		CollectionProducer time = timeEmbedding();
+		PackedCollection view = memoryOf(time).reshape(shape(SIZE, 1));
+		SequentialBlock main = main();
+		main.add(layer("view", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(view).reshape(SIZE))));
+		main.add(layer("both", shape(SIZE), shape(SIZE),
+				in -> c(in).multiply(cp(view).reshape(SIZE)).add(time.reshape(SIZE))));
+		assertGradients();
+	}
+
+	/**
 	 * A layer that reads part of the captured memory through a view of its own is refused for training,
 	 * because a delta with respect to the embedding does not include that view.
 	 */
