@@ -77,13 +77,16 @@ public class WaveDetailsNodeExploreTest extends TestSuiteBase {
 	private ProtobufWaveDetailsStore store;
 
 	/**
-	 * Creates the temporary directory.
+	 * Creates the temporary directory, by its real path: the library reports its files by
+	 * real path, and on macOS the temporary directory is reached through a link
+	 * ({@code /var} is {@code /private/var}), so paths built from the unresolved directory
+	 * would never equal or contain the library's.
 	 *
 	 * @throws IOException if it cannot be created
 	 */
 	@Before
 	public void setUp() throws IOException {
-		tempDir = Files.createTempDirectory("wave-details-node-explore");
+		tempDir = Files.createTempDirectory("wave-details-node-explore").toRealPath();
 	}
 
 	/**

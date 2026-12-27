@@ -17,8 +17,12 @@
 package org.almostrealism.io;
 
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.io.File;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 
@@ -31,6 +35,10 @@ import java.net.UnknownHostException;
  * can never disagree on who the host is.
  */
 public class HostFingerprintTest {
+
+	/** Stands in for the root of a container's file system. */
+	@Rule
+	public final TemporaryFolder folder = new TemporaryFolder();
 
 	/** The node identity is a non-empty single line shaped {@code hostname (address)}. */
 	@Test(timeout = 10000)
@@ -74,6 +82,19 @@ public class HostFingerprintTest {
 		Assert.assertEquals(expectedHostname(), HostFingerprint.hostname());
 		Assert.assertTrue("node() begins with hostname()",
 				HostFingerprint.node().startsWith(HostFingerprint.hostname() + " ("));
+	}
+
+	/** The container engine is told from the marker file each one leaves in its containers. */
+	@Test(timeout = 10000)
+	public void containerEngineIsNamedFromItsMarker() throws IOException {
+		File root = folder.getRoot();
+		Assert.assertEquals("no container", HostFingerprint.container(root));
+
+		Assert.assertTrue(new File(root, ".dockerenv").createNewFile());
+		Assert.assertEquals("docker", HostFingerprint.container(root));
+
+		Assert.assertTrue(new File(folder.newFolder("run"), ".containerenv").createNewFile());
+		Assert.assertEquals("podman", HostFingerprint.container(root));
 	}
 
 	/**
