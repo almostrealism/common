@@ -634,6 +634,107 @@ class ServerLabelTests(unittest.TestCase):
                       src[label:label + 600])
 
 
+class PodmanSetupTests(unittest.TestCase):
+    """--container-engine podman prepares the machine for rootless containers under limits."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _tool(self, name, body):
+        with open(os.path.join(self.dir, name), "w") as handle:
+            handle.write("#!/bin/sh\n" + body)
+        os.chmod(os.path.join(self.dir, name), 0o755)
+
+    def _drives(self, engine, nodes):
+        return _run_function("has_engine_node", "has_engine_node %s\n" % engine, stdin=nodes).returncode == 0
+
+    def test_an_engine_other_than_docker_or_podman_is_refused(self):
+        result = _fleet("linux", "host", "--container-engine", "containerd")
+        self.assertEqual(2, result.returncode)
+        self.assertIn("must be docker or podman", result.stderr)
+
+    def test_docker_is_the_default_engine(self):
+        self.assertIn('\nCONTAINER_ENGINE="docker"\n', _source())
+        self.assertIn("docker (the default", _fleet("linux", "host", "--help").stdout)
+
+    def test_a_docker_node_is_driven_by_docker_unless_it_names_podman(self):
+        plain = "nodes.0.kind=native\nnodes.1.kind=docker\n"
+        self.assertTrue(self._drives("docker", plain))
+        self.assertFalse(self._drives("podman", plain))
+        podman = "nodes.0.kind = Docker\nnodes.0.engine: Podman\n"
+        self.assertFalse(self._drives("docker", podman))
+        self.assertTrue(self._drives("podman", podman))
+        self.assertTrue(self._drives("docker", podman + "nodes.1.kind docker\n"))
+        self.assertFalse(self._drives("docker", "nodes.0.kind=native\n# nodes.1.kind=docker\n"))
+
+    def test_an_account_whose_nodes_all_use_podman_does_not_join_the_docker_group(self):
+        src = _source()
+        condition = src[src.index("if sudo grep -q '^nodes"):src.index("usermod -aG docker")]
+        self.assertIn('[ "${DOCKER_DRIVEN}" = true ]', condition)
+
+    def test_a_host_mixing_docker_and_podman_nodes_is_refused_before_it_is_changed(self):
+        """One GitHub key copy cannot belong to both the image's account and the service account."""
+        src = _source()
+        refusal = src.index('if [ "${DOCKER_DRIVEN}" = true ] && [ "${PODMAN_DRIVEN}" = true ]; then')
+        block = src[refusal:src.index("fi\n", refusal)]
+        self.assertIn("driven by docker and by podman", block)
+        self.assertIn("exit 1", block)
+        self.assertLess(src.index("PODMAN_DRIVEN=true; fi"), refusal)
+        self.assertLess(refusal, src.index('if [ "${PODMAN_DRIVEN}" = true ]; then prepare_podman; fi'))
+        self.assertLess(refusal, src.index("usermod -aG docker"))
+        self.assertLess(refusal, src.index('install -d -o root -g root -m 755 "${AGENT_SSH_ROOT}"'))
+        self.assertTrue(self._drives("docker", "nodes.0.kind=docker\nnodes.1.kind=docker\nnodes.1.engine=podman\n"))
+        self.assertTrue(self._drives("podman", "nodes.0.kind=docker\nnodes.1.kind=docker\nnodes.1.engine=podman\n"))
+
+    def test_subordinate_ids_start_above_every_range_already_given_out(self):
+        for name, text in (("uid", "a:100000:65536\nb:300000:65536\n"), ("gid", "a:100000:65536\n")):
+            with open(os.path.join(self.dir, name), "w") as handle:
+                handle.write(text)
+        call = 'next_subordinate_id "%s/uid" "%s/gid"\n' % (self.dir, self.dir)
+        self.assertEqual("365536\n", _run_function("next_subordinate_id", call).stdout)
+        call = 'next_subordinate_id "%s/none"\n' % self.dir
+        self.assertEqual("100000\n", _run_function("next_subordinate_id", call).stdout)
+
+    def test_a_missing_subordinate_id_file_does_not_end_the_setup(self):
+        """host.sh runs under errexit and pipefail, where a failed read would stop it silently."""
+        call = 'set -euo pipefail\nfirst="$(next_subordinate_id "%s/none")"\necho "$first"\n' % self.dir
+        result = _run_function("next_subordinate_id", call)
+        self.assertEqual((0, "100000\n"), (result.returncode, result.stdout))
+
+    def test_the_account_gets_ids_lingering_and_the_delegated_controllers(self):
+        log = os.path.join(self.dir, "log")
+        self._tool("sudo", 'echo "$*" >> "%s"\ncase "$1" in tee) cat >> "%s" ;; esac\n' % (log, log))
+        self._tool("id", "echo 4321\n")
+        self._tool("podman", "echo podman version 4.9.3\n")
+        self._tool("newuidmap", "")
+        self._tool("crun", "")
+        result = _run_function(
+            "prepare_podman",
+            "next_subordinate_id() { echo 200000; }\nSERVICE_USER=no-such-account\nprepare_podman\n",
+            path_dir=self.dir)
+        self.assertEqual(0, result.returncode, result.stderr)
+        with open(log) as handle:
+            calls = [line for line in handle.read().splitlines() if "apt-get" not in line]
+        dropin = "/etc/systemd/system/user@4321.service.d"
+        self.assertEqual([
+            "usermod --add-subuids 200000-265535 --add-subgids 200000-265535 no-such-account",
+            "loginctl enable-linger no-such-account",
+            "install -d -o root -g root -m 755 " + dropin,
+            "tee %s/50-flowtree-delegate.conf" % dropin,
+            "[Service]",
+            "Delegate=cpu cpuset io memory pids",
+            "systemctl daemon-reload",
+            "systemctl restart user@4321.service"], calls)
+
+    def test_podman_nodes_name_their_engine_and_limits(self):
+        src = _source()
+        written = src[src.index("nodes.%d.kind=docker"):src.index('| write_as_service "${NODES_FILE}"')]
+        self.assertIn("nodes.%d.engine=podman", written)
+        self.assertIn("nodes.%d.cpus=%d", written)
+        self.assertIn("nodes.%d.memory=%dg", written)
+
+
 class ContainerKeyTests(unittest.TestCase):
     """Container Nodes clone with a copy of the service account's key that their account can read."""
 
