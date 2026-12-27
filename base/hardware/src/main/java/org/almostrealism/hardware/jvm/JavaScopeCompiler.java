@@ -43,8 +43,8 @@ import java.util.function.ToLongFunction;
 /**
  * Builds the executable form of a {@link Scope} and of every scope it calls, by walking the
  * scope tree in the order in which {@link Scope#write} emits it for the generating backends:
- * kernel index aliases, statements (calls and declarations among them), then child scopes. The
- * rendered source of the other backends is never produced or read; {@link Cases} and {@link Repeated}
+ * kernel index aliases, statements (method calls among them), then child scopes. The rendered
+ * source of the other backends is never produced or read; {@link Cases} and {@link Repeated}
  * are executed from their conditions, children and loop index.
  *
  * <p>A child {@link Scope} is written without braces, so its declarations remain visible in the
