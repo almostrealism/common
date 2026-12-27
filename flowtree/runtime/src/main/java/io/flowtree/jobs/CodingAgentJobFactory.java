@@ -24,7 +24,6 @@ import io.flowtree.jobs.agent.AgentRunnerRegistry;
 import io.flowtree.jobs.agent.Phase;
 import io.flowtree.jobs.agent.PhaseConfig;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
-import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
@@ -556,7 +555,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the dispatch-capable flag. Sourced from the workstream's
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable()} at
+     * {@code dispatchCapable} setting at
      * the call sites that build the factory. The flag is purely a
      * harness-CSV switch; the controller-side check is the real
      * backstop for either harness.
@@ -594,7 +593,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * credentials.
      *
      * <p>Set by the controller at submission time from the workstream's own
-     * policy ({@link io.flowtree.workstream.Workstream#permitsAgentPermissionBypass(String)}),
+     * policy (its {@code permitsAgentPermissionBypass} setting),
      * never by the agent. Stored in the inherited {@link AbstractJobFactory}
      * properties map for the same reason as {@code dispatchCapable}: a plain
      * field is dropped on the wire round-trip that ships a factory to a remote
@@ -905,7 +904,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the job-wide wall-clock ceiling in hours. Seeded from the workstream
-     * default by {@link Workstream#newJobFactory(String, String)}; a per-job
+     * default when the controller builds the factory; a per-job
      * value overrides it.
      *
      * @param maxWallClockHours the ceiling in hours, {@code 0} to disable the

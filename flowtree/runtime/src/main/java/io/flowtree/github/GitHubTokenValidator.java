@@ -256,7 +256,7 @@ public class GitHubTokenValidator implements ConsoleFeatures {
 
 		// Scan workstreams to determine which token handles which repo
 		for (WorkstreamConfig.WorkstreamEntry ws : config.getWorkstreams()) {
-			String ownerRepo = extractOwnerRepo(ws.getRepoUrl());
+			String ownerRepo = new RepositoryUrl(ws.getRepoUrl()).getGitHubSlug();
 			if (ownerRepo == null) continue;
 
 			// Determine which token this workstream will use at runtime
@@ -295,7 +295,7 @@ public class GitHubTokenValidator implements ConsoleFeatures {
 		if (token != null) return token;
 
 		// Infer org from repo URL owner
-		String ownerRepo = extractOwnerRepo(ws.getRepoUrl());
+		String ownerRepo = new RepositoryUrl(ws.getRepoUrl()).getGitHubSlug();
 		if (ownerRepo != null) {
 			int slash = ownerRepo.indexOf('/');
 			if (slash > 0) {
@@ -304,22 +304,6 @@ public class GitHubTokenValidator implements ConsoleFeatures {
 		}
 
 		return null;
-	}
-
-	/**
-	 * Extracts "owner/repo" from a repository URL (HTTPS or SSH format);
-	 * the parsing is {@link RepositoryUrl#getGitHubSlug()}. URLs
-	 * whose host is not exactly {@code github.com} are rejected, since the
-	 * owner is used to validate the repository against the GitHub API —
-	 * otherwise a {@code https://gitlab.com/acme/repo.git} would be checked
-	 * against the wrong service.
-	 *
-	 * @param repoUrl the repository URL
-	 * @return the "owner/repo" string, or null if it is not a GitHub
-	 *         repository URL
-	 */
-	static String extractOwnerRepo(String repoUrl) {
-		return new RepositoryUrl(repoUrl).getGitHubSlug();
 	}
 
 	/**

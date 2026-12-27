@@ -54,9 +54,12 @@ dispatches to the other. They do not merely "select the same position".
   (routing the special case through the general one would lose an optimised path or its
   gradient), route the other way: the general method dispatches the special case to the
   specialised computation. That satisfies the instruction and the concern together.
-- **Test the structure.** Assert that both requests produce the same computation class and
-  `Signature`, as `IndicesOfMaxTest.singlePositionIsTheIndexOfMaxComputation` does, not only
-  that their outputs agree.
+- **Test the structure.** Assert that both requests compile to the same program with
+  `assertSameProgram` (`ProgramTestFeatures`), which compares the computation class, the
+  `Signature` and the generated kernel source, as
+  `IndicesOfMaxTest.singlePositionIsTheIndexOfMaxComputation` does, not only that their
+  outputs agree. The known pairs that still build two programs are listed in
+  `docs/internals/collection-request-audit.md`.
 
 ## Automatic Differentiation: the Formula Is the Program
 

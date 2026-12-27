@@ -21,6 +21,7 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.ml.qwen3.InstructionExample;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 
 import java.io.File;
@@ -112,22 +113,64 @@ public class SampleQuestion implements ConsoleFeatures {
 	 * @throws IllegalArgumentException if a sample is too short for the captioner's features
 	 */
 	public String answer(Qwen3OmniCaptioner captioner) throws IOException {
-		int share = captioner.getMaxSamples() / samples.size();
 		List<WaveData> loaded = new ArrayList<>();
 		try {
-			List<PackedCollection> clips = new ArrayList<>();
-			for (File sample : samples) {
-				WaveData audio = WaveData.load(sample);
-				loaded.add(audio);
-				WaveData clip = audio.mono(captioner.getAudioConfig().sampleRate, share);
-				if (clip != audio) loaded.add(clip);
-				clips.add(clip.getChannelData(0));
-			}
-
-			return captioner.describe(clips, question);
+			return captioner.describe(clips(captioner, loaded), question);
 		} finally {
 			Destroyable.destroy(loaded);
 		}
+	}
+
+	/**
+	 * Returns this question, with its answer, as an example to fine-tune the captioner on: the
+	 * samples are prepared as {@link #answer(Qwen3OmniCaptioner)} prepares them, and the example
+	 * owns copies of the prepared clips.
+	 *
+	 * @param name      the example's name, used in messages
+	 * @param answer    the answer the captioner is to learn to give
+	 * @param captioner the captioner whose rate and longest clip the samples are prepared for
+	 * @return the example
+	 * @throws IOException if a sample cannot be read
+	 */
+	public InstructionExample example(String name, String answer, Qwen3OmniCaptioner captioner)
+			throws IOException {
+		List<WaveData> loaded = new ArrayList<>();
+		try {
+			List<PackedCollection> copies = new ArrayList<>();
+			for (PackedCollection clip : clips(captioner, loaded)) {
+				PackedCollection copy = new PackedCollection(clip.getShape());
+				copy.setFrom(0, clip);
+				copies.add(copy);
+			}
+
+			return new InstructionExample(name, copies, question, answer);
+		} finally {
+			Destroyable.destroy(loaded);
+		}
+	}
+
+	/**
+	 * Reads each sample and mixes as much of its beginning as its equal share of the captioner's
+	 * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip} down to one channel at the
+	 * captioner's sample rate.
+	 *
+	 * @param captioner the captioner the clips are prepared for
+	 * @param loaded    receives every {@link WaveData} read or created, which the caller releases
+	 * @return one clip per sample, views of audio in {@code loaded}
+	 * @throws IOException if a sample cannot be read
+	 */
+	private List<PackedCollection> clips(Qwen3OmniCaptioner captioner, List<WaveData> loaded) throws IOException {
+		int share = captioner.getMaxSamples() / samples.size();
+		List<PackedCollection> clips = new ArrayList<>();
+		for (File sample : samples) {
+			WaveData audio = WaveData.load(sample);
+			loaded.add(audio);
+			WaveData clip = audio.mono(captioner.getAudioConfig().sampleRate, share);
+			if (clip != audio) loaded.add(clip);
+			clips.add(clip.getChannelData(0));
+		}
+
+		return clips;
 	}
 
 	/**

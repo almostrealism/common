@@ -17,13 +17,17 @@
 package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.ArgumentProvider;
+import io.almostrealism.code.Computation;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.DefaultScopeInputManager;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.SupplierArgumentMap;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.concurrent.OnceSubmittable;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Delegated;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -149,7 +153,12 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	/** Total number of elements accumulated in the aggregate argument so far. */
 	private int aggregateLength;
 
-	/** Lazily created aggregate buffer holding all aggregated argument data. */
+	/**
+	 * Lazily created aggregate buffer holding all aggregated argument data. This map creates it
+	 * through {@link #aggregateGenerator} and releases it in {@link #destroy()}, after the views
+	 * of it.
+	 */
+	@Owned
 	private MemoryData aggregateData;
 	/** Producer that provides the aggregate buffer to the kernel. */
 	private Producer<MemoryData> aggregateSupplier;
@@ -737,20 +746,20 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 		};
 	}
 
+	/**
+	 * Releases the argument variables and root delegate suppliers of this map, and then, through
+	 * the overridden {@code destroy()}, the {@link Owned} aggregate buffer they view.
+	 */
 	@Override
 	public void destroy() {
-		super.destroy();
 		// The copies hold no resources of their own: they are views of the
-		// roots and of the aggregate, which is destroyed below
+		// roots and of the aggregate, which is released last
 		sliceCopies = null;
 		rootDelegateSuppliers.forEach(RootDelegateProviderSupplier::destroy);
 		mems.forEach((k, v) -> v.destroy());
 		mems.clear();
 		replacements.clear();
-		if (aggregateData != null) {
-			aggregateData.destroy();
-			aggregateData = null;
-		}
+		super.destroy();
 	}
 
 	/**
@@ -803,6 +812,49 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 
 		MemoryData value = Provider.valueOf(producer, MemoryData.class);
 		return value != null && isAggregationTarget(value.getRootDelegate());
+	}
+
+	/**
+	 * Returns how many standalone arguments a kernel that reads the given input declares for it,
+	 * before the kernel is compiled: none when the input is
+	 * {@link #isAggregationTarget(Supplier) folded} into the aggregate argument, one when the
+	 * input is a process that optimization in the given context computes by a kernel of its own
+	 * (an {@link Process#isIsolationTarget(ProcessContext) isolation target}), whose output the
+	 * kernel reads as one argument, and otherwise the input's
+	 * {@link Computation#getArgumentBound(Supplier, int) argument bound}.
+	 *
+	 * @param context the context of the optimization deciding the kernel's boundaries
+	 * @param input   the input the kernel reads
+	 * @param limit   the count past which the exact number does not matter
+	 * @return the standalone arguments the kernel declares for the input, or a value greater than
+	 *         {@code limit}
+	 * @see #fitsArgumentLimit(List, int)
+	 */
+	public static int getArgumentCount(ProcessContext context, Supplier<?> input, int limit) {
+		if (isAggregationTarget(input)) return 0;
+		if (input instanceof Process<?, ?> process && process.isIsolationTarget(context)) return 1;
+		return Computation.getArgumentBound(input, limit);
+	}
+
+	/**
+	 * Returns whether a kernel that writes one output and reads inputs that take the given
+	 * numbers of {@link #getArgumentCount(ProcessContext, Supplier, int) standalone arguments}
+	 * declares no more arguments than the given limit: one for its output, one for the aggregate
+	 * argument that the inputs taking none are folded into, if there are any, and those of every
+	 * input.
+	 *
+	 * @param arguments the standalone arguments each input takes, zero for an input that is folded
+	 * @param limit     the most arguments a kernel may declare
+	 * @return {@code true} if a kernel reading the inputs fits the limit
+	 */
+	public static boolean fitsArgumentLimit(List<Integer> arguments, int limit) {
+		long total = 1 + (arguments.contains(0) ? 1 : 0);
+		for (int count : arguments) {
+			total += count;
+			if (total > limit) return false;
+		}
+
+		return total <= limit;
 	}
 
 	/**

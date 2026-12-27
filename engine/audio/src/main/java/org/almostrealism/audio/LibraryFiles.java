@@ -22,6 +22,7 @@ import org.almostrealism.audio.data.FileWaveDataProviderTree;
 import org.almostrealism.audio.data.WaveDataProvider;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -32,11 +33,12 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * The audio files of an {@link AudioLibrary}, addressed by content: the file tree the library is
- * rooted in together with the {@link ContentIndex} that maps each content identifier to the file
- * holding it.
+ * The audio files of a folder, addressed by content: the file tree the folder is listed as
+ * together with the {@link ContentIndex} that maps each content identifier to the file holding
+ * it. Each {@link AudioLibrary} keeps its files this way, and so can any other folder whose audio
+ * is referenced by content identifier, such as a folder that rendered audio is written to.
  *
- * <p>Every lookup by identifier goes through here. The index only ever accelerates a hit: a miss,
+ * <p>Every lookup by identifier in such a folder goes through here. The index only ever accelerates a hit: a miss,
  * or an entry naming a file that has since gone, falls through to a search of the tree, so a stale
  * index costs a lookup its shortcut but never its correctness. The index is rebuilt by
  * {@link #indexFiles()} or, as a side effect of the walk it already makes, by {@link #rescan}.</p>
@@ -44,35 +46,47 @@ import java.util.stream.Stream;
  * @see AudioLibrary#fileFor(String)
  * @see AudioLibrary#refresh()
  */
-class LibraryFiles {
-	/** The file tree providing access to the audio files of the library. */
+public class LibraryFiles {
+	/** The file tree providing access to the audio files of the folder. */
 	private final FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root;
 
 	/** Where each identifier's content is, once the tree has been indexed. */
 	private final ContentIndex index = new ContentIndex();
 
 	/**
-	 * Creates the files of a library rooted in the given tree, with no index yet.
+	 * Creates the files of a folder listed as the given tree, with no index yet.
 	 *
-	 * @param root the file tree the library is rooted in
+	 * @param root the file tree the folder is listed as
 	 */
-	LibraryFiles(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root) {
+	public LibraryFiles(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> root) {
 		this.root = root;
 	}
 
-	/** Returns the file tree the library is rooted in. */
+	/** Returns the file tree the folder is listed as. */
 	FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> getRoot() { return root; }
 
 	/** Returns the content index of the tree. */
 	ContentIndex getIndex() { return index; }
 
 	/**
-	 * Returns the provider of every file currently in the tree.
+	 * Returns the provider of every file currently in the tree whose real location lies under the
+	 * real location of the root.
 	 *
-	 * @return the providers, skipping nodes that supply none
+	 * <p>A library root is chosen by a person and may hold links placed by someone else. A file
+	 * reached through a link, or replaced by one after the tree listed it, can name a file outside
+	 * the root; such a provider is left out before anything reads, hashes or indexes it. Each file's
+	 * real path is resolved when it is supplied, so a link put in place after the listing is seen;
+	 * a link swapped in between that resolution and the read itself is not, as no path-based read
+	 * can exclude that.</p>
+	 *
+	 * @return the providers, skipping nodes that supply none and files outside the root
 	 */
 	Stream<FileWaveDataProvider> providers() {
-		return root.children().map(Supplier::get).filter(Objects::nonNull);
+		Path realRoot = root.getRealPath();
+		if (realRoot == null) return Stream.empty();
+
+		return root.children().map(Supplier::get).filter(Objects::nonNull)
+				.filter(provider -> provider.isWithin(realRoot));
 	}
 
 	/**
@@ -95,7 +109,7 @@ class LibraryFiles {
 	 * @param identifier the content identifier to resolve
 	 * @return the file, or {@code null} if the identifier is blank, unknown, or names a file that is gone
 	 */
-	File fileFor(String identifier) {
+	public File fileFor(String identifier) {
 		if (identifier == null || identifier.isBlank()) return null;
 
 		File indexed = index.fileFor(identifier);
@@ -124,7 +138,7 @@ class LibraryFiles {
 	 *
 	 * @return the number of identifiers indexed
 	 */
-	int indexFiles() {
+	public int indexFiles() {
 		ContentIndex.Builder builder = index.builder();
 		providers().forEach(builder::record);
 		return builder.install();

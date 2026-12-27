@@ -19,7 +19,6 @@ package io.flowtree.jobs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.github.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.net.URLEncoder;
@@ -83,7 +82,7 @@ public class PullRequestDetector implements ConsoleFeatures {
      */
     public Optional<String> detect(String remoteUrl, String targetBranch, String workstreamUrl) {
         try {
-            String ownerRepo = extractOwnerRepo(remoteUrl);
+            String ownerRepo = new RepositoryUrl(remoteUrl).getGitHubSlug();
             if (ownerRepo == null) {
                 log("Could not extract owner/repo from remote URL: " + remoteUrl);
                 return Optional.empty();
@@ -157,7 +156,7 @@ public class PullRequestDetector implements ConsoleFeatures {
     public BranchPullRequestState detectBranchState(String remoteUrl, String targetBranch,
             String workstreamUrl) {
         try {
-            String ownerRepo = extractOwnerRepo(remoteUrl);
+            String ownerRepo = new RepositoryUrl(remoteUrl).getGitHubSlug();
             if (ownerRepo == null) {
                 log("Could not extract owner/repo from remote URL: " + remoteUrl);
                 return BranchPullRequestState.UNKNOWN;
@@ -294,21 +293,4 @@ public class PullRequestDetector implements ConsoleFeatures {
         return Optional.empty();
     }
 
-    /**
-     * Extracts the {@code owner/repo} string from a GitHub remote URL.
-     *
-     * <p>Supports both SSH ({@code git@github.com:owner/repo.git}) and
-     * HTTPS ({@code https://github.com/owner/repo.git}) formats; the
-     * parsing is {@link RepositoryUrl#getGitHubSlug()}. URLs whose
-     * host is not exactly {@code github.com} are rejected, since the slug is
-     * used to query the GitHub API — a substring check would let a look-alike
-     * host such as {@code github.com.evil.example} through.</p>
-     *
-     * @param remoteUrl the git remote URL
-     * @return the {@code owner/repo} string, or {@code null} if the
-     *         URL is not a GitHub repository URL
-     */
-    static String extractOwnerRepo(String remoteUrl) {
-        return new RepositoryUrl(remoteUrl).getGitHubSlug();
-    }
 }

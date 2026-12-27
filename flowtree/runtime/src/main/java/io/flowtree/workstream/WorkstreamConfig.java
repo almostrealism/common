@@ -309,7 +309,7 @@ public class WorkstreamConfig {
         private boolean dormantForCompletionListeners;
         /** See {@link Workstream#getKind()}. */
         @JsonInclude(JsonInclude.Include.NON_DEFAULT)
-        private String kind = "feature";
+        private String kind = Workstream.KIND_FEATURE;
         /** Returns the persistent workstream identifier. */
         public String getWorkstreamId() { return workstreamId; }
         /** Sets the persistent workstream identifier. */

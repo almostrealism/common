@@ -22,7 +22,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.LinkedHashMap;

@@ -16,6 +16,9 @@
 
 package io.flowtree.github;
 
+import io.flowtree.jobs.PullRequest;
+import io.flowtree.jobs.ReviewThread;
+import io.flowtree.git.RepositoryUrl;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -89,7 +92,7 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
      */
     public static PullRequestEscalation read(GitHubProxyHandler github, String repoUrl, String branch,
                                              List<String> dependentRepos) {
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+        String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
         if (ownerRepo == null || branch == null || branch.isEmpty()) return NONE;
         String token = github.resolveGithubToken(GitHubProxyHandler.extractOrgFromRepoUrl(repoUrl));
         if (token == null) return NONE;
@@ -218,7 +221,7 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
          *         requests or threads cannot be read
          */
         static Companion read(GitHubProxyHandler github, String repoUrl, String branch) {
-            String ownerRepo = GitHubProxyHandler.extractOwnerRepo(repoUrl);
+            String ownerRepo = new RepositoryUrl(repoUrl).getGitHubSlug();
             ReviewThreadListing unread = new ReviewThreadListing(List.of(), false);
             if (ownerRepo == null) return new Companion(repoUrl, null, null, unread);
             List<PullRequest> prs = github.listPullRequestsForBranch(ownerRepo, branch);
@@ -302,8 +305,19 @@ public record PullRequestEscalation(String prUrl, List<Finding> unresolvedThread
 
         /**
          * Returns the finding for an unresolved review thread, anchored at its
-         * first comment, whose detail is the first non-blank line of that
-         * comment's body, shortened to {@value #MAX_DETAIL_LENGTH} characters.
+         * first comment, as {@link #reviewComment} builds it from that comment.
+         *
+         * @param thread the review thread
+         * @return the finding
+         */
+        public static Finding of(ReviewThread thread) {
+            return reviewComment(thread.path(), thread.line(), thread.url(), thread.body());
+        }
+
+        /**
+         * Returns the finding for an unresolved review comment, anchored at that comment,
+         * whose detail is the first non-blank line of its body, shortened to
+         * {@value #MAX_DETAIL_LENGTH} characters.
          *
          * @param path the file the comment is anchored to
          * @param line the comment's line, or {@code 0} when it has none

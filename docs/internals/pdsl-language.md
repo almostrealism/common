@@ -567,6 +567,7 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 | `weighted_values` | `weighted_values(values)` | `[heads, seq_len]` → `[1, heads * head_size]` | `AttentionFeatures.weightedValues` | input: passes; `values`: constant |
 | `sequence_causal_mask` | `sequence_causal_mask()` | `[batch, heads, queries, keys]` preserved | `SequenceAttentionFeatures.causalLogitMask` | input: passes (`SequenceAttentionAssetTest.causalGradientsMatchJavaAssembly`) |
 | `key_mask` | `key_mask(mask)` | `[batch, heads, queries, keys]` preserved; `mask` `[batch, keys]`, with 1 for valid and 0 for masked | `LayerFeatures.layer` adding `(mask - 1) * MASKED_LOGIT_PENALTY` | input: passes; `mask`: constant |
+| `sequence_windows` | `sequence_windows(windows, size, stride, lead)` | `[batch, heads, seq_len, dim_head]` → `[batch * windows, heads, size, dim_head]`; window `i` starts `lead` positions before `i * stride`, positions outside the sequence are zero, and the last window must reach the end of the sequence | `SequenceAttentionFeatures.sequenceWindows` | input: passes (`WindowedAttentionTest` gradient test) |
 | `rope_rotation` | `rope_rotation([heads, head_size / 2, 2], freq_cis, position)`, which returns a `Block`; or the per-head form `rope_rotation(heads, head_size, freq_cis, position)` | shape form: preserved; per-head form: total `heads * head_size` → `[heads, head_size]`, element `i` of each head rotating with element `i + head_size / 2` | `RotationFeatures.ropeRotation`; per-head form: `RotationFeatures.splitHalfRopeRotation` | input: passes; not verified by a test (per-head forward values: `AttentionPrimitivesTest.fusedRotationMatchesTheThreeStageRotation`); `freq_cis`, `position`: constant |
 | `sequence_rope` | `sequence_rope(inv_freq)`, or `sequence_rope(angles)` with a two-dimensional `[seq_len, n]` angle table whose row `p` holds the angle of each rotated pair of position `p` (axial or prefix-skipping position schemes) | `[batch, heads, seq_len, head_dim]` preserved; the leading `2 * size(inv_freq)` (or `2 * n`) features rotate | `RotationFeatures.applyRotaryPositionEmbedding` | input: passes (`SequenceAttentionAssetTest` gradient tests); `inv_freq`, `angles`: constant |
 | `mra_rope_rotation` | `mra_rope_rotation([heads, head_size / 2, 2], head_groups)`, which returns a `Block`; `head_groups` is a Java `HeadGroupConfig[]` argument | preserved | `RotationFeatures.mraRopeRotation` | input: not verified; group tables: constant |
@@ -810,14 +811,15 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
   segmented grouped matrix product, and neither is expressible with the static shapes of the graph.
   The sequence lowering therefore suits a few members (adapter training on small models); the
   one-row lowering, which reads only the chosen members, remains the one for decoding.
-- **A `mixture` over many large separate tensors copies them on every run where kernel arguments
+- **A `mixture` over many large separate tensors runs a few extra kernels where kernel arguments
   are limited.** Each weight the body reads is [stacked](#statements-and-their-block-semantics),
   and the chosen member's row is gathered. When the members' tensors are separate collections, the
   stack is a `concat` producer over them. Where a kernel can take them all as arguments, the gather
-  reads the chosen rows in place. Metal accepts 29 arguments, so `concat` divides 128 experts into
-  groups that one kernel can read each, and every group is computed by a kernel of its own
-  (`CollectionConcatenateComputation.create`). The gather then reads the groups, but the groups
-  copy every expert's tensor each time the mixture runs.
+  reads the chosen rows in place. Metal accepts 29 arguments, so when the graph is optimized the
+  gather divides 128 experts into groups that one kernel can read each
+  (`CollectionRowGatherComputation`): a kernel per group copies only the row that group would
+  supply, and one more kernel picks the row of the group holding the chosen member. The full stack
+  is never copied, but every run pays those extra kernel launches and copies one row per group.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and

@@ -63,13 +63,10 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		int len = 8; // 1024;
 		int l = 4; // 64;
 
-		PackedCollection in = new PackedCollection(heads, len).randFill().traverseEach();
-
-		for (int h = 0; h < heads; h++) {
-			for (int i = l; i < len; i++) {
-				in.setMem(in.getShape().index(h, i), 0.0);
-			}
-		}
+		PackedCollection in = new PackedCollection(heads, len).traverseEach();
+		CollectionProducer unpadded = lessThan(integers(0, heads * len).mod(len), c(l));
+		rand(shape(heads, len)).multiply(unpadded.reshape(shape(heads, len)))
+				.into(in).evaluate();
 
 		boolean subtractMax = true;
 		Producer<PackedCollection> input = p(in);
@@ -653,10 +650,11 @@ public class SoftmaxTests extends TestSuiteBase implements LayerFeatures, Distri
 		CompiledModel inference = model.compile(false);
 		double h = 1e-2;
 
-		for (int i = 0; i < shape.getTotalSize(); i++) {
-			PackedCollection step = new PackedCollection(shape);
-			step.clear();
-			step.setMem(i, 1.0);
+		int size = shape.getTotalSize();
+		PackedCollection steps = identity(size).evaluate();
+
+		for (int i = 0; i < size; i++) {
+			PackedCollection step = steps.range(shape, i * size);
 
 			PackedCollection fPlus = inference.forward(
 					cp(input).add(cp(step).multiply(h)).evaluate()).clone();

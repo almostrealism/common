@@ -128,7 +128,7 @@ public class AssignedNamesTests extends TestSuiteBase {
 		Scope<Void> scope = new Scope<>("parent");
 		scope.assign(new StaticReference<>(Double.class, "statementTarget"),
 				new StaticReference<>(Double.class, "onlyRead"));
-		scope.getVariables().add(new ExpressionAssignment<>(true,
+		scope.getStatements().add(new ExpressionAssignment<>(true,
 				new StaticReference<>(Double.class, "declared"), new DoubleConstant(1.0)));
 		scope.getStatements().add(new Termination());
 
@@ -230,5 +230,8 @@ public class AssignedNamesTests extends TestSuiteBase {
 
 		@Override
 		public UnaccountedStatement replace(Expression target, Expression replacement) { return this; }
+
+		@Override
+		public void appendExpressionRoots(List<Expression<?>> roots) { }
 	}
 }

@@ -32,7 +32,7 @@ import java.util.List;
  *   <li>The identifier of a path is computed once per process and cached by path, so a
  *       file overwritten in place keeps the identifier of its old bytes, and stays in its
  *       old group, until the process restarts.</li>
- *   <li>Paths are recorded in canonical form, so a symbolic link and its target are one
+ *   <li>Paths are compared in canonical form, so a symbolic link and its target are one
  *       path, not a group of two. Hard links are separate paths and do form a group.</li>
  *   <li>Members are checked to exist when the view is read, and a group with fewer than
  *       two existing members is not reported. A file can still vanish after the read.</li>

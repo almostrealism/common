@@ -20,6 +20,7 @@ import io.flowtree.JsonFieldExtractor;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.ShellCommandJob;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import io.flowtree.controller.FlowTreeController;
 
 /**
@@ -176,16 +178,8 @@ public class Workstream {
      */
     private String workspaceId;
 
-    /**
-     * Whether this workstream is archived. Archived workstreams remain in the
-     * config (so historical job records and memories stay queryable) but are
-     * hidden from default list responses. Persisted by
-     * {@link WorkstreamConfig.WorkstreamEntry#toWorkstream()} and the inverse
-     * sync path, so editing {@code archived: true} into a workstream's YAML
-     * entry brings it back hidden on the next controller load. The archive /
-     * unarchive MCP tools are the intended runtime entry points.
-     */
-    private boolean archived;
+    /** The workstream's {@code kind} and archived flag; see {@link WorkstreamLifecycle}. */
+    private final WorkstreamLifecycle lifecycle = new WorkstreamLifecycle();
 
     /**
      * Whether agents running on this workstream are permitted to call the
@@ -232,22 +226,8 @@ public class Workstream {
     /** Every canonical value {@link #setTrackerCapabilities(List)} stores. */
     public static final Set<String> TRACKER_CAPABILITIES = TrackerRoles.KNOWN;
 
-    /**
-     * Branch-name prefixes whose jobs may bypass the agent runtime's
-     * interactive permission prompts. Empty or unset means no branch may —
-     * which is the default, because the grant lets a session write the
-     * guardrails it runs under.
-     *
-     * <p>This exists so the policy is the workstream's own. Repositories have
-     * their own conventions for which branches are allowed to change their
-     * tooling — one names them {@code ci/}, another {@code infra/}, another
-     * has no such branch at all — and a platform that hard-coded any one of
-     * them would force every repository onto it. FlowTree supplies the
-     * mechanism and each workstream states the policy here.</p>
-     *
-     * @see #permitsAgentPermissionBypass(String)
-     */
-    private List<String> agentPermissionBypassBranches;
+    /** The branches whose jobs may bypass the agent runtime's permission prompts. */
+    private final PermissionBypassPolicy permissionBypass = new PermissionBypassPolicy();
 
     /**
      * Workstream-level default for {@code useTmux}: when {@code true},
@@ -278,7 +258,7 @@ public class Workstream {
     /**
      * Listener-side dormancy flag for the completion-listener wake-up
      * cascade. When {@code true}, the {@link
-     * io.flowtree.jobs.CompletionListenerFanout} drops every wake-up
+     * io.flowtree.controller.CompletionListenerFanout} drops every wake-up
      * it would otherwise submit to this workstream. The flag is the
      * listener's own declaration that it has reached a stable HOLD
      * state and does not want to be woken until something materially
@@ -300,36 +280,14 @@ public class Workstream {
      */
     private boolean dormantForCompletionListeners;
 
-    /**
-     * Workstream classification for archival triage.
-     *
-     * <p>One of:</p>
-     * <ul>
-     *   <li>{@code "feature"} (default) — a single-feature workstream
-     *       tracking a development branch. Eligible for archival once the
-     *       branch has merged and no jobs have run in the configured idle
-     *       window.</li>
-     *   <li>{@code "orchestrator"} — a workstream whose {@code defaultBranch}
-     *       equals the trunk (typically {@code master}); it sits at the
-     *       base rather than tracking a feature. The lifecycle classifier
-     *       short-circuits {@code orchestrator} rows out of the
-     *       {@code merged} / {@code abandoned} / {@code idle} verdicts,
-     *       because archiving a base-tracking workstream would be a
-     *       regression rather than a cleanup.</li>
-     *   <li>{@code "standing"} — a long-lived inbox driver such as
-     *       {@code #eva-orchestrator} or {@code #remanence}. The branch
-     *       name starts with {@code orchestration/} and the workstream
-     *       never closes. The lifecycle classifier returns {@code standing}
-     *       verbatim regardless of recent PR or job activity.</li>
-     * </ul>
-     *
-     * <p>Stored verbatim in the workstream YAML. {@code null} or empty
-     * defaults to {@code "feature"} on read; an explicit value on a
-     * registration wins over the heuristic. Empty string on update is
-     * treated as a no-change signal so an unrelated update does not silently
-     * downgrade a {@code standing} workstream.</p>
-     */
-    private String kind = "feature";
+    /** The {@code kind} of a single-feature workstream, the default; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_FEATURE = "feature";
+
+    /** The {@code kind} of a workstream whose branch is the trunk; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_ORCHESTRATOR = "orchestrator";
+
+    /** The {@code kind} of a long-lived inbox driver; see {@link WorkstreamLifecycle}. */
+    public static final String KIND_STANDING = "standing";
 
     /** Default git user name for new workstreams. */
     public static final String DEFAULT_GIT_USER_NAME = "Flowtree Coding Agent";
@@ -445,6 +403,30 @@ public class Workstream {
     }
 
     /**
+     * Returns the branch a job on this workstream commits to: the branch it
+     * names, or this workstream's {@link #getDefaultBranch() default} when it
+     * names none ({@code null} or empty).
+     *
+     * @param targetBranch the branch the job names, or {@code null} or empty
+     * @return the job's branch; {@code null} when neither is set
+     */
+    public String branchFor(String targetBranch) {
+        return targetBranch != null && !targetBranch.isEmpty() ? targetBranch : defaultBranch;
+    }
+
+    /**
+     * Returns the repository a job on this workstream checks out: the one it
+     * names, or this workstream's {@link #getRepoUrl() own} when it names none
+     * ({@code null} or empty).
+     *
+     * @param repoUrl the repository the job names, or {@code null} or empty
+     * @return the job's repository; {@code null} when neither is set
+     */
+    public String repoFor(String repoUrl) {
+        return repoUrl != null && !repoUrl.isEmpty() ? repoUrl : getRepoUrl();
+    }
+
+    /**
      * Returns the base branch used as the starting point when creating
      * a new target branch. Defaults to {@code "master"} if not set.
      */
@@ -488,6 +470,30 @@ public class Workstream {
      */
     public String getRepoUrl() {
         return repositories.getRepoUrl();
+    }
+
+    /**
+     * Returns the GitHub {@code owner/repo} slug of the primary repository. See
+     * {@link RepositoryBinding#getGitHubSlug()}.
+     *
+     * @return the slug, or {@code null} when the repository is unset or is not
+     *         hosted on {@code github.com}
+     */
+    public String getGitHubSlug() {
+        return repositories.getGitHubSlug();
+    }
+
+    /**
+     * Lists the open pull requests of this workstream's branch in its primary
+     * and dependent repositories. See {@link RepositoryBinding#openPullRequests}.
+     *
+     * @param pullRequests lists the pull requests of {@code (owner/repo, branch)},
+     *                     returning {@code null} when GitHub could not be asked
+     * @return the open pull requests, or {@code null} when any repository could
+     *         not be checked or the workstream has no branch
+     */
+    public List<PullRequest> openPullRequests(BiFunction<String, String, List<PullRequest>> pullRequests) {
+        return repositories.openPullRequests(defaultBranch, pullRequests);
     }
 
     /**
@@ -771,60 +777,35 @@ public class Workstream {
 
     /**
      * Returns the branch-name prefixes whose jobs may bypass the agent
-     * runtime's permission prompts.
+     * runtime's permission prompts; see {@link PermissionBypassPolicy}.
      *
      * @return the prefixes; empty when no branch is permitted
-     * @see #agentPermissionBypassBranches
      */
     public List<String> getAgentPermissionBypassBranches() {
-        if (agentPermissionBypassBranches == null) {
-            return Collections.emptyList();
-        }
-        return Collections.unmodifiableList(agentPermissionBypassBranches);
+        return permissionBypass.getPrefixes();
     }
 
     /**
      * Sets the branch-name prefixes whose jobs may bypass the agent runtime's
-     * permission prompts.
-     *
-     * <p>Blank entries are dropped rather than stored. An empty prefix is a
-     * prefix of every branch name, so keeping one would turn a typo or a
-     * trailing comma into a silent grant for the whole workstream — the one
-     * mistake this list must not be able to make.</p>
+     * permission prompts. Blank entries are dropped; see
+     * {@link PermissionBypassPolicy#setPrefixes(List)}.
      *
      * @param agentPermissionBypassBranches the prefixes, or {@code null} for none
      */
     public void setAgentPermissionBypassBranches(List<String> agentPermissionBypassBranches) {
-        List<String> copy = new ArrayList<>();
-        if (agentPermissionBypassBranches != null) {
-            for (String prefix : agentPermissionBypassBranches) {
-                if (prefix == null) continue;
-                String trimmed = prefix.trim();
-                if (trimmed.isEmpty()) continue;
-                copy.add(trimmed);
-            }
-        }
-        this.agentPermissionBypassBranches = copy;
+        permissionBypass.setPrefixes(agentPermissionBypassBranches);
     }
 
     /**
      * Returns whether a job targeting {@code branch} may bypass the agent
-     * runtime's interactive permission prompts.
-     *
-     * <p>True when {@code branch} starts with any configured prefix. A job
-     * with no target branch is never permitted: the grant is scoped to work
-     * that lands somewhere reviewable, and a branchless job has nowhere for
-     * the change to be reviewed.</p>
+     * runtime's interactive permission prompts; see
+     * {@link PermissionBypassPolicy#permits(String)}.
      *
      * @param branch the job's target branch; may be {@code null}
      * @return {@code true} when the bypass applies to this branch
      */
     public boolean permitsAgentPermissionBypass(String branch) {
-        if (branch == null || branch.isEmpty()) return false;
-        for (String prefix : getAgentPermissionBypassBranches()) {
-            if (branch.startsWith(prefix)) return true;
-        }
-        return false;
+        return permissionBypass.permits(branch);
     }
 
     /**
@@ -908,7 +889,7 @@ public class Workstream {
         factory.setMaxTurns(maxTurns);
         factory.setMaxBudgetUsd(maxBudgetUsd);
 
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) {
             factory.setTargetBranch(branch);
             factory.setPushToOrigin(pushToOrigin);
@@ -939,7 +920,7 @@ public class Workstream {
      */
     public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);
-        String branch = targetBranch != null ? targetBranch : defaultBranch;
+        String branch = branchFor(targetBranch);
         if (branch != null) factory.setTargetBranch(branch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
         if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());
@@ -1037,7 +1018,7 @@ public class Workstream {
      * but their job history and memories remain queryable.
      */
     public boolean isArchived() {
-        return archived;
+        return lifecycle.isArchived();
     }
 
     /**
@@ -1049,7 +1030,7 @@ public class Workstream {
      * @param archived {@code true} to mark archived, {@code false} to restore
      */
     public void setArchived(boolean archived) {
-        this.archived = archived;
+        lifecycle.setArchived(archived);
     }
 
     /**
@@ -1203,38 +1184,21 @@ public class Workstream {
     }
 
     /**
-     * Returns the workstream's classification for archival triage.
+     * Returns the workstream's classification for archival triage; see
+     * {@link WorkstreamLifecycle}.
      *
      * @return one of {@code "feature"}, {@code "orchestrator"},
      *         {@code "standing"}; never {@code null}; defaults to
      *         {@code "feature"} when the workstream has no explicit value
      */
     public String getKind() {
-        if (kind == null || kind.isEmpty()) return "feature";
-        return kind;
+        return lifecycle.getKind();
     }
-
-    // TODO(review): getRawKind() is unused — LifecycleClassifier.classify() only calls
-    // getKind(), never getRawKind(). Either wire it into the classifier or delete it.
-    /**
-     * Returns the raw {@code kind} value as stored on this workstream,
-     * without applying the {@code "feature"} default that {@link #getKind()}
-     * applies. In practice this never differs from {@link #getKind()}:
-     * {@code kind} is initialized to {@code "feature"}, and every setter and
-     * update path normalizes a {@code null} or empty value to
-     * {@code "feature"} before storing it, so an "explicitly cleared" empty
-     * string is not representable here.
-     *
-     * @return the raw {@code kind} string; never {@code null} or empty
-     */
-    public String getRawKind() { return kind; }
 
     /**
      * Sets the workstream's classification. Empty string clears the field
      * so the next read falls back to {@code "feature"}; any other value is
-     * validated against the known set and rejected on a typo so an operator
-     * does not silently end up with an unknown classification that the
-     * lifecycle classifier cannot map.
+     * validated against {@link #getKnownKinds()}.
      *
      * @param kind one of {@code "feature"}, {@code "orchestrator"},
      *             {@code "standing"}; {@code null} or empty clears it
@@ -1242,18 +1206,7 @@ public class Workstream {
      *         recognised classifications
      */
     public void setKind(String kind) {
-        if (kind == null || kind.isEmpty()) {
-            this.kind = "feature";
-            return;
-        }
-        if (!"feature".equals(kind)
-                && !"orchestrator".equals(kind)
-                && !"standing".equals(kind)) {
-            throw new IllegalArgumentException(
-                "Unknown workstream kind: '" + kind
-                + "'. Expected 'feature', 'orchestrator', or 'standing'.");
-        }
-        this.kind = kind;
+        lifecycle.setKind(kind);
     }
 
     /**
@@ -1264,7 +1217,34 @@ public class Workstream {
      * @return immutable set of the three valid classifications
      */
     public static Set<String> getKnownKinds() {
-        return Set.of("feature", "orchestrator", "standing");
+        return WorkstreamLifecycle.KNOWN_KINDS;
+    }
+
+    /**
+     * Returns whether this workstream's {@code kind} names one that outlives
+     * any one pull request ({@code standing} or {@code orchestrator}) rather
+     * than a single {@code feature} branch; see
+     * {@link WorkstreamLifecycle#isLongLived()}.
+     *
+     * @return {@code true} for every kind but {@code feature}
+     */
+    public boolean isLongLived() {
+        return lifecycle.isLongLived();
+    }
+
+    /**
+     * Names what exempts this workstream from archival: a long-lived
+     * {@code kind} names itself, and a {@code feature} workstream holding the
+     * planner tracker role is exempt as {@link TrackerRoles#PLANNER}. Archive
+     * triage and the offer made when a pull request merges both ask this one
+     * question, so they cannot disagree about a workstream.
+     *
+     * @return {@code "standing"}, {@code "orchestrator"} or {@code "planner"},
+     *         or {@code null} when the workstream is not exempt
+     */
+    public String getArchivalExemption() {
+        if (isLongLived()) return getKind();
+        return trackerCapabilities.contains(TrackerRoles.PLANNER) ? TrackerRoles.PLANNER : null;
     }
 
     /**
@@ -1443,7 +1423,7 @@ public class Workstream {
         boolean pipelineCapable = getRepoUrl() != null && !getRepoUrl().isEmpty();
         json.append(",\"hasPlanningDocument\":").append(planningDocument != null && !planningDocument.isEmpty());
         json.append(",\"pipelineCapable\":").append(pipelineCapable);
-        if (archived) {
+        if (isArchived()) {
             json.append(",\"archived\":true");
         }
         if (dispatchCapable) {
@@ -1460,7 +1440,7 @@ public class Workstream {
             json.append(",\"dormantForCompletionListeners\":true");
         }
         // kind is omitted when it is the default ("feature") so the common case adds no noise.
-        if (!"feature".equals(getKind())) {
+        if (isLongLived()) {
             json.append(",\"kind\":\"").append(JsonFieldExtractor.escapeJson(getKind())).append("\"");
         }
 

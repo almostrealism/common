@@ -51,6 +51,39 @@ public class MyTest extends TestSuiteBase {
 }
 ```
 
+## Testing That Two Paths Are One Program
+
+When two API methods can express the same request, they must build one computation
+(see "One Request, One Program" in `compute/CLAUDE.md`). **Agreement of their values is
+not an equivalence test.** Two different kernel programs can produce the same output on
+every sample vector and still differ in floating-point order, tie and NaN handling,
+gradient, memory and speed, on any backend. A test that evaluates both paths and compares
+the results cannot tell one program from two.
+
+Test the structure with `assertSameProgram` from `ProgramTestFeatures` (every
+`TestSuiteBase` test has it). It asserts that the two producers are the same computation
+class, that they have the same non-null `Signature`, and that compiling each through the
+normal optimized path (with the instruction cache evicted in between) produces the same
+generated source and argument layout, as the operation profile read by the profile
+analyzer records them. Identifiers the code generator numbers per compilation are
+renumbered before the comparison (`OperationSource.canonicalForm()`).
+
+```java
+public class MyTest extends TestSuiteBase {
+    @Test(timeout = 60000)
+    public void singlePositionIsIndexOfMax() {
+        PackedCollection values = new PackedCollection(shape(32)).randnFill();
+        assertSameProgram(indexOfMax(cp(values)), indicesOfMax(cp(values), 1));
+    }
+}
+```
+
+`assertDifferentProgram` records that two paths still build different programs, as the
+audit evidence in `CollectionRequestAuditTests` does. It compares generated source only:
+a different class, signature or argument name is not enough, and a producer with no
+signature or no compiled program fails the assertion. It is never a reason to keep two programs: a pair it accepts is a defect to fix by making one
+path dispatch to the other, after which the test changes to `assertSameProgram`.
+
 ## Test Output Logging
 
 Use `Console` and `OutputFeatures` for file logging:

@@ -383,9 +383,19 @@ public class Product<T extends Number> extends NAryExpression<T> {
 		return deltaUnlessTarget(target, result);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A floating-point product is flattened in place: each nested product is replaced by its
+	 * own factors at the position it occupied, so the factors keep the order they were written
+	 * in (see {@link NAryExpression#combinationOrder(List, boolean)}). An integer product lists
+	 * the factors of its nested products first, since integer multiplication gives the same
+	 * value in any order.</p>
+	 */
 	@Override
 	public List<Expression<?>> flatten() {
 		List<Expression<?>> flat = super.flatten();
+		if (isFP()) return mergeOperands(Product.class, flat);
 
 		List<Expression<?>> terms = flat.stream()
 				.filter(e -> e instanceof Product)
@@ -490,10 +500,10 @@ public class Product<T extends Number> extends NAryExpression<T> {
 				operands.add(c);
 			}
 		} else {
-			operands = Stream.of(values)
+			fp = Stream.of(values).anyMatch(Expression::isFP);
+			operands = combinationOrder(Stream.of(values)
 					.filter(e -> e.intValue().orElse(-1) != 1)
-					.sorted(depthOrder())
-					.collect(Collectors.toList());
+					.collect(Collectors.toList()), fp);
 		}
 
 		if (operands.isEmpty()) return new IntegerConstant(1);
@@ -510,7 +520,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 		if (merged != null) return merged;
 
 		if (enableSort)
-			operands = operands.stream().sorted(depthOrder()).collect(Collectors.toList());
+			operands = combinationOrder(operands, fp);
 
 		if (operands.size() == 2 && operands.get(0) instanceof ArithmeticGenerator && operands.get(1).longValue().isPresent()) {
 			return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));

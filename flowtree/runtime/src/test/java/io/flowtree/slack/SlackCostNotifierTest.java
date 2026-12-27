@@ -632,7 +632,7 @@ public class SlackCostNotifierTest extends TestSuiteBase {
             // (FlowTreeApiEndpoint#handleSubmit), so the row exists when the
             // notifier persists the thread ts onto it.
             store.recordJobSubmitted("job-restart", workstream.getWorkstreamId(),
-                "Survive a restart", null, null, Instant.now());
+                "Survive a restart", null, null, Instant.now(), null, null);
 
             // Before the restart: a notifier submits the job, posts the
             // submission message and persists its thread ts.

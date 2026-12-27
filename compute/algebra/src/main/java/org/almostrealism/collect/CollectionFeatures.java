@@ -30,9 +30,11 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
+import org.almostrealism.collect.computations.CollectionRowGatherComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
+import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.collect.computations.IndexOfPositionComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.ReshapeProducer;
@@ -297,19 +299,17 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * Returns the positions of the {@code k} largest values of a vector, largest first, as a
 	 * {@code [k]} collection.
 	 *
-	 * <p>The selection is made by rank rather than by repeated searches, so its expression does
-	 * not grow with {@code k}. The rank of position {@code i} is the number of positions that
-	 * beat it: those holding a larger value, and those holding an equal value at an earlier
-	 * position, so every position has a distinct rank and ties go to the earlier position. Slot
-	 * {@code s} of the result is the one position whose rank is {@code s}. The comparisons form
-	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
-	 * hundred candidates).</p>
+	 * <p>Position {@code i} ranks above position {@code j} when it holds a larger value, or an
+	 * equal value and {@code i < j}: equal values are chosen in position order, so ties go to the
+	 * earlier position. Slot {@code s} of the result holds the position of rank {@code s}.</p>
 	 *
-	 * <p>For {@code k = 1} this method <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}:
-	 * it returns the {@code indexOfMax} computation of the vector, not a rank grid that happens to
-	 * select the same position. Asking for the single largest position therefore yields one
-	 * computation, one kernel program and one gradient rule, whichever of the two methods asks
-	 * for it. The rank grid is built only when more than one position is requested.</p>
+	 * <p>Every {@code k} is the same computation: the {@link IndexOfMaxComputation} of the vector
+	 * searching for {@code k} positions, one pass over the vector that keeps the {@code k} best
+	 * positions seen so far ({@code size * k} comparisons, no intermediate storage). For
+	 * {@code k = 1} this method therefore <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}
+	 * of the vector: the same computation class, signature, kernel program and gradient rule. An
+	 * input of any shape traversed as one group is searched as it is, just as {@code indexOfMax}
+	 * searches it; an input traversed at a later axis is read as one vector by reshaping it.</p>
 	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
@@ -322,24 +322,8 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		if (k == 1) {
-			TraversalPolicy vector = shape(size);
-			return indexOfMax(vector.equals(shape(input)) ? input : reshape(vector, input));
-		}
-
-		CollectionProducer positions = integers(0, size).traverse(0);
-		CollectionProducer other = repeat(size, reshape(shape(size), input)).traverse(0);
-		CollectionProducer own = other.transpose();
-		CollectionProducer otherPosition = repeat(size, positions).traverse(0);
-		CollectionProducer ownPosition = otherPosition.transpose();
-		CollectionProducer earlier = greaterThan(ownPosition, otherPosition, c(1.0), c(0.0));
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(1).sum().reshape(shape(size));
-
-		CollectionProducer slot = repeat(size, integers(0, k).traverse(0)).traverse(0).transpose();
-		CollectionProducer chosen = equals(repeat(k, rank), slot, repeat(k, positions), c(0.0));
-		return chosen.traverse(1).sum().reshape(shape(k));
+		boolean singleGroup = shape(input).getTraversalAxis() == 0;
+		return new IndexOfMaxComputation(singleGroup ? input : reshape(shape(size), input), k);
 	}
 
 	/**
@@ -348,11 +332,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * last axis, so a {@code [rows, size]} input makes {@code k} choices in each of its rows at once,
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
-	 * <p>The choice is made by rank, as {@link #indicesOfMax(Producer, int)} makes it for one vector:
-	 * the rank of position {@code i} of a row is the number of positions of the same row holding a
-	 * larger value, or an equal value at an earlier position, so ties go to the earlier position and
-	 * exactly {@code k} positions of every row are marked. The comparisons form a
-	 * {@code [rows, size, size]} grid.</p>
+	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
+	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
+	 * row is the number of positions of the same row holding a larger value, or an equal value at an
+	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
+	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -460,8 +444,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * zero-padded to the output shape and summed.</p>
 	 *
 	 * <p>Inputs too many for one kernel of the context the concatenation compiles for to
-	 * take as arguments are concatenated in groups, each computed by a kernel of its own (see
-	 * {@link CollectionConcatenateComputation#create(TraversalPolicy, int, Producer[])}).</p>
+	 * take as arguments are concatenated in groups, each computed by a kernel of its own, when
+	 * the concatenation is optimized for that context (see
+	 * {@link CollectionConcatenateComputation#optimize(io.almostrealism.compute.ProcessContext)}).</p>
 	 *
 	 * <p>An input with fewer dimensions than {@code shape} is a single item, repeated over
 	 * the leading dimensions of {@code shape} it lacks (see
@@ -526,7 +511,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			// index-select computation applies. (A shorter total leaves an implicit
 			// zero tail that the select form does not represent; only the padded
 			// sum below preserves that.)
-			return CollectionConcatenateComputation.create(shape, axis, producers);
+			return new CollectionConcatenateComputation(shape, axis, producers);
 		}
 
 		return add(IntStream.range(0, shapes.size())
@@ -645,6 +630,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link Integer#MAX_VALUE} elements cannot be addressed exactly and is rejected here,
 	 * rather than read at a wrapped offset.</p>
 	 *
+	 * <p>A gather from a concatenation of more large inputs than one kernel can read reads only
+	 * the groups of inputs holding the chosen rows, without materializing the concatenation (see
+	 * {@link CollectionRowGatherComputation}).</p>
+	 *
 	 * @param shape the output shape, whose last axis is the row length
 	 * @param collection the collection to read rows from, laid out as consecutive rows
 	 * @param rowIndex the producer of one row position per output row
@@ -657,14 +646,7 @@ public interface CollectionFeatures extends GradientFeatures {
 											   Producer<PackedCollection> rowIndex) {
 		shape(collection).requireIntegerAddressable("rows");
 
-		long rowLength = shape.length(shape.getDimensions() - 1);
-		return new DefaultTraversableExpressionComputation("rowAtIndex", shape,
-				true,
-				args -> CollectionExpression.create(shape, idx -> {
-					Expression<Integer> row = args[2].getValueAt(idx.divide(rowLength)).toInt();
-					return args[1].getValueAt(row.multiply(rowLength).add(idx.imod(rowLength)));
-				}),
-				collection, rowIndex);
+		return new CollectionRowGatherComputation(shape, collection, rowIndex);
 	}
 
 	/**

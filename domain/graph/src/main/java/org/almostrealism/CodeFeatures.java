@@ -20,7 +20,6 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.DataContext;
 import io.almostrealism.code.ProducerComputation;
-import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfile;
@@ -44,10 +43,7 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
 import org.almostrealism.hardware.ComputerFeatures;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.Input;
-import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.hardware.computations.Assignment;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.time.TemporalFeatures;
@@ -299,27 +295,6 @@ public interface CodeFeatures extends LayerRoutingFeatures,
 	 */
 	default <T> Producer<T> value(int memLength, int argIndex) {
 		return Input.value(memLength, argIndex);
-	}
-
-	@Override
-	default Supplier<Runnable> copy(String name, Producer<? extends MemoryData> source,
-									Producer<? extends MemoryData> target, int length) {
-		TraversalPolicy sourceShape = source instanceof Shape ? ((Shape) source).getShape() : null;
-		TraversalPolicy targetShape = target instanceof Shape ? ((Shape) target).getShape() : null;
-
-		if (sourceShape != null && sourceShape.getTotalSizeLong() < length) {
-			throw new IllegalArgumentException();
-		} else if (targetShape != null && targetShape.getTotalSizeLong() < length) {
-			throw new IllegalArgumentException();
-		}
-
-		if (enableAssignmentCopy) {
-			if (sourceShape != null) source = traverseEach((Producer<PackedCollection>) source);
-			if (targetShape != null) target = traverseEach((Producer<PackedCollection>) target);
-			return new Assignment(1, target, source);
-		} else {
-			return new MemoryDataCopy(name, source, target, length);
-		}
 	}
 
 	/**

@@ -39,7 +39,7 @@ import java.nio.ByteBuffer;
  * <p>Integer systems carry whole numbers only; asking one for a floating-point property
  * ({@link #epsilon}, {@link #minValue}, {@link #typeName}, the {@code stringFor*} formatters) is a
  * programming error and throws, which {@link #isFloatingPoint()} lets a caller avoid. Integer values
- * are read exactly to a host {@code double}: every {@code int32} is exact, and an {@code int64} is
+ * are read exactly to a host {@code double}: every {@code uint8} and {@code int32} is exact, and an {@code int64} is
  * exact up to &plusmn;2<sup>53</sup> ({@link #MAX_EXACT_INTEGER}); a value past that is rejected
  * ({@link #requireExactLong}) rather than silently rounded. Once a collection migrates to an FP32
  * compute device its values are exact only up to 2<sup>24</sup>, as every value in an FP32 collection
@@ -80,6 +80,13 @@ public enum NumberSystem implements Precision, BinaryLayout {
 		@Override
 		public double decode(ByteBuffer buffer, int at) {
 			return buffer.getDouble(at);
+		}
+	},
+	/** Unsigned 8-bit integer. Every value, 0 to 255, is exact in every floating-point system. */
+	U8(1, false, false, null, null, 0.0, 0.0, 0.0) {
+		@Override
+		public double decode(ByteBuffer buffer, int at) {
+			return Byte.toUnsignedInt(buffer.get(at));
 		}
 	},
 	/** Signed 32-bit integer. Every value is exact in a {@code double}. */
@@ -238,47 +245,83 @@ public enum NumberSystem implements Precision, BinaryLayout {
 		return stringForInt(Math.toIntExact(l));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A non-finite value is rendered as the IEEE-754 division that produces it,
+	 * {@code (1.0 / 0.0)}, {@code (-1.0 / 0.0)} or {@code (0.0 / 0.0)}, since none of the
+	 * target languages has a literal for it that they all share. A finite value too large for
+	 * a precision narrower than {@link #F64} saturates to the furthest finite value of its
+	 * sign.</p>
+	 */
 	@Override
 	public String rawStringForDouble(double d) {
 		requireFloatingPoint("double literal");
-		if (bytes < 8) {
-			Float f = (float) d;
-			if (f.isInfinite()) {
+		if (!Double.isFinite(d)) {
+			return nonFiniteDivision(d, false);
+		} else if (bytes < 8) {
+			float f = (float) d;
+			if (Float.isInfinite(f)) {
 				return String.valueOf(f > 0 ? Float.MAX_VALUE : -Float.MAX_VALUE);
-			} else if (f.isNaN()) {
-				return "0.0";
 			}
 
-			return String.valueOf((float) d);
-		} else {
-			Double v = d;
-			if (v.isInfinite()) {
-				return String.valueOf(v > 0 ? Double.MAX_VALUE : -Double.MAX_VALUE);
-			} else if (v.isNaN()) {
-				return "0.0";
-			}
-
-			return String.valueOf(d);
+			return String.valueOf(f);
 		}
+
+		return String.valueOf(d);
 	}
 
 	@Override
 	public String stringForDouble(double d) {
-		String raw = rawStringForDouble(d);
-		return bytes >= 8 ? raw : raw + "f";
+		if (!Double.isFinite(d)) {
+			requireFloatingPoint("double literal");
+			return nonFiniteDivision(d, true);
+		}
+
+		return rawStringForDouble(d) + literalSuffix();
+	}
+
+	/**
+	 * Returns the suffix a floating-point literal of this system carries in generated source:
+	 * none for {@link #F64}, and {@code f} for every narrower precision.
+	 *
+	 * @return the literal suffix
+	 */
+	private String literalSuffix() {
+		return bytes >= 8 ? "" : "f";
+	}
+
+	/**
+	 * Renders a non-finite value as the floating-point division that yields it under IEEE-754:
+	 * a signed one over zero for an infinity, and zero over zero for {@code NaN}.
+	 *
+	 * <p>A compiler that assumes finite math does not keep such a constant. The native backend
+	 * does, but Metal kernels are compiled with fast math, and there a non-finite constant
+	 * (in this form or as {@code INFINITY}, {@code NAN} or a reinterpreted bit pattern) reads
+	 * as {@code 0.0}.</p>
+	 *
+	 * @param d        the non-finite value
+	 * @param suffixed whether both operands carry this system's {@link #literalSuffix() literal suffix}
+	 * @return the parenthesised division
+	 */
+	private String nonFiniteDivision(double d, boolean suffixed) {
+		String suffix = suffixed ? literalSuffix() : "";
+		String numerator = Double.isNaN(d) ? "0.0" : (d > 0 ? "1.0" : "-1.0");
+		return "(" + numerator + suffix + " / 0.0" + suffix + ")";
 	}
 
 	/**
 	 * Returns the narrowest floating-point {@link Precision} that holds every value of this system
 	 * exactly, which is the precision a reader's memory must have for the values to survive being read
 	 * into it: {@link #BF16} needs {@link Precision#FP32} because its exponent range exceeds
-	 * {@link Precision#FP16}'s, and both integer systems need {@link Precision#FP64}, since an FP32
-	 * value is exact only up to 2<sup>24</sup>.
+	 * {@link Precision#FP16}'s, {@link #U8} fits {@link Precision#FP16}, and the wider integer systems
+	 * need {@link Precision#FP64}, since an FP32 value is exact only up to 2<sup>24</sup>.
 	 *
 	 * @return the precision
 	 */
 	public Precision storagePrecision() {
 		switch (this) {
+			case U8:
 			case F16:
 				return Precision.FP16;
 			case BF16:
@@ -316,12 +359,12 @@ public enum NumberSystem implements Precision, BinaryLayout {
 					+ " is not a whole number and cannot be stored as " + this);
 		}
 
-		long bound = this == I32 ? Integer.MAX_VALUE : MAX_EXACT_INTEGER;
-		long floor = this == I32 ? Integer.MIN_VALUE : -MAX_EXACT_INTEGER;
+		long bound = Math.min(MAX_EXACT_INTEGER, (1L << (signed ? bits() - 1 : bits())) - 1);
+		long floor = signed ? Math.max(-MAX_EXACT_INTEGER, -1L << (bits() - 1)) : 0;
 		if (value < floor || value > bound) {
 			throw new IllegalArgumentException("the value " + value + " at index " + index
 					+ " is outside the range of " + this + " (" + floor + " to " + bound + ")"
-					+ (memoryBytes < Long.BYTES ? "; the collection holds " + memoryBytes
+					+ (memoryBytes < storagePrecision().bytes() ? "; the collection holds " + memoryBytes
 						+ "-byte values, which cannot represent every " + this + " value exactly, so it"
 						+ " may have been rounded out of range when it was stored" : ""));
 		}
