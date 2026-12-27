@@ -55,7 +55,8 @@ the owner is asked to set a checkpoint (F, question Q1).
 **What the owner is asked now.** Four questions must be answered before any code starts (Q1-Q4).
 The others have defaults that work can proceed on (F).
 
-Terms: *content identifier* is the MD5 of an audio file's bytes. *Wave record* is a stored
+Terms: *content identifier* is the MD5 of an audio file's bytes. A record that never had a file,
+such as a drawing, has a generated identifier in the same field (B.6). *Wave record* is a stored
 `WaveDetailData`. *Entry* is a stored `LibraryEntry` (B.2). *Released* means written by the
 last release, which built on tag `0.78` of this repository. *Development build* means anything
 built from this repository after that tag. `audio.proto` means
@@ -178,7 +179,7 @@ instrument, key, tempo, origins) **[approximate: a name-based search, not a type
 | Similarity | `AudioLibrary.java:442, 459, 1022, 1091, 1243`; `audio/similarity/SimilaritySearch.java:79-159` | Graph nodes are wave records. Correct for sound similarity |
 | Clean-up | `AudioLibrary.java:1336`; `LibraryRecords.java:375-390` | An entry exists because a file or `persistent` keeps it |
 | Origins | `audio/LibraryOrigins.java`; `AudioLibrary.java:956`; `ProtobufWaveDetailsStore.java:667-830` | An origin needs a wave record, so early ones wait in a side file |
-| Groups | `persistence/AudioLayerGroupLibrary.java:182, 419, 498-522, 947-953` | Groups are few: each call reads every stored group, and `groupsIn` does so for each directory |
+| Groups | `persistence/AudioLayerGroupLibrary.java:182, 419, 498-522, 947-953` | Groups are few: `groupsIn` (498) reads every stored group for each directory. The claimed paths (182) and captured pitches (419) are cached, but worked out again from every stored group after each save and each change of the file index |
 | Loose files | `AudioLayerGroupLibrary.java:319-342` | A group made for a file is recognised by *not* being stored |
 | Prototypes | `studio/discovery/PrototypeDiscovery.java:166-182, 303-311, 408-457` | Scans wave records |
 
@@ -206,8 +207,10 @@ WaveDetailData store  =  cache keyed by content identifier
                          (sample facts, spectra, features, embeddings, similarity)
 ```
 
-An entry refers to audio only by content identifier. Losing the wave cache costs computing time;
-losing an entry loses a person's work. The two therefore have separate stores and separate
+An entry refers to audio only by content identifier. Losing the wave cache costs computing time,
+with one exception: a record with no file (a drawing or a generated source) is the only copy of its
+data, so the wave store must not be treated as disposable for those. Losing an entry loses a
+person's work. The two therefore have separate stores and separate
 durability rules. Embedding the tensors in the group was considered and rejected: each correction
 would rewrite the tensors, and a group passed between machines would carry a cache.
 
@@ -428,6 +431,10 @@ LibraryEntry {
   until the clean-up after the release.
 - It is created when the content identifier is first known, before any analysis. An origin is
   written straight to it, so `PendingOrigins` is no longer written.
+- A record with no file that is not kept (`persistent` unset) gets no stored entry. A dependent
+  application includes one, under a new random identifier, each time a drawing is used as a source,
+  and with Q7 each would otherwise leave a hidden entry forever. If something worth keeping is set
+  on such a record, its entry is created then.
 
 **Inline audio.** `AudioLayer.audio` stays permitted: it is a released field, and a
 `WaveDetailData` is now exactly "an identifier and data derived from the audio". The legacy
@@ -442,6 +449,11 @@ audio. Every reference to audio uses the second, and every reader finds audio by
 The entry store keeps an in-memory index from content identifier to the entries and layers that
 refer to it, built when the store opens. `find(contentIdentifier)` and a group's placement in a
 tree use that index instead of scanning all groups.
+
+**Filters by name.** `AudioLayerGroupLibrary.filterValue` (466-474) matches a name filter against
+the group key. That works for a loose file only because `syntheticGroup` uses the file name as key.
+For a plain entry it must use the name of the file found, or a name filter would be matched against
+an MD5. `AudioLayerGroupFilterTest` gains this case (P7b).
 
 **A sample in several groups** (default for Q3):
 
@@ -516,7 +528,11 @@ The new behaviours are switched on per store, so the wave cache and the other st
    store through the codec (`LegacyLibraryMigrator.java:166-185`). Once the codec no longer
    writes properties that would drop them, so the batch migration is folded in: the record's
    class (i) fields go to the wave store and its properties to an entry, through the same
-   legacy reader.
+   legacy reader. `LegacyLibraryMigrator.Result` also lets an application offer to delete the
+   batch files once no record failed to decode (`isPresent`, `remove`). That offer must wait for
+   the completion marker (step 9): until then the files can be the only copy of a property.
+   Two checks that skip a record already in the wave store (`LegacyLibraryMigrator.java:181`,
+   `AudioLibraryMigration.java`) must not also skip its entry.
 5. **Then `pending.origins`** is folded in, creating plain entries where needed.
 6. **On first use as well as in the background.** Asking for a sample that has no entry migrates
    that one immediately, so the library is usable from the start and a property accessor never
@@ -575,7 +591,7 @@ earlier form.
 | Corrections: a value, "none", and one removed | Precedence and revision unchanged; a removed one is estimated again |
 | A sample in two saved groups, one in none; a ranked member of a saved group | B.7; the member's rank survives deleting the group |
 | A saved group with inline audio holding rank and tags | Moved to the layer and `LibraryAudioState` |
-| A development-build rendering with `RenderSettings` 3-5 | Moved to `tempo.stated` and `duration` |
+| A development-build rendering with `RenderSettings` 3-5 | Moved to `tempo.stated`, `duration.stated.measures` and `duration.computed.seconds`; the seconds have no estimator version, because development builds converted them from the measures, so a measurement replaces them |
 | Duration: a measures-only correction over computed seconds | Seconds remain the computed value |
 | Stop after each step of C.3, then continue | The same result as an uninterrupted run |
 | Edit during migration | The edit survives |
@@ -584,6 +600,9 @@ earlier form.
 | Old stores compared before and after | Unchanged, except records rewritten after their entry was durable |
 | What the released version writes | Encoded wave records contain none of 19, 20, 22, 24-30; renderings none of `RenderSettings` 3-5 |
 | Field coverage by descriptor | Every field of the legacy messages is handled by the legacy reader |
+| A record with no file, kept and not kept | An entry only for the kept one; its frequency data is untouched |
+| A name filter over loose files | Selects the same files before and after |
+| The offer to delete old batch files | Withheld until the completion marker exists |
 | Many thousands of small entries | Opening, listing and a single correction stay within a stated bound |
 
 ---
@@ -603,10 +622,10 @@ data if wrong.
 | **P2** | **Java value types.** `Duration`; `stated` in `EstimatedValue`/`OverridableValue`; `LayerProperties`, `LibraryLayer`, `LibraryEntry`, `LibraryAudioState`, `LibraryEntryStore` (interface) in `engine/audio` | Q2, Q4 | `audio/data/EstimatedValue.java`, `OverridableValue.java`, new files in `audio/data/` and a new `audio/library/` package | 1 | No |
 | **P3** | **Codec and legacy reader.** `LayerPropertiesCodec` (protobuf to `LayerProperties` and back), with the estimate, tag and origin helpers moved out of `ProtobufWaveDetailsStore` (which then calls them); `LegacyLibraryReader` (C.6) | P1, P2 | `ProtobufWaveDetailsStore.java` (helpers only), new codec and reader classes | 1 | Low |
 | **P4** | **Entry store.** `ProtobufLibraryEntryStore`: content index, prompt durability, refusal and rebuild on a bad index, compaction; each switched on per store in `ProtobufDiskStore` | P1, P2 | `engine/ml/.../persist/index/ProtobufDiskStore.java`, `DiskStore.java`, new store class | 1.5-2 | **Yes**: every correction is held here |
-| **P5** | **Pattern renderings.** `PatternLayers.rendering` takes a tempo and a duration and writes them to the layer; reading a rendering falls back to `LegacyRenderSettings` when the layer has none | P1 | `PatternLayers.java` and its test | 0.5 | Low |
-| **P6** | **Migration.** `LibraryEntryMigration` built on `LegacyLibraryMigrator`: C.3 steps 1-5, 7 and 9, the marker, failure counting; the batch-file path folded in. Not yet called by `AudioLibrary` | P3, P4 | `LegacyLibraryMigrator.java`, `AudioLibraryMigration.java`, new migration class, C.7 migration tests | 2 | **Yes, the highest** |
+| **P5** | **Pattern renderings.** `PatternLayers.rendering` takes a tempo and a duration and writes them to the layer; reading a rendering falls back to `LegacyRenderSettings` when the layer has none. The present signature of `rendering` stays beside the new one until P8, because the dependent application calls it until its own change merges | P1 | `PatternLayers.java` and its test | 0.5 | Low |
+| **P6** | **Migration.** `LibraryEntryMigration` built on `LegacyLibraryMigrator`: C.3 steps 1-5, 7 and 9, the marker, failure counting; the batch-file path folded in. Not yet called by `AudioLibrary`. The present constructor, `hasLegacyData`, `migrateAsync` and `Result` of `LegacyLibraryMigrator` keep working until the application's switch, which replaces its use of them | P3, P4 | `LegacyLibraryMigrator.java`, `AudioLibraryMigration.java`, new migration class, C.7 migration tests | 2 | **Yes, the highest** |
 | **P7a** | **Records on entries.** `AudioLibrary` with a supplied entry store: plain entries created on include; `WaveDetails` accessors delegate (B.7); `update` writes each store only when changed; analysis writes computed values to layers; origins to entries; completeness split (C.5); clean-up keeps retained entries | P3, P4 | `AudioLibrary`, `LibraryRecords`, `RecordWrites`, `LibraryRecordChanges`, `LibraryOrigins`, `RecordOwnership`, `CompleteIdentifierSet`, `DetailsCache`, `WaveDetails`, `WaveDetailsFactory`, `WaveDetailsJob` | 2-3 | **Yes**: corrections racing analysis |
-| **P7b** | **Groups on entries.** `AudioLayerGroupLibrary` over the entry store: saved-groups-only listing, placement and claims through the content index, B.7 rules 4 and 5 | P3, P4 | `AudioLayerGroupLibrary`, `AudioLayerGroupPersistence`, `ProtobufLayerGroupStore` | 1-1.5 | Medium |
+| **P7b** | **Groups on entries.** `AudioLayerGroupLibrary` over the entry store: saved-groups-only listing, placement and claims through the content index, name filters on plain entries, B.7 rules 4 and 5 | P3, P4 | `AudioLayerGroupLibrary`, `AudioLayerGroupPersistence`, `ProtobufLayerGroupStore` | 1-1.5 | Medium |
 | **P8** | **Cut-over.** `WaveDetailData` 19, 20, 22, 24-30 and `RenderSettings` 3-5 reserved; `PendingOrigins` moved to `audio_legacy.proto`; `encode` stops writing them; pending origins no longer written; C.3 steps 6 and 8 wired into `AudioLibrary`; a library given no entry store uses an in-memory one; `AudioLibraryPersistence.saveLibrary` refuses to write a library with properties (batch files would drop them); G.3 list tightened | P5, P6, P7a, P7b, and the dependent application's switch (D.3) | `audio.proto`, `audio_legacy.proto`, `ProtobufWaveDetailsStore.java`, `AudioLibraryPersistence.java`, the G.3 test | 1-1.5 | **Yes**: from here the old fields are no longer written |
 
 ### D.2 Order and parallel lanes
@@ -713,25 +732,44 @@ wherever the library is concerned.
 should is the owner's choice; withdrawing them too would also withdraw the new form of
 generated patterns, which a dependent application already writes.
 
-**What the release then loses:** every feature that stores an instrument, key or tempo, or a
-correction of one, and every record of where a sample came from. Those features must be switched
-off or kept in memory only. A generated pattern's tempo and length are not stored beside its
-rendering. Libraries of development builds lose those values when a record is next rewritten.
+**Generated patterns need an exception.** The last release of the dependent application stored a
+pattern's tempo, measures and seconds in a record of its own. Withdrawing `RenderSettings` 3-5 and
+putting nothing in their place would be a step back from that release. Suggested: keep `Duration`,
+`DurationEstimate`, `TempoEstimate` (with `TempoValue` and `NoValue`) and `AudioLayer` 12-13, ship
+P5, and withdraw only the uses on `WaveDetailData`. Those fields are already in the right place, so
+this does not weaken the aim of the fallback. Without the exception the application must go back to
+its old pattern file.
 
-**What it saves:** P2-P8 and the application's switch. The fallback itself is about one day:
-remove the fields, gate the features, adjust the codec and tests.
+**What the release then loses:** every feature that stores a key or tempo of a sample, or a
+person's correction of its key, tempo or instrument, and every record of where a sample came from.
+No production code writes a computed instrument (`WaveDetails.setComputedInstrument` is called only
+when a record is decoded), so types suggested from tags are unaffected. Those features must be
+switched off or kept in memory only. Without the exception above, a generated pattern's tempo and
+length are not stored beside its rendering. Libraries of development builds lose those values when
+a record is next rewritten.
 
-**The latest clean point** is before P8 merges. Until then nothing written by this work changes
-what a released version would write: P1 is additive and P2-P7 are unused without an entry store.
-After P8, falling back means reverting P8 as well. After the release candidate is cut, there is
-no clean fallback: either format, once released, must be read for as long as C.6 says. In
-calendar terms the decision must be taken at least one working day plus a review before the
-release candidate is cut (Q1).
+**What it saves:** P2-P8 (except P5, with the exception above) and the application's switch. The
+fallback itself is about one day: remove the fields, gate the features, adjust the codec and tests.
+
+**The latest clean point** is before the application's switch (D.3) merges, which is one step
+before P8. Until then P1 is additive and P2-P4, P6 and P7 are unused without an entry store. P5 and
+the application's use of it do change what is written, to the fields the exception above keeps.
+After the switch, development builds keep corrections in entries, so falling back means reverting
+the switch, and P8 if it has merged, and losing corrections made in between. After the release
+candidate is cut, there is no clean fallback: either format, once released, must be read for as
+long as C.6 says. In calendar terms the decision must be taken at least one working day plus a
+review before the release candidate is cut (Q1).
 
 ### E.4 Recommendation
 
 Move forward. Start P1 and P2 as soon as Q2-Q4 are answered, and set the checkpoint of Q1. If
 the checkpoint is missed, take the fallback rather than shipping a part of this plan.
+
+This recommendation depends on the release date moving. P6 and P7a finish on day 4 at the earliest
+(D.2), so the default checkpoint of Q1 can only be met if the release candidate is cut on day 6 or
+later, and the trial itself starts on day 6. If the planned date is fixed, the default leads to the
+fallback, and it is better to choose the fallback at the start than to begin work that will be set
+aside.
 
 ---
 
@@ -746,7 +784,7 @@ wave record. The first version's questions on Java module placement (now B.7) an
 
 | # | Question | Default if no answer comes | Cost to change later |
 |---|---|---|---|
-| **Q1** | What is the checkpoint date for taking the fallback (E.3), and may the release date move if the plan does not fit? | The checkpoint is two working days before the release candidate is cut; if P6 and P7a are not merged and green by then, the fallback is taken | None before the checkpoint |
+| **Q1** | What is the checkpoint date for taking the fallback (E.3), and may the release date move if the plan does not fit? | The checkpoint is two working days before the release candidate is cut; if P6 and P7a are not merged and green by then, the fallback is taken. If the date does not move, this default means the fallback (E.4) | None before the checkpoint |
 | **Q2** | How is a value known by the process that made the layer stored? (a) a `stated` slot; (b) `computed` with a reserved version such as "render"; (c) `user` | **(a)** | After the release: a migration of every rendering |
 | **Q3** | Where do a sample's properties live when it is in several groups? (a) on each group's layer, kept equal, plain entry only when no group holds it (B.7); (b) one plain entry per sample, always, group layers only overriding | **(a)**: a group is complete when it moves to another machine | After the release: a migration of every saved group |
 | **Q4** | Where do rank, retention and history go? (a) `LibraryEntry` and `LibraryAudioState`, per content identifier (B.2); (b) on `AudioLayerGroup` or `AudioLayer`; (c) derive retention | **(a)** | After the release: a migration of every entry |
@@ -757,7 +795,7 @@ wave record. The first version's questions on Java module placement (now B.7) an
 |---|---|---|---|---|
 | **Q5** | Do `RenderSettings.channels` and `channel_name` stay? | Yes, as a note of how the render was made | Removing them later leaves two reserved numbers | P8 |
 | **Q6** | Do groups get a `name` separate from `key`? | Yes (field 5); without a name the key is shown as today | None: an unused optional field | P1 (free either way) |
-| **Q7** | Do deleted files keep their entry? | Yes, hidden, so properties return with the file | Removing hidden entries later is a clean-up, not a migration | P7a |
+| **Q7** | Do deleted files keep their entry? | Yes, hidden, so properties return with the file. Records that never had a file and are not kept get no entry (B.6) | Removing hidden entries later is a clean-up, not a migration | P7a |
 | **Q8** | How long is the old form readable? | Until the owner retires it | None | After the release |
 | **Q9** | Is duration resolved per component or as a whole value? | Per component (B.4) | None: the stored form is the same | P2 |
 | **Q10** | Who supplies beats per measure? | The caller; a meter property on the layer later if needed | Additive | P2 |
