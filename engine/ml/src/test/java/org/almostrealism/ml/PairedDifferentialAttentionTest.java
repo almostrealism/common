@@ -22,6 +22,8 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.NormalizationType;
@@ -38,6 +40,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
@@ -583,6 +586,26 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		Assert.assertNotSame(map, forwarded(scale(maps, 1, constant(shape(1, 2), 0.5)), map));
 		Assert.assertNotSame(map, forwarded(scale(maps, 0.5), map));
 		Assert.assertNotSame(map, forwarded(scale(maps, 1, ones, List.of(PackedCollection.of(1.0))), map));
+	}
+
+	/**
+	 * A scale of the whole input by a single factor is the same block whichever entry point builds it:
+	 * a factor of the constant one is a pass-through from the producer overload and from the PDSL
+	 * {@code scale(f)} built-in, as it is from the numeric overload, and any other factor computes.
+	 */
+	@Test(timeout = 60000)
+	public void constantOneScaleIsAPassThroughFromEveryEntryPoint() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		Producer<PackedCollection> map = cp(new PackedCollection(maps));
+
+		Assert.assertSame(map, forwarded(scale(maps, c(1.0)), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, c(0.5)), map));
+
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(
+				"layer unit() {\n    scale(1.0)\n}\nlayer half() {\n    scale(0.5)\n}\n");
+		Assert.assertSame(map, forwarded(loader.buildLayer(program, "unit", maps, new HashMap<>()), map));
+		Assert.assertNotSame(map, forwarded(loader.buildLayer(program, "half", maps, new HashMap<>()), map));
 	}
 
 	/**

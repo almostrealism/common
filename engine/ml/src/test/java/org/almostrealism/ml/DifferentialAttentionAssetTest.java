@@ -554,7 +554,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 	 * including the four vectors of the learned lambda that the entries share, the sum of the gradients
 	 * the entries give it.
 	 */
-	@Test(timeout = 300000)
+	@Test(timeout = 120000)
 	public void batchedGradientsAreTheSumOverTheEntries() {
 		int batch = 2;
 		int size = SEQ_LEN * DIM;

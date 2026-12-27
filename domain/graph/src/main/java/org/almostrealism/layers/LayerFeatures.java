@@ -39,7 +39,6 @@ import org.almostrealism.model.DefaultBlock;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.OptionalDouble;
 import java.util.Random;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -1327,9 +1326,27 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *         {@code scale} is one
 	 */
 	default Block scale(TraversalPolicy shape, double scale, ComputeRequirement... requirements) {
-		if (scale == 1.0) return passThrough(shape);
+		return scale(shape, c(scale), requirements);
+	}
 
-		return layer("scale", shape, shape, input -> multiply(c(input).each(), c(scale)), requirements);
+	/**
+	 * Creates a scaling layer that multiplies every element of the given input shape by a single
+	 * factor, a producer of one value. A factor {@link Algebraic#getConstant(Object) known to be the
+	 * constant} one changes nothing, so the result is then a pass-through that builds no operation of
+	 * its own, as {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)} gives for
+	 * per-position factors of one.
+	 *
+	 * @param shape        the input and output shape
+	 * @param factor       the factor, a producer of a single value
+	 * @param requirements optional compute requirements
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         {@code factor} is the constant one
+	 */
+	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
+						ComputeRequirement... requirements) {
+		if (Algebraic.isConstant(1.0, factor)) return passThrough(shape);
+
+		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), requirements);
 	}
 
 	/**
@@ -1401,8 +1418,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 */
 	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
 						List<PackedCollection> weights, ComputeRequirement... requirements) {
-		OptionalDouble constant = Algebraic.getConstant(broadcast(shape, axis, factors));
-		if (weights.isEmpty() && constant.isPresent() && constant.getAsDouble() == 1.0) {
+		if (weights.isEmpty() && Algebraic.isConstant(1.0, broadcast(shape, axis, factors))) {
 			return passThrough(shape);
 		}
 

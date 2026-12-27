@@ -208,6 +208,18 @@ public interface Algebraic extends Computable {
 	}
 
 	/**
+	 * Returns whether this is known to be the given constant everywhere: whether
+	 * {@link #getConstant()} holds exactly {@code constant}.
+	 *
+	 * @param constant the constant to compare against
+	 * @return {@code true} if every value is known to be {@code constant}
+	 */
+	default boolean isConstant(double constant) {
+		OptionalDouble value = getConstant();
+		return value.isPresent() && value.getAsDouble() == constant;
+	}
+
+	/**
 	 * Static utility method to check if an arbitrary value represents a zero
 	 * transformation. This method performs type checking before delegating
 	 * to {@link #isZero()}.
@@ -300,6 +312,20 @@ public interface Algebraic extends Computable {
 		}
 
 		return ((Algebraic) value).getConstant();
+	}
+
+	/**
+	 * Static utility method to check if an arbitrary value is known to be the given constant
+	 * everywhere. Performs type checking before delegating to {@link #isConstant(double)}.
+	 *
+	 * @param <T>      the type of the value to check
+	 * @param constant the constant to compare against
+	 * @param value    the value to check; may be any type
+	 * @return {@code true} if the value is {@link Algebraic} and every value of it is known to be
+	 *         {@code constant}; {@code false} otherwise
+	 */
+	static <T> boolean isConstant(double constant, T value) {
+		return value instanceof Algebraic && ((Algebraic) value).isConstant(constant);
 	}
 }
 
