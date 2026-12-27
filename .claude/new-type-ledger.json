@@ -1,4 +1,40 @@
 {
   "about": "Justifications for new Java types that the new-type hook (.claude/hooks/warn-new-type-placement.py) found to duplicate existing types. Each entry covers every blocking candidate the hook listed: why the candidate cannot be extended, why the signature that seemed to need a new type cannot change, why an interface the candidate implements would not work, and a test, in the repository's test sources and referring to the new type, that demonstrates the distinction. The harness's type audit (DeduplicationRule) treats each entry as a claim to verify and records its own verdict under \"audit\". Schema: .claude/hooks/lib/type_equivalence.py.",
-  "types": []
+  "types": [
+    {
+      "type": "org.almostrealism.studio.persistence.PatternLayers",
+      "test": "PatternLayersTest#patternRenderingAndVariationsRoundTrip",
+      "candidates": {
+        "org.almostrealism.music.pattern.PatternLayer": {
+          "cannot_extend": "PatternLayer is the in-memory hierarchical layer of PatternElements inside the music module, which has no dependency on the protobuf Audio messages; PatternLayers builds and indexes Audio.AudioLayer messages in compose, so adding that to PatternLayer would invert the module layering.",
+          "cannot_change_signature": "No signature needs to change: PatternLayers has no caller that passes or returns a PatternLayer; it takes and returns protobuf AudioLayer and AudioLayerGroup values.",
+          "interface_would_not_work": "PatternLayer shares no behaviour with a protobuf AudioLayer builder or a derivation-forest index, so no common interface exists for both to satisfy."
+        },
+        "org.almostrealism.music.notes.PatternNoteLayer": {
+          "cannot_extend": "PatternNoteLayer wraps a delegate PatternNoteAudio with a NoteAudioFilter for synthesis; PatternLayers never renders audio, it only records GENERATE and RENDER layers in a stored group.",
+          "cannot_change_signature": "No caller of PatternNoteLayer is involved; nothing in the signatures of either type refers to the other.",
+          "interface_would_not_work": "The two types do not overlap in operations, so a shared interface would be empty."
+        },
+        "org.almostrealism.audio.BatchedPatternRenderer": {
+          "cannot_extend": "BatchedPatternRenderer drives a batched render path in engine/audio, which cannot see the protobuf types; PatternLayers only describes the result of a render as stored layers.",
+          "cannot_change_signature": "No caller exchanges the two types; the renderer takes no layer or group argument.",
+          "interface_would_not_work": "A renderer interface would not describe building or indexing stored layers."
+        },
+        "org.almostrealism.music.pattern.PatternLayerManager": {
+          "cannot_extend": "PatternLayerManager manages a live pattern and its layer hierarchy for rendering; it has no persistence of derivation between stored layers, and adding protobuf layer building to it would break the music module's independence from the protobuf types.",
+          "cannot_change_signature": "PatternLayers is called only by its own test; no signature of PatternLayerManager led to it.",
+          "interface_would_not_work": "No interface PatternLayerManager implements covers constructing or indexing AudioLayer messages."
+        },
+        "org.almostrealism.music.pattern.PatternLayerSeeds": {
+          "cannot_extend": "PatternLayerSeeds generates in-memory seed PatternLayers for a note audio choice; it has nothing to do with stored AudioLayer messages.",
+          "cannot_change_signature": "No caller exchanges the two types.",
+          "interface_would_not_work": "No shared operation exists for an interface to capture."
+        }
+      },
+      "audit": {
+        "verdict": "kept",
+        "reason": "Verified in source: PatternLayers has no member that uses or returns any music pattern type except PatternElement (via PatternElementPersistence). It builds Audio.AudioLayer messages with GENERATE/RENDER transforms and indexes an Audio.AudioLayerGroup by derived_from, a persistence concept the music types do not have and cannot gain without depending on the protobuf messages. The grep for PatternLayers shows only its own test as a user. Its sibling AudioLayerGroupPersistence has generic layer lookup and derivation walking only, with no pattern/rendering semantics; PatternLayers reuses its indexByLayerId."
+      }
+    }
+  ]
 }

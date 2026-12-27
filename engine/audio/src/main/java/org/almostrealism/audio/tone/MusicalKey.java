@@ -16,7 +16,9 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
@@ -54,6 +56,20 @@ import java.util.TreeSet;
  * @param confidence the estimator confidence, or {@code null} for a user correction
  */
 public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scaleShape, Double confidence) {
+
+	/**
+	 * The natural order of keys for listing them: by pitch system (its
+	 * {@link PitchSystem#protoNumber()}), then tonic class, then scale shape by
+	 * interval pattern, with an unknown scale shape first. Confidence is ignored,
+	 * so two estimates of one key compare as equal; this order is therefore not
+	 * consistent with {@link #equals(Object)}, and {@link #withoutConfidence()} is
+	 * the value to collect keys by before sorting them.
+	 */
+	public static final Comparator<MusicalKey> ORDER = Comparator
+			.comparingInt((MusicalKey k) -> k.system().protoNumber())
+			.thenComparingInt(MusicalKey::tonicClass)
+			.thenComparing(MusicalKey::scaleShape, Comparator.nullsFirst(
+					(ScaleShape a, ScaleShape b) -> Arrays.compare(a.intervals(), b.intervals())));
 
 	/**
 	 * Creates a key, rejecting a missing system or an out-of-range tonic class.
@@ -207,5 +223,23 @@ public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scale
 
 		Set<Integer> mine = pitchClasses();
 		return !mine.isEmpty() && mine.equals(other.pitchClasses());
+	}
+
+	/**
+	 * Returns whether this key matches the given key when an unknown mode is
+	 * treated as "any mode": the two are the same key (see {@link #sameKey}), or
+	 * they are in the same pitch system with the same tonic class and at least one
+	 * of them has no scale shape. Two keys with different known modes do not match,
+	 * even over the same pitch classes (see {@link #sharesPitchClasses} for that).
+	 *
+	 * @param other the key to compare with, or {@code null}
+	 * @return true if the keys match, allowing for an unknown mode on either side
+	 */
+	public boolean matchesAllowingUnknownMode(MusicalKey other) {
+		if (sameKey(other)) return true;
+		if (other == null || !system.equals(other.system)) return false;
+
+		boolean modeUnknown = scaleShape == null || other.scaleShape == null;
+		return modeUnknown && tonicClass == other.tonicClass;
 	}
 }

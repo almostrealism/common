@@ -66,7 +66,8 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 	 * @param channelBlocks one block per channel, in channel order
 	 * @param channels      number of channels
 	 * @param signalSize    samples per channel
-	 * @return a Block with shape {@code [channels, signalSize] → [channels, signalSize]}
+	 * @return a Block with shape {@code [channels, signalSize] → [channels, signalSize]} that
+	 *         owns the channel blocks and destroys them when it is destroyed
 	 */
 	default Block perChannelBlock(List<Block> channelBlocks, int channels, int signalSize) {
 		TraversalPolicy multiShape = shape(channels, signalSize);
@@ -103,7 +104,15 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 		Cell<PackedCollection> backward = Cell.of(
 				(BiFunction<Producer<PackedCollection>, Receptor<PackedCollection>,
 						Supplier<Runnable>>) (in, next) -> new OperationList("per-channel-backward"));
-		return new DefaultBlock(multiShape, multiShape, forward, backward);
+		List<Block> owned = List.copyOf(channelBlocks);
+		return new DefaultBlock(multiShape, multiShape, forward, backward) {
+			/** Destroys the channel blocks, which only this dispatch block refers to. */
+			@Override
+			public void destroy() {
+				super.destroy();
+				owned.forEach(Block::destroy);
+			}
+		};
 	}
 
 	/**

@@ -1,0 +1,11 @@
+body_id	type	superclass	class	transmitter	side
+7101	sensory-A	sensory		acetylcholine	L
+7202	local-B	interneuron	LN	gaba	L
+7303	sensory-A	sensory		acetylcholine	R
+7404	projection-C	interneuron	PN	acetylcholine	L
+7505	local-D	interneuron	LN	glutamate	R
+7606	projection-C	interneuron	PN	acetylcholine	R
+7707	output-E	output	DN	acetylcholine	M
+7808	motor-F	motor			L
+7909					
+8010					

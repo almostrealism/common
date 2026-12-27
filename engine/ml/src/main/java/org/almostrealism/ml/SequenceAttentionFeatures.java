@@ -923,8 +923,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("blocks", blocks);
 		args.put("block_len", blockLength);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SDPA_ASSET), "sdpa_windowed",
+		return new PdslLoader().buildLayer(SDPA_ASSET, "sdpa_windowed",
 				shape(batchSize, heads, seqLen, dimHead), args);
 	}
 

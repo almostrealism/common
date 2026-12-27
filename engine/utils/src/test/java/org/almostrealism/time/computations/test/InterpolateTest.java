@@ -218,4 +218,55 @@ public class InterpolateTest extends TestSuiteBase {
 			assertEquals(first.toDouble(i), second.toDouble(i));
 		}
 	}
+
+	/**
+	 * A position inside the first interval of the series is bracketed by its first two samples,
+	 * as any other interval is by its own, and a position before the series yields zero. A
+	 * resample at a rate below one reads its opening frames from this interval.
+	 */
+	@Test(timeout = 10000)
+	public void interpolateFirstInterval() {
+		PackedCollection series = pack(2.0, 4.0, 8.0, 16.0);
+		PackedCollection cursors = pack(0.0, 0.25, 0.75, 1.0, 1.5, -0.5, -3.0).reshape(shape(7, 1));
+
+		PackedCollection result = new Interpolate(
+				cp(series), traverse(1, cp(cursors)), c(1.0)).get().evaluate();
+		double[] expected = { 2.0, 2.5, 3.5, 4.0, 6.0, 0.0, 0.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], result.toDouble(i));
+		}
+
+		// At rate 0.5 the output frames 0..4 read positions 0, 0.5, 1, 1.5 and 2
+		PackedCollection frames = pack(0.0, 1.0, 2.0, 3.0, 4.0).reshape(shape(5, 1));
+		PackedCollection slowed = new Interpolate(
+				cp(series), traverse(1, cp(frames)), c(0.5)).get().evaluate();
+		double[] expectedSlowed = { 2.0, 3.0, 4.0, 6.0, 8.0 };
+		for (int i = 0; i < expectedSlowed.length; i++) {
+			assertEquals(expectedSlowed[i], slowed.toDouble(i));
+		}
+	}
+
+	/**
+	 * A position and a rate that are computed within the kernel, rather than read from a buffer,
+	 * give every output element its own value on every evaluation. The one element of the rate is
+	 * shared by all kernel instances, so enough of them run here to occupy every thread.
+	 */
+	@Test(timeout = 30000)
+	public void interpolateComputedPositionAndRate() {
+		int frames = 512;
+		PackedCollection series = integers(0, frames).multiply(c(3.0)).evaluate();
+		PackedCollection scale = pack(0.5);
+
+		Evaluable<PackedCollection> eval = new Interpolate(
+				cp(series),
+				traverse(1, integers(0, frames).multiply(cp(scale)).reshape(shape(frames, 1))),
+				cp(scale).multiply(c(1.0))).get();
+
+		for (int pass = 0; pass < 10; pass++) {
+			PackedCollection result = eval.evaluate();
+			for (int i = 0; i < frames; i++) {
+				assertEquals(3.0 * 0.25 * i, result.toDouble(i));
+			}
+		}
+	}
 }
