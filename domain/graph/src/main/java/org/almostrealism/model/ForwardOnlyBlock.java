@@ -92,11 +92,14 @@ public class ForwardOnlyBlock implements Block {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Releases the wrapped block. Nothing else in a model holds it, so this adapter is the
-	 * only place its memory can be released from.</p>
+	 * <p>Destroys the wrapped block, which this adapter owns: without this, releasing a pipeline
+	 * that holds a forward-only stage would leave the wrapped layer's buffers allocated until
+	 * they were collected. As the {@link io.almostrealism.lifecycle.Destroyable} contract
+	 * requires, the inherited {@code destroy()} runs as well.</p>
 	 */
 	@Override
 	public void destroy() {
 		block.destroy();
+		Block.super.destroy();
 	}
 }
