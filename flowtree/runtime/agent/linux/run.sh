@@ -67,6 +67,11 @@ mkdir -p "${FLOWTREE_WORKING_DIR}"
 # through the worker script install.sh puts beside lib/.
 export FLOWTREE_ACCOUNT_WORKER="${FLOWTREE_ACCOUNT_WORKER:-${AGENT_HOME}/bin/account-worker.sh}"
 
+# Podman Nodes (nodes.<i>.engine=podman) use the account's own podman service,
+# whose socket is in its runtime directory. systemd names that directory to a
+# login session but not to a system service.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
 # ── Auth check ──────────────────────────────────────────────────────
 
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
@@ -114,6 +119,7 @@ echo "  Install:    ${AGENT_HOME}"
 echo "  Java:       $(command -v java || echo 'NOT FOUND on PATH')"
 echo "  Claude:     $(command -v claude || echo 'NOT FOUND on PATH')"
 echo "  Docker:     $(command -v docker || echo 'not on PATH')"
+echo "  Podman:     $(command -v podman || echo 'not on PATH')"
 
 # --enable-native-access sits outside AGENT_JVM_OPTS so an override cannot drop it.
 exec java --enable-native-access=ALL-UNNAMED "${JVM_OPTS[@]}" \

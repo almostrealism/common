@@ -132,9 +132,9 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 	 * The conditioning vector of the adaLN modulation for a noise level: the reference's
 	 * {@code silu(sigma_map(sigma))}. The noise level is embedded with sinusoids of
 	 * {@link MaskedDiffusionConfig#FREQUENCY_EMBEDDING_SIZE} features, {@code [cos(sigma f), sin(sigma f)]}
-	 * with {@code f_i = MAX_PERIOD^(-i / half)}, which are the deterministic expo Fourier features over a
-	 * geometric ladder from {@code 1} down to {@code MAX_PERIOD^(-(half - 1) / half)} (the features
-	 * multiply by {@code 2 pi}, so the ladder is divided by it), and then lifted by the two-layer
+	 * with {@code f_i = MAX_PERIOD^(-i / half)}, which is the
+	 * {@link #sinusoidalPositions(Producer, int, boolean, double, double, double) sinusoidal table} of
+	 * the noise levels with the cosines first and no frequency shift, and then lifted by the two-layer
 	 * SiLU MLP of the {@code sigma_map} weights.
 	 *
 	 * @param sigma the noise level, {@code (batchSize, 1)}
@@ -144,10 +144,11 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		int features = MaskedDiffusionConfig.FREQUENCY_EMBEDDING_SIZE;
 		int half = features / 2;
 		double lowest = Math.pow(MaskedDiffusionConfig.MAX_PERIOD, -(half - 1.0) / half);
-		CollectionProducer fourier = expoFourierFeatures(features, sigma, 1.0 / (2 * Math.PI), lowest / (2 * Math.PI));
 
 		String prefix = MaskedDiffusionConfig.SIGMA_MAP_PREFIX;
-		CollectionProducer embedded = siluMlp(fourier,
+		CollectionProducer sinusoids = expoFourierFeatures(features, sigma,
+				1.0 / (2 * Math.PI), lowest / (2 * Math.PI));
+		CollectionProducer embedded = siluMlp(sinusoids,
 				weights.get(prefix + "0.weight"), weights.get(prefix + "0.bias"),
 				weights.get(prefix + "2.weight"), weights.get(prefix + "2.bias"));
 		return embedded.multiply(sigmoid(embedded));

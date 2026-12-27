@@ -437,6 +437,7 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	 * conditional {@code x > 1 ? 2x : 0} — the gradient path taken during training. Before the fix
 	 * both contractions leak the masked branch's derivative through the switched-off elements.
 	 */
+	// TODO(review): greaterThanConditional is now GreaterThanCollection; no test covers the reduced deltas of a masked expression.
 	@Test(timeout = 120000)
 	public void zeroBranchConditionalReducedDelta() {
 		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
