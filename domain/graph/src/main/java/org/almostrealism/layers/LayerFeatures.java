@@ -1331,8 +1331,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * Creates a scaling layer that multiplies every element of the given input shape by a single
-	 * factor, a producer of one value. A factor {@link Algebraic#getConstant(Object) known to be the
-	 * constant} one changes nothing, so the result is then a pass-through that builds no operation of
+	 * factor, a producer of one value. A factor {@link Algebraic#isConstant(double, Object) known to be
+	 * the constant} one changes nothing, so the result is then a pass-through that builds no operation of
 	 * its own, as {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)} gives for
 	 * per-position factors of one.
 	 *
@@ -1404,7 +1404,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * it the factors are captured as a constant and the re-parameterization never trains. Passing an
 	 * empty list reproduces the weightless overload exactly.</p>
 	 *
-	 * <p>Factors {@link Algebraic#getConstant(Object) known to be the constant} one change nothing, so
+	 * <p>Factors {@link Algebraic#isConstant(double, Object) known to be the constant} one change nothing, so
 	 * without weights the result is a pass-through that builds no operation of its own.</p>
 	 *
 	 * @param shape        the input and output shape, whose first axis is the batch

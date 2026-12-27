@@ -118,4 +118,22 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		Assert.assertTrue(CollectionProducer.isReduction(new CollectionSumComputation(cp(x))));
 		Assert.assertFalse(CollectionProducer.isReduction(cp(x)));
 	}
+
+	/**
+	 * {@link Algebraic#isConstant(double, Object)} holds only for an {@link Algebraic}
+	 * value whose known constant is exactly the one asked about: a different constant, a
+	 * computation with no known constant, a non-algebraic value and {@code null} all fail.
+	 */
+	@Test(timeout = 30000)
+	public void isConstantMatchesOnlyTheKnownConstant() {
+		Assert.assertTrue(Algebraic.isConstant(1.0, c(1.0)));
+		Assert.assertTrue(Algebraic.isConstant(2.5, c(2.5).repeat(4)));
+
+		Assert.assertFalse(Algebraic.isConstant(1.0, c(0.5)));
+		Assert.assertFalse(Algebraic.isConstant(1.0, c(Math.nextUp(1.0))));
+		Assert.assertFalse(Algebraic.isConstant(1.0, cp(pack(1.0, 1.0, 1.0))));
+		Assert.assertFalse(Algebraic.isConstant(1.0, new Computable() { }));
+		Assert.assertFalse(Algebraic.isConstant(1.0, (Producer<String>) () -> args -> "dog"));
+		Assert.assertFalse(Algebraic.isConstant(1.0, null));
+	}
 }
