@@ -76,14 +76,11 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** The input shape of the first block in the chain (or the block itself if empty). */
 	private final TraversalPolicy inputShape;
 
+	/** The operation run during {@link #setup()} ahead of the child blocks, or {@code null}. */
+	private final Supplier<Runnable> initialization;
+
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
-
-	/**
-	 * The setup operations of this block itself, which run before those of its children: the
-	 * initialization given to the constructor, if any, and then those given to {@link #addSetup}.
-	 */
-	private final List<Supplier<Runnable>> setup;
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -127,11 +124,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	public SequentialBlock(TraversalPolicy inputShape, Supplier<Runnable> initialization) {
 		this.inputShape = inputShape;
+		this.initialization = initialization;
 		this.blocks = new ArrayList<>();
-		this.setup = new ArrayList<>();
-		if (initialization != null) {
-			this.setup.add(initialization);
-		}
 
 		this.push = in -> {
 			OperationList op = new OperationList();
@@ -614,26 +608,14 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	}
 
 	/**
-	 * Adds an operation to the {@link #setup()} of this block, such as the initialization of weights
-	 * that were created for its children, which take existing weights and so do not initialize them.
-	 * The weights are then initialized with those of every other layer, when the model is set up,
-	 * rather than while its graph is being built.
-	 *
-	 * @param operation the operation to run, before the setup of the children
-	 */
-	public void addSetup(Supplier<Runnable> operation) {
-		setup.add(operation);
-	}
-
-	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Runs this block's own initialization, when it was given one, then the operations given to
-	 * {@link #addSetup}, and then the setup of each child block in order.</p>
+	 * <p>Runs this block's own initialization, when it was given one, and then the setup of each
+	 * child block in order.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return Stream.concat(setup.stream(), blocks.stream().map(Block::setup))
+		return Stream.concat(Stream.ofNullable(initialization), blocks.stream().map(Block::setup))
 				.collect(OperationList.collector());
 	}
 
