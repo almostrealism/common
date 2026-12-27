@@ -1472,7 +1472,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			CollectionProducer from = subset(outputShape, inp, 0);
 			CollectionProducer weight = subset(outputShape, inp, hiddenSize);
 			CollectionProducer to = subset(outputShape, inp, 2 * hiddenSize);
-			return from.add(weight.multiply(to.subtract(from)));
+			return lerp(from, to, weight);
 		});
 	}
 
