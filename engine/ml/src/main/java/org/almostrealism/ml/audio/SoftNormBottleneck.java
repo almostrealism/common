@@ -25,6 +25,7 @@ import org.almostrealism.model.Block;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A {@link Bottleneck} that applies a learned per-channel affine transform to the encoder output.
@@ -110,9 +111,7 @@ public class SoftNormBottleneck implements Bottleneck, LayerFeatures {
 	 * @throws IllegalArgumentException if a weight is missing or has another shape
 	 */
 	private static StateDictionary requireWeights(StateDictionary weights, int dim) {
-		Map<String, TraversalPolicy> shapes = weightShapes(dim);
-		if (!weights.containsKey(RUNNING_STD)) shapes.remove(RUNNING_STD);
-		weights.requireShapes(shapes);
+		weights.requireShapes(weightShapes(dim), Set.of(RUNNING_STD));
 		return weights;
 	}
 

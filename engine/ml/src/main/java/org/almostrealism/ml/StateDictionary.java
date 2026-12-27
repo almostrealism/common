@@ -583,9 +583,25 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * @throws IllegalArgumentException if a weight is missing or has another shape
 	 */
 	public void requireShapes(Map<String, TraversalPolicy> shapes) {
+		requireShapes(shapes, Set.of());
+	}
+
+	/**
+	 * Checks that this dictionary holds a weight of the expected shape under every given key, as
+	 * {@link #requireShapes(Map)} does, except that a key in {@code optional} may be absent: a
+	 * checkpoint that leaves out such a weight (a bias some exports omit, for example) is accepted,
+	 * while one that stores it must store it at the expected shape.
+	 *
+	 * @param shapes   the expected shape of each weight, by key
+	 * @param optional the keys of {@code shapes} a checkpoint may leave out
+	 * @throws IllegalArgumentException if a weight that is not optional is missing, or a weight that is
+	 *                                  present has another shape
+	 */
+	public void requireShapes(Map<String, TraversalPolicy> shapes, Set<String> optional) {
 		shapes.forEach((key, expected) -> {
 			PackedCollection weight = weights.get(key);
 			if (weight == null) {
+				if (optional.contains(key)) return;
 				throw new IllegalArgumentException("Missing weight " + key + " of shape " + expected);
 			}
 

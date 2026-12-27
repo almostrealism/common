@@ -28,6 +28,7 @@ import org.almostrealism.model.Block;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A transformer-resampling audio autoencoder: a {@link PatchedPretransform} folds samples into
@@ -370,7 +371,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 					" is not aligned; use " + alignedAudioLength(samples));
 		}
 
-		requireWeights(encoderShapes(), ENCODER_PROJECTION);
+		weights.requireShapes(encoderShapes(), Set.of(ENCODER_PROJECTION + ".bias"));
 		int frames = samples / pretransform.getPatchSize();
 		int latentLen = latentLength(samples);
 
@@ -405,7 +406,7 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 					" is not aligned; use " + decoderConfig.getPaddedInputLength(latentLen));
 		}
 
-		requireWeights(decoderShapes(), DECODER_PROJECTION);
+		weights.requireShapes(decoderShapes(), Set.of(DECODER_PROJECTION + ".bias"));
 		int frames = latentLen * decoderConfig.getStride();
 
 		Map<String, Object> args = new HashMap<>();
@@ -417,21 +418,6 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		args.put("projection", weights.group(DECODER_PROJECTION));
 		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
 		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
-	}
-
-	/**
-	 * Requires the weights to hold every parameter of one side of the autoencoder at its shape
-	 * ({@link StateDictionary#requireShapes(Map)}), before anything is built from them. A checkpoint may
-	 * store no bias for the latent projection, which then has none.
-	 *
-	 * @param shapes        the shapes of the side's parameters
-	 * @param projectionKey weight key prefix of the side's latent projection
-	 * @throws IllegalArgumentException if a weight is missing or has another shape
-	 */
-	private void requireWeights(Map<String, TraversalPolicy> shapes, String projectionKey) {
-		String bias = projectionKey + ".bias";
-		if (!weights.containsKey(bias)) shapes.remove(bias);
-		weights.requireShapes(shapes);
 	}
 
 	/**

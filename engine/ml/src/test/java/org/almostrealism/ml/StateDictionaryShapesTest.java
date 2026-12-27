@@ -23,7 +23,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Checks {@link StateDictionary#requireShapes(Map)}: a weight must have the expected shape, except
@@ -74,5 +76,27 @@ public class StateDictionaryShapesTest extends TestSuiteBase {
 	public void missingWeightIsRejected() {
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> check(shape(4, 3), "conv.bias", shape(4)));
+	}
+
+	/**
+	 * An optional weight may be absent, but one that is stored must have the expected shape, and the
+	 * weights that are not optional are still required.
+	 */
+	@Test(timeout = 60000)
+	public void optionalWeightMayBeAbsentButNotMisshapen() {
+		StateDictionary dictionary = new StateDictionary(new HashMap<>(Map.of(KEY, new PackedCollection(shape(4, 3)))));
+		try {
+			Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+			shapes.put(KEY, shape(4, 3));
+			shapes.put("conv.bias", shape(4));
+			dictionary.requireShapes(shapes, Set.of("conv.bias"));
+
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> dictionary.requireShapes(shapes, Set.of()));
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> dictionary.requireShapes(Map.of(KEY, shape(3, 4)), Set.of(KEY)));
+		} finally {
+			dictionary.destroy();
+		}
 	}
 }

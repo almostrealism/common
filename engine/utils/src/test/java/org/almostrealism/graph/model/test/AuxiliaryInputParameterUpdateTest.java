@@ -32,6 +32,7 @@ import org.junit.Test;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
@@ -179,16 +180,8 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
 		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
 
-		SequentialBlock square = new SequentialBlock(shape);
-		Block factor = square.branch();
-		square.add(compose("square", factor, (in, other) -> multiply(in, other)));
-
 		List<PackedCollection> captured = new ArrayList<>();
-		Model model = new Model(shape, gradientRecorder(captured));
-		model.add(dense(weights));
-		model.add(new AccumulationBlock(shape, List.of(square, new SequentialBlock(shape))));
-
-		CompiledModel compiled = model.compile(true, true);
+		CompiledModel compiled = squarePlusIdentity(weights, captured).compile(true, true);
 		try {
 			compiled.forward(x);
 			compiled.backward(g);
@@ -205,6 +198,37 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 							captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
 				}
 			}
+		} finally {
+			compiled.destroy();
+		}
+	}
+
+	/**
+	 * The accumulators of an {@link AccumulationBlock} and of a {@link BranchBlock} within it are
+	 * cleared once they have sent their sums upstream, so a second backward step with the same output
+	 * gradient records the same weight gradient as the first rather than the sum of the two.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void parallelBlockGradientIsClearedBetweenSteps() {
+		TraversalPolicy shape = shape(SIZE);
+		Random random = new Random(91);
+		PackedCollection weights = randn(shape(SIZE, SIZE), 0.0, 1.0, random).evaluate();
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+
+		List<PackedCollection> captured = new ArrayList<>();
+		CompiledModel compiled = squarePlusIdentity(weights, captured).compile(true, true);
+		try {
+			compiled.forward(x);
+			compiled.backward(g);
+			Assert.assertEquals("recorded gradients", 1, captured.size());
+			double[] first = captured.get(0).doubleStream().toArray();
+			Assert.assertTrue("gradient is trivially zero",
+					Arrays.stream(first).anyMatch(value -> Math.abs(value) > 1e-3));
+
+			compiled.forward(x);
+			compiled.backward(g);
+			Assert.assertArrayEquals("second step", first, captured.get(0).doubleStream().toArray(), TOLERANCE);
 		} finally {
 			compiled.destroy();
 		}
@@ -406,6 +430,27 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 		PackedCollection weights = randomWeights(new Random(seed));
 		attendToProjection(model, context.branch(), weights, mainHalf);
 		assertRecordedGradient(model, weights, captured, new Random(seed + 1));
+	}
+
+	/**
+	 * Builds {@code out = y * y + y} for {@code y = W x}: a dense projection followed by an
+	 * {@link AccumulationBlock} of two children, one of which squares its input through a
+	 * {@link BranchBlock}.
+	 *
+	 * @param weights  the {@code (SIZE, SIZE)} projection
+	 * @param captured the list the model's update records into
+	 * @return the model
+	 */
+	private Model squarePlusIdentity(PackedCollection weights, List<PackedCollection> captured) {
+		TraversalPolicy shape = shape(SIZE);
+		SequentialBlock square = new SequentialBlock(shape);
+		Block factor = square.branch();
+		square.add(compose("square", factor, (in, other) -> multiply(in, other)));
+
+		Model model = new Model(shape, gradientRecorder(captured));
+		model.add(dense(weights));
+		model.add(new AccumulationBlock(shape, List.of(square, new SequentialBlock(shape))));
+		return model;
 	}
 
 	/**
