@@ -517,6 +517,7 @@ The new behaviours are switched on per store, so the wave cache and the other st
 | Old batch files | Earlier releases | `AudioLibraryData`; read by `LegacyLibraryMigrator` |
 | `pending.origins` | Development builds | Origins with no wave record yet |
 | Groups holding `RenderSettings` 3-5 | Development builds | Pattern renderings, in a file of the dependent application |
+| Single-record files (`AudioLibraryPersistence.saveWaveDetails`) | Last release and development builds | One wave record beside a rendered file, read back only for display (`GenomicTimeseries.updateSeries`). Made by analysis, so they hold nothing a person entered. **Not migrated**; from P8 new ones hold only the B.3 fields |
 
 ### C.2 What changes, and what must be moved
 
@@ -601,6 +602,13 @@ without opening wave records. Otherwise either
 every start reads the whole wave store, or a changed estimator version goes unnoticed. A test covers
 both: a relaunch with nothing changed, and one with only the key estimator's version changed (C.7).
 
+The same versions also answer `AudioLibrary.staleAnalysisKinds()` and `isReanalysisNeeded()`
+(`AudioLibrary.java:917-935`), which read them through `WaveDetailsStore.getValidatedAnalysisVersions()`.
+A dependent application asks both when it opens a library, to say whether the next pass analyses
+everything again or only finds key and tempo. P7a must keep their answers the same wherever the
+versions are kept: a narrowed marker that returned no tag, key or tempo version would make each of
+those kinds that is configured look stale at every start.
+
 ### C.6 Where legacy reading lives, and for how long
 
 In one read-only class in `persistence/`, which turns the `audio_legacy.proto` messages (B.2) into
@@ -633,7 +641,7 @@ earlier form.
 | A tagged and ranked record whose file is missing | An entry with its tags and rank |
 | A name filter over loose files | Selects the same files before and after |
 | The offer to delete old batch files | Withheld until the completion marker exists |
-| A relaunch with nothing changed, and one where only the key estimator's version changed | The first reads no wave record to decide completeness; the second estimates only the key (C.5) |
+| A relaunch with nothing changed, and one where only the key estimator's version changed | The first reads no wave record to decide completeness, and `staleAnalysisKinds()` is empty; the second estimates only the key, and `staleAnalysisKinds()` names only the key (C.5) |
 | Many thousands of small entries | Opening, listing and a single correction stay within a stated bound |
 
 ---
@@ -665,10 +673,11 @@ piece that makes it wrong, not afterwards:
 | Document | Says today | Corrected by |
 |---|---|---|
 | `studio/compose/docs/COMPOSE_MODULE.md` (rendering layer) | `RenderSettings` records tempo, measures and length | P5 |
-| `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` (estimator versions) | The store's marker holds the validated estimator versions | P7a |
+| `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` (estimator versions; "Corrections") | The store's marker holds the validated estimator versions; corrections, revisions and history are merged on the wave record | P7a |
+| `engine/audio/docs/AUDIO_LIBRARY.md` ("Descriptive tags") | The store's marker records the feature model, tag version and estimator versions together, and `isReanalysisNeeded()` compares them | P7a |
+| `studio/compose/docs/COMPOSE_MODULE.md` ("Where a group belongs, and which files it claims") | The group of a loose file is derived on demand and never persisted; a filter matches a group's own name | P7b |
+| `studio/compose/docs/COMPOSE_MODULE.md` ("What Gets Stored"; "Sidecar WaveDetails Files") | Instrument, key, tempo, origin and estimator versions are stored with the wave details; a sidecar holds the metadata | P8 |
 | `engine/audio/docs/AUDIO_LIBRARY.md` (origins; "Protobuf Schema"; "Sample metadata and backward compatibility") | Early origins are held pending; `WaveDetailData` has fields 22 and 24-30; every write of them goes through `ProtobufWaveDetailsStore.encode` | P8 |
-
-<!-- TODO(review): AUDIO_LIBRARY.md "Descriptive tags" also describes the validated marker (tag, key and tempo versions); P7a makes it wrong, but the table lists it only under P8. -->
 
 ### D.2 Order and parallel lanes
 
