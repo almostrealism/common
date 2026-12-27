@@ -25,6 +25,7 @@ import io.almostrealism.scope.ScopeSettings;
 
 import java.util.List;
 import java.util.OptionalDouble;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /**
@@ -51,29 +52,10 @@ public class Exponent extends Expression<Double> {
 	 * Constructs an exponent expression that carries operands beyond its base and exponent,
 	 * such as the decomposition of the exponent that {@link PowerOfTwo} renders.
 	 *
-	 * @param base     the base expression
-	 * @param exponent the exponent expression
-	 * @param operands further operands, which follow the base and exponent among the children
+	 * @param children the base, the exponent and then any further operands, in that order
 	 */
-	protected Exponent(Expression<Double> base, Expression<Double> exponent, Expression<?>... operands) {
-		super(Double.class, children(base, exponent, operands));
-	}
-
-	/**
-	 * Returns the children of an exponent: its base, its exponent and any further operands.
-	 *
-	 * @param base     the base expression
-	 * @param exponent the exponent expression
-	 * @param operands further operands
-	 * @return the children in order
-	 */
-	private static Expression<?>[] children(Expression<Double> base, Expression<Double> exponent,
-											Expression<?>... operands) {
-		Expression<?>[] children = new Expression<?>[operands.length + 2];
-		children[0] = base;
-		children[1] = exponent;
-		System.arraycopy(operands, 0, children, 2, operands.length);
-		return children;
+	protected Exponent(Expression<?>... children) {
+		super(Double.class, children);
 	}
 
 	/** {@inheritDoc} Returns 20, reflecting the cost of the {@code pow()} library call. */
@@ -214,25 +196,16 @@ public class Exponent extends Expression<Double> {
 				return new DoubleConstant(0.0);
 			} else if (baseValue.getAsDouble() == 1.0) {
 				return new DoubleConstant(1.0);
-			} else if (isPowerOfTwo(baseValue.getAsDouble())) {
-				int m = Math.getExponent(baseValue.getAsDouble());
+			}
+
+			OptionalInt power = base.powerOfTwoExponent();
+			if (power.isPresent()) {
+				int m = power.getAsInt();
 				return PowerOfTwo.of(m == 1 ? exponent :
 						(Expression<Double>) Product.of(new DoubleConstant((double) m), exponent));
 			}
 		}
 
 		return new Exponent(base, exponent);
-	}
-
-	/**
-	 * Returns whether a value is an exact power of two, {@code 2^m} for an integer {@code m}
-	 * within the normal double-precision range.
-	 *
-	 * @param value the value
-	 * @return true when the value is a normal power of two
-	 */
-	private static boolean isPowerOfTwo(double value) {
-		return value >= Double.MIN_NORMAL && Double.isFinite(value)
-				&& value == Math.scalb(1.0, Math.getExponent(value));
 	}
 }

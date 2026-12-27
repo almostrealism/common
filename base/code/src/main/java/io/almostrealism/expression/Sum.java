@@ -287,37 +287,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return children;
 	}
 
-	/**
-	 * Returns the terms of a sum in the order it adds them.
-	 *
-	 * <p>Integer addition is associative, so the terms of an integer sum are put in the
-	 * {@link NAryExpression#operandOrder() canonical operand order}, which gives sums of the same
-	 * terms one form.
-	 * Floating-point addition is not: each partial sum is rounded, so a different order is a
-	 * different value. Two sums of the same values whose terms are indexed through differently
-	 * shaped expressions (the same element of a fused product read once directly and once
-	 * through a repeat, for example) would otherwise be sorted differently and could compare
-	 * unequal. Floating-point terms therefore keep the order they were written in.</p>
-	 *
-	 * <p>A consequence is that floating-point sums have no canonical form: {@code a + b} and
-	 * {@code b + a} are different trees, so they are neither shared by the expression cache
-	 * nor rendered as the same kernel source.</p>
-	 *
-	 * @param terms the terms of the sum
-	 * @param fp    whether the sum is computed in floating-point arithmetic
-	 * @return the terms in the order the sum adds them
-	 */
-	private static List<Expression<?>> additionOrder(List<Expression<?>> terms, boolean fp) {
-		if (fp) return terms;
-		return orderOperands(terms);
-	}
-
 	@Override
 	public Expression simplify(KernelStructureContext context, int depth) {
 		Expression<?> simple = super.simplify(context, depth);
 		if (!(simple instanceof Sum)) return simple;
 
-		List<Expression<?>> children = additionOrder(simple.flatten(), simple.isFP());
+		List<Expression<?>> children = combinationOrder(simple.flatten(), simple.isFP());
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
@@ -673,7 +648,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
 		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		return (Expression) new Sum(additionOrder(operands, fp));
+		return (Expression) new Sum(combinationOrder(operands, fp));
 	}
 
 	/**

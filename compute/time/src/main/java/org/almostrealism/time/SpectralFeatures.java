@@ -483,8 +483,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 		double binHz = (double) sampleRate / fftSize;
 
 		TraversalPolicy binsByClass = shape(numFreqBins, pitchClasses);
-		CollectionProducer k = indices(binsByClass, 0).reshape(shape(numFreqBins * pitchClasses));
-		CollectionProducer pitchClass = indices(binsByClass, 1).reshape(shape(numFreqBins * pitchClasses));
+		CollectionProducer k = gridIndex(binsByClass, 0).reshape(shape(numFreqBins * pitchClasses));
+		CollectionProducer pitchClass = gridIndex(binsByClass, 1).reshape(shape(numFreqBins * pitchClasses));
 
 		CollectionProducer frequency = k.multiply(c(binHz));
 		CollectionProducer safeFrequency = max(frequency, c(1.0));

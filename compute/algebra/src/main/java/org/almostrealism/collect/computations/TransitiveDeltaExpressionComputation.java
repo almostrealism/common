@@ -280,7 +280,7 @@ public abstract class TransitiveDeltaExpressionComputation
 				zero = zero && Algebraic.isZero(delta);
 				deltas.add((Process) delta);
 			} else {
-				deltas.add((Process) jacobianOperand(operands.get(i), targetShape));
+				deltas.add((Process) deltaOperand(operands.get(i), targetShape));
 			}
 		}
 
@@ -303,7 +303,7 @@ public abstract class TransitiveDeltaExpressionComputation
 	 * @param targetShape the shape of the target of the derivative
 	 * @return the argument as an operand of the Jacobian
 	 */
-	protected CollectionProducer jacobianOperand(CollectionProducer operand, TraversalPolicy targetShape) {
+	protected CollectionProducer deltaOperand(CollectionProducer operand, TraversalPolicy targetShape) {
 		return operand;
 	}
 

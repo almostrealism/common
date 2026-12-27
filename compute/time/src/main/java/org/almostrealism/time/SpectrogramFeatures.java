@@ -223,8 +223,8 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 
 		int runs = (int) (total / size);
 		TraversalPolicy basis = shape(size, size);
-		CollectionProducer n = indices(basis, 0).reshape(shape(size * size));
-		CollectionProducer k = indices(basis, 1).reshape(shape(size * size));
+		CollectionProducer n = gridIndex(basis, 0).reshape(shape(size * size));
+		CollectionProducer k = gridIndex(basis, 1).reshape(shape(size * size));
 		CollectionProducer angle = mod(n.multiply(k), c((double) size)).multiply(c(2.0 * Math.PI / size));
 
 		CollectionProducer sequences = c(real).reshape(shape(runs, size));
@@ -490,8 +490,8 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		TraversalPolicy outputShape = shape(numFrames, fftSize, 2);
 		TraversalPolicy framesShape = shape(numFrames, fftSize);
 
-		CollectionProducer sample = indices(framesShape, 0).multiply(c((double) hopSize))
-				.add(indices(framesShape, 1)).reshape(shape(numFrames * fftSize));
+		CollectionProducer sample = gridIndex(framesShape, 0).multiply(c((double) hopSize))
+				.add(gridIndex(framesShape, 1)).reshape(shape(numFrames * fftSize));
 		CollectionProducer framed = c(framesShape, signal, sample);
 
 		CollectionProducer windowed = multiply(framed, repeat(0, numFrames, window(windowType, fftSize)));
@@ -628,8 +628,8 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 						.subtract(c(1.0)).multiply(c(700.0 * binScale)));
 
 		TraversalPolicy bandsByBin = shape(numMelBands, numFreqBins);
-		CollectionProducer m = indices(bandsByBin, 0).reshape(shape(numMelBands * numFreqBins));
-		CollectionProducer k = indices(bandsByBin, 1).reshape(shape(numMelBands * numFreqBins));
+		CollectionProducer m = gridIndex(bandsByBin, 0).reshape(shape(numMelBands * numFreqBins));
+		CollectionProducer k = gridIndex(bandsByBin, 1).reshape(shape(numMelBands * numFreqBins));
 
 		CollectionProducer b0 = bin.apply(m);
 		CollectionProducer b1 = bin.apply(m.add(c(1.0)));
@@ -799,9 +799,9 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		double binHz = (double) (sampleRate / 2) / (numFreqBins - 1);
 
 		TraversalPolicy binsByBand = shape(numFreqBins, numMelBands);
-		CollectionProducer frequency = indices(binsByBand, 0).reshape(shape(numFreqBins * numMelBands))
+		CollectionProducer frequency = gridIndex(binsByBand, 0).reshape(shape(numFreqBins * numMelBands))
 				.multiply(c(binHz));
-		CollectionProducer band = indices(binsByBand, 1).reshape(shape(numFreqBins * numMelBands));
+		CollectionProducer band = gridIndex(binsByBand, 1).reshape(shape(numFreqBins * numMelBands));
 
 		CollectionProducer lower = edgeHz.apply(band);
 		CollectionProducer center = edgeHz.apply(band.add(c(1.0)));
@@ -1101,8 +1101,8 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		// The orthogonally-normalized DCT-II basis is computed on the device from its indices
 		// DCT-II formula: X[k] = sum_{n=0}^{N-1} x[n] * cos(PI * k * (2n + 1) / (2N))
 		TraversalPolicy coeffsByBand = shape(numCoeffs, numMelBands);
-		CollectionProducer k = indices(coeffsByBand, 0).reshape(shape(numCoeffs * numMelBands));
-		CollectionProducer n = indices(coeffsByBand, 1).reshape(shape(numCoeffs * numMelBands));
+		CollectionProducer k = gridIndex(coeffsByBand, 0).reshape(shape(numCoeffs * numMelBands));
+		CollectionProducer n = gridIndex(coeffsByBand, 1).reshape(shape(numCoeffs * numMelBands));
 
 		CollectionProducer angle = k.multiply(n.multiply(c(2.0)).add(c(1.0)))
 				.multiply(c(Math.PI / (2.0 * numMelBands)));

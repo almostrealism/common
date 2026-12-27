@@ -783,8 +783,8 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 			CollectionProducer out2 = x2.multiply(totalCos).add(x1.multiply(totalSin));
 
 			TraversalPolicy pairs = shape(totalHeadFreq, 2);
-			CollectionProducer outputSourceMap = indices(pairs, 0).reshape(shape(outputSize));
-			CollectionProducer componentMap = indices(pairs, 1).reshape(shape(outputSize));
+			CollectionProducer outputSourceMap = gridIndex(pairs, 0).reshape(shape(outputSize));
+			CollectionProducer componentMap = gridIndex(pairs, 1).reshape(shape(outputSize));
 			CollectionProducer out1Vals = c(shape(outputSize), out1, outputSourceMap);
 			CollectionProducer out2Vals = c(shape(outputSize), out2, outputSourceMap);
 			CollectionProducer result = greaterThan(componentMap, c(0.5), out2Vals, out1Vals, true);

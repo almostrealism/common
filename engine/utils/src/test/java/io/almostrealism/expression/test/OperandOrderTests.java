@@ -24,8 +24,6 @@ import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
-import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -34,10 +32,11 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Verifies that products and integer sums put their operands in one canonical order
- * ({@link NAryExpression#operandOrder()}), so that the same operands generate the same code,
- * and so the same rounding, whatever order they were written in. A floating-point sum keeps
- * the order its terms were written in instead (see {@code SumAdditionOrderTests}).
+ * Verifies that integer products and integer sums put their operands in one canonical order
+ * ({@link NAryExpression#operandOrder()}), so that the same operands generate the same code
+ * whatever order they were written in. Floating-point products and sums keep the order their
+ * operands were written in instead (see {@code ProductOperandOrderTests} and
+ * {@code SumAdditionOrderTests}).
  */
 public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatures {
 	/** Language operations used to render expressions to source. */
@@ -47,11 +46,6 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 	private static final int[][] PERMUTATIONS = {
 			{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
 	};
-
-	/** Three floating-point operands of the same depth and size. */
-	private List<Expression<?>> operands() {
-		return operands(Double.class);
-	}
 
 	/**
 	 * Returns three operands of the given type, of the same depth and size.
@@ -66,10 +60,10 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 				new StaticReference<>(type, "c"));
 	}
 
-	/** A floating-point product renders the same for every order of its operands. */
+	/** An integer product renders the same for every order of its operands. */
 	@Test(timeout = 30000)
-	public void productIsIndependentOfWrittenOrder() {
-		assertOrderIndependent("product", Product::of);
+	public void integerProductIsIndependentOfWrittenOrder() {
+		assertOrderIndependent("product", Integer.class, Product::of);
 	}
 
 	/** An integer sum renders the same for every order of its terms. */
@@ -79,27 +73,27 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 	}
 
 	/**
-	 * A product with a constant keeps the constant last, and the other operands in the same
-	 * order as the product without it.
+	 * An integer product with a constant keeps the constant last, and the other operands in the
+	 * same order as the product without it.
 	 */
 	@Test(timeout = 30000)
 	public void constantFactorStaysLast() {
-		List<Expression<?>> x = operands();
-		Expression<?> scaled = Product.of(e(3.0), x.get(2), x.get(0), x.get(1));
+		List<Expression<?>> x = operands(Integer.class);
+		Expression<?> scaled = Product.of(e(3), x.get(2), x.get(0), x.get(1));
 		List<Expression<?>> children = scaled.getChildren();
 		Assert.assertEquals(4, children.size());
-		Assert.assertEquals(3.0, children.get(3).doubleValue().getAsDouble(), 0.0);
+		Assert.assertEquals(3L, children.get(3).longValue().getAsLong());
 		Assert.assertEquals(Product.of(x.get(0), x.get(1), x.get(2)).getExpression(lang),
 				Product.of(children.get(0), children.get(1), children.get(2)).getExpression(lang));
 	}
 
 	/**
-	 * Operands of different depth are still ordered deepest first, as before the order was
-	 * made total.
+	 * Integer operands of different depth are still ordered deepest first, as before the order
+	 * was made total.
 	 */
 	@Test(timeout = 30000)
 	public void deeperOperandsComeFirst() {
-		List<Expression<?>> x = operands();
+		List<Expression<?>> x = operands(Integer.class);
 		Expression<?> deep = Sum.of(x.get(0), x.get(1));
 		Expression<?> product = Product.of(x.get(2), deep);
 		Assert.assertSame(deep, product.getChildren().get(0));
@@ -120,28 +114,6 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 			Assert.assertEquals(1, e.getIndices().size());
 			Assert.assertEquals((long) n * n, e.getIndices().iterator().next().getLimit().getAsLong());
 		}
-	}
-
-	/**
-	 * Three shifted views of one input multiplied in different written orders compute
-	 * identical values on the device: with the operands in one canonical order the two kernels
-	 * are the same program, so they round the same way.
-	 */
-	@Test(timeout = 60000)
-	public void kernelProductIsIndependentOfWrittenOrder() {
-		assertKernelOrderIndependent(v -> v[0].multiply(v[1]).multiply(v[2]),
-				v -> v[2].multiply(v[0]).multiply(v[1]));
-	}
-
-	/**
-	 * Asserts that combining the operands in every written order produces equal expressions
-	 * with identical generated code.
-	 *
-	 * @param name    the operation, for messages
-	 * @param combine creates the expression from operands in a written order
-	 */
-	private void assertOrderIndependent(String name, Function<Expression<?>[], Expression<?>> combine) {
-		assertOrderIndependent(name, Double.class, combine);
 	}
 
 	/**
@@ -167,31 +139,6 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 				Assert.assertEquals(name + " code", reference.getExpression(lang), result.getExpression(lang));
 				Assert.assertEquals(name + " equality", reference, result);
 			}
-		}
-	}
-
-	/**
-	 * Asserts that two combinations of three shifted views of one random input, which differ
-	 * only in the written order of the views, produce bitwise identical values.
-	 *
-	 * @param first  combines the views in one order
-	 * @param second combines the same views in another order
-	 */
-	private void assertKernelOrderIndependent(Function<CollectionProducer[], CollectionProducer> first,
-											  Function<CollectionProducer[], CollectionProducer> second) {
-		int size = 4096;
-		PackedCollection input = new PackedCollection(size + 3).randFill();
-
-		CollectionProducer[] views = new CollectionProducer[3];
-		for (int k = 0; k < 3; k++) {
-			views[k] = subset(shape(size), cp(input), k + 1);
-		}
-
-		double[] a = first.apply(views).evaluate().toArray(0, size);
-		double[] b = second.apply(views).evaluate().toArray(0, size);
-
-		for (int i = 0; i < size; i++) {
-			Assert.assertEquals("element " + i, a[i], b[i], 0.0);
 		}
 	}
 }

@@ -192,7 +192,7 @@ public class CollectionComparisonComputation extends TransitiveDeltaExpressionCo
 	 * @return the operand repeated over the target, in the shape of the Jacobian
 	 */
 	@Override
-	protected CollectionProducer jacobianOperand(CollectionProducer operand, TraversalPolicy targetShape) {
+	protected CollectionProducer deltaOperand(CollectionProducer operand, TraversalPolicy targetShape) {
 		long size = operand.getShape().getTotalSizeLong();
 		if (size == 1 || size != getShape().getTotalSizeLong()) return operand;
 

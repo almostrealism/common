@@ -559,7 +559,7 @@ public interface ActivationFeatures extends GeometryFeatures {
 		PackedCollection alphaExpanded = new PackedCollection(shape(batch, channels, seqLen));
 		PackedCollection betaExpanded = new PackedCollection(shape(batch, channels, seqLen));
 
-		CollectionProducer channelIndex = indices(shape(batch, channels, seqLen), 1)
+		CollectionProducer channelIndex = gridIndex(shape(batch, channels, seqLen), 1)
 				.reshape(shape(batch * channels * seqLen));
 		a(cp(alphaExpanded), c(alphaExpanded.getShape(), cp(alpha), channelIndex)).get().run();
 		a(cp(betaExpanded), c(betaExpanded.getShape(), cp(beta), channelIndex)).get().run();

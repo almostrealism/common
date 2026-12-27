@@ -349,4 +349,23 @@ public interface ExpressionProperties<T> {
 		return intValue.isPresent() ? OptionalDouble.of(intValue.getAsInt()) : OptionalDouble.empty();
 	}
 
+	/**
+	 * Returns the integer {@code m} for which this expression is the compile-time constant
+	 * {@code 2^m}, such as {@code 1} for {@code 2}, {@code 2} for {@code 4} or {@code -1} for
+	 * {@code 0.5}. Only a power of two within the normal double-precision range qualifies.
+	 *
+	 * @return the power of two this constant is; empty if its {@link #doubleValue() value} is
+	 *         unknown or is not an exact, normal power of two
+	 */
+	public default OptionalInt powerOfTwoExponent() {
+		OptionalDouble value = doubleValue();
+		if (value.isEmpty()) return OptionalInt.empty();
+
+		double v = value.getAsDouble();
+		if (v < Double.MIN_NORMAL || !Double.isFinite(v)) return OptionalInt.empty();
+
+		int m = Math.getExponent(v);
+		return v == Math.scalb(1.0, m) ? OptionalInt.of(m) : OptionalInt.empty();
+	}
+
 }

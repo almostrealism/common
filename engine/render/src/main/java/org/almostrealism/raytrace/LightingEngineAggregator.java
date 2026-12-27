@@ -132,7 +132,7 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 	/**
 	 * Returns the location of every supersampled pixel, computed on the device: pair {@code p},
 	 * in row-major order over the supersampled grid, holds {@code (column / ssw, row / ssh)}.
-	 * The row and column come from {@link #indices(TraversalPolicy, int) integer index
+	 * The row and column come from {@link #gridIndex(TraversalPolicy, int) integer index
 	 * arithmetic}, so the first pixel of every row lies in that row whatever the width.
 	 *
 	 * @param totalWidth  the supersampled width, the image width times {@code ssw}
@@ -141,9 +141,9 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 	 */
 	protected CollectionProducer pixelLocations(int totalWidth, int totalHeight) {
 		TraversalPolicy grid = shape(totalHeight, totalWidth, 2);
-		CollectionProducer x = indices(grid, 1).divide(c((double) ssw));
-		CollectionProducer y = indices(grid, 0).divide(c((double) ssh));
-		return greaterThan(indices(grid, 2), c(0.5), y, x);
+		CollectionProducer x = gridIndex(grid, 1).divide(c((double) ssw));
+		CollectionProducer y = gridIndex(grid, 0).divide(c((double) ssh));
+		return greaterThan(gridIndex(grid, 2), c(0.5), y, x);
 	}
 
 	/**

@@ -573,8 +573,8 @@ public class ImplicitSurfaceRenderer implements CodeFeatures, RGBFeatures, Destr
 	 */
 	protected CollectionProducer pixelPositions() {
 		TraversalPolicy pixels = shape(width * height, 1).traverse(1);
-		CollectionProducer column = indices(shape(height, width), 1).reshape(pixels);
-		CollectionProducer row = indices(shape(height, width), 0).reshape(pixels);
+		CollectionProducer column = gridIndex(shape(height, width), 1).reshape(pixels);
+		CollectionProducer row = gridIndex(shape(height, width), 0).reshape(pixels);
 		return pair(column, c(height - 1.0).subtract(row));
 	}
 

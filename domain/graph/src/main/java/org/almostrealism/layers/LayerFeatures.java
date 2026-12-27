@@ -696,7 +696,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		}
 
 		TraversalPolicy copies = shape(inputSize / size, n, size);
-		CollectionProducer source = indices(copies, 0).multiply(size).add(indices(copies, 2));
+		CollectionProducer source = gridIndex(copies, 0).multiply(size).add(gridIndex(copies, 2));
 		return gather("repeatEach", inputShape, outputShape,
 				source.reshape(shape(inputSize * n)), requirements);
 	}
@@ -1095,10 +1095,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		int count = shape(positions).getTotalSize();
 		TraversalPolicy halves = shape(count, 2, half);
 		CollectionProducer frequency = sinusoidalFrequencies(
-				indices(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
+				gridIndex(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
 		CollectionProducer position = broadcast(shape(count, 1, width), 1,
 				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
-		CollectionProducer secondHalf = indices(halves, 1).reshape(shape(count * width));
+		CollectionProducer secondHalf = gridIndex(halves, 1).reshape(shape(count * width));
 		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
 		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))
 				.add(quarterTurns.multiply(c(Math.PI / 2)))).reshape(shape(count, width));

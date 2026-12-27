@@ -206,9 +206,9 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy inputShape = shape(1, flatDim);
 		TraversalPolicy outputShape = shape(heads, freqDim, 2);
 
-		CollectionProducer head = indices(outputShape, 0);
-		CollectionProducer freq = indices(outputShape, 1);
-		CollectionProducer half = indices(outputShape, 2);
+		CollectionProducer head = gridIndex(outputShape, 0);
+		CollectionProducer freq = gridIndex(outputShape, 1);
+		CollectionProducer half = gridIndex(outputShape, 2);
 
 		return gather("reshapeToSplitHalfRope", inputShape, outputShape,
 				head.multiply(headSize).add(half.multiply(freqDim)).add(freq)
@@ -239,9 +239,9 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy outputShape = shape(heads, headSize);
 
 		TraversalPolicy halves = shape(heads, 2, freqDim);
-		CollectionProducer head = indices(halves, 0);
-		CollectionProducer half = indices(halves, 1);
-		CollectionProducer freq = indices(halves, 2);
+		CollectionProducer head = gridIndex(halves, 0);
+		CollectionProducer half = gridIndex(halves, 1);
+		CollectionProducer freq = gridIndex(halves, 2);
 
 		return gather("reshapeFromSplitHalfRope", inputShape, outputShape,
 				head.multiply(freqDim * 2).add(freq.multiply(2.0)).add(half)

@@ -176,8 +176,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		CollectionProducer framePhase = c(phase(frames)).reshape(shape(numFrames * fftSize));
 
 		TraversalPolicy flat = shape(numFrames * fftSize);
-		CollectionProducer frameIndex = indices(shape(numFrames, fftSize), 0).reshape(flat);
-		CollectionProducer binIndex = indices(shape(numFrames, fftSize), 1).reshape(flat);
+		CollectionProducer frameIndex = gridIndex(shape(numFrames, fftSize), 0).reshape(flat);
+		CollectionProducer binIndex = gridIndex(shape(numFrames, fftSize), 1).reshape(flat);
 		CollectionProducer previousFrame =
 				greaterThan(frameIndex, c(0.5), frameIndex.subtract(c(1.0)), c(0.0));
 		CollectionProducer previousIndex = previousFrame.multiply(c((double) fftSize)).add(binIndex);
@@ -250,8 +250,8 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 				greaterThan(flux, threshold, c(1.0), c(0.0)).add(first), c(0.5), c(1.0), c(0.0));
 
 		TraversalPolicy square = shape(numFrames, numFrames);
-		CollectionProducer row = indices(square, 0).reshape(shape(numFrames * numFrames));
-		CollectionProducer column = indices(square, 1).reshape(shape(numFrames * numFrames));
+		CollectionProducer row = gridIndex(square, 0).reshape(shape(numFrames * numFrames));
+		CollectionProducer column = gridIndex(square, 1).reshape(shape(numFrames * numFrames));
 		CollectionProducer include = greaterThan(column, row, c(0.0), c(1.0));
 		CollectionProducer onsetAtColumn = c(shape(numFrames * numFrames), onset, column);
 		// include ? column*onset : -1, so a row's maximum is the largest onset frame at or before it
@@ -265,7 +265,7 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * it and divides by the overlap-added squared window.
 	 *
 	 * <p>Each output sample is located by its hop, its position within the hop and the overlap
-	 * considered, which are the {@link #indices positions} of a {@code [hops, hopSize, overlaps]}
+	 * considered, which are the {@link #gridIndex positions} of a {@code [hops, hopSize, overlaps]}
 	 * grid, so the kernel derives them by exact integer index arithmetic rather than by dividing a
 	 * floating-point sample index. The grid covers a whole number of hops; the samples past
 	 * {@code outputLength} receive no contribution from any frame and are dropped.</p>
@@ -288,9 +288,9 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 		TraversalPolicy hopGrid = shape(hops, hopSize, overlaps);
 		TraversalPolicy flat = shape(paddedLength * overlaps);
 
-		CollectionProducer frameFloor = indices(hopGrid, 0).reshape(flat);
-		CollectionProducer withinHop = indices(hopGrid, 1).reshape(flat);
-		CollectionProducer overlap = indices(hopGrid, 2).reshape(flat);
+		CollectionProducer frameFloor = gridIndex(hopGrid, 0).reshape(flat);
+		CollectionProducer withinHop = gridIndex(hopGrid, 1).reshape(flat);
+		CollectionProducer overlap = gridIndex(hopGrid, 2).reshape(flat);
 
 		CollectionProducer frame = frameFloor.subtract(overlap);
 		CollectionProducer offset = withinHop.add(overlap.multiply(c((double) hopSize)));

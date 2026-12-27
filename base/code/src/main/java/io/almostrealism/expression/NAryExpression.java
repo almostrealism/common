@@ -243,12 +243,13 @@ public class NAryExpression<T> extends Expression<T> {
 	 * {@link #operandOrder()} defines, so that an operation over the same operands is always
 	 * created with the same operand order whatever order they were written in.
 	 *
-	 * <p>For floating-point arithmetic the order matters to the value: {@code (a * b) * c} and
-	 * {@code (a * c) * b} round differently. Without a canonical order, two computations that
-	 * build the same product from operands written in a different order generate different code,
-	 * which computes different roundings and compiles to a different kernel. With it they generate
-	 * identical code. A floating-point {@link Sum} is the exception: it keeps the order its terms
-	 * were written in, and only integer sums are put in this order.</p>
+	 * <p>Integer arithmetic gives the same value in any order, so the order of its operands is
+	 * free to choose. Without a canonical order, two computations that build the same integer
+	 * expression from operands written in a different order produce different trees, which the
+	 * expression cache does not share and which render as different kernel source. With it they
+	 * produce one tree and identical code. Floating-point operations do not use this order: their
+	 * partial results are rounded, so they keep the order their operands were written in (see
+	 * {@link #combinationOrder(List, boolean)}).</p>
 	 *
 	 * @param operands the operands of the expression being created
 	 * @param <E>      the type of the operands
@@ -258,6 +259,28 @@ public class NAryExpression<T> extends Expression<T> {
 		List<E> ordered = new ArrayList<>(operands);
 		ordered.sort(operandOrder());
 		return ordered;
+	}
+
+	/**
+	 * Returns the operands of a commutative operation in the order the expression combines them.
+	 *
+	 * <p>Integer arithmetic gives the same value in any order, so integer operands are put in
+	 * the {@link #operandOrder() canonical operand order}, which gives expressions over the same
+	 * operands one form. Floating-point arithmetic does not: every partial result is rounded,
+	 * so a different order can be a different value. The canonical order depends on the depth
+	 * of an operand, which depends on how it is indexed, so the same value inlined twice through
+	 * differently shaped index expressions (an element of a fused product read once directly and
+	 * once through a {@code repeat}, for example) would be sorted differently and could compare
+	 * unequal to itself. Floating-point operands therefore keep the order they were written in.</p>
+	 *
+	 * @param operands the operands of the expression
+	 * @param fp       whether the expression is computed in floating-point arithmetic
+	 * @param <E>      the type of the operands
+	 * @return the operands in the order the expression combines them
+	 */
+	protected static <E extends Expression<?>> List<E> combinationOrder(List<E> operands, boolean fp) {
+		if (fp) return operands;
+		return orderOperands(operands);
 	}
 
 	/**

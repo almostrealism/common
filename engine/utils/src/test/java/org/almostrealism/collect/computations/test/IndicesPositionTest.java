@@ -24,7 +24,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Tests that {@link CollectionCreationFeatures#indices(TraversalPolicy, int)} gives every element
+ * Tests that {@link CollectionCreationFeatures#gridIndex(TraversalPolicy, int)} gives every element
  * its exact position along an axis at the sizes where recovering that position from a flat index
  * in floating point first goes wrong: a length whose rounded reciprocal is not exact ({@code 41}
  * and {@code 47} in single precision, {@code 49} in double precision), and a shape of more than
@@ -72,7 +72,7 @@ public class IndicesPositionTest extends TestSuiteBase {
 
 		for (int axis = 0; axis < shape.getDimensions(); axis++) {
 			for (double divisor : new double[] { 2.0, 3.0, 4.0 }) {
-				double[] values = indices(shape, axis).divide(c(divisor)).evaluate().toArray(0, total);
+				double[] values = gridIndex(shape, axis).divide(c(divisor)).evaluate().toArray(0, total);
 				long inner = shape.sizeLong(axis) / shape.length(axis);
 
 				for (int i = 0; i < total; i++) {
@@ -89,7 +89,7 @@ public class IndicesPositionTest extends TestSuiteBase {
 	public void axisOutsideTheShapeIsRejected() {
 		for (int axis : new int[] { -1, 2 }) {
 			try {
-				indices(shape(3, 4), axis);
+				gridIndex(shape(3, 4), axis);
 				Assert.fail("Axis " + axis + " was accepted");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage().contains("is not an axis of"));
@@ -98,7 +98,7 @@ public class IndicesPositionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Asserts that, for every axis of {@code shape}, {@code indices(shape, axis)} holds each
+	 * Asserts that, for every axis of {@code shape}, {@code gridIndex(shape, axis)} holds each
 	 * element's position along that axis.
 	 *
 	 * @param shape the shape whose positions are checked
@@ -107,7 +107,7 @@ public class IndicesPositionTest extends TestSuiteBase {
 		int total = shape.getTotalSize();
 
 		for (int axis = 0; axis < shape.getDimensions(); axis++) {
-			PackedCollection positions = indices(shape, axis).evaluate();
+			PackedCollection positions = gridIndex(shape, axis).evaluate();
 			Assert.assertEquals(total, positions.getShape().getTotalSize());
 
 			double[] values = positions.toArray(0, total);
