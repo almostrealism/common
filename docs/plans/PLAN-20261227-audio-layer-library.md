@@ -664,7 +664,9 @@ day 6+           trial on copies of real libraries; fixes
 - P3, P4 and P5 own disjoint files. P5 needs only P1, so it can start on day 1 after P1.
 - P6, P7a and P7b own disjoint files. P6 and P7a both call `LegacyLibraryReader` and the entry
   store but edit neither. The one shared seam, "migrate this identifier now" (C.3 step 6), is an
-  interface defined in P2 and wired in P8, so neither P6 nor P7a waits for the other.
+  interface defined in P2 and wired in P8, so neither P6 nor P7a waits for the other. Wiring it
+  that late leaves a window after the application's switch in which reads miss unmigrated
+  samples (Q11).
 - P8 is last because it is the only piece after which a mistake drops data on write.
 - `ProtobufWaveDetailsStore.java` is edited by P3 and then by P8, and `PatternLayers.java` by P5 and
   then by P8, never at the same time.
@@ -824,6 +826,7 @@ wave record. The first version's questions on Java module placement (now B.7) an
 | **Q8** | How long is the old form readable? | Until the owner retires it | None | After the release |
 | **Q9** | Is duration resolved per component or as a whole value? | Per component (B.4) | None: the stored form is the same | P2 |
 | **Q10** | Who supplies beats per measure? | The caller; a meter property on the layer later if needed | Additive | P2 |
+| **Q11** | C.3 step 6 (migrate a sample on first use) is wired in P8, but the application's switch (D.3), which supplies the entry store and so turns P7a's delegating accessors on (E.3), merges before P8. Between the two, a sample the background migration has not reached reads no properties, and an entry created for it on include or on a correction is skipped by migration (C.3 step 7), so its wave record's rank and tags never reach it. How is the window closed? (a) wire step 6 in P7a or P6, through the P2 seam; (b) merge the switch and P8 together; (c) accept it for development builds | **(a)**: every merge stays safe on its own. P8 then wires only step 8 | None before the switch merges | P7a |
 
 ---
 
