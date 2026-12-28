@@ -480,27 +480,23 @@ Mesh mesh = sphere.triangulate();
 ### Pattern 5: Physics Simulation
 
 ```java
-// Create physics scene
-List<RigidBody> bodies = new ArrayList<>();
+// Create physics scene: a body takes its location, rotation, linear and angular velocity,
+// force, torque, mass and restitution, and a sphere also its radius and vertex sampling
+Vector zero = new Vector(0.0, 0.0, 0.0);
+RigidSphere ball = new RigidSphere(new Vector(0.0, 10.0, 0.0),
+    zero, zero, zero, zero, zero, 5.0, 0.8, 1.0, 4);
+RigidPlane ground = new RigidPlane(zero, zero, zero, zero, zero, zero, 1.0e6, 0.8);
 
-RigidSphere ball = new RigidSphere(new Vector(0, 10, 0), 1.0, new RGB(1, 0, 0));
-ball.setMass(5.0);
-ball.calculateInertialTensor();
-bodies.add(ball);
+// Gravity acts on the ball; the ground is heavy enough to barely move when it is hit
+RigidBodySystem system = new RigidBodySystem(List.of(ball, ground),
+    body -> body == ball ? vector(0.0, -9.8 * 5.0, 0.0) : zeros(shape(3)));
 
-RigidPlane ground = new RigidPlane(
-    new Vector(0, 0, 0),
-    new Vector(0, 1, 0),
-    100, 100, 1
-);
-ground.setMass(Double.POSITIVE_INFINITY);  // Infinite mass (immovable)
-bodies.add(ground);
-
-// Simulation step
+// Each step integrates every body and responds to every contact; the runner owns the loop
 double dt = 0.016;  // 60 FPS
-for (RigidBody body : bodies) {
-    body.step(dt);
-}
+system.setTimeStep(dt);
+SimulationRunner runner = new SimulationRunner(system, dt);
+runner.run(120);
+runner.destroy();
 ```
 
 ## Volume and Distance Estimation
@@ -517,8 +513,10 @@ CollectionProducer distance = sphere.estimateDistance(cp(ray));
 
 // Volume interface for solid regions
 public interface Volume<T> {
-    boolean inside(Producer<Vector> point);
-    double intersect(Vector point, Vector direction);
+    // 1 inside, 0 outside
+    CollectionProducer containment(Producer<PackedCollection> point);
+    // The distance along the line, and a flag that is 1 for a hit and 0 for a miss
+    CollectionProducer intersection(Producer<PackedCollection> point, Producer<PackedCollection> direction);
 }
 ```
 
@@ -529,7 +527,8 @@ absorbers to `Volume`s and chooses re-emission directions with `SphericalProbabi
 
 - **Volumes** (`org.almostrealism.primitives`): `Plane` (a slab), `SphericalVolume` (a solid ball,
   not to be confused with the `Sphere` surface) and `BoxVolume` (six `Plane` walls of a hollow
-  box). `intersect` returns `Double.MAX_VALUE - 1.0` when nothing is ahead.
+  box). When nothing is ahead the hit flag of `intersection` is zero, and the host form
+  `intersect` returns `Volume.MISS`.
 - **`SpecularAbsorber`** (`org.almostrealism.primitives`): absorbs photons inside its volume,
   optionally filtered by wavelength, and re-emits each one after a delay in a direction chosen by
   its BRDF.

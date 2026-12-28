@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
@@ -27,6 +28,9 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryBank;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.stream.IntStream;
 
 /**
@@ -51,12 +55,17 @@ import java.util.stream.IntStream;
  * <p>The class also provides static utility methods {@link #nextInt()} and {@link #nextFloat()}
  * that use a custom xorshift algorithm for high-performance random number generation.</p>
  *
+ * <p>The generator is a {@link Process} with no children, so a computation over it presents
+ * the generator itself, still a {@link Producer} with a shape, to the optimizer, which can then
+ * rebuild that computation. Its values reach a kernel as data, so it is already isolated.</p>
+ *
  * @author Michael Murray
  * @see RandomProducer
  * @see CounterRandom
  * @since 0.52
  */
-public class Random implements RandomProducer, OperationInfo, Signature {
+public class Random implements RandomProducer,
+		Process<Process<?, ?>, Evaluable<? extends PackedCollection>>, OperationInfo, Signature {
 	/** Static seed used by the xorshift random number generator in {@link #nextInt()} and {@link #nextFloat()} */
 	private static long seed;
 
@@ -348,6 +357,25 @@ public class Random implements RandomProducer, OperationInfo, Signature {
 	public TraversalPolicy getShape() {
 		return shape;
 	}
+
+	/** Returns no children: the values are drawn on the host, not derived from inputs. */
+	@Override
+	public Collection<Process<?, ?>> getChildren() { return Collections.emptyList(); }
+
+	/**
+	 * Returns this generator, which has no children to replace.
+	 *
+	 * @param children the child processes, of which there are none
+	 * @return this generator
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> generate(List<Process<?, ?>> children) {
+		return this;
+	}
+
+	/** Returns this generator: its values already reach every reader as an argument. */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolate() { return this; }
 
 	/**
 	 * Creates a new producer that traverses along the specified axis.

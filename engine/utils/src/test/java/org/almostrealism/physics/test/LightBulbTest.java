@@ -123,4 +123,41 @@ public class LightBulbTest extends TestSuiteBase {
 		for (double x : xyz) assertEquals(0.0, x, 0.0);
 		for (double u : uv) assertEquals(0.0, u, 0.0);
 	}
+
+	/**
+	 * A planar light emits from points of its rectangle that differ between emissions, and its
+	 * surface coordinates are the inverse of its spatial coordinates.
+	 */
+	@Test(timeout = 60000)
+	public void planarLightEmitsFromItsSurface() {
+		PlanarLight light = new PlanarLight();
+		light.setSurfaceNormal(new Vector(0.0, 0.0, 1.0));
+		light.setOrientation(new Vector(0.0, 1.0, 0.0));
+		light.setWidth(4.0);
+		light.setHeight(2.0);
+
+		PackedCollection normal = light.getNormalAt(vector(1.0, 0.5, 0.0)).evaluate();
+		assertEquals(0.0, normal.toDouble(0), 0.0);
+		assertEquals(0.0, normal.toDouble(1), 0.0);
+		assertEquals(1.0, normal.toDouble(2), 0.0);
+
+		Vector previous = null;
+
+		for (int i = 0; i < 10; i++) {
+			Vector position =new Vector(light.getEmitPosition().evaluate(), 0);
+			assertTrue(Math.abs(position.getX()) <= 2.0 + TOLERANCE);
+			assertTrue(Math.abs(position.getY()) <= 1.0 + TOLERANCE);
+			assertEquals(0.0, position.getZ(), TOLERANCE);
+			if (previous != null) assertTrue(position.subtract(previous).length() > 0.0);
+			previous = position;
+		}
+
+		PackedCollection point = light.spatialCoordinates(pair(0.75, 0.25)).evaluate();
+		assertEquals(1.0, point.toDouble(0), TOLERANCE);
+		assertEquals(0.5, point.toDouble(1), TOLERANCE);
+
+		PackedCollection uv = light.surfaceCoordinates(light.spatialCoordinates(pair(0.3, 0.6))).evaluate();
+		assertEquals(0.3, uv.toDouble(0), TOLERANCE);
+		assertEquals(0.6, uv.toDouble(1), TOLERANCE);
+	}
 }

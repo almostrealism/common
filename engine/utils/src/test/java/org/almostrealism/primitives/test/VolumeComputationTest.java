@@ -173,4 +173,38 @@ public class VolumeComputationTest extends TestSuiteBase {
 		assertEquals(0.0, plane.slab(beyond).evaluate().toDouble(0), 0.0);
 		assertEquals(0.0, plane.containment(beyond).evaluate().toDouble(0), 0.0);
 	}
+
+	/**
+	 * A line with no direction misses a ball with a distance of zero, although the distance along
+	 * it is not a number.
+	 */
+	@Test(timeout = 60000)
+	public void undefinedDistanceIsAPlainMiss() {
+		PackedCollection result = new SphericalVolume(2.0)
+				.intersection(vector(0.0, 0.0, 5.0), vector(0.0, 0.0, 0.0)).evaluate();
+		assertEquals(0.0, result.toDouble(0), 0.0);
+		assertEquals(0.0, result.toDouble(1), 0.0);
+	}
+
+	/**
+	 * The surface coordinates of many points map to one point each: the corners {@code (0, 0)} and
+	 * {@code (1, 1)} and the centre of a slab 4 wide and 2 high.
+	 */
+	@Test(timeout = 60000)
+	public void slabCoordinatesOfManyPoints() {
+		Plane slab = new Plane();
+		slab.setWidth(4.0);
+		slab.setHeight(2.0);
+		slab.setOrientation(vector(0.0, 1.0, 0.0));
+		slab.setSurfaceNormal(vector(0.0, 0.0, 1.0));
+
+		PackedCollection uv = pack(0.0, 0.0, 1.0, 1.0, 0.5, 0.5).reshape(shape(3, 2));
+		double[] expected = {-2.0, 1.0, 0.0, 2.0, -1.0, 0.0, 0.0, 0.0, 0.0};
+		PackedCollection points = slab.spatialCoordinates(cp(uv)).evaluate();
+		assertEquals(3, points.getShape().length(0));
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], points.toDouble(i), TOLERANCE);
+		}
+	}
 }

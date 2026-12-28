@@ -348,19 +348,11 @@ public class BoxVolume implements Volume<Object>, VolumeFeatures, CodeFeatures {
 	 * contain the point if any does, otherwise among all of them, the one whose middle plane is
 	 * nearest, the first of equally near ones.
 	 *
-	 * <p>The key of a wall is its distance, plus a penalty larger than the wall thickness when it
-	 * does not contain the point. A wall that contains the point is no further than the thickness
-	 * from it, so every containing wall has a smaller key than every other wall, and among walls
-	 * that agree on containment the keys keep the order of the distances. The penalty is small, so
-	 * single precision resolves the distances it is added to.</p>
-	 *
 	 * @param x the point along the axes of the box
 	 * @return the index of the wall, shaped {@code (1)}
 	 */
 	private CollectionProducer nearestWall(CollectionProducer x) {
-		double penalty = 2.0 * wallThickness + 1.0;
-		return indexOfMin(perWall(wall ->
-				wall.distance(x).add(wall.containment(x).multiply(-1.0).add(1.0).multiply(penalty))));
+		return indexOfNearest(perWall(wall -> wall.distance(x)), perWall(wall -> wall.containment(x)));
 	}
 
 	/**

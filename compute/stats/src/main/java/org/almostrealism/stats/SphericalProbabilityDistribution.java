@@ -40,8 +40,8 @@ import org.almostrealism.collect.PackedCollection;
  * SphericalProbabilityDistribution brdf = new MyBRDF();
  *
  * // Given an incoming light direction and surface orientation
- * double[] incomingDir = {0.0, 1.0, 0.0};  // From above
- * double[] surfaceNormal = {0.0, 0.0, 1.0}; // Pointing up
+ * Producer<PackedCollection> incomingDir = vector(0.0, 0.6, 0.8);
+ * Producer<PackedCollection> surfaceNormal = vector(0.0, 0.0, 1.0);
  *
  * // Sample an outgoing reflection direction
  * Producer<PackedCollection> outgoingDir = brdf.getSample(incomingDir, surfaceNormal);

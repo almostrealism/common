@@ -153,6 +153,37 @@ public class PlanarLightColorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Samples are spread over the rectangle of the light: for a light 4 wide and 2 high at
+	 * {@code (1, 2, 3)} whose across axis is x, every sample is within 2 of the location along x
+	 * and within 1 along y, and 200 of them reach into all four quadrants.
+	 */
+	@Test(timeout = 60000)
+	public void samplesSpreadOverTheSurface() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(1.0, 2.0, 3.0));
+		light.setWidth(4.0);
+		light.setHeight(2.0);
+
+		int[] quadrants = new int[4];
+		boolean beyondHeight = false;
+
+		for (Light sample : light.getSamples(200)) {
+			Vector location = ((PointLight) sample).getLocation();
+			double x = location.getX() - 1.0;
+			double y = location.getY() - 2.0;
+			Assert.assertTrue(Math.abs(x) <= 2.0 + 1e-5);
+			Assert.assertTrue(Math.abs(y) <= 1.0 + 1e-5);
+			Assert.assertEquals(3.0, location.getZ(), 1e-5);
+			quadrants[(x > 0.0 ? 1 : 0) + (y > 0.0 ? 2 : 0)]++;
+			beyondHeight |= Math.abs(x) > 1.0;
+		}
+
+		for (int count : quadrants) Assert.assertTrue(count > 0);
+		Assert.assertTrue("The width is along the across axis", beyondHeight);
+	}
+
+
+	/**
 	 * Creates a minimally configured {@link PlanarLight} for testing.
 	 */
 	private PlanarLight createPlanarLight() {

@@ -28,8 +28,6 @@ import org.almostrealism.color.RGBFeatures;
 import org.almostrealism.color.SurfaceLight;
 import org.almostrealism.geometry.Locatable;
 
-import java.util.stream.IntStream;
-
 /**
  * A planar area light source that emits photons from a rectangular surface.
  * <p>
@@ -49,11 +47,8 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 	/** Unit vector normal to the plane surface, pointing in the primary emission direction. */
 	private Vector normal;
 
-	/** Vector pointing upward across the plane surface; {@code across} is derived from this. */
+	/** Vector pointing upward across the plane surface; {@link #across()} is derived from this. */
 	private Vector up;
-
-	/** Vector pointing across the plane surface, computed as the cross product of up and normal. */
-	private Vector across;
 
 	/** When {@code true}, emission directions are distributed over a hemisphere; otherwise normal only. */
 	private boolean lightProp = false;
@@ -93,7 +88,7 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 	 *
 	 * @param p  {x, y, z} - The vector normal to the absorption plane.
 	 */
-	public void setSurfaceNormal(Vector p) { this.normal = p;	this.across = null; }
+	public void setSurfaceNormal(Vector p) { this.normal = p; }
 
 	/**
 	 * Returns the vector normal to the absorption plane.
@@ -108,7 +103,7 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 	 * @param p  {x, y, z} - The vector pointing upwards across the surface of this
 	 *           absorption plane. This vector must be orthagonal to the surface normal.
 	 */
-	public void setOrientation(Vector p) { this.up = p; this.across = null; }
+	public void setOrientation(Vector p) { this.up = p; }
 
 	/**
 	 * Returns the vector pointing upwards across the surface of this absorption plane.
@@ -146,15 +141,38 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 				hemisphericalDirection(v(this.normal), rand(shape(1, 2))) : v(this.normal);
 	}
 
+	/** Returns the surface normal, which is the same everywhere on this light. */
+	@Override
+	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return v(this.normal); }
+
+	/** Returns the vector across the surface, the cross product of the orientation and the normal. */
+	private CollectionProducer across() { return crossProduct(v(this.up), v(this.normal)); }
+
+	/**
+	 * Returns a point uniform over the surface, relative to the location of this light, computed
+	 * from new uniform surface coordinates on each call.
+	 */
 	@Override
 	public Producer<PackedCollection> getEmitPosition() {
-		if (this.across == null)
-			across = up.crossProduct(normal);
+		return spatialCoordinates(rand(shape(2)));
+	}
 
-		// TODO  Put random computation into vector producer evaluate method
-		Vector x = across.multiply((Math.random() - 0.5) * this.w);
-		x.addTo(up.multiply((Math.random() - 0.5) * this.h));
-		return v(x);
+	/**
+	 * Returns points on the surface, relative to the location of this light, from their surface
+	 * coordinates, the inverse of {@link #surfaceCoordinates(Producer)}.
+	 *
+	 * @param uv the surface coordinates, shaped {@code (2)}, or {@code (N, 2)} for many points
+	 * @return the point, shaped {@code (3)}, or {@code (N, 3)} for many
+	 */
+	@Override
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		return rectanglePoints(uv, across(), v(this.up), this.w, this.h);
+	}
+
+	/** Returns the surface coordinates of a point relative to the location of this light. */
+	@Override
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		return rectangleCoordinates(xyz, across(), v(this.up), this.w, this.h);
 	}
 
 	@Override
@@ -176,7 +194,7 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 	 * Returns point lights at random positions on the surface of this light, each carrying an
 	 * equal share of its intensity. The positions of all samples are one computation, the
 	 * {@link #spatialCoordinates(Producer) spatial coordinates} of a batch of random surface
-	 * coordinates offset by the location of the light, evaluated once; each sample holds a
+	 * coordinates offset by the location of the light; each sample holds a
 	 * position of its own within the result.
 	 *
 	 * @param total the number of samples
@@ -187,11 +205,8 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 		Light[] l = new Light[total];
 		if (total == 0) return l;
 
-		CollectionProducer uv = rand(shape(total, 2));
-		PackedCollection positions = concat(0, IntStream.range(0, total)
-				.mapToObj(i -> reshape(shape(1, 3), spatialCoordinates(slice(0, i, 1, uv).reshape(2))))
-				.toArray(Producer[]::new))
-				.add(repeat(total, v(this.location)))
+		PackedCollection positions = spatialCoordinates(rand(shape(total, 2)))
+				.add(repeat(total, v(this.location)).reshape(total, 3))
 				.evaluate();
 
 		double in = 1.0 / total;

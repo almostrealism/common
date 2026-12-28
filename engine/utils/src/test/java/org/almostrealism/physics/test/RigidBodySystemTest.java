@@ -34,6 +34,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Tests the rigid-body integration and impulse response computed by {@link RigidBodySystem} and
@@ -491,5 +492,44 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	@Test(timeout = 30000, expected = IllegalArgumentException.class)
 	public void systemNeedsABody() {
 		new RigidBodySystem(List.of(), body -> zeros(shape(3)));
+	}
+
+	/**
+	 * The response to a contact off the line of centres is the same whether or not the graph is
+	 * optimized. Two unit masses with unit inertia at {@code (0, 0, 0)} and {@code (2, 0, 0)}
+	 * close at speed {@code 2} along x and touch at {@code (1, 0.5, 0)}, so each contributes
+	 * {@code 0.25} of rotational resistance, {@code j = 2 * 2 / 2.5 = 1.6}, the velocities along
+	 * x become {@code -0.6} and {@code 0.6} and the angular momenta along z {@code 0.8} and
+	 * {@code -0.8}.
+	 */
+	@Test(timeout = 120000)
+	public void responseIsIndependentOfOptimization() {
+		RigidBodyFeatures features = new RigidBodyFeatures() { };
+		PackedCollection states = new PackedCollection(shape(2, RigidBodyFeatures.STATE_ROWS, 3));
+		int second = RigidBodyFeatures.STATE_ROWS * 3;
+		states.setMem(second + 3 * RigidBodyFeatures.LOCATION, 2.0);
+		states.setMem(3 * RigidBodyFeatures.LINEAR_MOMENTUM, 1.0);
+		states.setMem(3 * RigidBodyFeatures.LINEAR_VELOCITY, 1.0);
+		states.setMem(second + 3 * RigidBodyFeatures.LINEAR_MOMENTUM, -1.0);
+		states.setMem(second + 3 * RigidBodyFeatures.LINEAR_VELOCITY, -1.0);
+
+		PackedCollection inertias = pack(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+				1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0).reshape(shape(2, 3, 3));
+		PackedCollection properties = pack(1.0, 1.0, 1.0, 1.0).reshape(shape(2, 2));
+		PackedCollection contact = pack(1.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0)
+				.reshape(shape(1, RigidBodyFeatures.CONTACT_SIZE));
+
+		// Optimizing a graph caches its optimized form, so each evaluation builds its own
+		Supplier<CollectionProducer> response = () -> features.respond(cp(states), cp(inertias),
+				cp(properties), cp(contact), c(0.0), c(1.0), zeros(shape(2, 3)));
+		PackedCollection direct = response.get().evaluateExplicit();
+		PackedCollection optimized = response.get().evaluate();
+
+		for (PackedCollection result : List.of(optimized, direct)) {
+			assertEquals(-0.6, result.toDouble(3 * RigidBodyFeatures.LINEAR_VELOCITY), TOLERANCE);
+			assertEquals(0.6, result.toDouble(second + 3 * RigidBodyFeatures.LINEAR_VELOCITY), TOLERANCE);
+			assertEquals(0.8, result.toDouble(3 * RigidBodyFeatures.ANGULAR_MOMENTUM + 2), TOLERANCE);
+			assertEquals(-0.8, result.toDouble(second + 3 * RigidBodyFeatures.ANGULAR_MOMENTUM + 2), TOLERANCE);
+		}
 	}
 }

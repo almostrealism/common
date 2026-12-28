@@ -81,6 +81,17 @@ public class PinholeTest extends TestSuiteBase {
 				pinhole.intersect(new Vector(2.0, 0.0, -3.0), ahead), 1e-5);
 	}
 
+	/** The wall absorbs photons beyond the active region, which is not part of the volume. */
+	@Test(timeout = 30000)
+	public void wallAbsorbsBeyondTheActiveRegion() {
+		Pinhole pinhole = pinhole(1.0);
+		pinhole.setWidth(10.0);
+		pinhole.setHeight(10.0);
+
+		assertFalse(pinhole.inside(vector(8.0, 0.0, 0.0)));
+		assertTrue(pinhole.absorb(new Vector(8.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
+	}
+
 	/** A photon beyond the slab thickness is ignored regardless of the hole. */
 	@Test(timeout = 30000)
 	public void photonBeyondSlabIsIgnored() {

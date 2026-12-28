@@ -236,13 +236,12 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 * Returns the point at the given surface coordinates: {@code u} runs along the across axis over
 	 * the width and {@code v} down the up axis over the height, both centred on the plane.
 	 *
-	 * @param uv the surface coordinates
-	 * @return the point
+	 * @param uv the surface coordinates, shaped {@code (2)}, or {@code (N, 2)} for many points
+	 * @return the point, shaped {@code (3)}, or {@code (N, 3)} for many
 	 */
 	@Override
 	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
-		return getAcross().multiply(c(uv, 0).subtract(0.5).multiply(this.w))
-				.add(c(up).multiply(c(uv, 1).multiply(-1.0).add(0.5).multiply(this.h)));
+		return rectanglePoints(uv, getAcross(), up, this.w, this.h);
 	}
 
 	/**
@@ -254,7 +253,6 @@ public class Plane implements Volume<RGB>, VolumeFeatures, CodeFeatures {
 	 */
 	@Override
 	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
-		return concat(shape(2), dotProduct(xyz, getAcross()).divide(this.w).add(0.5),
-				dotProduct(xyz, up).divide(this.h).multiply(-1.0).add(0.5));
+		return rectangleCoordinates(xyz, getAcross(), up, this.w, this.h);
 	}
 }

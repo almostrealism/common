@@ -187,9 +187,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * STEP in order, so the current surface it is given has already been placed.</p>
 	 *
 	 * <p>A turn is a composition of rotations, which preserve length, so the direction always
-	 * has the length of {@code d} and a step needs no rescaling. Rescaling it anyway would put
-	 * a length reduction into the path at every step, and each reduction becomes a separate
-	 * argument of the kernel that gathers the locations.</p>
+	 * has the length of {@code d} and a step needs no rescaling.</p>
 	 *
 	 * <p>Each turn still contributes computations that {@code Process.optimize} isolates, and
 	 * a kernel reading every location takes one argument per isolated computation, which on a

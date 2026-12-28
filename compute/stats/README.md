@@ -82,7 +82,7 @@ Interface for probability distributions over directions on a sphere.
 
 ```java
 public interface SphericalProbabilityDistribution {
-    Producer<Vector> getSample(double[] in, double[] orient);
+    Producer<PackedCollection> getSample(Producer<PackedCollection> in, Producer<PackedCollection> orient);
 }
 ```
 
@@ -90,8 +90,12 @@ public interface SphericalProbabilityDistribution {
 - `in` - Incoming direction vector (typically normalized)
 - `orient` - Surface orientation/normal vector (typically normalized)
 
+Each is a single vector, shaped `(3)`, or a batch, shaped `(N, 3)`, for which one direction is
+sampled per pair.
+
 **Returns:**
-- A producer that generates a sampled outgoing direction
+- The computation of the sampled outgoing direction, with the shape of `orient`. A random
+  distribution draws its random values as part of that computation, so each call is a new sample.
 
 #### Use Cases
 
@@ -101,11 +105,11 @@ public interface SphericalProbabilityDistribution {
 SphericalProbabilityDistribution brdf = new LambertianBRDF();
 
 // Given an incoming light direction and surface normal
-double[] incomingLight = {0.0, 1.0, 0.0};  // From above
-double[] surfaceNormal = {0.0, 0.0, 1.0};   // Pointing up
+Producer<PackedCollection> incomingLight = vector(0.0, 0.6, 0.8);
+Producer<PackedCollection> surfaceNormal = vector(0.0, 0.0, 1.0);
 
 // Sample an outgoing reflection direction
-Producer<Vector> reflectedDir = brdf.getSample(incomingLight, surfaceNormal);
+Producer<PackedCollection> reflectedDir = brdf.getSample(incomingLight, surfaceNormal);
 ```
 
 **Common Distribution Types:**
@@ -214,11 +218,9 @@ Material diffuse = new Material(new LambertianBRDF());
 
 **Monte Carlo Rendering:**
 ```java
-// Sample directions for path tracing
-for (int i = 0; i < samples; i++) {
-    Vector dir = brdf.getSample(incoming, normal).get().evaluate();
-    // Trace ray in sampled direction
-}
+// Sample one direction for each of a batch of rays; incoming and normals are shaped (N, 3)
+Producer<PackedCollection> directions = brdf.getSample(cp(incoming), cp(normals));
+// Compose the (N, 3) directions with the computation that traces them
 ```
 
 ## Dependencies
@@ -257,11 +259,10 @@ int choice = features.sample(weights);
 // Generate samples for Monte Carlo integration
 SphericalProbabilityDistribution distribution = ...;
 
-List<Vector> samples = new ArrayList<>();
-for (int i = 0; i < numSamples; i++) {
-    Producer<Vector> sample = distribution.getSample(incoming, normal);
-    samples.add(sample.get().evaluate());
-}
+// The same incoming direction and normal, repeated for every sample
+Producer<PackedCollection> in = repeat(numSamples, cp(incoming)).reshape(numSamples, 3);
+Producer<PackedCollection> orient = repeat(numSamples, cp(normal)).reshape(numSamples, 3);
+PackedCollection samples = distribution.getSample(in, orient).evaluate();  // (numSamples, 3)
 ```
 
 ### Top-K Sampling

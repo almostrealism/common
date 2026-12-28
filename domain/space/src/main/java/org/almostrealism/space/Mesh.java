@@ -169,6 +169,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		int[] getTriangle(int index);
 
 		/**
+		 * Returns the vertex indices that define every triangle, in order.
+		 * @return an array of three vertex indices for each triangle
+		 */
+		int[][] getTriangles();
+
+		/**
 		 * Returns the vertex indices of consecutive triangles in packed connectivity: a collection
 		 * of triangles shaped {@code (n, 3)}, one row of three vertex indices per triangle. The
 		 * rows are read in one transfer. This is the only place packed connectivity is decoded
@@ -530,9 +536,39 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
 	public void loadTriangles() {
 		this.clearTriangleCache();
+		this.cacheTriangles();
+	}
 
-		for (int i = 0; i < tcache.length; i++)
-			this.tcache[i] = this.getTriangle(i);
+	/**
+	 * Constructs every {@link Triangle} that is not already in the triangle cache, reading the
+	 * connectivity of the whole mesh at once.
+	 */
+	private void cacheTriangles() {
+		int[][] indices = vertexData == null ? getTriangleData(true) : vertexData.getTriangles();
+
+		for (int i = 0; i < indices.length; i++) {
+			if (this.tcache[i] == null) this.tcache[i] = createTriangle(indices[i]);
+		}
+	}
+
+	/**
+	 * Constructs a {@link Triangle} between three vertices, with the settings of this mesh.
+	 *
+	 * @param v the indices of the vertices, among those of the {@link VertexData} provider if
+	 *          there is one and otherwise those of this mesh
+	 * @return the triangle
+	 */
+	private Triangle createTriangle(int[] v) {
+		Triangle t = vertexData == null ?
+				new Triangle(this.points.get(v[0]), this.points.get(v[1]), this.points.get(v[2]),
+						Mesh.white.clone()) :
+				new Triangle(v[0], v[1], v[2], Mesh.white.clone(), this.vertexData);
+		t.setParent(this);
+		t.setColor(Mesh.white.clone());
+		t.setSmooth(this.smooth);
+		t.setUseTransform(false);
+		t.setInterpolateVertexColor(this.intcolor);
+		return t;
 	}
 
 	/**
@@ -732,10 +768,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
 	 */
 	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[this.triangleCount];
-		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
-
-		return t;
+		this.cacheTriangles();
+		return this.tcache.clone();
 	}
 
 	/**
@@ -759,29 +793,10 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  The Triangle object requested.
 	 */
 	public Triangle getTriangle(int face, boolean cache) {
-		Triangle t = null;
-		
 		if (this.tcache[face] != null) return this.tcache[face];
-		
-		if (this.vertexData == null) {
-			int[] v = VertexData.triangles(triangleBank, face, 1)[0];
-			
-			Vertex v1 = this.points.get(v[0]);
-			Vertex v2 = this.points.get(v[1]);
-			Vertex v3 = this.points.get(v[2]);
-			
-			t = new Triangle(v1, v2, v3, Mesh.white.clone());
-		} else {
-			int[] d = this.vertexData.getTriangle(face);
-			t = new Triangle(d[0], d[1], d[2], Mesh.white.clone(), this.vertexData);
-		}
-		
-		t.setParent(this);
-		t.setColor(Mesh.white.clone());
-		t.setSmooth(this.smooth);
-		t.setUseTransform(false);
-		t.setInterpolateVertexColor(this.intcolor);
-		
+
+		Triangle t = createTriangle(vertexData == null ?
+				VertexData.triangles(triangleBank, face, 1)[0] : vertexData.getTriangle(face));
 		if (cache) this.tcache[face] = t;
 		
 		return t;
@@ -874,12 +889,15 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	public int downsample(double l, double p) {
 		if (this.ignore.length == 0) return 0;
 
-		double[] perimeters = perimeter(getMeshPointData()).evaluate().toArray();
+		CollectionProducer perimeters = perimeter(getMeshPointData());
+		int count = shape(perimeters).getTotalSize();
+		double[] eliminated = lessThan(perimeters, c(l))
+				.multiply(lessThan(rand(shape(count, 1).traverse(1)), c(p))).evaluate().toArray();
 
 		int total = 0;
 
-		for (int i = 0; i < perimeters.length; i++) {
-			if (perimeters[i] < l && Math.random() < p) {
+		for (int i = 0; i < count; i++) {
+			if (eliminated[i] > 0.0) {
 				this.ignore[i] = true;
 				total++;
 			}

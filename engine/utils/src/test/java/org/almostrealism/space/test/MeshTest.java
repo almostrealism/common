@@ -389,6 +389,47 @@ public class MeshTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The triangles read together have the vertices of the connectivity, the same instances that
+	 * are returned one at a time, and a triangle that was already cached is kept.
+	 */
+	@Test(timeout = 30000)
+	public void trianglesReadTogetherMatchSingleReads() {
+		Mesh m = threeRightTriangles();
+		m.clearTriangleCache();
+		Triangle cached = m.getTriangle(1);
+
+		Triangle[] all = m.getTriangles();
+		Assert.assertEquals(3, all.length);
+		Assert.assertSame(cached, all[1]);
+
+		for (int i = 0; i < all.length; i++) {
+			Assert.assertSame(all[i], m.getTriangle(i));
+			for (int j = 0; j < 3; j++) {
+				Assert.assertSame(m.getVectors()[3 * i + j], all[i].getVertices()[j]);
+			}
+		}
+	}
+
+
+	/** A mesh over a vertex data provider returns the triangles of the provider. */
+	@Test(timeout = 30000)
+	public void trianglesOfVertexData() {
+		DefaultVertexData data = new DefaultVertexData(4, 2);
+		data.getVertices().set(1, new Vector(1.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 1.0, 0.0));
+		data.getVertices().set(3, new Vector(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+		data.setTriangle(1, 3, 2, 1);
+		Assert.assertArrayEquals(new int[][] {{0, 1, 2}, {3, 2, 1}}, data.getTriangles());
+
+		Mesh m = new Mesh(data);
+		Triangle[] all = m.getTriangles();
+		Assert.assertEquals(2, all.length);
+		Assert.assertSame(all[1], m.getTriangle(1));
+		Assert.assertEquals(1.0, all[1].getVertices()[0].getZ(), 1e-6);
+	}
+
+	/**
 	 * Builds a mesh of three right triangles in different planes, with legs of length 1, 2
 	 * and 3 and therefore perimeters of {@code k * (2 + sqrt(2))} for {@code k = 1, 2, 3}.
 	 *

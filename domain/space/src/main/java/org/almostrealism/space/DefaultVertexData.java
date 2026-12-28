@@ -197,6 +197,12 @@ public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, Cod
 
 	/** {@inheritDoc} */
 	@Override
+	public int[][] getTriangles() {
+		return Mesh.VertexData.triangles(triangles, 0, getTriangleCount());
+	}
+
+	/** {@inheritDoc} */
+	@Override
 	public int getTriangleCount() { return triangles == null ? 0 : triangles.getShape().length(0); }
 
 	/** {@inheritDoc} */

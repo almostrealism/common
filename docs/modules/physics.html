@@ -232,22 +232,17 @@ Spin currentSpin = e.getSpin();</code></pre>
                 <div class="code-example">
                     <pre><code class="language-java">// Create rigid body state
 RigidBody.State body = new RigidBody.State();
+body.init(location, rotation, velocity, angularVelocity, force, torque, mass, inertia, restitution);
 
-// Set physical properties
-body.setMass(1.0);                    // 1 kg
-body.setPosition(new Vector(0, 0, 0));
-body.setVelocity(new Vector(0, 0, 0));
+// Replace the force
+body.setForce(new Vector(0, -9.8, 0));
 
-// Apply forces
-body.applyForce(new Vector(0, -9.8, 0));  // Gravity
-body.applyTorque(torqueVector);
-
-// Integrate over time
-body.update(deltaTime);
+// One step of this body alone: the operations are returned, to be composed or run
+Process.optimized(body.update(c(deltaTime)).flatten()).get().run();
 
 // Get updated state
-Vector newPosition = body.getPosition();
-Vector newVelocity = body.getVelocity();</code></pre>
+Vector newPosition = body.getLocation();
+Vector newVelocity = body.getLinearVelocity();</code></pre>
                 </div>
             </section>
 
@@ -305,36 +300,30 @@ Vector newVelocity = body.getVelocity();</code></pre>
 }</code></pre>
 
                 <h3>Rigid Body Physics</h3>
-                <pre><code class="language-java">public class PhysicsSimulator {
+                <pre><code class="language-java">public class PhysicsSimulator implements VectorFeatures {
     private static final double GRAVITY = 9.8;
 
     public void simulateProjectile() {
-        // Create projectile
-        RigidBody.State projectile = new RigidBody.State();
-        projectile.setMass(0.5);  // 500g
-        projectile.setPosition(new Vector(0, 10, 0));  // Start at 10m height
-        projectile.setVelocity(new Vector(5, 0, 0));   // 5 m/s horizontal
+        double mass = 0.5;  // 500g
+        Vector zero = new Vector(0, 0, 0);
 
-        // Simulation parameters
+        // Start at 10m height, moving at 5 m/s horizontally (radius 0.1)
+        RigidSphere projectile = new RigidSphere(new Vector(0, 10, 0), zero,
+                new Vector(5, 0, 0), zero, zero, zero, mass, 1.0, 0.1, 4);
+
+        // The system steps every body at once, computing the force as part of the step
+        RigidBodySystem system = new RigidBodySystem(List.of(projectile),
+                body -&gt; vector(0.0, -GRAVITY * mass, 0.0));
+
         double deltaTime = 0.01;  // 10ms timestep
-        double time = 0;
+        system.setTimeStep(deltaTime);
 
-        // Run until projectile hits ground
-        while (projectile.getPosition().getY() >= 0) {
-            // Apply gravity
-            Vector gravityForce = new Vector(0, -GRAVITY * projectile.getMass(), 0);
-            projectile.applyForce(gravityForce);
+        // The runner owns the loop: 100 steps are one second
+        SimulationRunner runner = new SimulationRunner(system, deltaTime);
+        runner.run(100);
+        runner.destroy();
 
-            // Update physics
-            projectile.update(deltaTime);
-            time += deltaTime;
-
-            System.out.printf("t=%.2f: pos=(%.2f, %.2f, %.2f)%n",
-                time,
-                projectile.getPosition().getX(),
-                projectile.getPosition().getY(),
-                projectile.getPosition().getZ());
-        }
+        Vector position = projectile.getState().getLocation();
     }
 }</code></pre>
 

@@ -822,13 +822,8 @@ public class AbsorberHashSet extends HashSet<AbsorberHashSet.StoredItem> impleme
 				
 				d = this.emitter.absorber.emit();
 				
-				// A direction is sampled whenever it is evaluated, so one sample is taken here:
-				// the direction recorded below is then the one the photon leaves along
-				if (d == null) {
+				if (d == null)
 					log(this.emitter.absorber + " emitted null.");
-				} else {
-					d = cp(d.evaluate());
-				}
 
 				boolean front = !enableFrontBackDetection || dotProduct(d, vol.getNormalAt(p)).evaluate().toDouble(0) >= 0.0;
 				
