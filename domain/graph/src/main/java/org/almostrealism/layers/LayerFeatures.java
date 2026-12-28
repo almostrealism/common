@@ -39,6 +39,7 @@ import org.almostrealism.model.DefaultBlock;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.Random;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -1331,8 +1332,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * Creates a scaling layer that multiplies every element of the given input shape by a single
-	 * factor, a producer of one value. A factor {@link Algebraic#isConstant(double, Object) known to be
-	 * the constant} one changes nothing, so the result is then a pass-through that builds no operation of
+	 * factor, a producer of one value. A factor {@link Algebraic#isIdentity(int, Object) known to be
+	 * the identity} changes nothing, so the result is then a pass-through that builds no operation of
 	 * its own, as {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)} gives for
 	 * per-position factors of one.
 	 *
@@ -1366,7 +1367,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			throw new IllegalArgumentException("scale must be a single value, not " + shape(factor));
 		}
 
-		if (weights.isEmpty() && Algebraic.isConstant(1.0, factor)) return passThrough(shape);
+		if (weights.isEmpty() && Algebraic.isIdentity(1, factor)) return passThrough(shape);
 
 		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
 	}
@@ -1417,7 +1418,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * it the factors are captured as a constant and the re-parameterization never trains. Passing an
 	 * empty list reproduces the weightless overload exactly.</p>
 	 *
-	 * <p>Factors {@link Algebraic#isConstant(double, Object) known to be the constant} one change nothing, so
+	 * <p>Factors {@link Algebraic#getConstant(Object) known to be the constant} one change nothing, so
 	 * without weights the result is a pass-through that builds no operation of its own.</p>
 	 *
 	 * @param shape        the input and output shape, whose first axis is the batch
@@ -1431,12 +1432,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 */
 	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
 						List<PackedCollection> weights, ComputeRequirement... requirements) {
-		if (weights.isEmpty() && Algebraic.isConstant(1.0, broadcast(shape, axis, factors))) {
+		CollectionProducer scale = broadcast(shape, axis, factors);
+		OptionalDouble constant = Algebraic.getConstant(scale);
+		if (weights.isEmpty() && constant.isPresent() && constant.getAsDouble() == 1.0) {
 			return passThrough(shape);
 		}
 
 		return layer("scaleAlongAxis", shape, shape,
-				input -> c(input).multiply(broadcast(shape, axis, factors)), weights, requirements);
+				input -> c(input).multiply(scale), weights, requirements);
 	}
 
 	/**

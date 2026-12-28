@@ -232,11 +232,6 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 		this.samples = autoencoder.alignedAudioLength(seconds(maxSeconds + headroomSeconds));
 		this.latentLen = autoencoder.latentLength(samples);
 
-		if (seconds(maxSeconds) > samples) {
-			throw new IllegalArgumentException("maxSeconds " + maxSeconds + " needs " + seconds(maxSeconds) +
-					" samples, beyond the " + samples + " the decoder can produce");
-		}
-
 		if (config.getIoChannels() != autoencoder.getLatentDim()) {
 			throw new IllegalArgumentException("The transformer's " + config.getIoChannels() +
 					" channels do not match the autoencoder's " + autoencoder.getLatentDim() + " latent channels");

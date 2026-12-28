@@ -19,11 +19,14 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.CachedStateCell;
+import org.almostrealism.graph.Cell;
+import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.ModelTestFeatures;
@@ -313,6 +316,69 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 			}
 		} finally {
 			split.destroy();
+		}
+	}
+
+	/**
+	 * A composed layer pushes one gradient into its auxiliary branch and another into its main input.
+	 * When both come from one {@link BranchBlock}, the block sends their sum upstream once, even when
+	 * the layer's backward cell is pushed on its own rather than as part of a chain.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void composedLayerPushedAloneSendsOneSum() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		int[] deliveries = new int[1];
+
+		try (PackedCollection x = randn(shape, 0.0, 1.0, new Random(93)).evaluate();
+				PackedCollection grad = randn(shape, 0.0, 1.0, new Random(94)).evaluate();
+				PackedCollection received = new PackedCollection(shape)) {
+			split.getBackward().setReceptor(in -> {
+				deliveries[0]++;
+				return a("receive", p(received.each()), in);
+			});
+
+			SequentialBlock aux = split.append(new SequentialBlock(shape));
+			SequentialBlock main = split.append(new SequentialBlock(shape));
+			CellularLayer product = compose("product", aux, (in, other) -> multiply(in, other)).apply(shape);
+			main.add(product);
+
+			split.getForward().push(cp(x)).get().run();
+			product.getBackward().push(cp(grad)).get().run();
+
+			Assert.assertEquals("sums sent upstream", 1, deliveries[0]);
+			for (int j = 0; j < SIZE; j++) {
+				Assert.assertEquals("gradient " + j, 2.0 * x.toDouble(j) * grad.toDouble(j),
+						received.toDouble(j), TOLERANCE);
+			}
+		} finally {
+			split.destroy();
+		}
+	}
+
+	/**
+	 * A parallel block none of whose children has a backward cell still sends its sum, which is zero,
+	 * upstream once, so whatever precedes the block takes part in the pass.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void parallelBlockWithoutContributorsSendsZero() {
+		TraversalPolicy shape = shape(SIZE);
+		Block forwardOnly = new DefaultBlock(shape, shape, Cell.of((in, next) -> next.push(in)), null);
+		AccumulationBlock block = new AccumulationBlock(shape, List.of(forwardOnly));
+		int[] deliveries = new int[1];
+
+		try (PackedCollection grad = new PackedCollection(shape).fill(1.0);
+				PackedCollection received = new PackedCollection(shape).fill(7.0)) {
+			block.getBackward().setReceptor(in -> {
+				deliveries[0]++;
+				return a("receive", p(received.each()), in);
+			});
+			block.getBackward().push(cp(grad)).get().run();
+
+			Assert.assertEquals("sums sent upstream", 1, deliveries[0]);
+			Assert.assertArrayEquals(new double[SIZE], received.toArray(), 0.0);
+		} finally {
+			block.destroy();
 		}
 	}
 

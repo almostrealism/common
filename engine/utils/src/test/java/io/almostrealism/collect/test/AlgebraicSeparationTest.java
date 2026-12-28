@@ -123,21 +123,51 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link Algebraic#isConstant(double, Object)} holds only for an {@link Algebraic}
-	 * value whose known constant is exactly the one asked about: a different constant, a
-	 * computation with no known constant, a non-algebraic value and {@code null} all fail.
+	 * {@link Algebraic#getConstant(Object)} reports the exact constant of an {@link Algebraic}
+	 * value that has one, and nothing for a computation with no known constant, a non-algebraic
+	 * value and {@code null}.
 	 */
 	@Test(timeout = 30000)
-	public void isConstantMatchesOnlyTheKnownConstant() {
-		Assert.assertTrue(Algebraic.isConstant(1.0, c(1.0)));
-		Assert.assertTrue(Algebraic.isConstant(2.5, c(2.5).repeat(4)));
+	public void getConstantReportsOnlyTheKnownConstant() {
+		assertConstant(1.0, c(1.0));
+		assertConstant(2.5, c(2.5).repeat(4));
+		assertConstant(0.5, c(0.5));
+		assertConstant(Math.nextUp(1.0), c(Math.nextUp(1.0)));
 
-		Assert.assertFalse(Algebraic.isConstant(1.0, c(0.5)));
-		Assert.assertFalse(Algebraic.isConstant(1.0, c(Math.nextUp(1.0))));
-		Assert.assertFalse(Algebraic.isConstant(1.0, cp(pack(1.0, 1.0, 1.0))));
-		Assert.assertFalse(Algebraic.isConstant(1.0, new Computable() { }));
-		Assert.assertFalse(Algebraic.isConstant(1.0, (Producer<String>) () -> args -> "dog"));
-		Assert.assertFalse(Algebraic.isConstant(1.0, null));
+		Assert.assertFalse(Algebraic.getConstant(cp(pack(1.0, 1.0, 1.0))).isPresent());
+		Assert.assertFalse(Algebraic.getConstant(new Computable() { }).isPresent());
+		Assert.assertFalse(Algebraic.getConstant((Producer<String>) () -> args -> "dog").isPresent());
+		Assert.assertFalse(Algebraic.getConstant(null).isPresent());
+	}
+
+	/**
+	 * A single value is the identity of multiplication only when it is known to be exactly one,
+	 * which a reshape of it does not alter.
+	 */
+	@Test(timeout = 30000)
+	public void singleValueIdentityIsExactlyOne() {
+		Assert.assertTrue(Algebraic.isIdentity(1, c(1.0)));
+		Assert.assertTrue(Algebraic.isIdentity(1, new ReshapeProducer(shape(1, 1), c(1.0))));
+
+		Assert.assertFalse(Algebraic.isIdentity(1, c(0.5)));
+		Assert.assertFalse(Algebraic.isIdentity(1, c(Math.nextUp(1.0))));
+		Assert.assertFalse(Algebraic.isIdentity(1, cp(pack(1.0))));
+		Assert.assertFalse(Algebraic.isIdentity(1, null));
+	}
+
+	/**
+	 * Repeating a constant gives a constant of the repeated shape, whether it is repeated directly
+	 * or through a {@link ReshapeProducer} over it.
+	 */
+	@Test(timeout = 30000)
+	public void repeatKeepsTheConstantOfAReshape() {
+		CollectionProducer repeated = repeat(3, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4)));
+		assertConstant(2.5, repeated);
+		Assert.assertEquals(repeat(3, cp(new PackedCollection(shape(2, 2)))).getShape(), repeated.getShape());
+
+		double[] values = repeated.evaluate().toArray();
+		Assert.assertEquals(12, values.length);
+		for (double value : values) Assert.assertEquals(2.5, value, 0.0);
 	}
 
 	/**
@@ -146,8 +176,7 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void reshapeKeepsTheConstant() {
-		Assert.assertTrue(Algebraic.isConstant(2.5, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4))));
-		Assert.assertFalse(Algebraic.isConstant(1.0, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4))));
+		assertConstant(2.5, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4)));
 		Assert.assertFalse(Algebraic.getConstant(
 				new ReshapeProducer(shape(2, 2), cp(new PackedCollection(shape(4))))).isPresent());
 	}
@@ -160,5 +189,17 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 	public void orderedReshapeReportsNoConstant() {
 		TraversalPolicy reversed = shape(4).withOrder(SplitIndexTraversalOrdering.of(3, 2, 1, 0));
 		Assert.assertFalse(Algebraic.getConstant(new ReshapeProducer(reversed, c(2.5).repeat(4))).isPresent());
+	}
+
+	/**
+	 * Asserts that a value is known to be exactly one constant.
+	 *
+	 * @param expected the constant
+	 * @param value    the value to check
+	 */
+	private void assertConstant(double expected, Object value) {
+		OptionalDouble constant = Algebraic.getConstant(value);
+		Assert.assertTrue(constant.isPresent());
+		Assert.assertEquals(expected, constant.getAsDouble(), 0.0);
 	}
 }

@@ -62,6 +62,7 @@ import java.util.function.Supplier;
  * <h2>Implementation Requirements</h2>
  * <p>Subclasses must implement:</p>
  * <ul>
+ *   <li>{@link #createValue()} - How to allocate a blank value</li>
  *   <li>{@link #assign(Producer, Producer)} - How to copy a value from one location to another</li>
  *   <li>{@link #reset(Producer)} - How to reset a value to its initial state</li>
  * </ul>

@@ -622,7 +622,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Checks that this dictionary holds a weight of the expected shape under every given key, as a
 	 * model checks a checkpoint against its configuration before it is built, so that an
 	 * incompatible checkpoint is rejected then rather than when the model is run. Entries the
-	 * expectation does not name are ignored.
+	 * expectation does not name are ignored. A weight is checked by its {@link #shapeOf(String) shape}
+	 * whichever form it is held in, block-quantised weights included.
 	 *
 	 * <p>Trailing dimensions of length one that the expectation declares may be missing from the
 	 * stored weight ({@link TraversalPolicy#trim()}): a convolution with a kernel of one is expected
@@ -650,16 +651,15 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public void requireShapes(Map<String, TraversalPolicy> shapes, Set<String> optional) {
 		shapes.forEach((key, expected) -> {
-			PackedCollection weight = weights.get(key);
-			if (weight == null) {
+			if (!containsKey(key)) {
 				if (optional.contains(key)) return;
 				throw new IllegalArgumentException("Missing weight " + key + " of shape " + expected);
 			}
 
-			int[] stored = weight.getShape().extent();
+			TraversalPolicy shape = shapeOf(key);
+			int[] stored = shape.extent();
 			if (!Arrays.equals(expected.extent(), stored) && !Arrays.equals(expected.trim().extent(), stored)) {
-				throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape() +
-						", not " + expected);
+				throw new IllegalArgumentException("Weight " + key + " has shape " + shape + ", not " + expected);
 			}
 		});
 	}

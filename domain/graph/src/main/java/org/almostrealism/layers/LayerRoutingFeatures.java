@@ -478,7 +478,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 *
 	 * <p>The auxiliary branch's forward output is captured and provided as the second argument
 	 * to {@code operator} whenever the main forward cell is pushed. The backward pass propagates
-	 * gradients through both branches.</p>
+	 * gradients through both branches. The two gradients are part of one {@link BackwardPass}, so a
+	 * {@link org.almostrealism.model.BranchBlock} that both of them reach sends their sum upstream
+	 * once.</p>
 	 *
 	 * <p>The auxiliary branch must be reached by the same compiled pass as this layer, so that its
 	 * forward output is available when the main forward cell is pushed and its backward cell is driven
@@ -581,10 +583,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
+				return BackwardPass.join(name + " Composed Backward", pass -> {
+					OperationList op = new OperationList(name + " Composed Gradients");
+					op.add(auxBackward.push(input));
+					op.add(mainBackward.push(input));
+					return op;
+				});
 			}
 
 			@Override

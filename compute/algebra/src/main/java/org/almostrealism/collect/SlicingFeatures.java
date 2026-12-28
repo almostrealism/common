@@ -30,6 +30,7 @@ import org.almostrealism.collect.computations.PackedCollectionSubset;
 import org.almostrealism.collect.computations.SingleConstantComputation;
 
 import java.util.Optional;
+import java.util.OptionalDouble;
 
 
 /**
@@ -254,8 +255,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * 
 	 * <h4>Optimization Notes:</h4>
 	 * <ul>
-	 * <li>Constant collections ({@link SingleConstantComputation}) are optimized using reshape operations,
-	 *     which keeps the constant's value and type (a {@code c(0.0)} stays a floating-point constant)</li>
+	 * <li>A collection {@link Algebraic#getConstant(Object) known to be constant}, including a reshaped
+	 *     constant, becomes a {@link SingleConstantComputation} of the repeated shape, which keeps the
+	 *     constant's value and type (a {@code c(0.0)} stays a floating-point constant)</li>
 	 * <li>Any other zero collection ({@link Algebraic#isZero(Object)}) collapses to a zeros of the repeated shape</li>
 	 * <li>Regular collections use the full {@link PackedCollectionRepeat} implementation</li>
 	 * <li>The output shape is automatically computed based on the input</li>
@@ -267,12 +269,13 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * 
 	 * @see PackedCollectionRepeat
 	 * @see PackedCollectionRepeat#shape(int, TraversalPolicy)
-	 * @see SingleConstantComputation#reshape(TraversalPolicy)
+	 * @see SingleConstantComputation
 	 */
 	default CollectionProducerComputation repeat(int repeat, Producer<?> collection) {
-		if (collection instanceof SingleConstantComputation) {
-			return ((SingleConstantComputation) collection)
-					.reshape(PackedCollectionRepeat.shape(repeat, shape(collection)));
+		OptionalDouble constant = Algebraic.getConstant(collection);
+		if (constant.isPresent()) {
+			return new SingleConstantComputation(
+					PackedCollectionRepeat.shape(repeat, shape(collection)), constant.getAsDouble());
 		}
 
 		if (Algebraic.isZero(collection)) {
