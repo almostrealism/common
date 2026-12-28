@@ -258,7 +258,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * by the same factor; the factor is normalised to a shape-{@code [1]} producer so a numeric
 	 * literal, a {@link PackedCollection}, or a {@link Producer} are all accepted uniformly, and the
 	 * stage is {@link org.almostrealism.layers.LayerFeatures#scale(TraversalPolicy, Producer,
-	 * io.almostrealism.compute.ComputeRequirement...)}, a pass-through for the constant one. With
+	 * List, io.almostrealism.compute.ComputeRequirement...)}, a pass-through for the constant one. With
 	 * two arguments, {@code scale(factors, axis)}, each position along {@code axis} has a factor of
 	 * its own (see {@link #callScaleAlongAxis(List)}).
 	 *
@@ -299,7 +299,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 		CollectionProducer factor = normalizeToProducer(args.get(0),
 				shape(1), "scale() factor");
-		return inputShape -> scale(inputShape, factor);
+		return inputShape -> scale(inputShape, factor, List.of());
 	}
 
 	/**

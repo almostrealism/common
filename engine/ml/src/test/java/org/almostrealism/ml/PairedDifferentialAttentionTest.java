@@ -348,6 +348,19 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 				() -> buildCross(batch, null, qNorm, cp(gaussian(2, batch))));
 	}
 
+	/**
+	 * A lambda of one value per batch entry, {@code [batch, 1]}, is rejected even when there are as many
+	 * entries as heads: its values would otherwise be taken for one per head.
+	 */
+	@Test(timeout = 60000)
+	public void crossAttentionRejectsLambdaPerEntry() {
+		int batch = 2;
+		PackedCollection qNorm = PackedCollection.of(1.0, 1.0);
+		buildCross(batch, null, qNorm, cp(gaussian(2)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> buildCross(batch, null, qNorm, cp(gaussian(batch, 1))));
+	}
+
 	/** The differential cross-attention requires a query norm. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void crossAttentionRequiresQueryNorm() {
@@ -612,8 +625,8 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		TraversalPolicy maps = shape(1, 2, 3, 4);
 		Producer<PackedCollection> map = cp(new PackedCollection(maps));
 
-		Assert.assertSame(map, forwarded(scale(maps, c(1.0)), map));
-		Assert.assertNotSame(map, forwarded(scale(maps, c(0.5)), map));
+		Assert.assertSame(map, forwarded(scale(maps, c(1.0), List.of()), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, c(0.5), List.of()), map));
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parse(
@@ -634,8 +647,8 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		PackedCollection several = PackedCollection.of(1.0, 1.0);
 		PackedCollection one = PackedCollection.of(1.0);
 
-		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, cp(several)));
-		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, constant(shape(2), 1.0)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, cp(several), List.of()));
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, constant(shape(2), 1.0), List.of()));
 		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, cp(several), List.of(several)));
 		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, several));
 

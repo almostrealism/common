@@ -300,5 +300,6 @@ public interface Algebraic extends Computable {
 		}
 
 		return ((Algebraic) value).getConstant();
-	}}
+	}
+}
 

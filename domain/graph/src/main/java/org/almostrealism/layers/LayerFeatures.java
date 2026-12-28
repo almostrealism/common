@@ -1327,38 +1327,24 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *         {@code scale} is one
 	 */
 	default Block scale(TraversalPolicy shape, double scale, ComputeRequirement... requirements) {
-		return scale(shape, c(scale), requirements);
-	}
-
-	/**
-	 * Creates a scaling layer that multiplies every element of the given input shape by a single
-	 * factor, a producer of one value. A factor {@link Algebraic#isIdentity(int, Object) known to be
-	 * the identity} changes nothing, so the result is then a pass-through that builds no operation of
-	 * its own, as {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)} gives for
-	 * per-position factors of one.
-	 *
-	 * @param shape        the input and output shape
-	 * @param factor       the factor, a producer of a single value
-	 * @param requirements optional compute requirements
-	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
-	 *         {@code factor} is the constant one
-	 * @throws IllegalArgumentException if {@code factor} is not a single value
-	 */
-	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
-						ComputeRequirement... requirements) {
-		return scale(shape, factor, Collections.emptyList(), requirements);
+		return scale(shape, c(scale), Collections.emptyList(), requirements);
 	}
 
 	/**
 	 * Creates the scaling layer every scale of a whole input builds: the single {@code factor}
 	 * multiplies each element, and {@code weights}, the collections it is built from, are registered as
-	 * the layer's learnable parameters. Without weights a factor of the constant one is a pass-through.
+	 * the layer's learnable parameters. Without weights, a factor {@link Algebraic#getConstant(Object)
+	 * known to be the constant} one changes nothing, so the result is a pass-through that builds no
+	 * operation of its own, as
+	 * {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)} gives for
+	 * per-position factors of one.
 	 *
 	 * @param shape        the input and output shape
 	 * @param factor       the factor, a producer of a single value
 	 * @param weights      the learnable parameters of the factor (empty for a fixed factor)
 	 * @param requirements optional compute requirements
-	 * @return the scaling {@link Block}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         {@code factor} is the constant one and there are no {@code weights}
 	 * @throws IllegalArgumentException if {@code factor} is not a single value
 	 */
 	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
@@ -1367,7 +1353,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			throw new IllegalArgumentException("scale must be a single value, not " + shape(factor));
 		}
 
-		if (weights.isEmpty() && Algebraic.isIdentity(1, factor)) return passThrough(shape);
+		if (weights.isEmpty() && Algebraic.getConstant(factor).equals(OptionalDouble.of(1.0))) {
+			return passThrough(shape);
+		}
 
 		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
 	}
@@ -1433,8 +1421,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
 						List<PackedCollection> weights, ComputeRequirement... requirements) {
 		CollectionProducer scale = broadcast(shape, axis, factors);
-		OptionalDouble constant = Algebraic.getConstant(scale);
-		if (weights.isEmpty() && constant.isPresent() && constant.getAsDouble() == 1.0) {
+		if (weights.isEmpty() && Algebraic.getConstant(scale).equals(OptionalDouble.of(1.0))) {
 			return passThrough(shape);
 		}
 

@@ -511,8 +511,9 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 	 * The lambda of every head of every batch entry, {@code [batch, heads]}, which is the form the
 	 * layers of {@link #DIFFERENTIAL_ATTENTION_ASSET} declare: a lambda that already has that shape is
 	 * used as it is, and one value per head is shared by the batch entries. A lambda with as many values
-	 * in another layout, such as {@code [heads, batch]}, is rejected: read in memory order, it would give
-	 * heads the lambdas of others.
+	 * in another layout is rejected: read in memory order, {@code [heads, batch]} would give heads the
+	 * lambdas of others, and {@code [batch, 1]}, one value per entry, would be taken for one per head
+	 * whenever there are as many entries as heads.
 	 *
 	 * @param batchSize batch dimension
 	 * @param heads     number of attention heads
@@ -527,7 +528,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 		TraversalPolicy shape = shape(lambda);
 		if (shape.equalsIgnoreAxis(shape(batchSize, heads))) return lambda;
-		if (shape.getTotalSize() == heads) return c(lambda).reshape(heads).repeat(0, batchSize);
+		if (shape.equalsIgnoreAxis(shape(heads))) return c(lambda).reshape(heads).repeat(0, batchSize);
 
 		throw new IllegalArgumentException("Differential attention requires one lambda per head, ["
 				+ heads + "] or [" + batchSize + ", " + heads + "], got " + shape);

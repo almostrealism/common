@@ -192,6 +192,32 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@link ReshapeProducer} is the identity its producer is, but one whose explicit shape carries
+	 * an ordering of its own reads the entries from other positions: the identity with its columns
+	 * exchanged is not classified as an identity, diagonal or row-monomial matrix, so a product with
+	 * it is not folded into the operand. Zeros read in another order are still zeros.
+	 */
+	@Test(timeout = 30000)
+	public void orderedReshapeReportsNoMatrixStructure() {
+		TraversalPolicy exchanged = shape(2, 2).withOrder(SplitIndexTraversalOrdering.of(1, 0, 3, 2));
+		ReshapeProducer plain = new ReshapeProducer(shape(2, 2), identity(2));
+		ReshapeProducer ordered = new ReshapeProducer(exchanged, identity(2));
+
+		Assert.assertTrue(Algebraic.isIdentity(2, plain));
+		Assert.assertTrue(Algebraic.isDiagonal(2, plain));
+
+		Assert.assertFalse(Algebraic.isIdentity(2, ordered));
+		Assert.assertFalse(Algebraic.isDiagonal(2, ordered));
+		Assert.assertFalse(Algebraic.isRowMonomial(ordered));
+		Assert.assertFalse(Algebraic.getDiagonalScalar(2, ordered).isPresent());
+
+		CollectionProducer operand = cp(pack(1.0, 2.0, 3.0, 4.0)).reshape(2, 2);
+		Assert.assertNotSame(operand, matmul(ordered, operand));
+
+		Assert.assertTrue(Algebraic.isZero(new ReshapeProducer(exchanged, zeros(shape(2, 2)))));
+	}
+
+	/**
 	 * Asserts that a value is known to be exactly one constant.
 	 *
 	 * @param expected the constant
