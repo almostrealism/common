@@ -29,7 +29,7 @@ import java.util.Set;
 
 /**
  * Checks {@link StateDictionary#requireShapes(Map)}: a weight must have the expected shape, except
- * that trailing dimensions of length one may be present or absent.
+ * that trailing dimensions of length one which the expectation declares may be absent.
  */
 public class StateDictionaryShapesTest extends TestSuiteBase {
 
@@ -52,12 +52,21 @@ public class StateDictionaryShapesTest extends TestSuiteBase {
 		}
 	}
 
-	/** Trailing dimensions of length one may be missing from, or added to, the stored weight. */
+	/** Trailing dimensions of length one that the expectation declares may be missing from the stored weight. */
 	@Test(timeout = 60000)
-	public void trailingUnitDimensionsAreNotCompared() {
+	public void declaredTrailingUnitDimensionsMayBeAbsent() {
 		check(shape(4, 3), KEY, shape(4, 3));
+		check(shape(4, 3, 1), KEY, shape(4, 3, 1));
 		check(shape(4, 3), KEY, shape(4, 3, 1));
-		check(shape(4, 3, 1), KEY, shape(4, 3));
+	}
+
+	/** A stored weight with a trailing dimension that the expectation does not declare is refused. */
+	@Test(timeout = 60000)
+	public void undeclaredTrailingUnitDimensionIsRejected() {
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> check(shape(4, 3, 1), KEY, shape(4, 3)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> check(shape(4, 1), KEY, shape(4)));
 	}
 
 	/** A shape with the same number of values in another arrangement is refused. */

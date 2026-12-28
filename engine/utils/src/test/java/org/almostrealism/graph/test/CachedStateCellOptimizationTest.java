@@ -17,6 +17,7 @@
 package org.almostrealism.graph.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CollectionCachedStateCell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.ReceptorCell;
@@ -259,5 +260,64 @@ public class CachedStateCellOptimizationTest extends TestSuiteBase {
 		// Verify downstream also received the value
 		Assert.assertEquals("Downstream should have received value",
 				6.0, downstream.getCachedValue().toDouble(0), 1e-10);
+	}
+
+	/**
+	 * Verifies that a cell created with a shape moves every element of its value on a tick, whether
+	 * the receptor is a {@link SummationCell} (which adds to its sum) or not (which copies through
+	 * the output value), and that every element of its cache is then reset.
+	 */
+	@Test(timeout = 60000)
+	public void shapedValueMovesEveryElement() {
+		double[] values = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 };
+		double[] doubled = { 2.0, 4.0, 6.0, 8.0, 10.0, 12.0 };
+
+		CollectionCachedStateCell standard = new CollectionCachedStateCell(shape(2, 3));
+		CollectionCachedStateCell downstream = new CollectionCachedStateCell(shape(2, 3));
+		standard.setReceptor(downstream);
+
+		CollectionCachedStateCell direct = new CollectionCachedStateCell(shape(2, 3));
+		SummationCell sum = new SummationCell(shape(2, 3));
+		direct.setReceptor(sum);
+
+		OperationList setup = new OperationList("shaped setup");
+		setup.add(standard.setup());
+		setup.add(downstream.setup());
+		setup.add(direct.setup());
+		setup.add(sum.setup());
+		setup.get().run();
+
+		OperationList step = new OperationList("shaped step");
+		step.add(standard.push(c(shape(2, 3), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+		step.add(direct.push(c(shape(2, 3), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+		step.add(standard.tick());
+		step.add(direct.tick());
+		Runnable operation = step.get();
+		operation.run();
+		operation.run();
+
+		Assert.assertEquals(shape(2, 3), downstream.getCachedValue().getShape());
+		Assert.assertArrayEquals(values, downstream.getCachedValue().toArray(), 1e-6);
+		Assert.assertArrayEquals(values, standard.next().get().evaluate().toArray(), 1e-6);
+		Assert.assertArrayEquals(doubled, sum.getCachedValue().toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[6], standard.getCachedValue().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[6], direct.getCachedValue().toArray(), 0.0);
+	}
+
+	/**
+	 * Verifies that the receptor of a cell composed with {@link Cell#andThen(Cell)} is that of its
+	 * last cell: it is read from there as well as set there, before and after it is assigned.
+	 */
+	@Test(timeout = 30000)
+	public void composedCellReadsReceptorOfLastCell() {
+		SummationCell last = new SummationCell();
+		CollectionCachedStateCell downstream = new CollectionCachedStateCell();
+		Cell<PackedCollection> first = Cell.of((input, next) -> next.push(input));
+		Cell<PackedCollection> composed = first.andThen(last);
+		Assert.assertNull(composed.getReceptor());
+
+		composed.setReceptor(downstream);
+		Assert.assertSame(downstream, last.getReceptor());
+		Assert.assertSame(downstream, composed.getReceptor());
 	}
 }

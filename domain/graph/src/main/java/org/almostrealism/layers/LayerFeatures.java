@@ -1341,12 +1341,34 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param requirements optional compute requirements
 	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
 	 *         {@code factor} is the constant one
+	 * @throws IllegalArgumentException if {@code factor} is not a single value
 	 */
 	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
 						ComputeRequirement... requirements) {
-		if (Algebraic.isConstant(1.0, factor)) return passThrough(shape);
+		return scale(shape, factor, Collections.emptyList(), requirements);
+	}
 
-		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), requirements);
+	/**
+	 * Creates the scaling layer every scale of a whole input builds: the single {@code factor}
+	 * multiplies each element, and {@code weights}, the collections it is built from, are registered as
+	 * the layer's learnable parameters. Without weights a factor of the constant one is a pass-through.
+	 *
+	 * @param shape        the input and output shape
+	 * @param factor       the factor, a producer of a single value
+	 * @param weights      the learnable parameters of the factor (empty for a fixed factor)
+	 * @param requirements optional compute requirements
+	 * @return the scaling {@link Block}
+	 * @throws IllegalArgumentException if {@code factor} is not a single value
+	 */
+	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
+						List<PackedCollection> weights, ComputeRequirement... requirements) {
+		if (shape(factor).getTotalSizeLong() != 1) {
+			throw new IllegalArgumentException("scale must be a single value, not " + shape(factor));
+		}
+
+		if (weights.isEmpty() && Algebraic.isConstant(1.0, factor)) return passThrough(shape);
+
+		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
 	}
 
 	/**
@@ -1360,16 +1382,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when {@code scale} is {@code null}
 	 */
 	default Block scale(TraversalPolicy shape, PackedCollection scale, ComputeRequirement... requirements) {
-		if (scale == null) {
-			return passThrough(shape);
-		}
-
-		if (scale.getShape().getTotalSize() != 1) {
-			throw new IllegalArgumentException("scale must be a single value, not " + scale.getShape());
-		}
-
-		return layer("scale", shape, shape, input -> multiply(c(input).each(), cp(scale)),
-				List.of(scale), requirements);
+		return scale == null ? passThrough(shape) : scale(shape, cp(scale), List.of(scale), requirements);
 	}
 
 	/**

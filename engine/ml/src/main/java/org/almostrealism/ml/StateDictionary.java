@@ -624,10 +624,11 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * incompatible checkpoint is rejected then rather than when the model is run. Entries the
 	 * expectation does not name are ignored.
 	 *
-	 * <p>Trailing dimensions of length one are not compared ({@link TraversalPolicy#trim()}): the
-	 * weight of a convolution with a kernel of one may be stored as {@code (out, in)} or as
-	 * {@code (out, in, 1)}. Any other difference in shape is a mismatch, including one that leaves
-	 * the number of values the same.</p>
+	 * <p>Trailing dimensions of length one that the expectation declares may be missing from the
+	 * stored weight ({@link TraversalPolicy#trim()}): a convolution with a kernel of one is expected
+	 * as {@code (out, in, 1)}, and may be stored as {@code (out, in)}. Any other difference in shape
+	 * is a mismatch, including one that leaves the number of values the same and a trailing dimension
+	 * the expectation does not declare.</p>
 	 *
 	 * @param shapes the expected shape of each weight, by key
 	 * @throws IllegalArgumentException if a weight is missing or has another shape
@@ -655,7 +656,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 				throw new IllegalArgumentException("Missing weight " + key + " of shape " + expected);
 			}
 
-			if (!Arrays.equals(expected.trim().extent(), weight.getShape().trim().extent())) {
+			int[] stored = weight.getShape().extent();
+			if (!Arrays.equals(expected.extent(), stored) && !Arrays.equals(expected.trim().extent(), stored)) {
 				throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape() +
 						", not " + expected);
 			}

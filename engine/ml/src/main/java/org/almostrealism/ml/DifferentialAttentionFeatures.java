@@ -509,25 +509,31 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 	/**
 	 * The lambda of every head of every batch entry, {@code [batch, heads]}, which is the form the
-	 * layers of {@link #DIFFERENTIAL_ATTENTION_ASSET} declare: a lambda that already holds one value for
-	 * each is used as it is, and one value per head is shared by the batch entries.
+	 * layers of {@link #DIFFERENTIAL_ATTENTION_ASSET} declare: a lambda that already has that shape is
+	 * used as it is, and one value per head is shared by the batch entries. A lambda with as many values
+	 * in another layout, such as {@code [heads, batch]}, is rejected: read in memory order, it would give
+	 * heads the lambdas of others.
 	 *
 	 * @param batchSize batch dimension
 	 * @param heads     number of attention heads
 	 * @param lambda    the lambda, {@code [heads]} or {@code [batch, heads]}
 	 * @return the lambda of each head of each batch entry
-	 * @throws IllegalArgumentException if {@code lambda} is {@code null} or of another size
+	 * @throws IllegalArgumentException if {@code lambda} is {@code null} or of another shape
 	 */
 	private Producer<PackedCollection> batchLambda(int batchSize, int heads, Producer<PackedCollection> lambda) {
 		if (lambda == null) {
 			throw new IllegalArgumentException("Differential attention requires a lambda producer");
 		}
 
-		int size = shape(lambda).getTotalSize();
-		if (size == batchSize * heads) return lambda;
-		if (size == heads) return c(lambda).reshape(heads).repeat(0, batchSize);
-		throw new IllegalArgumentException("Differential attention requires one lambda per head ("
-				+ heads + "), got " + shape(lambda));
+		TraversalPolicy shape = shape(lambda);
+		if (shape.equalsIgnoreAxis(shape(batchSize, heads))) return lambda;
+		if (shape.getTotalSize() == heads) {
+			CollectionProducer perHead = c(lambda).reshape(heads);
+			return batchSize == 1 ? perHead.reshape(batchSize, heads) : perHead.repeat(0, batchSize);
+		}
+
+		throw new IllegalArgumentException("Differential attention requires one lambda per head, ["
+				+ heads + "] or [" + batchSize + ", " + heads + "], got " + shape);
 	}
 
 	/**

@@ -53,6 +53,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -440,6 +441,18 @@ public class ReshapeProducer
 	@Override
 	public Optional<Computable> getDiagonalScalar(int width) {
 		return Algebraic.getDiagonalScalar(width, producer);
+	}
+
+	/**
+	 * Returns the constant the underlying producer holds everywhere, which no change of shape
+	 * alters. A reshape with an {@link #getOwnOrder() ordering of its own} reports none, since
+	 * positions that ordering does not contain are not values of the producer.
+	 *
+	 * @return the constant value of every element, or empty if none is known
+	 */
+	@Override
+	public OptionalDouble getConstant() {
+		return getOwnOrder() == null ? Algebraic.getConstant(producer) : OptionalDouble.empty();
 	}
 
 	@Override

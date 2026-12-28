@@ -178,12 +178,6 @@ public final class DiffusionTransformerConfig {
 	private final AttentionVariant attentionVariant;
 
 	/**
-	 * The weight manifest ({@link #weightShapes()}), built the first time it is requested. The
-	 * configuration is immutable, so the manifest is built once rather than for every weight read.
-	 */
-	private Map<String, TraversalPolicy> weightShapes;
-
-	/**
 	 * Creates a configuration with the default features: prepended conditioning, no memory tokens,
 	 * no local additive conditioning and learned timestep features.
 	 *
@@ -465,6 +459,15 @@ public final class DiffusionTransformerConfig {
 	public int getCondSeqLen() { return condSeqLen; }
 
 	/**
+	 * Returns whether the transformer blocks attend over conditioning tokens, which takes both a
+	 * token dimension and a sequence of at least one token. The weight manifest, the stages the
+	 * transformer builds and the inputs it is given all follow this one condition.
+	 *
+	 * @return true when the model has a cross-attention input
+	 */
+	public boolean hasCrossAttention() { return condTokenDim > 0 && condSeqLen > 0; }
+
+	/**
 	 * Returns how timestep and global conditioning are injected.
 	 *
 	 * @return the conditioning mode
@@ -529,22 +532,8 @@ public final class DiffusionTransformerConfig {
 	 * @return weight key to shape, for every parameter the transformer consumes; unmodifiable
 	 */
 	public Map<String, TraversalPolicy> weightShapes() {
-		if (weightShapes == null) {
-			weightShapes = Collections.unmodifiableMap(buildWeightShapes());
-		}
-
-		return weightShapes;
-	}
-
-	/**
-	 * Builds the weight manifest that {@link #weightShapes()} returns.
-	 *
-	 * @return weight key to shape, insertion-ordered
-	 */
-	private Map<String, TraversalPolicy> buildWeightShapes() {
 		int dim = embedDim;
 		int dimHead = embedDim / numHeads;
-		boolean crossAttention = condTokenDim > 0 && condSeqLen > 0;
 		int modulation = AdaptiveLayerNormFeatures.MODULATION_COMPONENTS * dim;
 
 		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
@@ -552,7 +541,7 @@ public final class DiffusionTransformerConfig {
 		if (timestepEncoding == TimestepEncoding.LEARNED) {
 			shapes.put(TIMESTEP_FEATURES_KEY, new TraversalPolicy(DiffusionTransformer.TIMESTEP_FEATURE_DIM / 2, 1));
 		}
-		if (crossAttention) {
+		if (hasCrossAttention()) {
 			putMlp(shapes, COND_EMBED_KEYS, condTokenDim, dim, dim);
 		}
 		if (globalCondDim > 0) {
@@ -574,7 +563,7 @@ public final class DiffusionTransformerConfig {
 					new TraversalPolicy(attentionVariant.getSelfAttentionSections() * dim, dim));
 			shapes.put(layerKey(i, SELF_ATTN + TO_OUT), new TraversalPolicy(dim, dim));
 			putQueryKeyNorms(shapes, layerKey(i, SELF_ATTN));
-			if (crossAttention) {
+			if (hasCrossAttention()) {
 				putCrossAttention(shapes, i);
 			}
 			putNorm(shapes, layerKey(i, FF_NORM));
@@ -592,7 +581,7 @@ public final class DiffusionTransformerConfig {
 
 		shapes.put(PROJECT_OUT_KEY, new TraversalPolicy(ioChannels * patchSize, dim));
 		shapes.put(POSTPROCESS_CONV_KEY, new TraversalPolicy(ioChannels, ioChannels, 1));
-		return shapes;
+		return Collections.unmodifiableMap(shapes);
 	}
 
 	/**

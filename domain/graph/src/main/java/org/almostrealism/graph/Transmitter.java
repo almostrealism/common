@@ -69,6 +69,11 @@ public interface Transmitter<T> {
 	 * <p>This method allows inspection of the current receptor configuration,
 	 * which is useful for chaining receptors or debugging the computation graph.</p>
 	 *
+	 * <p>Every transmitter that stores the receptor it is given, or hands it to another
+	 * transmitter, must override this method to report it: a caller that extends a graph chains
+	 * or restores the receptor it finds here, and would silently disconnect one that is not
+	 * reported. The default is only for a transmitter that ignores its receptor.</p>
+	 *
 	 * @return the current receptor, or null if none is set
 	 */
 	default Receptor<T> getReceptor() { return null; }

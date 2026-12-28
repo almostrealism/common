@@ -22,6 +22,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionSumComputation;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -135,5 +136,17 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		Assert.assertFalse(Algebraic.isConstant(1.0, new Computable() { }));
 		Assert.assertFalse(Algebraic.isConstant(1.0, (Producer<String>) () -> args -> "dog"));
 		Assert.assertFalse(Algebraic.isConstant(1.0, null));
+	}
+
+	/**
+	 * A {@link ReshapeProducer} reports the constant of the producer it reshapes, and none when that
+	 * producer has none.
+	 */
+	@Test(timeout = 30000)
+	public void reshapeKeepsTheConstant() {
+		Assert.assertTrue(Algebraic.isConstant(2.5, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4))));
+		Assert.assertFalse(Algebraic.isConstant(1.0, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4))));
+		Assert.assertFalse(Algebraic.getConstant(
+				new ReshapeProducer(shape(2, 2), cp(new PackedCollection(shape(4))))).isPresent());
 	}
 }

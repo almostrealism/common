@@ -180,6 +180,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 */
 	private final DiffusionTransformerConfig config;
 
+	/** The shape of every weight the transformer reads, by key, as {@link #config} gives them. */
+	private final Map<String, TraversalPolicy> weightShapes;
+
 	/**
 	 * Per-position validity of the latent sequence, shape {@code [batch, audioSeqLen]} with one for
 	 * a valid position and zero for padding, captured as a leaf of the compiled graph; {@code null}
@@ -439,6 +442,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 								boolean captureAttentionScores) {
 		int audioSeqLen = config.getAudioSeqLen();
 		this.config = config;
+		this.weightShapes = config.weightShapes();
 		this.localAddCond = config.getLocalAddCondDim() > 0 ?
 				new PackedCollection(shape(batchSize, config.getLocalAddCondDim(), audioSeqLen)) : null;
 		if (this.localAddCond != null) {
@@ -477,7 +481,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 
 		// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
 		Block condEmbed = null;
-		if (config.getCondTokenDim() > 0 && config.getCondSeqLen() > 0) {
+		if (config.hasCrossAttention()) {
 			condEmbed = siluMlp(shape(batchSize, config.getCondSeqLen(), config.getCondTokenDim()),
 					createWeight(COND_EMBED_KEYS.get(0)), null,
 					createWeight(COND_EMBED_KEYS.get(1)), null);
@@ -687,7 +691,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * checkpoint that carries them.</p>
 	 *
 	 * @param model        The model to add the blocks to
-	 * @param condEmbed    Block providing cross-attention conditioning (may be null)
+	 * @param condEmbed    Block providing cross-attention conditioning; null exactly when the
+	 *                     configuration {@link DiffusionTransformerConfig#hasCrossAttention() has none}
 	 * @param conditioning The combined timestep and global conditioning, which drives the blocks'
 	 *                     modulation under {@link ConditioningMode#ADALN}
 	 * @param dim          Embedding dimension
@@ -698,7 +703,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 										int dim, int seqLen) {
 		PackedCollection invFreq = createWeight(ROTARY_INV_FREQ_KEY);
 
-		boolean hasCrossAttention = config.getCondTokenDim() > 0 && condEmbed != null;
+		boolean hasCrossAttention = config.hasCrossAttention();
 
 		if (!hasCrossAttention) {
 			for (int i = 0; i < config.getDepth(); i++) {
@@ -858,8 +863,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		}
 
 		// The argument order must match what buildModel() added as model inputs:
-		// cross-attention is only present when condSeqLen > 0 (not just condTokenDim > 0)
-		boolean hasCrossAttn = config.getCondTokenDim() > 0 && config.getCondSeqLen() > 0;
+		// the conditioning tokens are an input only when the configuration has cross-attention
+		boolean hasCrossAttn = config.hasCrossAttention();
 
 		// Provide a zero tensor for null conditioning when the model expects the input
 		if (config.getGlobalCondDim() > 0 && globalCond == null) {
@@ -1101,7 +1106,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 *                               transformer reads a parameter its configuration does not declare
 	 */
 	protected PackedCollection createWeight(String key) {
-		TraversalPolicy shape = config.weightShapes().get(key);
+		TraversalPolicy shape = weightShapes.get(key);
 		if (shape == null) {
 			throw new IllegalStateException(key + " is read by the transformer but is not in the weight "
 					+ "manifest of its configuration");

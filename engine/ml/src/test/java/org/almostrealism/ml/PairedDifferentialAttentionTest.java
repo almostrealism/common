@@ -334,6 +334,20 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		buildCross(1, null, PackedCollection.of(1.0, 1.0), constant(shape(BATCH, 3), 1.0));
 	}
 
+	/**
+	 * A lambda with the right number of values laid out {@code [heads, batch]} is rejected: read in
+	 * memory order, it would give each head of an entry the lambdas of other entries.
+	 */
+	@Test(timeout = 60000)
+	public void crossAttentionRejectsTransposedLambda() {
+		int batch = 3;
+		PackedCollection qNorm = PackedCollection.of(1.0, 1.0);
+		buildCross(batch, null, qNorm, cp(gaussian(batch, 2)));
+		buildCross(batch, null, qNorm, cp(gaussian(2)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> buildCross(batch, null, qNorm, cp(gaussian(2, batch))));
+	}
+
 	/** The differential cross-attention requires a query norm. */
 	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void crossAttentionRequiresQueryNorm() {
@@ -606,6 +620,27 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 				"layer unit() {\n    scale(1.0)\n}\nlayer half() {\n    scale(0.5)\n}\n");
 		Assert.assertSame(map, forwarded(loader.buildLayer(program, "unit", maps, new HashMap<>()), map));
 		Assert.assertNotSame(map, forwarded(loader.buildLayer(program, "half", maps, new HashMap<>()), map));
+	}
+
+	/**
+	 * Every form of the scale of a whole input takes a single value: a factor of several values is
+	 * rejected whether it is a producer, a producer with weights or a learnable collection. A
+	 * learnable scale of one is not a pass-through, since training changes it.
+	 */
+	@Test(timeout = 60000)
+	public void scaleTakesASingleValueFromEveryEntryPoint() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		Producer<PackedCollection> map = cp(new PackedCollection(maps));
+		PackedCollection several = PackedCollection.of(1.0, 1.0);
+		PackedCollection one = PackedCollection.of(1.0);
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, cp(several)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, constant(shape(2), 1.0)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, cp(several), List.of(several)));
+		Assert.assertThrows(IllegalArgumentException.class, () -> scale(maps, several));
+
+		Assert.assertNotSame(map, forwarded(scale(maps, one), map));
+		Assert.assertNotSame(map, forwarded(scale(maps, c(1.0), List.of(one)), map));
 	}
 
 	/**
