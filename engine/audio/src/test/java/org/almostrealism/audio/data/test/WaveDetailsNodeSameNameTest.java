@@ -144,23 +144,6 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A node for a file that cannot be analysed has no details, and preparing it
-	 * gives it no children rather than failing.
-	 */
-	@Test(timeout = 120000)
-	public void aFileThatCannotBeAnalysedHasNoChildren() throws IOException {
-		Path samples = Files.createDirectories(tempDir.resolve("samples"));
-		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
-		Random random = new Random(5);
-		addSample(samples.resolve("Snare.wav"), audio(random), false, features(random, null));
-
-		WaveDetailsNode node = new WaveDetailsNode(library, null,
-				samples.resolve("Broken.wav").toString(), 20, Collections.emptySet());
-		node.prepareChildren();
-		Assert.assertTrue(node.getChildren().isEmpty());
-	}
-
-	/**
 	 * A node made for the path of a file that cannot be analysed reports it, rather
 	 * than becoming a node with no similar sounds.
 	 */

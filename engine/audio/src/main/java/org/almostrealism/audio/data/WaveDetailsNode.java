@@ -239,8 +239,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * The exclusion set prevents cycles by excluding parent and sibling samples.
 	 *
 	 * @param library             the audio library containing similar samples
-	 * @param details             the audio sample metadata for this node, or {@code null} when
-	 *                            the file could not be analysed
+	 * @param details             the audio sample metadata for this node
 	 * @param resourcePath        the path to the resource, if it exists
 	 * @param childLimit          maximum number of similar samples to include as children
 	 * @param excludedIdentifiers set of sample identifiers to exclude from children
@@ -316,18 +315,12 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 *       this node and all siblings</li>
 	 * </ol>
 	 * <p>
-	 * A node whose file could not be analysed has no {@link WaveDetails}, and so has
-	 * no children. A node's own file is never one of its children.
+	 * A node's own file is never one of its children.
 	 * <p>
 	 * This method can be called multiple times to update the children based on
 	 * changes to the library's similarity data.
 	 */
 	protected void refreshChildren() {
-		if (details == null) {
-			this.children = Collections.emptyList();
-			return;
-		}
-
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = library.getNearestSimilarities(details,
 				candidateCount(childLimit), excluded);
