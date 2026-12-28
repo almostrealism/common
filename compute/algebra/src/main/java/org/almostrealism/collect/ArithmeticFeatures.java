@@ -185,12 +185,13 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 
 	/**
 	 * Interpolates linearly, element by element, from one collection towards another:
-	 * {@code from + weight * (to - from)}, which equals {@code (1 - weight) * from + weight * to}.
-	 * A weight of 0 gives {@code from} and a weight of 1 gives {@code to}; a collection of
-	 * weights blends each element by its own weight (a crossfade, for example).
+	 * {@code (1 - weight) * from + weight * to}. A weight of 0 gives {@code from} and a weight
+	 * of 1 gives {@code to}, both exactly; a collection of weights blends each element by its own
+	 * weight (a crossfade, or a select under a hard 0/1 mask, for example).
 	 *
-	 * <p>This is the one expression of a linear blend between two collections, so every caller
-	 * that asks for one compiles the same kernel.</p>
+	 * <p>The factored form {@code from + weight * (to - from)} is not used, because it does not
+	 * give {@code to} at a weight of 1 when the two differ by orders of magnitude: the smaller
+	 * one is rounded away in the difference.</p>
 	 *
 	 * @param from   the collection at weight 0
 	 * @param to     the collection at weight 1
@@ -199,7 +200,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	default CollectionProducer lerp(Producer<PackedCollection> from, Producer<PackedCollection> to,
 									Producer<PackedCollection> weight) {
-		return add(from, multiply(weight, subtract(to, from)));
+		return add(multiply(subtract(c(1.0), weight), from), multiply(weight, to));
 	}
 
 	/**

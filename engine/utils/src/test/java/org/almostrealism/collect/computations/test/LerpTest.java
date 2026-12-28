@@ -22,7 +22,7 @@ import org.junit.Test;
 
 /**
  * Tests {@link org.almostrealism.collect.ArithmeticFeatures#lerp}, the linear blend
- * {@code from + weight * (to - from)} of two collections.
+ * {@code (1 - weight) * from + weight * to} of two collections.
  */
 public class LerpTest extends TestSuiteBase {
 
@@ -39,6 +39,20 @@ public class LerpTest extends TestSuiteBase {
 		assertEquals(1.4, result.toDouble(2));
 		assertEquals(0.8, result.toDouble(3));
 		assertEquals(-4.0, result.toDouble(4));
+	}
+
+	/**
+	 * A weight of 1 selects {@code to} exactly even beside a value many orders of magnitude larger,
+	 * so a hard 0/1 mask is a select in single precision too.
+	 */
+	@Test(timeout = 60000)
+	public void hardWeightsSelectExactly() {
+		PackedCollection from = pack(1e12, 0.25);
+		PackedCollection to = pack(0.25, 1e12);
+
+		PackedCollection result = lerp(cp(from), cp(to), cp(pack(1.0, 0.0))).evaluate();
+		assertEquals(0.25, result.toDouble(0));
+		assertEquals(0.25, result.toDouble(1));
 	}
 
 	/** A single weight blends every element by the same amount. */

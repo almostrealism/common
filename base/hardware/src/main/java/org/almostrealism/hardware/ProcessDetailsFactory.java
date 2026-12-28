@@ -306,7 +306,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * The evaluables of the arguments that are not bound to an invocation, indexed like
 	 * {@link #arguments}, once {@link #prepareEvaluables()} has resolved them; {@code null}
-	 * before that, or after the evaluator changed.
+	 * before that, or after the evaluator changed or this factory was {@link #reset()}.
 	 */
 	private volatile Evaluable[] resolved;
 
@@ -747,12 +747,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot so the next {@link #init} call fully re-evaluates all arguments.
+	 * Clears the prepared argument snapshot, and the evaluables {@link #prepareEvaluables()} resolved, so
+	 * the next {@link #init} call obtains every argument's evaluable again and fully re-evaluates it.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */
 	public void reset() {
 		this.prepared = null;
+		this.resolved = null;
 	}
 
 	/**

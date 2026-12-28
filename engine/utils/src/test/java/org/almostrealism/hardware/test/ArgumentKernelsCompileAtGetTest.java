@@ -48,14 +48,9 @@ public class ArgumentKernelsCompileAtGetTest extends TestSuiteBase {
 	public void isolatedArgumentCompilesAtGet() {
 		int n = 47;
 
-		try (PackedCollection src = new PackedCollection(n);
-			 PackedCollection scale = new PackedCollection(n);
+		try (PackedCollection src = integers(0, n).add(1.0).evaluate();
+			 PackedCollection scale = integers(0, n).multiply(0.5).evaluate();
 			 PackedCollection dst = new PackedCollection(n)) {
-			for (int i = 0; i < n; i++) {
-				src.setMem(i, i + 1.0);
-				scale.setMem(i, 0.5 * i);
-			}
-
 			// Marked isolated, as the optimizer marks a computation evaluated as its own dispatch
 			CollectionProducerComputation.IsolatedProcess isolated =
 					new CollectionProducerComputation.IsolatedProcess(cp(scale).add(0.1875).sqrt());
