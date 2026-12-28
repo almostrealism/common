@@ -356,14 +356,15 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 
 	/**
 	 * Allocates zero-filled key or value caches for a transformer of {@code layers} layers, which a
-	 * caller of {@link SkyTntMidi#buildTransformerModel} owns and lends to the model it builds.
+	 * caller of {@link SkyTntMidi#buildTransformerModel} owns and lends to the model it builds. The
+	 * caller releases them once the compiled model that reads them has been released, which the
+	 * tests do by declaring them ahead of that model in a try-with-resources statement.
 	 *
 	 * @param config the configuration of the transformer
 	 * @param layers the number of layers
 	 * @return the caches, shaped by {@link SkyTntConfig#keyValueCacheShape}
 	 */
 	private PackedCollection emptyCaches(SkyTntConfig config, int layers) {
-		// TODO(review): callers pass these caches inline to buildTransformerModel and never release them.
 		PackedCollection caches = new PackedCollection(config.keyValueCacheShape(layers));
 		caches.clear();
 		return caches;
@@ -415,28 +416,29 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
 				config.ropeTheta, netHeadSize, SEQ_LEN);
 
-		CompiledModel model = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				freqCis, position, emptyCaches(config, config.netLayers),
-				emptyCaches(config, config.netLayers),
-				false, EPSILON, null).compile(false);
+		try (PackedCollection keyCaches = emptyCaches(config, config.netLayers);
+			 PackedCollection valueCaches = emptyCaches(config, config.netLayers);
+			 Model net = SkyTntMidi.buildTransformerModel(
+					 "net", stateDict, program,
+					 config.netLayers, config.netHeads,
+					 freqCis, position, keyCaches, valueCaches,
+					 false, EPSILON, null);
+			 CompiledModel model = net.compile(false);
+			 CompiledModel reference = buildIndependentlyCachedReference(
+					 "net", stateDict, config.netLayers, freqCis, position)) {
+			for (int step = 0; step < CACHE_STEPS; step++) {
+				position.fill(step);
+				double[] modelOut = model.forward(cacheStepInput(step)).toArray();
+				position.fill(step);
+				double[] referenceOut = reference.forward(cacheStepInput(step)).toArray();
 
-		CompiledModel reference = buildIndependentlyCachedReference(
-				"net", stateDict, config.netLayers, freqCis, position);
-
-		for (int step = 0; step < CACHE_STEPS; step++) {
-			position.fill(step);
-			double[] modelOut = model.forward(cacheStepInput(step)).toArray();
-			position.fill(step);
-			double[] referenceOut = reference.forward(cacheStepInput(step)).toArray();
-
-			Assert.assertEquals("output length at position " + step,
-					referenceOut.length, modelOut.length);
-			for (int i = 0; i < referenceOut.length; i++) {
-				Assert.assertEquals(
-						"loader vs independently-cached reference at position " + step + ", element " + i,
-						referenceOut[i], modelOut[i], CACHE_TOLERANCE);
+				Assert.assertEquals("output length at position " + step,
+						referenceOut.length, modelOut.length);
+				for (int i = 0; i < referenceOut.length; i++) {
+					Assert.assertEquals(
+							"loader vs independently-cached reference at position " + step + ", element " + i,
+							referenceOut[i], modelOut[i], CACHE_TOLERANCE);
+				}
 			}
 		}
 	}
@@ -501,20 +503,22 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 									   SkyTntConfig config, CollectionProducer freqCis,
 									   PackedCollection positionZeroInput) {
 		PackedCollection position = new PackedCollection(1);
-		CompiledModel model = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				freqCis, position, emptyCaches(config, config.netLayers),
-				emptyCaches(config, config.netLayers),
-				false, EPSILON, null).compile(false);
-
-		double[] output = null;
-		for (int step = 0; step < CACHE_STEPS; step++) {
-			position.fill(step);
-			PackedCollection input = step == 0 ? positionZeroInput : cacheStepInput(step);
-			output = model.forward(input).toArray();
+		try (PackedCollection keyCaches = emptyCaches(config, config.netLayers);
+			 PackedCollection valueCaches = emptyCaches(config, config.netLayers);
+			 Model net = SkyTntMidi.buildTransformerModel(
+					 "net", stateDict, program,
+					 config.netLayers, config.netHeads,
+					 freqCis, position, keyCaches, valueCaches,
+					 false, EPSILON, null);
+			 CompiledModel model = net.compile(false)) {
+			double[] output = null;
+			for (int step = 0; step < CACHE_STEPS; step++) {
+				position.fill(step);
+				PackedCollection input = step == 0 ? positionZeroInput : cacheStepInput(step);
+				output = model.forward(input).toArray();
+			}
+			return output;
 		}
-		return output;
 	}
 
 	/**
@@ -605,20 +609,22 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CollectionProducer netFreqCis = RotationFeatures.computeRopeFreqs(
 				config.ropeTheta, netHeadSize, SEQ_LEN);
 
-		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads,
-				netFreqCis, netPos, emptyCaches(config, config.netLayers),
-				emptyCaches(config, config.netLayers),
-				false, EPSILON, null).compile(false);
+		try (PackedCollection keyCaches = emptyCaches(config, config.netLayers);
+			 PackedCollection valueCaches = emptyCaches(config, config.netLayers);
+			 Model net = SkyTntMidi.buildTransformerModel(
+					 "net", stateDict, program,
+					 config.netLayers, config.netHeads,
+					 netFreqCis, netPos, keyCaches, valueCaches,
+					 false, EPSILON, null);
+			 CompiledModel netModel = net.compile(false)) {
+			PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
+			netPos.clear();
+			PackedCollection output = netModel.forward(input);
 
-		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
-		netPos.clear();
-		PackedCollection output = netModel.forward(input);
-
-		Assert.assertNotNull("Net output should not be null", output);
-		Assert.assertEquals("Net output should have " + DIM + " elements",
-				DIM, output.getShape().getTotalSize());
+			Assert.assertNotNull("Net output should not be null", output);
+			Assert.assertEquals("Net output should have " + DIM + " elements",
+					DIM, output.getShape().getTotalSize());
+		}
 	}
 
 	/**
@@ -645,20 +651,22 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 				config.ropeTheta, tokenHeadSize, SEQ_LEN);
 		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
 
-		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
-				"net_token", stateDict, program,
-				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, emptyCaches(config, config.netTokenLayers),
-				emptyCaches(config, config.netTokenLayers),
-				true, EPSILON, lmHeadWeight).compile(false);
+		try (PackedCollection keyCaches = emptyCaches(config, config.netTokenLayers);
+			 PackedCollection valueCaches = emptyCaches(config, config.netTokenLayers);
+			 Model netToken = SkyTntMidi.buildTransformerModel(
+					 "net_token", stateDict, program,
+					 config.netTokenLayers, config.netTokenHeads,
+					 tokenFreqCis, tokenPos, keyCaches, valueCaches,
+					 true, EPSILON, lmHeadWeight);
+			 CompiledModel netTokenModel = netToken.compile(false)) {
+			PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
+			tokenPos.clear();
+			PackedCollection output = netTokenModel.forward(input);
 
-		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
-		tokenPos.clear();
-		PackedCollection output = netTokenModel.forward(input);
-
-		Assert.assertNotNull("net_token output should not be null", output);
-		Assert.assertEquals("net_token output should have VOCAB elements",
-				VOCAB, output.getShape().getTotalSize());
+			Assert.assertNotNull("net_token output should not be null", output);
+			Assert.assertEquals("net_token output should have VOCAB elements",
+					VOCAB, output.getShape().getTotalSize());
+		}
 	}
 
 	/**

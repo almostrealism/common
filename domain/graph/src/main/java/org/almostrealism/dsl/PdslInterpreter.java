@@ -724,7 +724,8 @@ public class PdslInterpreter {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env), block::add);
+			Function<TraversalPolicy, Block> stage = shape -> objectToBlock(result, shape, env);
+			block.add(stage);
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			interpretLet((PdslNode.LetStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.BranchStatement) {
@@ -759,7 +760,8 @@ public class PdslInterpreter {
 			// Return is handled by evaluating and adding the final expression
 			Object result = evaluateExpression(
 					((PdslNode.ReturnStatement) stmt).getValue(), env);
-			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env), block::add);
+			Function<TraversalPolicy, Block> stage = shape -> objectToBlock(result, shape, env);
+			block.add(stage);
 		} else {
 			throw new PdslParseException(
 					"Unsupported statement: " + stmt.getClass().getSimpleName());
