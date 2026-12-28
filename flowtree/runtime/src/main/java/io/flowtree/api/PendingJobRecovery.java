@@ -37,10 +37,11 @@ import java.util.function.Consumer;
  * dispatch futures only in memory, and the persisted {@code job_timing} row in
  * {@code JobStatsStore} records a job's <em>metadata</em> but not the full
  * factory (repo, branch, prompt, phase config) needed to re-dispatch it. This
- * store closes that gap: at submission the endpoint persists the factory's
- * encoded blob here, keyed by job id; on startup the endpoint re-dispatches the
- * blob for every job the stats store still reports as {@code SUBMITTED}; and at
- * the terminal choke point the blob is cleared. Together with the item that
+ * store closes that gap: {@code JobStatsStore.recordJobSubmitted}, which every
+ * path that dispatches a job calls, persists the factory's encoded blob here
+ * with the job's row, keyed by job id; on startup the endpoint re-dispatches
+ * the blob for every job the stats store still reports as {@code SUBMITTED}; and
+ * at the terminal choke point the blob is cleared. Together with the item that
  * promotes a running job to {@code STARTED} on its first liveness signal, this
  * makes re-dispatch idempotent: a job that actually started is no longer
  * {@code SUBMITTED} and {@link #recover} never re-runs it.</p>
@@ -78,7 +79,7 @@ public class PendingJobRecovery extends ControllerDatabase {
 
     /** Adds the submission column to a database created before it existed. */
     private static final String ADD_SUBMIT_BODY =
-        "ALTER TABLE recoverable_job ADD COLUMN submit_body LONGVARCHAR";
+        "ALTER TABLE recoverable_job ADD COLUMN IF NOT EXISTS submit_body LONGVARCHAR";
 
     /**
      * Job ids this instance has already dispatched: those {@link #persist
@@ -178,6 +179,33 @@ public class PendingJobRecovery extends ControllerDatabase {
             warn("Failed to read the submission of job " + jobId + ": " + e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Returns the ids of every job not yet ended whose persisted factory
+     * {@link JobFactory#isSelfNotify() asks} for its own workstream to be woken
+     * when it completes, whether it is still waiting to be dispatched or
+     * already running. The setting is read from the factory itself, which the
+     * controller persisted when it accepted the job, so it can be trusted where
+     * a flag on a posted completion event cannot. A blob that fails to decode
+     * is skipped.
+     *
+     * @return the job ids; empty when there are none or the store is unavailable
+     */
+    public synchronized Set<String> selfNotifyJobIds() {
+        Set<String> ids = new HashSet<>();
+        if (!isOpen()) return ids;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT job_id, factory_blob FROM recoverable_job");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                JobFactory factory = JobFactory.decode(rs.getString("factory_blob"));
+                if (factory != null && factory.isSelfNotify()) ids.add(rs.getString("job_id"));
+            }
+        } catch (SQLException e) {
+            warn("Failed to read self-notify jobs: " + e.getMessage());
+        }
+        return ids;
     }
 
     /**

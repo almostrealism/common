@@ -113,7 +113,8 @@ ways, none of which CI depends on:
    `needs` for this alone) failed or was cancelled. `deploy-rehearsal` is not
    among them: it runs for up to 90 minutes, and waiting for it would hold every
    review that long. The submit step names it as `SETTLE_AFTER_JOB` instead:
-   the submission goes to the controller without the settlement, so a review it
+   the submission goes to the controller without the settlement (it says only
+   that the gates passed, `gatesPassed`), so a review it
    dispatches goes ahead at once, and only when no review is coming does
    `submit-agent-job.sh` wait for the rehearsal and ask again, starting the test
    run only if the rehearsal succeeded. A failed, cancelled or unreadable
