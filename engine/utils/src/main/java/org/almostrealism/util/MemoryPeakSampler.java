@@ -152,15 +152,28 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		stop();
 	}
 
-	/** Resets the peaks to the current readings, at the start of a stage. */
+	/**
+	 * Resets the peaks to the current readings, at the start of a stage.
+	 *
+	 * <p>The peaks are cleared and the reset counted before the current readings are taken, and
+	 * those readings are then accumulated rather than set. A sample whose read began before the
+	 * reset is therefore dropped, while one whose read began after it is kept even when it is
+	 * accumulated before the reset's own readings, so an allocation made during a reset is never
+	 * lost from the new peak.</p>
+	 */
 	public void resetPeaks() {
+		synchronized (sampleLock) {
+			resets.incrementAndGet();
+			peakTracked.set(0);
+			peakPhysical.set(0);
+		}
+
 		long tracked = trackedBytes();
 		long physical = footprint()[0];
 
 		synchronized (sampleLock) {
-			resets.incrementAndGet();
-			peakTracked.set(tracked);
-			peakPhysical.set(physical);
+			peakTracked.accumulateAndGet(tracked, Math::max);
+			peakPhysical.accumulateAndGet(physical, Math::max);
 		}
 	}
 

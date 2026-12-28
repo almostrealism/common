@@ -28,6 +28,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -139,5 +141,52 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 
 		assertTrue("an accounting provider must tell its listeners of the allocation", calls.get() > 0);
 		assertFalse("a listener must not run under its provider's monitor", heldMonitor.get());
+	}
+
+	/**
+	 * A sample taken on another thread while {@link MemoryPeakSampler#resetPeaks()} is reading the
+	 * current tracked memory, of more memory than the reset reads, is kept in the new peak: it
+	 * postdates the reset, so the reset's own lower reading must neither drop nor overwrite it.
+	 */
+	@Test(timeout = 60000)
+	public void sampleDuringResetIsKept() {
+		long low = 100;
+		long high = 500;
+		AtomicLong reading = new AtomicLong(low);
+		AtomicReference<Runnable> duringRead = new AtomicReference<>();
+
+		MemoryPeakSampler sampler = new MemoryPeakSampler() {
+			@Override
+			public long trackedBytes() {
+				long value = reading.get();
+				Runnable hook = duringRead.getAndSet(null);
+				if (hook != null) hook.run();
+				return value;
+			}
+		};
+
+		AtomicBoolean joined = new AtomicBoolean();
+		duringRead.set(() -> {
+			reading.set(high);
+			Thread other = new Thread(sampler::sampleTracked);
+			other.start();
+
+			try {
+				other.join();
+				joined.set(true);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+
+			reading.set(low);
+		});
+
+		sampler.resetPeaks();
+		assertTrue("the other sample must complete while the reset reads", joined.get());
+		assertEquals("a sample taken during a reset must be kept in the peak",
+				high, sampler.getPeakTracked());
+
+		sampler.resetPeaks();
+		assertEquals("a later reset must drop that sample", low, sampler.getPeakTracked());
 	}
 }
