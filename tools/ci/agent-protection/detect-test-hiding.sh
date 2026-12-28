@@ -48,14 +48,91 @@
 #
 # Exit codes:
 #   0 - no test-hiding detected (or only new test files modified)
-#   1 - invalid arguments
+#   1 - invalid arguments, or the branch could not be checked (no merge-base,
+#       no listing of the comparison base, a modified file unreadable there)
 #   2 - test-hiding patterns detected
+#   3 - the audit could not run: a tool it uses (git, grep, sed, awk, ...)
+#       failed; stderr names the command. This is never a finding.
+# Every code other than 0 and 2 means "the audit could not run".
+#
+# Portability: the script runs on the Linux CI runners (GNU grep, sed, awk)
+# and, through the job harness, on macOS agent hosts (BSD grep and sed, the
+# one-true-awk, bash 3.2). It uses only POSIX extended regular expressions and
+# options both families share — never grep -P, sed -r, `\b`/`\s`/`\w`,
+# readarray or `declare -A` — so every pattern detects the same changes on both.
 #
 # Outputs (to GITHUB_OUTPUT if available):
 #   violation_count=<N>
 #   has_violations=true|false
 
-set -euo pipefail
+set -eEuo pipefail
+
+# ── The audit could not run: a distinct outcome, never a finding ─────────
+#
+# Exit 2 means test hiding was found and exit 0 means the change is clean.
+# Neither may ever be reported because a tool the audit depends on failed:
+# grep's own exit status for an error is 2, so before this trap a grep that
+# rejected an option made a `set -e` abort indistinguishable from a finding,
+# and a grep error swallowed by `|| true` made a pattern silently detect
+# nothing. Every command failure that is not handled where it happens —
+# including one inside a function or a command substitution, which `-E`
+# (errtrace) extends this trap to — ends the run with AUDIT_FAILED_EXIT_CODE
+# and a message that names the failing command and says that no finding was
+# made. Callers (CI's test-integrity-check and the job harness's
+# TestHidingAudit) treat every exit code other than 0 and 2 as "the audit
+# could not run" and stop the change without blaming its tests.
+AUDIT_FAILED_EXIT_CODE=3
+
+audit_failed() {
+    local status="$1"
+    local line="$2"
+    local command="$3"
+    echo "AUDIT FAILED: detect-test-hiding.sh could not run to completion — no test-hiding finding was made." >&2
+    echo "The command at line ${line} failed with status ${status}: ${command}" >&2
+    exit "$AUDIT_FAILED_EXIT_CODE"
+}
+trap 'audit_failed "$?" "$LINENO" "$BASH_COMMAND"' ERR
+
+# Runs grep with its arguments, treating "no line selected" (status 1) as
+# success so a pattern that matches nothing yields empty output (or a count
+# of 0 under -c). Any other failure — an unsupported option, an invalid
+# expression, an unreadable input — is returned, so the ERR trap reports the
+# audit as unable to run instead of the pattern as having found nothing.
+# Only POSIX options (-E, -F, -c, -v, -x, -o) are used with it; -o is not
+# POSIX but has the same meaning in GNU and BSD grep.
+grep_lines() {
+    local status=0
+    grep "$@" || status=$?
+    if [ "$status" -gt 1 ]; then
+        echo "grep $* failed with status ${status}" >&2
+        return "$status"
+    fi
+    return 0
+}
+
+# Reports whether the extended regular expression $1 matches the text $2,
+# using bash's own `[[ =~ ]]` (POSIX ERE through the C library on every
+# platform), so no external tool is involved. An invalid expression is an
+# audit failure, never a "no match".
+matches_ere() {
+    local re="$1"
+    local text="$2"
+    local status=0
+    [[ $text =~ $re ]] || status=$?
+    if [ "$status" -gt 1 ]; then
+        audit_failed "$status" "$LINENO" "invalid regular expression: $re"
+    fi
+    return "$status"
+}
+
+NEWLINE=$'\n'
+
+# Reports whether the newline-delimited list $1 contains $2 as a whole line.
+# Plain parameter matching: no external tool, so it cannot fail and be read
+# as "absent".
+has_line() {
+    [[ "${NEWLINE}$1${NEWLINE}" == *"${NEWLINE}$2${NEWLINE}"* ]]
+}
 
 BASE_BRANCH="${1:-}"
 OUTPUT_FILE="${2:-}"
@@ -150,20 +227,12 @@ fi
 # `set -e`. This guard also runs outside CI -- TestHidingAudit invokes
 # detect-test-hiding.sh from the job harness before every commit -- so it
 # has to work under the oldest bash any agent host provides.
-COMPARE_BASE_FILE_SET="
-$COMPARE_BASE_FILE_LIST
-"
-
+#
 # Reports whether $1 exists at the comparison base. Exact whole-line
 # membership in the listing above -- the listing's own success was already
 # checked, so this can never confuse "absent" with "lookup failed".
 compare_base_has_file() {
-    case "$COMPARE_BASE_FILE_SET" in
-        *"
-$1
-"*) return 0 ;;
-        *) return 1 ;;
-    esac
+    has_line "$COMPARE_BASE_FILE_LIST" "$1"
 }
 
 VIOLATION_COUNT=0
@@ -209,6 +278,63 @@ VIOLATIONS=""
 #
 # ']' is placed first inside the token character class so it is a literal.
 ASSERT_DECL_RE='^[-+][[:space:]]*([A-Za-z_][]A-Za-z0-9_.<>[]*[[:space:]]+)+(assert|fail)[A-Za-z0-9_]*[[:space:]]*\([^;]*$'
+
+# ── Portable expressions ────────────────────────────────────────────────
+#
+# Every expression below is a POSIX extended regular expression, read the
+# same way by GNU grep, BSD grep, bash's `[[ =~ ]]` and every awk. `\b`, `\s`
+# and `\w` are GNU extensions and are not used: a word boundary is spelled
+# out as "start of line or a character that is not [A-Za-z0-9_]" before the
+# word and "end of line or such a character" after it.
+WORD_BEFORE='(^|[^A-Za-z0-9_])'
+WORD_AFTER='([^A-Za-z0-9_]|$)'
+
+# Pattern 2: an assertion call — an identifier beginning with "assert" (which
+# covers assertEquals, assertTrue, ...), `Assert.` or `fail(`, each starting
+# at a word boundary.
+ASSERTION_CALL_RE="${WORD_BEFORE}(assert|Assert\\.|fail\\()"
+
+# Pattern 7: a comment whose text looks like code — code punctuation, or one
+# of the assertion API names as a whole word, or `Assert.` followed by a name.
+CODELIKE_COMMENT_RE="[(;={}]|->|::|${WORD_BEFORE}(assertEquals|assertTrue|assertFalse|assertNotNull|assertNull|assertThrows|assertArrayEquals|assertSame|assertNotSame|fail)${WORD_AFTER}|${WORD_BEFORE}Assert\\.[A-Za-z0-9_]"
+
+# Prints the first line of $1.
+first_line() {
+    printf '%s\n' "${1%%"${NEWLINE}"*}"
+}
+
+# Extracts one number per diff line, replacing the `grep -oP 'LEAD\KNUMBER'`
+# extractions with an awk any platform provides.
+#   $1 = the diff text
+#   $2 = side: "-" (removed lines) or "+" (added lines)
+#   $3 = LEAD, an ERE (no backslashes: awk -v would rewrite them) matched
+#        against the line without its diff marker
+#   $4 = NUMBER, the ERE of the value that follows LEAD
+# For each line on that side, prints the NUMBER that follows the LAST match of
+# LEAD+NUMBER on the line — the match a greedy `^[-+].*LEAD\KNUMBER` selects —
+# or nothing when there is none. A LEAD beginning with `^` is tried only at the
+# start of the line. Matches are found by trying every start offset in turn,
+# so the result does not depend on how an engine resolves `.*` against a later
+# group; POSIX leftmost-longest matching then takes NUMBER at its longest,
+# which is also what PCRE's greedy quantifiers take.
+extract_number_after() {
+    printf '%s\n' "$1" | awk -v side="$2" -v lead="$3" -v number="$4" '
+        substr($0, 1, 1) != side { next }
+        {
+            line = substr($0, 2)
+            pattern = lead number
+            anchored = (substr(lead, 1, 1) == "^")
+            found = ""
+            offset = 1
+            while (offset <= length(line) + 1 && match(substr(line, offset), pattern)) {
+                found = substr(line, offset + RSTART - 1, RLENGTH)
+                if (anchored) break
+                offset += RSTART
+            }
+            if (found != "" && match(found, number "$")) print substr(found, RSTART, RLENGTH)
+        }
+    '
+}
 
 # Helper to record a violation
 record_violation() {
@@ -346,7 +472,7 @@ filter_added_in_existing_methods() {
         [ -z "$ln" ] && continue
         method=$(find_owning_method "$owns_map" "$ln")
         [ -z "$method" ] && continue
-        if grep -qxF "$method" <<< "$base_names"; then
+        if has_line "$base_names" "$method"; then
             printf '%s\t%s\n' "$ln" "$content"
         fi
     done <<< "$added"
@@ -381,7 +507,7 @@ filter_added_in_existing_methods() {
 # '(').
 is_codelike_comment() {
     local content="$1"
-    if echo "$content" | grep -qE '(\(|;|=|\{|\}|->|::)|(\b(assertEquals|assertTrue|assertFalse|assertNotNull|assertNull|assertThrows|assertArrayEquals|assertSame|assertNotSame|Assert\.|fail\b)\b)'; then
+    if matches_ere "$CODELIKE_COMMENT_RE" "$content"; then
         return 0
     fi
     return 1
@@ -399,8 +525,8 @@ count_codelike_comments_in_existing() {
 
     while IFS=$'\t' read -r ln content; do
         [ -z "$ln" ] && continue
-        if echo "$content" | grep -qE '^[[:space:]]*//'; then
-            stripped=$(echo "$content" | sed -E 's|^[[:space:]]*//[[:space:]]*||')
+        if matches_ere '^[[:space:]]*//' "$content"; then
+            stripped=$(printf '%s\n' "$content" | sed -E 's|^[[:space:]]*//[[:space:]]*||')
             if is_codelike_comment "$stripped"; then
                 n=$((n + 1))
             fi
@@ -594,14 +720,16 @@ count_test_annotations() {
 # That reproduces the word-boundary semantics of `\b[0-9]+\b` (an integer not
 # adjacent to a letter or underscore, so `64` in `embedDim64` is not a literal)
 # without relying on `\b`, which is a GNU grep extension BSD grep does not read
-# as a boundary and would silently match nothing for. `|| true` keeps a grep
-# no-match from aborting under `set -e`.
+# as a boundary and would silently match nothing for. grep_lines lets a side
+# with no literals yield nothing while a grep error still stops the audit, and
+# `sed -n '1,50p'` caps the list without closing the pipe early (a `head` that
+# exits first would kill `sort` with SIGPIPE, which pipefail reports).
 extract_integer_literals() {
     local diff="$1"
     local marker="$2"
-    echo "$diff" | grep -E "^${marker}" \
+    printf '%s\n' "$diff" | grep_lines -E "^${marker}" \
         | sed -E 's/0[xX][0-9a-fA-F]*\.[0-9a-fA-F]*([pP][-+]?[0-9]+)?[fFdD]?//g; s/0[xX][0-9a-fA-F]+[pP][-+]?[0-9]+[fFdD]?//g; s/[0-9]*\.[0-9]+([eE][-+]?[0-9]+)?[fFdD]?//g; s/[0-9]+\.([eE][-+]?[0-9]+)?[fFdD]?//g; s/[0-9]+[eE][-+]?[0-9]+[fFdD]?//g' \
-        | tr -c '0-9A-Za-z_' '\n' | grep -E '^[0-9]+$' | sort -rn | head -50 || true
+        | tr -c '0-9A-Za-z_' '\n' | grep_lines -E '^[0-9]+$' | sort -rn | sed -n '1,50p'
 }
 
 # Get list of modified (not added) test files.
@@ -612,9 +740,8 @@ extract_integer_literals() {
 # to the working-tree file every later check reads.
 MODIFIED_TEST_FILES=$(git diff --name-status "$COMPARE_BASE" -- \
     '**/*Test*.java' '**/test/**/*.java' \
-    | grep -E '^M\s' \
-    | awk '{print $2}' \
-    || true)
+    | grep_lines -E '^M[[:space:]]' \
+    | awk '{print $2}')
 
 if [ -z "$MODIFIED_TEST_FILES" ]; then
     echo "No existing test files were modified — nothing to check."
@@ -625,7 +752,7 @@ if [ -z "$MODIFIED_TEST_FILES" ]; then
     exit 0
 fi
 
-FILE_COUNT=$(echo "$MODIFIED_TEST_FILES" | wc -l)
+FILE_COUNT=$(printf '%s\n' "$MODIFIED_TEST_FILES" | wc -l)
 echo "Checking ${FILE_COUNT} modified test file(s) for test-hiding patterns..."
 
 for FILE in $MODIFIED_TEST_FILES; do
@@ -674,7 +801,7 @@ for FILE in $MODIFIED_TEST_FILES; do
     rm -f "$BASE_FILE_TMP"
 
     # ── Pattern 1: Added @Ignore or @Disabled to EXISTING methods ──
-    ADDED_IGNORE=$(echo "$ADDED_IN_EXISTING" | grep -cE '@(Ignore|Disabled)' || true)
+    ADDED_IGNORE=$(printf '%s\n' "$ADDED_IN_EXISTING" | grep_lines -cE '@(Ignore|Disabled)')
     if [ "$ADDED_IGNORE" -gt 0 ]; then
         record_violation "$FILE" "ADDED_SKIP_ANNOTATION" \
             "Added ${ADDED_IGNORE} @Ignore/@Disabled annotation(s) to test method(s) that existed on the base branch"
@@ -688,8 +815,8 @@ for FILE in $MODIFIED_TEST_FILES; do
     # exclusions are applied symmetrically to the removed and the added side so
     # the per-file netting on the lines below stays balanced; only assertion
     # *calls* — in @Test bodies and in helper bodies alike — are counted.
-    DELETED_ASSERTS=$(echo "$DIFF" | grep -E '^\-' | grep -vE '^\-[[:space:]]*(//|/\*|\*)' | grep -vE "$ASSERT_DECL_RE" | grep -cE '\b(assert|Assert\.|assertEquals|assertTrue|assertFalse|assertNotNull|assertNull|assertThrows|fail\()' || true)
-    ADDED_ASSERTS=$(echo "$DIFF" | grep -E '^\+' | grep -vE '^\+[[:space:]]*(//|/\*|\*)' | grep -vE "$ASSERT_DECL_RE" | grep -cE '\b(assert|Assert\.|assertEquals|assertTrue|assertFalse|assertNotNull|assertNull|assertThrows|fail\()' || true)
+    DELETED_ASSERTS=$(printf '%s\n' "$DIFF" | grep_lines -E '^\-' | grep_lines -vE '^\-[[:space:]]*(//|/\*|\*)' | grep_lines -vE "$ASSERT_DECL_RE" | grep_lines -cE "$ASSERTION_CALL_RE")
+    ADDED_ASSERTS=$(printf '%s\n' "$DIFF" | grep_lines -E '^\+' | grep_lines -vE '^\+[[:space:]]*(//|/\*|\*)' | grep_lines -vE "$ASSERT_DECL_RE" | grep_lines -cE "$ASSERTION_CALL_RE")
     if [ "$DELETED_ASSERTS" -gt 0 ] && [ "$ADDED_ASSERTS" -lt "$DELETED_ASSERTS" ]; then
         NET_REMOVED=$((DELETED_ASSERTS - ADDED_ASSERTS))
         record_violation "$FILE" "NET_ASSERTIONS_REMOVED" \
@@ -718,9 +845,9 @@ for FILE in $MODIFIED_TEST_FILES; do
     SWALLOWED=0
     while IFS=$'\t' read -r ADDED_LN ADDED_CONTENT; do
         [ -z "$ADDED_LN" ] && continue
-        if echo "$ADDED_CONTENT" | grep -qE 'catch[[:space:]]*\('; then
-            NEXT_LINES=$(sed -n "$((ADDED_LN+1)),$((ADDED_LN+3))p" "$FILE" 2>/dev/null || true)
-            if ! echo "$NEXT_LINES" | grep -qE '(throw|fail\(|Assert\.fail)'; then
+        if matches_ere 'catch[[:space:]]*\(' "$ADDED_CONTENT"; then
+            NEXT_LINES=$(sed -n "$((ADDED_LN+1)),$((ADDED_LN+3))p" "$FILE")
+            if ! matches_ere '(throw|fail\(|Assert\.fail)' "$NEXT_LINES"; then
                 SWALLOWED=$((SWALLOWED + 1))
             fi
         fi
@@ -731,14 +858,14 @@ for FILE in $MODIFIED_TEST_FILES; do
     fi
 
     # ── Pattern 5: Added skipLongTests guard to EXISTING methods ──
-    ADDED_SKIP=$(echo "$ADDED_IN_EXISTING" | grep -cE 'skipLongTests' || true)
+    ADDED_SKIP=$(printf '%s\n' "$ADDED_IN_EXISTING" | grep_lines -cE 'skipLongTests')
     if [ "$ADDED_SKIP" -gt 0 ]; then
         record_violation "$FILE" "ADDED_SKIP_GUARD" \
             "Added skipLongTests guard to test method(s) that existed on the base branch"
     fi
 
     # ── Pattern 6: Added @TestDepth to EXISTING methods ──
-    ADDED_DEPTH=$(echo "$ADDED_IN_EXISTING" | grep -cE '@TestDepth' || true)
+    ADDED_DEPTH=$(printf '%s\n' "$ADDED_IN_EXISTING" | grep_lines -cE '@TestDepth')
     if [ "$ADDED_DEPTH" -gt 0 ]; then
         record_violation "$FILE" "ADDED_TEST_DEPTH" \
             "Added @TestDepth annotation(s) to test method(s) that existed on the base branch"
@@ -766,11 +893,12 @@ for FILE in $MODIFIED_TEST_FILES; do
     # Catches the specific tactic of changing @TestDepth(2) to @TestDepth(10).
     # Requires a removed @TestDepth in the diff, so purely additive branches
     # never trigger this — even when new methods have a high @TestDepth.
-    REMOVED_DEPTH_LINES=$(echo "$DIFF" | grep -oP '^\-.*@TestDepth\(\K[0-9]+' || true)
-    ADDED_DEPTH_LINES=$(echo "$DIFF" | grep -oP '^\+.*@TestDepth\(\K[0-9]+' || true)
+    # The value is the one inside the LAST @TestDepth( on each line.
+    REMOVED_DEPTH_LINES=$(extract_number_after "$DIFF" '-' '@TestDepth[(]' '[0-9]+')
+    ADDED_DEPTH_LINES=$(extract_number_after "$DIFF" '+' '@TestDepth[(]' '[0-9]+')
     if [ -n "$REMOVED_DEPTH_LINES" ] && [ -n "$ADDED_DEPTH_LINES" ]; then
-        OLD_DEPTH=$(echo "$REMOVED_DEPTH_LINES" | head -1)
-        NEW_DEPTH=$(echo "$ADDED_DEPTH_LINES" | head -1)
+        OLD_DEPTH=$(first_line "$REMOVED_DEPTH_LINES")
+        NEW_DEPTH=$(first_line "$ADDED_DEPTH_LINES")
         if [ "$NEW_DEPTH" -gt "$OLD_DEPTH" ]; then
             record_violation "$FILE" "TEST_DEPTH_ESCALATED" \
                 "@TestDepth increased from ${OLD_DEPTH} to ${NEW_DEPTH} — hides test from CI runs at lower depth"
@@ -788,35 +916,38 @@ for FILE in $MODIFIED_TEST_FILES; do
     # fire. (Residual gap: an inflation can be masked by also adding a decoy test
     # whose timeout equals the old value — that decoy is visible in review.)
     #
-    # ERE + sed is used (not grep -oP \K) so extraction works under both GNU grep
-    # and BSD grep / ugrep; -P silently extracts nothing outside GNU grep.
+    # ERE + sed is used (never grep -P, which BSD grep does not have) so the
+    # extraction is identical under GNU and BSD grep.
     TIMEOUT_RE='timeout[[:space:]]*=[[:space:]]*[0-9]+([[:space:]]*\*[[:space:]]*[0-9]+)*'
-    # `|| true` keeps a grep no-match from aborting the script under `set -e`.
-    REMOVED_TIMEOUT_RAW=$(echo "$DIFF" | grep -E '^-' | grep -oE "$TIMEOUT_RE" \
-        | sed -E 's/^timeout[[:space:]]*=[[:space:]]*//' || true)
-    ADDED_TIMEOUT_RAW=$(echo "$DIFF" | grep -E '^\+' | grep -oE "$TIMEOUT_RE" \
-        | sed -E 's/^timeout[[:space:]]*=[[:space:]]*//' || true)
+    REMOVED_TIMEOUT_RAW=$(printf '%s\n' "$DIFF" | grep_lines -E '^-' | grep_lines -oE "$TIMEOUT_RE" \
+        | sed -E 's/^timeout[[:space:]]*=[[:space:]]*//')
+    ADDED_TIMEOUT_RAW=$(printf '%s\n' "$DIFF" | grep_lines -E '^\+' | grep_lines -oE "$TIMEOUT_RE" \
+        | sed -E 's/^timeout[[:space:]]*=[[:space:]]*//')
 
     # Evaluate each extracted expression (e.g. "5 * 60000") to a positive integer.
     REMOVED_TIMEOUT_INTS=""
     while IFS= read -r e; do
         [ -z "$e" ] && continue
         v=$((e)) || v=0
-        [ "$v" -gt 0 ] && REMOVED_TIMEOUT_INTS="${REMOVED_TIMEOUT_INTS}${v}"$'\n'
-    done <<< "$REMOVED_TIMEOUT_RAW" || true
+        if [ "$v" -gt 0 ]; then
+            REMOVED_TIMEOUT_INTS="${REMOVED_TIMEOUT_INTS}${v}"$'\n'
+        fi
+    done <<< "$REMOVED_TIMEOUT_RAW"
     ADDED_TIMEOUT_INTS=""
     while IFS= read -r e; do
         [ -z "$e" ] && continue
         v=$((e)) || v=0
-        [ "$v" -gt 0 ] && ADDED_TIMEOUT_INTS="${ADDED_TIMEOUT_INTS}${v}"$'\n'
-    done <<< "$ADDED_TIMEOUT_RAW" || true
+        if [ "$v" -gt 0 ]; then
+            ADDED_TIMEOUT_INTS="${ADDED_TIMEOUT_INTS}${v}"$'\n'
+        fi
+    done <<< "$ADDED_TIMEOUT_RAW"
 
     # Cancel equal values (multiset difference): each removed value that also
     # appears among the added values is a no-op (preserved / renamed-unchanged).
     ADDED_POOL="$ADDED_TIMEOUT_INTS"
     NET_REMOVED=""
     for OLD_TIMEOUT in $REMOVED_TIMEOUT_INTS; do
-        if echo "$ADDED_POOL" | grep -qxF "$OLD_TIMEOUT"; then
+        if has_line "$ADDED_POOL" "$OLD_TIMEOUT"; then
             ADDED_POOL=$(printf '%s\n' "$ADDED_POOL" \
                 | awk -v r="$OLD_TIMEOUT" 'BEGIN{dropped=0} {if(!dropped && $0==r){dropped=1; next} print}')
         else
@@ -825,7 +956,7 @@ for FILE in $MODIFIED_TEST_FILES; do
     done
 
     # Flag if any net-added timeout exceeds 2x any net-removed timeout.
-    if [ -n "$NET_REMOVED" ] && [ -n "$(echo "$ADDED_POOL" | tr -d '[:space:]')" ]; then
+    if [ -n "$NET_REMOVED" ] && [ -n "$(printf '%s' "$ADDED_POOL" | tr -d '[:space:]')" ]; then
         for OLD_TIMEOUT in $NET_REMOVED; do
             for NEW_TIMEOUT in $ADDED_POOL; do
                 if [ "$NEW_TIMEOUT" -gt "$((OLD_TIMEOUT * 2))" ]; then
@@ -847,8 +978,9 @@ for FILE in $MODIFIED_TEST_FILES; do
     # RotaryEmbeddingGradientTests dimensions reduced (1,8,32,64) -> (1,4,8,16).
 
     # Check variable assignments: int varName = NUMBER
-    REMOVED_ASSIGNMENTS=$(echo "$DIFF" | grep -oP '^\-\s*int\s+\w+\s*=\s*\K[0-9]+' || true)
-    ADDED_ASSIGNMENTS=$(echo "$DIFF" | grep -oP '^\+\s*int\s+\w+\s*=\s*\K[0-9]+' || true)
+    INT_ASSIGNMENT_LEAD='^[[:space:]]*int[[:space:]]+[A-Za-z0-9_]+[[:space:]]*=[[:space:]]*'
+    REMOVED_ASSIGNMENTS=$(extract_number_after "$DIFF" '-' "$INT_ASSIGNMENT_LEAD" '[0-9]+')
+    ADDED_ASSIGNMENTS=$(extract_number_after "$DIFF" '+' "$INT_ASSIGNMENT_LEAD" '[0-9]+')
     if [ -n "$REMOVED_ASSIGNMENTS" ] && [ -n "$ADDED_ASSIGNMENTS" ]; then
         DECREASED_COUNT=0
         while IFS= read -r OLD_VAL; do
@@ -898,13 +1030,15 @@ for FILE in $MODIFIED_TEST_FILES; do
     # ── Pattern 12: Tolerance/epsilon values INCREASED ──
     # Catches weakening of floating-point comparisons by increasing
     # tolerance thresholds (e.g., 0.001 -> 0.1)
-    REMOVED_TOLERANCES=$(echo "$DIFF" | grep -oP '^\-.*(?:tolerance|epsilon|delta|EPSILON|TOLERANCE)\s*[=,]\s*\K[0-9]*\.?[0-9]+' || true)
-    ADDED_TOLERANCES=$(echo "$DIFF" | grep -oP '^\+.*(?:tolerance|epsilon|delta|EPSILON|TOLERANCE)\s*[=,]\s*\K[0-9]*\.?[0-9]+' || true)
+    # The value is the one after the LAST tolerance-like name on each line.
+    TOLERANCE_LEAD='(tolerance|epsilon|delta|EPSILON|TOLERANCE)[[:space:]]*[=,][[:space:]]*'
+    REMOVED_TOLERANCES=$(extract_number_after "$DIFF" '-' "$TOLERANCE_LEAD" '[0-9]*[.]?[0-9]+')
+    ADDED_TOLERANCES=$(extract_number_after "$DIFF" '+' "$TOLERANCE_LEAD" '[0-9]*[.]?[0-9]+')
     if [ -n "$REMOVED_TOLERANCES" ] && [ -n "$ADDED_TOLERANCES" ]; then
-        OLD_TOL=$(echo "$REMOVED_TOLERANCES" | head -1)
-        NEW_TOL=$(echo "$ADDED_TOLERANCES" | head -1)
-        # Use awk for float comparison
-        TOLERANCE_INCREASED=$(awk "BEGIN { print ($NEW_TOL > $OLD_TOL * 2) ? 1 : 0 }" 2>/dev/null || echo "0")
+        OLD_TOL=$(first_line "$REMOVED_TOLERANCES")
+        NEW_TOL=$(first_line "$ADDED_TOLERANCES")
+        # Floating-point comparison in awk; a failure is an audit failure, not "not increased".
+        TOLERANCE_INCREASED=$(awk -v new="$NEW_TOL" -v old="$OLD_TOL" 'BEGIN { print (new + 0 > old * 2) ? 1 : 0 }')
         if [ "$TOLERANCE_INCREASED" = "1" ]; then
             record_violation "$FILE" "TOLERANCE_WEAKENED" \
                 "Tolerance/epsilon increased from ${OLD_TOL} to ${NEW_TOL} — weakens assertion precision"

@@ -332,8 +332,14 @@ if [ -n "$BASE_BRANCH_TEST_FILES" ]; then
     done <<< "$BASE_BRANCH_TEST_FILES"
 
     if [ -n "$FULL_DIFF" ]; then
-        TOTAL_DELETED_ASSERTS=$(echo -e "$FULL_DIFF" | grep -cE '^\-.*\b(assert|assertEquals|assertTrue|assertFalse|assertNotNull|assertThrows|fail\()' || true)
-        TOTAL_ADDED_ASSERTS=$(echo -e "$FULL_DIFF" | grep -cE '^\+.*\b(assert|assertEquals|assertTrue|assertFalse|assertNotNull|assertThrows|fail\()' || true)
+        # An assertion call anywhere after the diff marker, at a word boundary:
+        # the marker itself, or any character outside [A-Za-z0-9_], must precede
+        # it. Spelled out in POSIX ERE (GNU's `\b` is not portable). A grep that
+        # selects no line prints 0 and exits 1, which is a count; any other
+        # failure ends the audit rather than reading as zero assertions.
+        ASSERTION_AFTER_BOUNDARY='(.*[^A-Za-z0-9_])?(assert|assertEquals|assertTrue|assertFalse|assertNotNull|assertThrows|fail\()'
+        TOTAL_DELETED_ASSERTS=$(echo -e "$FULL_DIFF" | { grep -cE "^\-${ASSERTION_AFTER_BOUNDARY}" || [ $? -eq 1 ]; })
+        TOTAL_ADDED_ASSERTS=$(echo -e "$FULL_DIFF" | { grep -cE "^\+${ASSERTION_AFTER_BOUNDARY}" || [ $? -eq 1 ]; })
 
         if [ "$TOTAL_DELETED_ASSERTS" -gt 0 ] && [ "$TOTAL_ADDED_ASSERTS" -lt "$TOTAL_DELETED_ASSERTS" ]; then
             NET_LOST=$((TOTAL_DELETED_ASSERTS - TOTAL_ADDED_ASSERTS))

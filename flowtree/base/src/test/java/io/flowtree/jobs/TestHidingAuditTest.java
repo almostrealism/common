@@ -70,6 +70,21 @@ public class TestHidingAuditTest extends TestSuiteBase {
             + "    }\n"
             + "}\n");
 
+    /**
+     * A consumer test with a test depth, an integer dimension and a tolerance,
+     * the three values the audit once extracted with {@code grep -oP}.
+     */
+    private static final String TUNED_TEST_BASE =
+            "public class ExampleTest {\n"
+            + "    @Test\n"
+            + "    @TestDepth(2)\n"
+            + "    public void valuesMatch() {\n"
+            + "        int size = 64;\n"
+            + "        double tolerance = 0.001;\n"
+            + "        assertEquals(2, 1 + 1, tolerance);\n"
+            + "    }\n"
+            + "}\n";
+
     /** Temp directories created during tests; cleaned up by {@link #cleanup}. */
     private final List<Path> tempDirs = new ArrayList<>();
 
@@ -142,6 +157,36 @@ public class TestHidingAuditTest extends TestSuiteBase {
         assertTrue(refusal.paths().isEmpty());
         assertTrue(refusal.message().contains("could not be checked"));
         assertTrue(refusal.describe().contains("(the change as a whole)"));
+    }
+
+    /**
+     * An audit that could not run (any exit code other than 0 and 2; the
+     * script uses 3 when a tool it depends on fails) stops the change under
+     * {@link TestHidingAudit#FAILURE_RULE}, never under the rule that reports
+     * hidden tests, and says that no test hiding was found.
+     */
+    @Test(timeout = 10000)
+    public void auditFailureIsNotReportedAsTestHiding() throws IOException, InterruptedException {
+        Path workingDir = installFakeScript("echo '- **src/test/A.java**: not a real finding'\n"
+                + "echo 'AUDIT FAILED: grep -E failed with status 2' >&2\nexit 3");
+        ValidationRefusal refusal = new TestHidingAudit(workingDir.toString(), List.of(), "master")
+                .audit(noopLogger());
+        assertEquals(TestHidingAudit.FAILURE_RULE, refusal.rule());
+        assertTrue(refusal.paths().isEmpty());
+        assertTrue(refusal.message().contains("audit itself failed"));
+        assertTrue(refusal.message().contains("not a finding that tests were hidden"));
+        assertTrue(refusal.message().contains("grep -E failed with status 2"));
+        assertFalse(refusal.describe().startsWith("Refused by " + TestHidingAudit.RULE));
+    }
+
+    /** A finding (exit 2) is refused under the hiding rule, never the audit-failure rule. */
+    @Test(timeout = 10000)
+    public void findingIsNotReportedAsAuditFailure() throws IOException, InterruptedException {
+        Path workingDir = installFakeScript("echo '- **src/test/A.java**: tolerance — 0.001 to 0.1'\nexit 2");
+        ValidationRefusal refusal = new TestHidingAudit(workingDir.toString(), List.of(), "master")
+                .audit(noopLogger());
+        assertEquals(TestHidingAudit.RULE, refusal.rule());
+        assertFalse(refusal.message().contains("audit itself failed"));
     }
 
     /** A clean audit returns no refusal. */
@@ -319,6 +364,53 @@ public class TestHidingAuditTest extends TestSuiteBase {
             consumer.writeWorkingTree(CONSUMER_TEST_PATH, CONSUMER_TEST_EXTENDED);
             assertTrue(audit.passes(noopLogger()));
         }
+    }
+
+    /**
+     * The real audit script detects each of the three patterns it once
+     * extracted with {@code grep -oP} — a raised {@code @TestDepth}, a
+     * shrunken {@code int} dimension and a loosened tolerance — through its
+     * portable implementation, on whichever grep the host provides (BSD grep
+     * on a macOS agent host, GNU grep on Linux), and passes a change that
+     * strengthens the same test.
+     */
+    @Test(timeout = 120000)
+    public void realAuditDetectsFormerlyPerlPatternsPortably() throws Exception {
+        try (CheckoutFixture framework = CheckoutFixture.framework(TestHidingAudit.SCRIPT_NAME, realAuditScript());
+             CheckoutFixture consumer = CheckoutFixture.create(Map.of(CONSUMER_TEST_PATH, TUNED_TEST_BASE))) {
+            TestHidingAudit audit = new TestHidingAudit(consumer.root(), framework.asRepositories(), "master");
+            assertFinding(audit, consumer, TUNED_TEST_BASE.replace("@TestDepth(2)", "@TestDepth(10)"),
+                    "TEST_DEPTH_ESCALATED");
+            assertFinding(audit, consumer, TUNED_TEST_BASE.replace("int size = 64;", "int size = 4;"),
+                    "DIMENSIONS_REDUCED");
+            assertFinding(audit, consumer, TUNED_TEST_BASE.replace("tolerance = 0.001;", "tolerance = 0.1;"),
+                    "TOLERANCE_WEAKENED");
+
+            consumer.writeWorkingTree(CONSUMER_TEST_PATH, TUNED_TEST_BASE
+                    .replace("int size = 64;", "int size = 128;")
+                    .replace("tolerance = 0.001;", "tolerance = 0.0005;"));
+            assertNull(audit.audit(noopLogger()));
+        }
+    }
+
+    /**
+     * Writes {@code content} as the consumer test and asserts that the audit
+     * refuses it as test hiding, reporting {@code pattern}.
+     *
+     * @param audit    the audit of the consumer repository
+     * @param consumer the consumer repository
+     * @param content  the modified consumer test
+     * @param pattern  the violation name the report must carry
+     * @throws Exception if the fixture cannot be written or the audit cannot run
+     */
+    private void assertFinding(TestHidingAudit audit, CheckoutFixture consumer,
+                               String content, String pattern) throws Exception {
+        consumer.writeWorkingTree(CONSUMER_TEST_PATH, content);
+        ValidationRefusal refusal = audit.audit(noopLogger());
+        assertTrue(pattern + " must be reported as a finding, got " + refusal,
+                refusal != null && TestHidingAudit.RULE.equals(refusal.rule()));
+        assertEquals(List.of(CONSUMER_TEST_PATH), refusal.paths());
+        assertTrue(pattern + " missing from:\n" + refusal.message(), refusal.message().contains(pattern));
     }
 
     /**
