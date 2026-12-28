@@ -685,9 +685,7 @@ public class PdslInterpreter {
 	 */
 	private void interpretModelStatement(PdslNode.Statement stmt, Model model, PdslEnvironment env) {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
-			Object result = evaluateExpression(
-					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			model.add(shape -> objectToBlock(result, shape, env));
+			model.add(stage(((PdslNode.ExpressionStatement) stmt).getExpression(), env));
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			PdslNode.LetStatement let = (PdslNode.LetStatement) stmt;
 			Object value = evaluateExpression(let.getValue(), env);
@@ -722,10 +720,7 @@ public class PdslInterpreter {
 	private void interpretStatement(PdslNode.Statement stmt,
 									SequentialBlock block, PdslEnvironment env) {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
-			Object result = evaluateExpression(
-					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-			Function<TraversalPolicy, Block> stage = shape -> objectToBlock(result, shape, env);
-			block.add(stage);
+			block.add(stage(((PdslNode.ExpressionStatement) stmt).getExpression(), env));
 		} else if (stmt instanceof PdslNode.LetStatement) {
 			interpretLet((PdslNode.LetStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.BranchStatement) {
@@ -758,10 +753,7 @@ public class PdslInterpreter {
 			}
 		} else if (stmt instanceof PdslNode.ReturnStatement) {
 			// Return is handled by evaluating and adding the final expression
-			Object result = evaluateExpression(
-					((PdslNode.ReturnStatement) stmt).getValue(), env);
-			Function<TraversalPolicy, Block> stage = shape -> objectToBlock(result, shape, env);
-			block.add(stage);
+			block.add(stage(((PdslNode.ReturnStatement) stmt).getValue(), env));
 		} else {
 			throw new PdslParseException(
 					"Unsupported statement: " + stmt.getClass().getSimpleName());
@@ -1423,6 +1415,21 @@ public class PdslInterpreter {
 	}
 
 	// ---- Block construction helpers ----
+
+	/**
+	 * Evaluates the expression of a statement that appends one stage to a block or model, and
+	 * returns the factory of that stage. The expression is evaluated here, once; the factory only
+	 * converts its result with {@link #objectToBlock}. What a factory creates is released by the
+	 * container if it does not fit, which a block added directly is not.
+	 *
+	 * @param expr the expression, giving a block or a block factory
+	 * @param env  the current variable environment
+	 * @return a factory of the stage for the container's current output shape
+	 */
+	private Function<TraversalPolicy, Block> stage(PdslNode.Expression expr, PdslEnvironment env) {
+		Object result = evaluateExpression(expr, env);
+		return shape -> objectToBlock(result, shape, env);
+	}
 
 	/**
 	 * Evaluates an expression and wraps the result as a {@link Block} with the given input shape.

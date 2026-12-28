@@ -668,7 +668,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param biases       the bias of each filter, or {@code null} for no bias
 	 * @param owned        those of the filters and biases that were allocated for the layer, which
 	 *                     releases them when it is destroyed
-	 * @param stride      the distance between the windows of consecutive output positions
+	 * @param stride       the distance between the windows of consecutive output positions
 	 * @param padding      the number of zeros added to both sides of each spatial axis
 	 * @param setup        the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
@@ -907,29 +907,12 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 						   int kernelSize, int stride, int padding,
 						   PackedCollection weightG, PackedCollection weightV,
 						   PackedCollection bias, ComputeRequirement... requirements) {
-		return weightNormalized(shape(batchSize, inChannels, seqLength),
-				shape(outChannels, inChannels, kernelSize), weightG, weightV,
-				filters -> convolution1d(batchSize, inChannels, outChannels, seqLength,
-						kernelSize, stride, padding, filters, bias, requirements));
-	}
-
-	/**
-	 * Builds a block around a convolution whose filters are weight-normalized: a
-	 * {@link WeightedBlock} that owns the filters, computes them during its setup by
-	 * {@link #weightNorm} and releases them when it is destroyed.
-	 *
-	 * @param inputShape  the input shape of the convolution
-	 * @param filterShape the shape of the filters, whose leading dimension is the channel count
-	 * @param weightG     magnitude parameter, one value per leading-dimension channel
-	 * @param weightV     direction parameter matching {@code filterShape}
-	 * @param convolution builds the convolution over the filters it is given
-	 * @return the block
-	 */
-	private Block weightNormalized(TraversalPolicy inputShape, TraversalPolicy filterShape,
-								   PackedCollection weightG, PackedCollection weightV,
-								   Function<PackedCollection, Block> convolution) {
-		return Destroyable.initialize(new WeightedBlock(inputShape), block ->
-				block.add(convolution.apply(block.weightNormalized(filterShape, weightG, weightV))));
+		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
+			ConvolutionWeights conv = block.own(ConvolutionWeights.weightNormalized(weightG,
+					weightV.reshape(shape(outChannels, inChannels, kernelSize)), bias, false));
+			block.add(convolution1d(batchSize, inChannels, outChannels, seqLength,
+					kernelSize, stride, padding, conv.getWeight(), conv.getBias(), requirements));
+		});
 	}
 
 	/**
@@ -1012,9 +995,11 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 									PackedCollection bias, ComputeRequirement... requirements) {
 		// For transposed conv, weight shape is (inChannels, outChannels, kernelSize)
 		// Normalize over outChannels * kernelSize per input channel
-		return weightNormalized(shape(batchSize, inChannels, seqLength),
-				shape(inChannels, outChannels, kernelSize), weightG, weightV,
-				filters -> convTranspose1d(batchSize, inChannels, outChannels, seqLength,
-						kernelSize, stride, padding, outputPadding, filters, bias, requirements));
+		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
+			ConvolutionWeights conv = block.own(ConvolutionWeights.weightNormalized(weightG,
+					weightV.reshape(shape(inChannels, outChannels, kernelSize)), bias, true));
+			block.add(convTranspose1d(batchSize, inChannels, outChannels, seqLength, kernelSize, stride,
+					padding, outputPadding, conv.getWeight(), conv.getBias(), requirements));
+		});
 	}
 }

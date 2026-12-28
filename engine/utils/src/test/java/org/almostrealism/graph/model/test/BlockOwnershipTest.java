@@ -25,6 +25,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
@@ -193,6 +194,39 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		block.destroy();
 		Assert.assertTrue(weight.isDestroyed());
 		Assert.assertTrue(derived.isDestroyed());
+	}
+
+	/**
+	 * A part given to {@link WeightedBlock#own} is computed by the block's setup, here filters
+	 * {@code g * v / ||v||} with a norm of 5 and a magnitude of 2, and is released with the block,
+	 * while the magnitude and direction it borrows are not. A destroyed block refuses a part, which
+	 * then stays the caller's.
+	 */
+	@Test(timeout = 60000)
+	public void ownedPartIsSetUpAndReleasedWithTheBlock() {
+		PackedCollection g = pack(2.0).reshape(1, 1, 1);
+		PackedCollection v = pack(3.0, 4.0).reshape(1, 1, 2);
+		WeightedBlock block = new WeightedBlock(shape(SIZE));
+		ConvolutionWeights conv = ConvolutionWeights.weightNormalized(g, v, null, false);
+		PackedCollection filters = conv.getWeight();
+		Assert.assertSame(conv, block.own(conv));
+		Assert.assertArrayEquals(new double[2], filters.toArray(), 0.0);
+
+		Destroyable.runOnce(Process.optimized(block.setup()).get());
+		Assert.assertArrayEquals(new double[] { 1.2, 1.6 }, filters.toArray(), 1e-6);
+
+		block.destroy();
+		Assert.assertTrue("the owned part was not released", filters.isDestroyed());
+
+		ConvolutionWeights refused = ConvolutionWeights.weightNormalized(g, v, null, false);
+		Assert.assertThrows(IllegalStateException.class, () -> block.own(refused));
+		Assert.assertFalse("a refused part was released", refused.getWeight().isDestroyed());
+		refused.destroy();
+
+		for (PackedCollection supplied : List.of(g, v)) {
+			Assert.assertFalse(supplied.isDestroyed());
+			supplied.destroy();
+		}
 	}
 
 	/**

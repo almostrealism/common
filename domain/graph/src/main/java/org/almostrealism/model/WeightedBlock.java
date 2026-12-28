@@ -17,7 +17,9 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 
@@ -30,21 +32,22 @@ import java.util.function.Supplier;
  * A {@link SequentialBlock} whose layers are built over weights that the block creates for them:
  * the randomly drawn weights of an untrained layer, or the effective weight a weight-normalized
  * convolution computes from its stored magnitude and direction. The layers borrow those weights,
- * so the block is their owner. It allocates each one through {@link #weight}, computes its values
- * during {@link #setup()}, ahead of the setup of its children, and releases it when it is
+ * so the block is their owner. It allocates a weight through {@link #weight}, or takes over an
+ * object that computes its own weights through {@link #own}, computes their values during
+ * {@link #setup()}, ahead of the setup of its children, and releases them when it is
  * {@link #destroy() destroyed}.
  *
- * <p>Only weights the block creates belong to it. A weight a caller already holds, such as a
+ * <p>Only what the block creates or is given to own belongs to it. A weight a caller already holds, such as a
  * checkpoint tensor, is passed to the layers directly and stays the caller's, and state that
  * outlives one forward pass, such as an attention cache, is allocated and owned by the caller of
  * the model that reads it.</p>
  */
 public class WeightedBlock extends SequentialBlock {
-	/** The weights this block created through {@link #weight}, in creation order. */
+	/** The weights created through {@link #weight} and the parts given to {@link #own}, in order. */
 	@Owned
-	private List<PackedCollection> weights = new ArrayList<>();
+	private List<Destroyable> parts = new ArrayList<>();
 
-	/** The operations that compute the values of {@link #weights}, in the same order. */
+	/** The operations that compute the values of {@link #parts}, in the same order. */
 	private final List<Supplier<Runnable>> initialization = new ArrayList<>();
 
 	/**
@@ -69,40 +72,45 @@ public class WeightedBlock extends SequentialBlock {
 	 */
 	public PackedCollection weight(TraversalPolicy shape,
 								   Function<PackedCollection, Supplier<Runnable>> initialization) {
-		if (weights == null) {
+		if (parts == null) {
 			throw new IllegalStateException("Cannot create a weight for a destroyed block");
 		}
 
 		PackedCollection weight = new PackedCollection(shape);
-		weights.add(weight);
+		parts.add(weight);
 		weight.clear();
 		this.initialization.add(initialization.apply(weight));
 		return weight;
 	}
 
 	/**
-	 * Allocates the effective filters of a weight-normalized convolution as a {@link #weight} of
-	 * this block, which its setup computes as {@link #weightNorm weightNorm}{@code (magnitude,
-	 * direction, filters)}. The magnitude and direction are borrowed and must still hold their
-	 * values when the setup runs.
+	 * Takes ownership of a part that layers of this block are built over and that computes its own
+	 * state during its {@link Setup#setup() setup}, such as the parameters of a weight-normalized
+	 * convolution. The part's setup becomes part of this block's {@link #setup()}, and the part is
+	 * released with this block.
 	 *
-	 * @param shape     the shape of the filters, whose leading dimension is the channel count the
-	 *                  magnitude scales
-	 * @param magnitude one value per leading-dimension channel
-	 * @param direction the direction, matching {@code shape}
-	 * @return the filters, valid until this block is destroyed
-	 * @throws IllegalStateException if this block has been destroyed
+	 * @param <T>  the type of the part
+	 * @param part the part, which nothing else may release from here on
+	 * @return {@code part}
+	 * @throws IllegalStateException if this block has been destroyed, in which case the part
+	 *                               remains the caller's
 	 */
-	public PackedCollection weightNormalized(TraversalPolicy shape, PackedCollection magnitude,
-											 PackedCollection direction) {
-		return weight(shape, filters -> weightNorm(magnitude, direction, filters));
+	public <T extends Setup & Destroyable> T own(T part) {
+		if (parts == null) {
+			throw new IllegalStateException("Cannot give a part to a destroyed block");
+		}
+
+		parts.add(part);
+		initialization.add(part.setup());
+		return part;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Computes the values of every {@link #weight weight} this block created, in creation
-	 * order, and then runs the setup of each child block.</p>
+	 * <p>Computes the values of every {@link #weight weight} this block created and every part it
+	 * {@link #own owns}, in the order they were added, and then runs the setup of each child
+	 * block.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
@@ -115,7 +123,8 @@ public class WeightedBlock extends SequentialBlock {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also releases the weights this block created, and forgets how to initialize them.</p>
+	 * <p>Also releases the weights this block created and the parts it owns, and forgets how to
+	 * initialize them.</p>
 	 */
 	@Override
 	public void destroy() {

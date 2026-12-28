@@ -526,8 +526,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
 	 * the largest logit on the device and reads back only its position. The operation is compiled
 	 * by the first greedy selection and, with the collection it writes into, reused for every later
-	 * one until {@link #destroy()}. Any other selection draws with
-	 * {@link #sampleToken(PackedCollection, int, double, double, Random)}.</p>
+	 * one until {@link #destroy()}. Any other selection, and one with no entries to consider, is made
+	 * by {@link #sampleToken(PackedCollection, int, double, double, Random)}.</p>
 	 *
 	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
 	 * @param vocabSize number of entries to consider, the same for every call on this generator
@@ -538,7 +538,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 */
 	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
 		double temperature = getTemperature();
-		if (temperature > 0.0 && random != null) {
+		if (vocabSize == 0 || (temperature > 0.0 && random != null)) {
 			return sampleToken(logits, vocabSize, temperature, getTopP(), random);
 		}
 

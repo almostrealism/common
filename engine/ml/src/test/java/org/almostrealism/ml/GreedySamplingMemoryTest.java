@@ -82,7 +82,7 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 	/**
 	 * The greedy selection a generator compiles considers the number of entries of its first use,
 	 * so a later selection over a different number is refused rather than answered by an operation
-	 * compiled for another length.
+	 * compiled for another length. A selection over no entries runs no operation and gives -1.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void greedySelectionRefusesAnotherVocabularySize() {
@@ -100,7 +100,9 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 			generator.setTemperature(0.0);
 			AutoregressiveModel<Integer> greedy = generator;
 
+			Assert.assertEquals("nothing to consider", -1, greedy.sampleToken(logits, 0, null));
 			Assert.assertEquals(3, greedy.sampleToken(logits, 7, null));
+			Assert.assertEquals("nothing to consider", -1, greedy.sampleToken(logits, 0, null));
 			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
 					() -> greedy.sampleToken(logits, 3, null));
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains("compiled for 7 entries, not 3"));

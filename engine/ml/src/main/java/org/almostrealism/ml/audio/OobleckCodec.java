@@ -18,9 +18,9 @@ package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightedBlock;
@@ -39,8 +39,8 @@ import java.util.function.BiConsumer;
  * residual unit (two Snake+Conv1d pairs with a skip connection) and {@value #CODEC_ASSET} the
  * stages that call it. The stage builders here read one stage's weights from the
  * {@link StateDictionary}, keyed in the Stable Audio Open checkpoint format, resolve each
- * weight-normalized convolution's {@code g} and {@code v} parameters into its effective weight,
- * bind them and build the stage's layer. {@link #addEncoderStages} and {@link #addDecoderStages}
+ * weight-normalized convolution's {@code g} and {@code v} parameters into its effective weight
+ * through {@link ConvolutionWeights}, bind them and build the stage's layer. {@link #addEncoderStages} and {@link #addDecoderStages}
  * chain a whole half, and the subclasses only supply their stages' widths and strides, so the
  * encoder and decoder share one definition of every stage and it reads as data flow rather than
  * Java assembly.</p>
@@ -285,9 +285,11 @@ public abstract class OobleckCodec extends SequentialBlock {
 		int channels = inputShape.length(1);
 		return buildLayer(CODEC_ASSET, "oobleck_decoder_block", inputShape, (block, args) -> {
 			putSnake(args, "snake", prefix + ".layers.0");
-			String upPrefix = prefix + ".layers.1";
-			args.put("up_weight", weightNormalized(block, upPrefix, shape(channels, outChannels, stride)));
-			args.put("up_bias", stateDict.get(upPrefix + ".bias"));
+			ConvolutionWeights up = convolution(block,
+					ConvolutionWeights.transposed(stateDict, prefix + ".layers.1"),
+					shape(channels, outChannels, stride));
+			args.put("up_weight", up.getWeight());
+			args.put("up_bias", up.getBias());
 			args.put("stride", stride);
 			putResidualUnits(block, args, outChannels, prefix, 2);
 		});
@@ -308,8 +310,8 @@ public abstract class OobleckCodec extends SequentialBlock {
 									   String snakePrefix, String convPrefix) {
 		return buildLayer(CODEC_ASSET, "oobleck_decoder_output", inputShape, (block, args) -> {
 			putSnake(args, "snake", snakePrefix);
-			args.put("conv_weight", weightNormalized(block, convPrefix,
-					shape(outChannels, inputShape.length(1), PROJECTION_KERNEL)));
+			args.put("conv_weight", convolution(block, new ConvolutionWeights(stateDict, convPrefix),
+					shape(outChannels, inputShape.length(1), PROJECTION_KERNEL)).getWeight());
 		});
 	}
 
@@ -383,24 +385,33 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	private void putConvolution(WeightedBlock block, Map<String, Object> args, String name, String prefix,
 								int outChannels, int inChannels, int kernel) {
-		args.put(name + "_weight", weightNormalized(block, prefix, shape(outChannels, inChannels, kernel)));
-		args.put(name + "_bias", stateDict.get(prefix + ".bias"));
+		ConvolutionWeights conv = convolution(block, new ConvolutionWeights(stateDict, prefix),
+				shape(outChannels, inChannels, kernel));
+		args.put(name + "_weight", conv.getWeight());
+		args.put(name + "_bias", conv.getBias());
 	}
 
 	/**
-	 * Allocates the effective weight of the weight-normalized convolution stored under
-	 * {@code prefix} as a {@link WeightedBlock#weightNormalized weight-normalized weight} of
-	 * {@code block}, from its stored {@code weight_g} and {@code weight_v} parameters.
+	 * Gives a convolution's parameters to {@code block}, whose setup then computes the effective
+	 * weight, after checking that the weight has the shape the stage is configured for.
 	 *
-	 * @param block       the block that owns the effective weight
-	 * @param prefix      weight key prefix of the convolution
-	 * @param filterShape the shape of the weight, led by the axis {@code weight_g} scales: the output
-	 *                    channels of a convolution, the input channels of a transposed one
-	 * @return the effective weight, computed when the block's setup runs
+	 * @param block       the block that owns the parameters from here on
+	 * @param conv        the convolution's parameters
+	 * @param filterShape the shape the stage requires of the effective weight
+	 * @return {@code conv}
+	 * @throws IllegalArgumentException if the weight has another shape
 	 */
-	private PackedCollection weightNormalized(WeightedBlock block, String prefix, TraversalPolicy filterShape) {
-		return block.weightNormalized(filterShape, stateDict.get(prefix + ".weight_g"),
-				stateDict.get(prefix + ".weight_v"));
+	private ConvolutionWeights convolution(WeightedBlock block, ConvolutionWeights conv,
+										   TraversalPolicy filterShape) {
+		block.own(conv);
+
+		TraversalPolicy stored = conv.getWeight().getShape();
+		if (!stored.equalsIgnoreAxis(filterShape)) {
+			throw new IllegalArgumentException("Convolution filters are shaped " + stored
+					+ " but the stage requires " + filterShape);
+		}
+
+		return conv;
 	}
 
 	/** Builds one down- or up-sampling stage: {@link #buildEncoderBlock} or {@link #buildDecoderBlock}. */

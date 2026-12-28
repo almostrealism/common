@@ -420,7 +420,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @param biases       the normalization shift parameters (may be null for no bias)
 	 * @param owned        those of the weights and biases that were allocated for the layer, which
 	 *                     releases them when it is destroyed
-	 * @param eps        small constant added to variance for numerical stability
+	 * @param eps          small constant added to variance for numerical stability
 	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
 	 * @param requirements optional compute requirements
 	 * @return the constructed norm {@link CellularLayer}

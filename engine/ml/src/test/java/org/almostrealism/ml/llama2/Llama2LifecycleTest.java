@@ -62,6 +62,9 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 	/** Number of generation steps run by each instance. */
 	private static final int STEPS = 6;
 
+	/** Message of the failure raised by a build that is made to fail. */
+	private static final String INCOMPLETE = "incomplete";
+
 	/**
 	 * Destroying a {@link Llama2} releases the position its generator was built with; a second
 	 * destroy is harmless, and a new instance over the same checkpoint generates the same text
@@ -144,29 +147,18 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 
 			List<Llama2> built = new ArrayList<>();
 			List<Set<NativeRef<?>>> baseline = new ArrayList<>();
-			IllegalStateException failure = null;
 
-			try (Llama2 llama = new Llama2(checkpoint, tokenizer) {
-				@Override
-				protected AutoregressiveModel<Integer> model(OperationProfile profile,
-															 ComputeRequirement... requirements) {
-					built.add(this);
-					baseline.add(allocatedBlocks());
-					AutoregressiveModel<Integer> model = super.model(profile, requirements);
-					Assert.assertTrue("the build allocated nothing", allocatedSince(baseline.get(0)) > 0);
-					if (fail) {
-						model.destroy();
-						throw new IllegalStateException("incomplete");
-					}
-					return model;
+			if (fail) {
+				IllegalStateException failure = Assert.assertThrows("the build did not fail",
+						IllegalStateException.class,
+						() -> buildObserved(checkpoint, tokenizer, true, built, baseline));
+				Assert.assertEquals(INCOMPLETE, failure.getMessage());
+			} else {
+				try (Llama2 llama = buildObserved(checkpoint, tokenizer, false, built, baseline)) {
+					generate(llama);
 				}
-			}) {
-				generate(llama);
-			} catch (IllegalStateException e) {
-				failure = e;
 			}
 
-			Assert.assertEquals("the build failed", fail, failure != null);
 			long left = settledAllocatedSince(baseline.get(0), 0, 5000);
 			log("fail=" + fail + " left=" + left);
 			Assert.assertEquals("the instance left memory allocated: " + describeAllocatedMemory(5), 0, left);
@@ -176,6 +168,37 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 			Files.deleteIfExists(tokenizerFile);
 			Files.deleteIfExists(dir);
 		}
+	}
+
+	/**
+	 * Builds a {@link Llama2} that records itself and the blocks allocated once its weights are
+	 * loaded, before anything else is built, and that optionally fails after its transformer has
+	 * been compiled.
+	 *
+	 * @param checkpoint the checkpoint file
+	 * @param tokenizer  the tokenizer file
+	 * @param fail       whether to fail with {@link #INCOMPLETE} once the transformer is compiled
+	 * @param built      receives the instance, even when its build fails
+	 * @param baseline   receives the blocks allocated before the transformer is built
+	 * @return the instance, owned by the caller
+	 */
+	private Llama2 buildObserved(String checkpoint, String tokenizer, boolean fail,
+								 List<Llama2> built, List<Set<NativeRef<?>>> baseline) throws IOException {
+		return new Llama2(checkpoint, tokenizer) {
+			@Override
+			protected AutoregressiveModel<Integer> model(OperationProfile profile,
+														 ComputeRequirement... requirements) {
+				built.add(this);
+				baseline.add(allocatedBlocks());
+				AutoregressiveModel<Integer> model = super.model(profile, requirements);
+				Assert.assertTrue("the build allocated nothing", allocatedSince(baseline.get(0)) > 0);
+				if (fail) {
+					model.destroy();
+					throw new IllegalStateException(INCOMPLETE);
+				}
+				return model;
+			}
+		};
 	}
 
 	/**

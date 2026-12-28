@@ -23,6 +23,7 @@ import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.function.Supplier;
 
@@ -30,16 +31,18 @@ import java.util.function.Supplier;
  * The parameters of one 1D convolution: its filters, shaped
  * {@code [outputChannels, inputChannels, kernelSize]}, and an optional per-output-channel bias.
  * The filters of a {@link #transposed transposed convolution} are shaped
- * {@code [inputChannels, outputChannels, kernelSize]} instead. Composite layers that apply many convolutions (gated residual stacks, multi-receptive-field
- * residual blocks) take their parameters as instances of this type rather than as parallel
- * arrays of weights and biases.
+ * {@code [inputChannels, outputChannels, kernelSize]} instead. Composite layers that apply many
+ * convolutions (gated residual stacks, multi-receptive-field residual blocks) take their
+ * parameters as instances of this type rather than as parallel arrays of weights and biases.
  *
- * <p>The filters are the effective weights the convolution applies. Parameters read from a
- * {@link WeightGroup} may be stored weight-normalised, as a magnitude and a direction; their
- * filters are then created by this object, which owns them and releases them when it is
- * {@link #destroy() destroyed}, and are computed by its {@link #setup()}, which the block or model
- * that applies the convolution runs as part of its own. Filters and biases supplied by a caller,
- * and those read from a group as stored, are borrowed and never released here.</p>
+ * <p>The filters are the effective weights the convolution applies. Parameters may be given
+ * weight-normalised, as a magnitude and a direction, whether read from a {@link WeightGroup} or
+ * {@link #weightNormalized supplied by a caller}; their filters are then created by this object,
+ * which owns them and releases them when it is {@link #destroy() destroyed}, and are computed by
+ * its {@link #setup()}, which the block or model that applies the convolution runs as part of its
+ * own. A {@link WeightedBlock} that {@link WeightedBlock#own owns} the object does both. Biases,
+ * and filters that were supplied or stored in their effective form, are borrowed and never
+ * released here.</p>
  *
  * @see ResidualConvolutionFeatures
  */
@@ -72,9 +75,7 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 	 *                                  does not hold one value per output channel
 	 */
 	public ConvolutionWeights(PackedCollection weight, PackedCollection bias) {
-		this.weight = weight;
-		this.outputAxis = 0;
-		this.bias = matchingBias(bias);
+		this(weight, null, null, bias, 0);
 	}
 
 	/**
@@ -109,24 +110,56 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 	 *                                  do not describe a convolution
 	 */
 	private ConvolutionWeights(WeightGroup weights, String prefix, int outputAxis) {
+		this(weights.containsKey(prefix + ".weight") ? weights.require(prefix + ".weight") : null,
+				weights.containsKey(prefix + ".weight") ? null : weights.require(prefix + ".weight_g"),
+				weights.containsKey(prefix + ".weight") ? null : weights.require(prefix + ".weight_v"),
+				weights.get(prefix + ".bias"), outputAxis);
+	}
+
+	/**
+	 * Creates the parameters of one convolution from either form of its filters. This is the one
+	 * place where the filters of a weight-normalised convolution are allocated.
+	 *
+	 * @param weight     the filters to borrow, or null to create them from the weight-normalised form
+	 * @param magnitude  the magnitude of each channel of the leading axis, read only when
+	 *                   {@code weight} is null
+	 * @param direction  the direction, shaped as the filters, read only when {@code weight} is null
+	 * @param bias       the bias, with one value per output channel, or null for none
+	 * @param outputAxis the axis of the filters that counts the output channels, 0 or 1
+	 * @throws IllegalArgumentException if the shapes do not describe a convolution
+	 */
+	private ConvolutionWeights(PackedCollection weight, PackedCollection magnitude,
+							   PackedCollection direction, PackedCollection bias, int outputAxis) {
 		this.outputAxis = outputAxis;
-
-		if (weights.containsKey(prefix + ".weight")) {
-			this.weight = weights.require(prefix + ".weight");
-			this.bias = matchingBias(weights.get(prefix + ".bias"));
-			return;
-		}
-
-		PackedCollection magnitude = weights.require(prefix + ".weight_g");
-		PackedCollection direction = weights.require(prefix + ".weight_v");
-		this.resolved = new PackedCollection(direction.getShape());
-		this.weight = resolved;
+		this.resolved = weight == null ? new PackedCollection(direction.getShape()) : null;
+		this.weight = weight == null ? resolved : weight;
 
 		Destroyable.initialize(this, conv -> {
-			conv.resolved.clear();
-			conv.normalization = weightNorm(magnitude, direction, conv.resolved);
-			conv.bias = matchingBias(weights.get(prefix + ".bias"));
+			if (conv.resolved != null) {
+				conv.resolved.clear();
+				conv.normalization = weightNorm(magnitude, direction, conv.resolved);
+			}
+
+			conv.bias = matchingBias(bias);
 		});
+	}
+
+	/**
+	 * Creates the parameters of a weight-normalised convolution from the magnitude and direction a
+	 * caller holds. The filters belong to the returned object and are computed by its
+	 * {@link #setup()}, when the magnitude and direction must still hold their values.
+	 *
+	 * @param magnitude  one value per channel of the leading axis of {@code direction}
+	 * @param direction  the direction, shaped as the filters: {@code [out, in, kernel]}, or
+	 *                   {@code [in, out, kernel]} for a transposed convolution
+	 * @param bias       the bias, with one value per output channel, or null for none
+	 * @param transposed whether the convolution is a transposed one
+	 * @return the parameters, which own the filters
+	 * @throws IllegalArgumentException if the shapes do not describe a convolution
+	 */
+	public static ConvolutionWeights weightNormalized(PackedCollection magnitude, PackedCollection direction,
+													  PackedCollection bias, boolean transposed) {
+		return new ConvolutionWeights(null, magnitude, direction, bias, transposed ? 1 : 0);
 	}
 
 	/**
