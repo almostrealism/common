@@ -336,25 +336,6 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 	}
 
 	/**
-	 * An element reference whose position is substituted is the reference to the element at the
-	 * new position: it equals and matches that reference, and no longer matches the reference to
-	 * the element it was made from.
-	 */
-	@Test(timeout = 30000)
-	public void substitutedPositionReferencesTheNewElement() {
-		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
-		DefaultIndex i = new DefaultIndex("i", 8);
-
-		Expression<?> substituted = a.reference(i).withIndex(i, 3);
-		Assert.assertEquals(a.reference(e(3)), substituted);
-		Assert.assertEquals(Optional.of(true), substituted.matches(a.reference(e(3))).booleanValue());
-
-		Expression<?> moved = a.reference(e(2)).generate(List.of(e(3)));
-		Assert.assertEquals(a.reference(e(3)), moved);
-		Assert.assertNotEquals(a.reference(e(2)).matches(a.reference(e(2))), moved.matches(a.reference(e(2))));
-	}
-
-	/**
 	 * Two nodes of the same class over the same children are different terms when the state
 	 * the node carries itself differs: the operator of an n-ary or unary expression, whether
 	 * a comparison is inclusive, whether a tangent is hyperbolic, or the function a call

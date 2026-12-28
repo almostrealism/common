@@ -355,8 +355,6 @@ statements, which then obtain its value from that variable. The statements answe
 themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
 `Statement.replaceComputed(target, replacement)`: an `ExpressionAssignment` computes its
 expression and keeps its destination, and a statement of any other kind is left as it is.
-A candidate is not declared when a statement that computes it follows one that assigns a local
-variable it reads, because the declaration ahead of the statements would read the old value.
 
 ### Values Built Once per Compilation
 

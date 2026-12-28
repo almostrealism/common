@@ -187,30 +187,16 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 		return deltaUnlessTarget(target, constantZero(target.getShape()));
 	}
 
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The new reference is to the same variable at the new position. A supplementary index is
-	 * derived again from that position by the {@link Variable#getElementIndex(Expression) variable},
-	 * so that the reference equals and matches one created at the position directly.</p>
-	 */
+	/** {@inheritDoc} Recreates the reference using the same variable but new position children. */
 	@Override
 	public InstanceReference<T, V> recreate(List<Expression<?>> children) {
 		if (children.isEmpty()) {
 			return new InstanceReference<>(var);
 		} else if (children.size() == 1) {
-			Expression<?> position = children.get(0);
-			return new InstanceReference<>(var, position,
-					index == null ? null : var.getElementIndex(position));
+			return new InstanceReference<>(var, children.get(0), index);
 		} else {
 			throw new UnsupportedOperationException();
 		}
-	}
-
-	/** {@inheritDoc} The state of a reference besides its position is the variable it refers to. */
-	@Override
-	protected boolean compareAttributes(Expression<?> other) {
-		return Objects.equals(var, ((InstanceReference<?, ?>) other).var);
 	}
 
 	@Override

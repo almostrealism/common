@@ -267,7 +267,7 @@ public class Repeated<T> extends Scope<T> {
 		for (Statement s : getStatements()) { w.println(s); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
-		writeChildren(w, new HashSet<>());
+		for (Scope v : getChildren()) { v.write(w); }
 		w.println(getIndex().getName() + " = " + getIndex().getName() + " + " + interval.getExpression(w.getLanguage()) + ";");
 		w.println("}");
 
@@ -325,7 +325,6 @@ public class Repeated<T> extends Scope<T> {
 		}
 
 		Set<String> variantNames = collectBaseVariantNames(allDeclarations);
-		variantNames.addAll(collectAmbiguousNames(allDeclarations));
 
 		// Arrays the loop may write, from this scope so its own statements count, plus every
 		// array it declares: a hoisted read of one would precede the declaration.
@@ -530,9 +529,6 @@ public class Repeated<T> extends Scope<T> {
 	 * and all its descendants. Removed declarations are added to the {@code hoisted} list
 	 * for placement before the loop.
 	 *
-	 * <p>A name that several scopes declare, as the scopes of an operation listed twice do, always
-	 * has the same value here (see {@link #collectAmbiguousNames(List)}), so it is hoisted once.</p>
-	 *
 	 * <p>This recursion ensures that invariant declarations in grandchild scopes (and deeper)
 	 * are hoisted, not just those in direct children. This is critical for the AudioScene
 	 * pipeline where {@code f_assignment} declarations live in nested scope structures.</p>
@@ -552,9 +548,7 @@ public class Repeated<T> extends Scope<T> {
 				if (assignment.isDeclaration()) {
 					String declName = assignment.getDeclaredName();
 					if (declName != null && !variantNames.contains(declName)) {
-						boolean declared = hoisted.stream().anyMatch(s ->
-								declName.equals(((ExpressionAssignment<?>) s).getDeclaredName()));
-						if (!declared) hoisted.add(stmt);
+						hoisted.add(stmt);
 						toRemove.add(stmt);
 					}
 				}
@@ -872,28 +866,6 @@ public class Repeated<T> extends Scope<T> {
 		if (expr instanceof StaticReference) return false;
 		return expr.treeDepth() >= minDepth
 				|| expr.totalComputeCost() >= ScopeSettings.getComputeCostCacheThreshold();
-	}
-
-	/**
-	 * Returns the names that the given declarations give more than one value. Such a name cannot be
-	 * hoisted, because the block ahead of the loop may declare it only once.
-	 *
-	 * @param declarations the declarations in the loop body
-	 * @return the names declared again with a different expression, usually none
-	 */
-	private static Set<String> collectAmbiguousNames(List<ExpressionAssignment<?>> declarations) {
-		Map<String, Expression<?>> values = new HashMap<>();
-		Set<String> ambiguous = new HashSet<>();
-
-		for (ExpressionAssignment<?> declaration : declarations) {
-			String name = declaration.getDeclaredName();
-			if (name == null) continue;
-
-			Expression<?> value = values.putIfAbsent(name, declaration.getExpression());
-			if (value != null && !value.equals(declaration.getExpression())) ambiguous.add(name);
-		}
-
-		return ambiguous;
 	}
 
 	/**

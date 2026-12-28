@@ -85,10 +85,8 @@ Measurement classes (all `@TestDepth(3)`; run one class at a time):
   elements) and `wideLeafHeavySum512`, `…4096`, `…16384`. The wide sum is a deliberately large,
   leaf-heavy synthetic workload: one kernel summing `n` shifted reads of one input, each scaled by
   one of eight weights, so the same input variable, the same kernel index and the same eight
-  constants repeat thousands of times. When the figures below were taken, 16384 terms compiled to
-  one kernel of about 900 thousand characters whose expression objects alone occupied 14.6 MB; see
-  [Wide sums since these measurements](#wide-sums-since-these-measurements) for what it compiles to
-  now. The unrestructured RoPE
+  constants repeat thousands of times. At 16384 terms it compiles to one kernel of about 900
+  thousand characters whose expression objects alone occupy 14.6 MB. The unrestructured RoPE
   gather that once produced a 44 MB kernel expression was not used: it no longer exists in the
   code, and rebuilding it would mean reintroducing the defective producer in production code.
 
@@ -131,30 +129,6 @@ is 0, within ±5 KB of unrelated noise, for every workload with interning off):
 
 So retained expression memory is a sum over the cached kernels, bounded by the cache's 500
 entries. A process that keeps many large kernels cached holds all of their trees.
-
-### Wide sums since these measurements
-
-A sum of more than `ScopeSettings.maxSumTerms` terms whose terms repeat, as those of the wide sums
-do, is now accumulated by a loop (`ExpressionAssignment.divideWideSum`); when they do not repeat, by
-several statements of at most that many terms. As one statement, the sum of 16384 terms was a chain
-of additions over a million characters long in Metal's source, and the Metal compiler of macOS 15
-rejected it with an internal error on every attempt, while those of later releases compiled it. On
-CUDA the test process ended with a segmentation fault every time it reached that workload. Both
-compile the 4096 terms. The figures elsewhere in this document are from before that change. The same
-measurement on a Linux aarch64 container (JNI backend) before and after it:
-
-| Workload | form | `sourceChars` | `treeNodes` | `medianCompileMs` | `medianWallMs` | `retainedExpressionBytes` | `peakLiveBytes` |
-|---|---|---|---|---|---|---|---|
-| wideLeafHeavySum4096 | one statement | 213,868 | 23,553 | 604 | 2,477 | 3,649,632 | 102,085,104 |
-| | loop | 6,264 | 480 | 52 | 1,768 | 2,280,480 | 105,642,496 |
-| wideLeafHeavySum16384 | one statement | 895,076 | 94,209 | 5,906 | 32,515 | 14,598,240 | 411,310,400 |
-| | loop | 6,475 | 480 | 53 | 24,245 | 9,026,592 | 407,652,904 |
-
-`wideLeafHeavySum512` is below the limit and is unchanged. The whole sum is still built and
-simplified as an expression before the loop is made from it, which is why the peak barely moves and
-most of the wall time remains: what the loop saves is the native compile and the trees the compiled
-scope keeps. The expression bytes that remain belong to the operation's process tree and argument
-bindings.
 
 ## Leaf interning: removed
 

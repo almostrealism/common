@@ -109,32 +109,6 @@ public class LoopInvariantHoistingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A name that two scopes of the loop body declare, as those of an operation listed twice do, is
-	 * hoisted once when both give it the same value, and by neither when the values differ, since
-	 * the block ahead of the loop can declare it only once.
-	 */
-	@Test(timeout = 30000)
-	public void nameDeclaredTwiceHoistedOnlyWithOneValue() {
-		for (double second : new double[] { 42.0, 43.0 }) {
-			Variable<Integer, ?> idx = Variable.integer("_test_i");
-			Repeated<Void> loop = new Repeated<>(idx, idx.ref().lessThan(100));
-			loop.setName("declaredTwiceTest");
-
-			for (double value : new double[] { 42.0, second }) {
-				Scope<Void> child = new Scope<>("body");
-				child.getStatements().add(new ExpressionAssignment<>(
-						true, new StaticReference<>(Double.class, "f_0"), new DoubleConstant(value)));
-				loop.getChildren().add(child);
-			}
-
-			Repeated<Void> simplified = (Repeated<Void>) loop.simplify(new NoOpKernelStructureContext(), 0);
-			boolean same = second == 42.0;
-			Assert.assertEquals(same ? 1 : 0, countDeclarationsNamed(simplified.getStatements(), "f_0"));
-			Assert.assertEquals(same ? 0 : 2, countDeclarationsInDescendants(simplified, "f_0"));
-		}
-	}
-
-	/**
 	 * Verifies that a loop-variant declaration (one that references the loop
 	 * index variable) is NOT hoisted.
 	 *

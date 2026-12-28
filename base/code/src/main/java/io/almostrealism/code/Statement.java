@@ -26,10 +26,7 @@ import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.scope.VariableReferenceSupport;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -139,21 +136,6 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 * @param arrays the list to add the declared arrays to
 	 */
 	default void appendDeclaredArrays(List<ArrayVariable<?>> arrays) { }
-
-	/**
-	 * Adds to {@code names} the name of every variable and array this statement declares, so that
-	 * a {@link io.almostrealism.scope.Scope} can tell whether two pieces of code written into one
-	 * block would declare the same name.
-	 *
-	 * <p>This default adds the names of the {@link #appendDeclaredArrays(List) declared arrays}.</p>
-	 *
-	 * @param names the set to add the declared names to
-	 */
-	default void appendDeclaredNames(Set<String> names) {
-		List<ArrayVariable<?>> arrays = new ArrayList<>();
-		appendDeclaredArrays(arrays);
-		arrays.stream().map(Variable::getName).filter(Objects::nonNull).forEach(names::add);
-	}
 
 	/**
 	 * Returns whether this statement updates memory with an atomic operation, so that a
@@ -274,51 +256,5 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 */
 	default Statement<?> replaceComputed(Expression<?> target, Expression<?> replacement) {
 		return this;
-	}
-
-	/**
-	 * Returns a scope that does what this statement does in several smaller statements, when the
-	 * value it computes contains a floating-point sum of more than
-	 * {@link io.almostrealism.scope.ScopeSettings#maxSumTerms} terms.
-	 *
-	 * <p>This default returns nothing: a statement that does not say otherwise is left as it
-	 * is.</p>
-	 *
-	 * @param name the name of the scope, from which its variables are named
-	 * @param <S>  the return type of the scope
-	 * @return the scope that takes the place of this statement, or empty if it needs none
-	 * @see io.almostrealism.scope.Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)
-	 */
-	default <S> Optional<Scope<S>> divideWideSum(String name) {
-		return Optional.empty();
-	}
-
-	/**
-	 * Returns the scopes that take the place of the last of the given statements, from the first
-	 * that must be {@link #divideWideSum(String) divided} because it adds too many terms. There is
-	 * one for each statement, in order, to run after the statements that are left.
-	 *
-	 * @param name       the name of the scope the statements belong to, from which the scopes are named
-	 * @param statements the statements, in the order they run
-	 * @param <S>        the return type of the scopes
-	 * @return the scopes for the statements that cannot stay together, usually none
-	 */
-	static <S> List<Scope<S>> divideWideSums(String name, List<Statement<?>> statements) {
-		List<Scope<S>> divided = new ArrayList<>();
-
-		for (int i = 0; i < statements.size(); i++) {
-			String part = name + "_s" + i;
-			Optional<Scope<S>> replacement = statements.get(i).divideWideSum(part);
-
-			if (replacement.isPresent()) {
-				divided.add(replacement.get());
-			} else if (!divided.isEmpty()) {
-				Scope<S> single = new Scope<>(part);
-				single.getStatements().add(statements.get(i));
-				divided.add(single);
-			}
-		}
-
-		return divided;
 	}
 }

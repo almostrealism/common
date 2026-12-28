@@ -81,9 +81,8 @@ public class ExpressionMemoryMeasurementTest extends TestSuiteBase
 	}
 
 	/**
-	 * The wide sum of {@link #wideLeafHeavySum512()} with 16384 terms, whose expression objects
-	 * alone occupy about 9 MB. Its terms repeat, so its kernel is a loop of a few thousand
-	 * characters (see {@link io.almostrealism.code.ExpressionAssignment#divideWideSum}).
+	 * The wide sum of {@link #wideLeafHeavySum512()} with 16384 terms: one kernel of about 900
+	 * thousand characters of source, whose expression objects alone occupy about 15 MB.
 	 */
 	@Test(timeout = 30 * 60000)
 	@TestDepth(3)

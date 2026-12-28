@@ -17,26 +17,15 @@
 package io.almostrealism.code;
 
 import io.almostrealism.compute.PhysicalScope;
-import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
-import io.almostrealism.expression.RepeatingTerms;
 import io.almostrealism.expression.StaticReference;
-import io.almostrealism.expression.Sum;
 import io.almostrealism.lang.LanguageOperations;
-import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ReadPositions;
-import io.almostrealism.scope.Repeated;
-import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
-import io.almostrealism.sequence.DefaultIndex;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
 
 /**
  * A statement that assigns an expression value to a destination expression.
@@ -139,81 +128,6 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The sum is accumulated in a local variable that starts at zero. When its
-	 * {@link RepeatingTerms terms repeat}, a {@link Repeated loop} adds one group of them in each
-	 * iteration, so that the generated code does not grow with the number of terms. The terms
-	 * before and after the repetition, or all of them when there is none, are added by statements
-	 * of at most {@link ScopeSettings#maxSumTerms} terms. The terms are added in the order the sum
-	 * lists them, except that each {@link Sum} created on the way combines equal terms among its
-	 * first few, as the sum itself did.</p>
-	 *
-	 * <p>The destination is assigned last, from an expression that refers to the variable, so a
-	 * sum that reads its own destination reads the value from before the assignment. A
-	 * {@link #isDeclaration() declaration} is not divided, because the statements that follow it
-	 * refer to the variable it declares.</p>
-	 */
-	@Override
-	public <S> Optional<Scope<S>> divideWideSum(String name) {
-		Expression<?> sum = declaration ? null :
-				Sum.findWide(getExpression(), ScopeSettings.maxSumTerms).orElse(null);
-		if (sum == null) return Optional.empty();
-
-		List<Expression<?>> terms = sum.getChildren();
-		RepeatingTerms repeating = RepeatingTerms.of(terms, ScopeSettings.maxSumTerms / 2).orElse(null);
-		StaticReference<?> total = new StaticReference<>((Class) sum.getType(), name + "_sum");
-
-		Scope<S> scope = new Scope<>(name);
-		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
-		appendAdditions(name + "_leading", total, repeating == null ? terms : repeating.getLeading(), scope);
-
-		if (repeating != null) {
-			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
-			Repeated<S> loop = new Repeated<>(name + "_loop",
-					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
-			appendAdditions(name + "_body", total, repeating.getTerms(iteration), loop);
-			scope.add(loop);
-			appendAdditions(name + "_trailing", total, repeating.getTrailing(), scope);
-		}
-
-		Scope<S> store = new Scope<>(name + "_store");
-		store.getStatements().add(replaceComputed(sum, total));
-		scope.add(store);
-		return Optional.of(scope);
-	}
-
-	/**
-	 * Appends children to a scope that add terms to a total, in order, none of them with a sum of
-	 * more than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
-	 *
-	 * <p>Each child holds one statement, because the common sub-expressions of a scope are declared
-	 * ahead of all of its statements ({@link io.almostrealism.scope.CommonSubexpressions}), so one that
-	 * reads the total can be declared only where no statement of the same scope changes it first.</p>
-	 *
-	 * @param name  the prefix of the names of the children
-	 * @param total the variable the terms are added to
-	 * @param terms the terms, possibly none
-	 * @param scope the scope the children are appended to
-	 * @param <S>   the return type of the scope
-	 */
-	private static <S> void appendAdditions(String name, StaticReference<?> total,
-											List<Expression<?>> terms, Scope<S> scope) {
-		int step = ScopeSettings.maxSumTerms - 1;
-
-		for (int i = 0; i < terms.size(); i += step) {
-			List<Expression<?>> operands = new ArrayList<>();
-			operands.add(total);
-			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
-
-			Scope<S> addition = new Scope<>(name + (i / step));
-			addition.getStatements().add(
-					new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
-			scope.add(addition);
-		}
-	}
-
-	/**
 	 * Returns the physical scope of the destination variable, if any.
 	 *
 	 * @return the physical scope, or {@code null} if the destination has no physical scope
@@ -237,18 +151,6 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	public String getDeclaredName() {
 		if (!declaration || getDestination() == null) return null;
 		return getDestination().getDeclaredName();
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Adds the {@link #getDeclaredName() declared name}, if this assignment declares one.</p>
-	 */
-	@Override
-	public void appendDeclaredNames(Set<String> names) {
-		super.appendDeclaredNames(names);
-		String name = getDeclaredName();
-		if (name != null) names.add(name);
 	}
 
 	/**

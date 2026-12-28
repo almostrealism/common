@@ -168,17 +168,6 @@ public class Variable<T, V extends Variable<T, ?>>
 	}
 
 	/**
-	 * Returns the supplementary index of a reference to the element of this variable at the given
-	 * position (see {@link InstanceReference#getIndex()}), which is derived from the position
-	 * alone. A variable that is not an array has no elements to tell apart, so it is the position
-	 * itself.
-	 *
-	 * @param position the position of the referenced element
-	 * @return the supplementary index
-	 */
-	public Expression<?> getElementIndex(Expression<?> position) { return position; }
-
-	/**
 	 * Sets the physical scope for this variable.
 	 *
 	 * @param physicalScope the physical scope defining memory allocation strategy

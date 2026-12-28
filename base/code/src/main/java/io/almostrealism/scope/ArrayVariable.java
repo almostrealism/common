@@ -387,16 +387,15 @@ public class ArrayVariable<T> extends Variable<Multiple<T>, ArrayVariable<T>> im
 			return getDelegate().reference(pos.add(getDelegateOffset()));
 		}
 
-		Expression<Boolean> condition = pos.greaterThanOrEqual(new IntegerConstant(0));
-		pos = pos.toInt();
+		Expression<?> index = pos;
+		Expression<Boolean> condition = index.greaterThanOrEqual(new IntegerConstant(0));
 
-		InstanceReference<?, T> ref = new InstanceReference<>(this, pos, getElementIndex(pos));
+		pos = index.toInt();
+		index = pos.imod(length());
+
+		InstanceReference<?, T> ref = new InstanceReference<>(this, pos, index);
 		return ScopeSettings.enableInstanceReferenceMasking ? Mask.of(condition, ref) : ref;
 	}
-
-	/** {@inheritDoc} For an array, it is the position modulo the {@link #length() length}. */
-	@Override
-	public Expression<?> getElementIndex(Expression<?> position) { return position.imod(length()); }
 
 	/**
 	 * {@inheritDoc}
