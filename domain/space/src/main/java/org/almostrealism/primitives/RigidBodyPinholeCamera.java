@@ -80,12 +80,6 @@ public class RigidBodyPinholeCamera implements Temporal, VectorFeatures {
 	 */
 	public void backward(double d) { forward(-d); }
 
-	/** Rotates the camera to the left (not yet implemented). */
-	public void turnLeft() { }
-	
-	/** Rotates the camera to the right (not yet implemented). */
-	public void turnRight() { }
-	
 	/**
 	 * Applies a vertical (Y-axis) linear impulse to make the body jump.
 	 *
