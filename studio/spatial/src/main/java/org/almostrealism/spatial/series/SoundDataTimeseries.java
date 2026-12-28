@@ -92,7 +92,7 @@ public class SoundDataTimeseries extends FrequencyTimeseriesAdapter {
 	/**
 	 * Returns a wave data provider for accessing the audio data.
 	 *
-	 * @return the wave data provider from the sound data
+	 * @return the {@link SoundData#toProvider() provider} of the sound, or {@code null} if it has no file
 	 */
 	public WaveDataProvider getProvider() {
 		return getSoundData().toProvider();
