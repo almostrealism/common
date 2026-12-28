@@ -19,7 +19,6 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -50,9 +49,9 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 	private static final long SETTLE_MILLIS = 5000;
 
 	/**
-	 * A compiled copy whose source is a computation owns the buffer it evaluates that
-	 * computation into: repeated runs reuse that one buffer instead of allocating a new one per
-	 * run, and destroying the compiled copy frees it.
+	 * A compiled copy whose source is a computation leaves no buffer of its own behind: it is an
+	 * assignment of the computation to the destination, so repeated runs allocate nothing per
+	 * run, and destroying the compiled copy frees whatever compiling it allocated.
 	 */
 	@Test(timeout = 120000)
 	public void computedCopySourceIsOwnedByTheCopy() {
@@ -67,7 +66,7 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 			long beforeCopy = allocatedMemory();
 
 			OperationList list = new OperationList("Computed copy source", false);
-			list.add(new MemoryDataCopy("source plus one to dst", cp(src).add(1.0), p(dst), size));
+			list.add(copy("source plus one to dst", cp(src).add(1.0), p(dst), size));
 			copy = list.get();
 
 			assertRepeatable(copy, bufferBytes);
