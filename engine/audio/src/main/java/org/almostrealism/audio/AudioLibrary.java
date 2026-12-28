@@ -550,24 +550,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public File confirmedFileFor(String identifier) {
 		File indexed = indexedFileFor(identifier);
-		if (indexed == null || !indexed.isFile() || !isWithinRoot(indexed)) return null;
+		if (indexed == null || !indexed.isFile()) return null;
+		if (!new FileWaveDataProvider(indexed).isWithin(getRoot().getRealPath())) return null;
 		return identifier.equals(indexFile(indexed)) ? indexed : null;
-	}
-
-	/**
-	 * Returns whether a file's real path, following any links, lies inside the library
-	 * root. A file whose real path cannot be read is treated as outside.
-	 *
-	 * @param file the file to check
-	 * @return {@code true} if the file resolves to a location inside the library root
-	 */
-	private boolean isWithinRoot(File file) {
-		try {
-			return file.toPath().toRealPath()
-					.startsWith(new File(getRoot().getResourcePath()).toPath().toRealPath());
-		} catch (IOException e) {
-			return false;
-		}
 	}
 
 	/**
