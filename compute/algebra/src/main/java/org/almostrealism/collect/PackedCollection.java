@@ -681,8 +681,8 @@ public class PackedCollection extends MemoryDataAdapter
 	 * <p>The elements filled are those of the backing memory, so a collection that defines its own
 	 * ordering, over memory it owns or over plain memory it views (a compact or sparse collection,
 	 * whose logical size may exceed what can be iterated), is filled entry by entry, in the order
-	 * the ordering stores them, through the regular collection of
-	 * its {@link #getLayoutMemory() memory}. A view of data that has a memory ordering fills only
+	 * the ordering stores them, through the {@link #delegate(int, int) flat view} of
+	 * its backing memory. A view of data that has a memory ordering fills only
 	 * its own logical elements that are stored, element {@code i} with {@code value[i]} (cycling),
 	 * and leaves the rest of the data it views untouched.</p>
 	 *
@@ -702,8 +702,7 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		double[] data = IntStream.range(0, length).mapToDouble(i -> value[i % value.length]).toArray();
-		PackedCollection memory = getMemOrdering() == null ? this :
-				new PackedCollection(new TraversalPolicy(length), 0, getLayoutMemory(), 0);
+		PackedCollection memory = getMemOrdering() == null ? this : delegate(0, length);
 		memory.setMem(data);
 		return this;
 	}
