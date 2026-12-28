@@ -449,11 +449,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 */
 	private List<Map<String, Object>> channelAttrs(List<Integer> channels,
 												   MixdownManagerPdslAdapter adapter) {
-		List<String> names = scene.getChannelNames();
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (int channel : channels) {
-			String name = channel < names.size() ? names.get(channel) : null;
-			attrs.add(MixdownTrace.channelAttrs(channel, name,
+			attrs.add(MixdownTrace.channelAttrs(channel, scene.getChannelName(channel, null),
 					adapter.isEffectsSend(channel), adapter.isReverbSend(channel)));
 		}
 		return attrs;

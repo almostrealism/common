@@ -84,7 +84,7 @@ public class ChannelAudioNode implements NoteAudioNode {
 	public String getName() {
 		if (name != null) return name;
 		if (scene == null) return null;
-		return scene.getChannelNames().get(getChannel());
+		return scene.getChannelName(getChannel(), null);
 	}
 
 	/**

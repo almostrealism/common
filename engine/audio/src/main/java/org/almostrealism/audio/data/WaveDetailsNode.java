@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
 
 /**
@@ -174,14 +175,35 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	 * <p>
 	 * The {@link WaveDetails} are retrieved from the library synchronously.
 	 * No samples are excluded from children, and other copies of this file's
-	 * sound are not listed among them. A file that cannot be analysed gives a
-	 * node without details, which has no children.
+	 * sound are not listed among them.
 	 *
 	 * @param library the audio library containing the sample
 	 * @param key     the path of the audio file
+	 * @throws IllegalStateException if the file cannot be analysed, which is not the same
+	 *                               as a file that has no similar sounds (see
+	 *                               {@link AudioLibrary#getDetailsForFile(String, boolean)})
 	 */
 	public WaveDetailsNode(AudioLibrary library, String key) {
-		this(library, library.getDetailsForFileAwait(key, false), key, DEFAULT_CHILD_LIMIT, Collections.emptySet());
+		this(library, analysed(library, key), key, DEFAULT_CHILD_LIMIT, Collections.emptySet());
+	}
+
+	/**
+	 * Waits for the details of the file at a path, computed at high priority and not
+	 * persisted, through {@link AudioLibrary#getDetailsForFile(String, boolean)}, which
+	 * reports a file that cannot be analysed as a failure rather than as no details.
+	 *
+	 * @param library the audio library
+	 * @param key     the path of the audio file
+	 * @return the details, never {@code null}
+	 * @throws IllegalStateException if the file cannot be analysed
+	 */
+	private static WaveDetails analysed(AudioLibrary library, String key) {
+		try {
+			return library.getDetailsForFile(key, true).join();
+		} catch (CompletionException e) {
+			if (e.getCause() instanceof RuntimeException failure) throw failure;
+			throw e;
+		}
 	}
 
 	/**

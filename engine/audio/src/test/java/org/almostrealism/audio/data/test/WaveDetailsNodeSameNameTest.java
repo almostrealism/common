@@ -161,6 +161,20 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A node made for the path of a file that cannot be analysed reports it, rather
+	 * than becoming a node with no similar sounds.
+	 */
+	@Test(timeout = 120000, expected = IllegalStateException.class)
+	public void aNodeForAFileThatCannotBeAnalysedIsAFailure() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		Path broken = Files.write(samples.resolve("Broken.wav"), new byte[] { 1, 2, 3 });
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		library.start();
+
+		new WaveDetailsNode(library, broken.toString());
+	}
+
+	/**
 	 * A node's own file is not one of its children, even when the library still holds
 	 * a record of that path's earlier content, under which the file would otherwise be
 	 * found, and the file can no longer be decoded to compare the two.
