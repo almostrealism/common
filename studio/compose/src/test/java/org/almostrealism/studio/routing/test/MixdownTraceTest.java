@@ -125,12 +125,17 @@ public class MixdownTraceTest extends TestSuiteBase {
 		MixdownTrace wet = trace();
 		assertBuilt(wet);
 		Assert.assertEquals("mixdown_master_wet", wet.getLayerName());
+		Assert.assertTrue("the trace records the effects it was built with", wet.isEffects());
 
 		MixdownManager.enableEfx = false;
 		MixdownTrace dry = trace();
 		assertBuilt(dry);
 		Assert.assertEquals("mixdown_master", dry.getLayerName());
 		Assert.assertEquals(AudioSceneRealtimeRunner.mixdownLayerName(), dry.getLayerName());
+		Assert.assertFalse("the trace records the effects it was built with", dry.isEffects());
+
+		MixdownManager.enableEfx = true;
+		Assert.assertFalse("a trace keeps the setting it was built with", dry.isEffects());
 	}
 
 	/**
@@ -250,14 +255,17 @@ public class MixdownTraceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Asserts every channel's annotation: its index, the keys of the attrs form, and the sends.
+	 * Asserts every channel's annotation: its index, the keys of the attrs form, and the sends,
+	 * and that the runner describes the channels the same without a trace.
 	 *
 	 * @param trace   the trace
 	 * @param effects the expected effects send per channel
 	 * @param reverb  the expected reverb send per channel
 	 */
-	private static void assertSends(MixdownTrace trace, boolean[] effects, boolean[] reverb) {
+	private void assertSends(MixdownTrace trace, boolean[] effects, boolean[] reverb) {
 		List<Map<String, Object>> attrs = trace.getChannelAttrs();
+		Assert.assertEquals("the channels are described the same without a trace", attrs,
+				new AudioSceneRealtimeRunner(scene).channelAttrs(List.of(0, 1), trace.isEffects()));
 		Assert.assertEquals(CHANNELS, attrs.size());
 		for (int c = 0; c < CHANNELS; c++) {
 			Map<String, Object> a = attrs.get(c);

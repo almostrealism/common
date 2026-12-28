@@ -29,7 +29,7 @@ import org.junit.Test;
 
 /**
  * Diagnostic test to understand why large vocab projection generates
- * unrolled code instead of using loops or MemoryDataCopy.
+ * unrolled code instead of using loops or a one-thread-per-element assignment.
  *
  * <p>This test does NOT override ScopeSettings.maxStatements to see
  * what protections trigger or fail.</p>
