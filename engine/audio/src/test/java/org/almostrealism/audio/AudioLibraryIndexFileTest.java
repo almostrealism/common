@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -23,6 +24,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 
 /**
  * Verifies that {@link AudioLibrary#indexFile(File)} indexes a single file the
@@ -94,6 +96,76 @@ public class AudioLibraryIndexFileTest extends TestSuiteBase {
 			long before = library.getIndexGeneration();
 			Assert.assertNull(library.indexFile(missing));
 			Assert.assertEquals(before, library.getIndexGeneration());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A lookup limited to the files a caller accepts passes over a copy it does not
+	 * accept, whether the copies are indexed or found by searching the tree, and
+	 * resolves to nothing when no copy is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void aLookupPassesOverCopiesTheCallerDoesNotAccept() throws IOException {
+		File root = Files.createTempDirectory("audio-library-index-test").toFile().getCanonicalFile();
+		root.deleteOnExit();
+
+		File first = new File(root, "a.wav");
+		File second = new File(root, "b.wav");
+		Files.write(first.toPath(), "wave-content".getBytes());
+		Files.write(second.toPath(), "wave-content".getBytes());
+
+		AudioLibrary library = new AudioLibrary(root, 44100);
+
+		try {
+			String identifier = new FileWaveDataProvider(first).getIdentifier();
+
+			for (File accepted : List.of(first, second)) {
+				Assert.assertEquals("found by searching the tree", accepted, library.fileFor(identifier, accepted::equals));
+			}
+
+			library.indexFile(first);
+			Assert.assertNull("the index holds no accepted copy", library.indexedFileFor(identifier, second::equals));
+			Assert.assertEquals("a copy the index lacks is still found", second, library.fileFor(identifier, second::equals));
+
+			library.indexFile(second);
+			Assert.assertEquals(first, library.indexedFileFor(identifier));
+			Assert.assertEquals(second, library.indexedFileFor(identifier, second::equals));
+			Assert.assertNull(library.fileFor(identifier, file -> false));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * Indexing single files does not make the index complete: only a walk of the tree
+	 * does, and it stays so as files are indexed and forgotten until it is discarded.
+	 */
+	@Test(timeout = 60000)
+	public void onlyAWalkOfTheTreeCompletesTheIndex() throws IOException {
+		File root = Files.createTempDirectory("audio-library-index-test").toFile();
+		root.deleteOnExit();
+
+		File file = new File(root, "added.wav");
+		Files.write(file.toPath(), "wave-content".getBytes());
+
+		AudioLibrary library = new AudioLibrary(root, 44100);
+
+		try {
+			Assert.assertFalse(library.isFileIndexComplete());
+			library.indexFile(file);
+			Assert.assertEquals(1, library.getIndexedFileCount());
+			Assert.assertFalse("one file was indexed, not the tree", library.isFileIndexComplete());
+
+			library.indexFiles();
+			Assert.assertTrue(library.isFileIndexComplete());
+			library.forgetFile(file);
+			library.indexFile(file);
+			Assert.assertTrue(library.isFileIndexComplete());
+
+			library.clearFileIndex();
+			Assert.assertFalse(library.isFileIndexComplete());
 		} finally {
 			library.stop(5);
 		}
