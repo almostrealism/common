@@ -165,43 +165,50 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 
 		Scope<S> scope = new Scope<>(name);
 		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
-		appendAdditions(total, repeating == null ? terms : repeating.getLeading(), scope);
-
-		Scope<S> store = new Scope<>(name + "_store");
+		appendAdditions(name + "_leading", total, repeating == null ? terms : repeating.getLeading(), scope);
 
 		if (repeating != null) {
 			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
-			Scope<S> body = new Scope<>(name + "_body");
-			appendAdditions(total, repeating.getTerms(iteration), body);
-
 			Repeated<S> loop = new Repeated<>(name + "_loop",
 					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
-			loop.add(body);
+			appendAdditions(name + "_body", total, repeating.getTerms(iteration), loop);
 			scope.add(loop);
-			appendAdditions(total, repeating.getTrailing(), store);
+			appendAdditions(name + "_trailing", total, repeating.getTrailing(), scope);
 		}
 
+		Scope<S> store = new Scope<>(name + "_store");
 		store.getStatements().add(replaceComputed(sum, total));
 		scope.add(store);
 		return Optional.of(scope);
 	}
 
 	/**
-	 * Appends statements to a scope that add terms to a total, in order, none of them a sum of more
-	 * than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
+	 * Appends children to a scope that add terms to a total, in order, none of them with a sum of
+	 * more than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
 	 *
+	 * <p>Each child holds one statement, because the common sub-expressions of a scope are declared
+	 * ahead of all of its statements ({@link io.almostrealism.scope.CommonSubexpressions}), so one that
+	 * reads the total can be declared only where no statement of the same scope changes it first.</p>
+	 *
+	 * @param name  the prefix of the names of the children
 	 * @param total the variable the terms are added to
 	 * @param terms the terms, possibly none
-	 * @param scope the scope the statements are appended to
+	 * @param scope the scope the children are appended to
+	 * @param <S>   the return type of the scope
 	 */
-	private static void appendAdditions(StaticReference<?> total, List<Expression<?>> terms, Scope<?> scope) {
+	private static <S> void appendAdditions(String name, StaticReference<?> total,
+											List<Expression<?>> terms, Scope<S> scope) {
 		int step = ScopeSettings.maxSumTerms - 1;
 
 		for (int i = 0; i < terms.size(); i += step) {
 			List<Expression<?>> operands = new ArrayList<>();
 			operands.add(total);
 			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
-			scope.getStatements().add(new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
+
+			Scope<S> addition = new Scope<>(name + (i / step));
+			addition.getStatements().add(
+					new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
+			scope.add(addition);
 		}
 	}
 

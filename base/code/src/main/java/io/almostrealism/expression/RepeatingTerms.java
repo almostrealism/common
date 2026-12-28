@@ -16,7 +16,6 @@
 
 package io.almostrealism.expression;
 
-import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 
@@ -159,14 +158,8 @@ public class RepeatingTerms {
 			return second - first == c.longValue().getAsLong() - second;
 		}
 
-		if (a instanceof InstanceReference) {
-			ArrayVariable<?> array = getArray(a);
-			if (array == null || !array.equals(getArray(b)) || !array.equals(getArray(c))) return false;
-		} else if (a.getChildren().isEmpty() || a instanceof StaticReference) {
-			return a.equals(b) && a.equals(c);
-		}
-
 		int children = a.getChildren().size();
+		if (children == 0) return a.equals(b) && a.equals(c);
 		if (b.getChildren().size() != children || c.getChildren().size() != children) return false;
 
 		for (int i = 0; i < children; i++) {
@@ -203,8 +196,7 @@ public class RepeatingTerms {
 			children.add(atOccurrence(first.getChildren().get(i), second.getChildren().get(i), occurrence));
 		}
 
-		return first instanceof InstanceReference ?
-				getArray(first).reference(children.get(0)) : first.generate(children);
+		return first.generate(children);
 	}
 
 	/**
@@ -215,17 +207,5 @@ public class RepeatingTerms {
 	 */
 	private static boolean isIntegerConstant(Expression<?> e) {
 		return e instanceof IntegerConstant || e instanceof LongConstant;
-	}
-
-	/**
-	 * Returns the array an element reference reads at a position.
-	 *
-	 * @param e the element reference
-	 * @return the array, or {@code null} if the reference is not to a position in an array
-	 */
-	private static ArrayVariable<?> getArray(Expression<?> e) {
-		InstanceReference<?, ?> reference = (InstanceReference<?, ?>) e;
-		return !e.getChildren().isEmpty() && reference.getReferent() instanceof ArrayVariable ?
-				(ArrayVariable<?>) reference.getReferent() : null;
 	}
 }

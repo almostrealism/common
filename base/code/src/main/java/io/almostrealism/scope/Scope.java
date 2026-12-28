@@ -285,7 +285,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	@Override
 	public List<ComputeRequirement> getComputeRequirements() { return requirements; }
 
-	/** Sets the compute requirements for this scope. */
+	/**
+	 * Sets the compute requirements for this scope.
+	 *
+	 * @param requirements the list of hardware/compute constraints
+	 */
 	public void setComputeRequirements(List<ComputeRequirement> requirements) { this.requirements = requirements; }
 
 	/**
@@ -491,13 +495,17 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	@Deprecated
 	public void setKernelChildren(Set<KernelIndexChild> kernelChildren) { this.kernelChildren = kernelChildren; }
 
-	/** Returns the performance metrics associated with this scope. */
+	/** Returns the mutable list of performance metrics associated with this scope. */
 	public List<Metric> getMetrics() { return metrics; }
 
 	/** Checks whether this scope is embedded within another scope as a required dependency. */
 	public boolean isEmbedded() { return embedded; }
 
-	/** Sets whether this scope is embedded within another scope as a required dependency. */
+	/**
+	 * Sets whether this scope is embedded within another scope as a required dependency.
+	 *
+	 * @param embedded true to mark this scope as embedded
+	 */
 	public void setEmbedded(boolean embedded) { this.embedded = embedded; }
 
 	/**
@@ -762,7 +770,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>The conversion process:</p>
 	 * <ol>
-	 *   <li>Recursively process child scopes first (depth-first)</li>
+	 *   <li>Recursively process child scopes first (depth-first). The dependencies of a parent include
+	 *       those of its children, and converting them all at the top level would often not preserve
+	 *       the order in which they must run</li>
 	 *   <li>For each dependency, check if it's backed by a {@link Computation}</li>
 	 *   <li>If the computation can be inlined, absorb it; otherwise, call it as a required scope</li>
 	 *   <li>{@link #callAhead(List) Compose} this scope so that those calls run ahead of its content</li>
@@ -797,7 +807,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 				.map(arg -> {
 					Variable<?, ?> var = arg.getVariable();
 
-					// An argument reference stands for data passed into the compiled Scope
+					// Argument references may be Computations, but they cannot
+					// be converted to required scopes because they refer directly
+					// to data passed into evaluation of the compiled Scope
 					if (var.getProducer() instanceof ProducerArgumentReference) {
 						return Collections.singletonList(arg);
 					}
@@ -833,17 +845,21 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						return Collections.singletonList(arg);
 					}
 
-					// Already converted by a child scope
+					// If the computation produces a Scope that was already
+					// converted by a child scope, skip over it
 					if (convertedScopes.contains(s.getName())) {
 						return Collections.singletonList(arg);
 					}
 
-					// A Scope that contains this one cannot be a requirement of it
+					// If the Scope contains this Scope, it should not be
+					// recursively made into a requirement of itself
 					if (s.contains(this)) {
 						return Collections.singletonList(arg);
 					}
 
-					// Requirements this Scope lacks may need a different computing device
+					// If the Scope has ComputeRequirements that are not
+					// included in this Scope, it should not be included
+					// as it may need to target a different computing device
 					if (s.getComputeRequirements() != null &&
 							s.getComputeRequirements().stream().anyMatch(r -> !includesComputeRequirement(r))) {
 						return Collections.singletonList(arg);
@@ -855,6 +871,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						return Collections.singletonList(arg);
 					}
 
+					// Recursively convert the required Scope's arguments
+					// into required scopes themselves
 					convertedScopes.addAll(s.convertArgumentsToRequiredScopes(context));
 
 					// Inline the scope, otherwise call it ahead of this scope's content
@@ -870,7 +888,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						convertedComputations.add(computation);
 						convertedScopes.add(s.getName());
 
-						// Its dependencies are found by inspecting the required scope
+						// Dependencies will be covered by inspecting the required scope,
+						// so no need to add them here
 						return Collections.emptyList();
 					}
 				})
@@ -998,6 +1017,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * It also processes expression replacements to extract common subexpressions. Simplifying a
 	 * required scope can remove arguments from its function, so a {@link #isRequiredCall(Statement)
 	 * call} of one becomes the {@link #call(Expression[]) call} of the simplified scope.</p>
+	 * <p>In a {@link #isSequence() sequence}, whose children each run once after its statements, a
+	 * statement that adds too many terms and those after it become children ahead of the others.</p>
 	 *
 	 * @param context the kernel structure context providing simplification rules
 	 * @param depth   the current recursion depth (used for nested simplification)
@@ -1015,7 +1036,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		List<Statement<?>> simplified = (List) getStatements().stream()
 				.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
 						: simplification.apply(s)).collect(Collectors.toList());
-		List<Scope<T>> divided = divideWideSums(simplified);
+		List<Scope<T>> divided = isSequence() ? Statement.divideWideSums(getName(), simplified) : List.of();
 		scope.getChildren().addAll(0, divided.stream()
 				.map(s -> s.simplify(context, depth + 1)).collect(Collectors.toList()));
 		scope.getStatements().addAll(processReplacements(
@@ -1028,37 +1049,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		scope.setKernelChildren(kernelChildren);
 
 		return scope;
-	}
-
-	/**
-	 * Returns the scopes that take the place of the last of the given statements, from the first
-	 * that must be {@link Statement#divideWideSum(String) divided} because it adds too many terms.
-	 * There is one for each statement, in order, to run ahead of the children of this scope. None
-	 * are returned for a scope that is not a {@link #isSequence() sequence}, whose children do not
-	 * run once each after its statements.
-	 *
-	 * @param simplified the simplified statements of this scope
-	 * @return the scopes for the statements this scope cannot hold itself, usually none
-	 */
-	private List<Scope<T>> divideWideSums(List<Statement<?>> simplified) {
-		List<Scope<T>> divided = new ArrayList<>();
-		if (!isSequence()) return divided;
-
-		for (int i = 0; i < simplified.size(); i++) {
-			Statement<?> statement = simplified.get(i);
-			String part = getName() + "_s" + i;
-			Optional<Scope<T>> replacement = statement.divideWideSum(part);
-
-			if (replacement.isPresent()) {
-				divided.add(replacement.get());
-			} else if (!divided.isEmpty()) {
-				Scope<T> single = new Scope<>(part);
-				single.getStatements().add(statement);
-				divided.add(single);
-			}
-		}
-
-		return divided;
 	}
 
 	/**

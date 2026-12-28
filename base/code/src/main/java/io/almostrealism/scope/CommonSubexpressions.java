@@ -43,8 +43,9 @@ import java.util.function.Supplier;
  * expression cache. The replacement proceeds in rounds:</p>
  * <ol>
  *   <li>Each candidate that has not been reviewed before is declared if a statement
- *       {@link Statement#computes(Expression) computes} it and no statement
- *       {@link Statement#isDeclarationOf(Expression) declares} it already, until
+ *       {@link Statement#computes(Expression) computes} it, no statement
+ *       {@link Statement#isDeclarationOf(Expression) declares} it already, and it reads no local
+ *       variable that a statement assigns ahead of one computing it, until
  *       {@link ScopeSettings#getMaximumReplacements()} have been declared.</li>
  *   <li>If any was declared, every statement
  *       {@link Statement#replaceComputed(Expression, Expression) obtains} every value declared
@@ -91,6 +92,13 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	private List<Statement<?>> statements;
 
 	/**
+	 * The name of the local variable each statement assigns or declares, in the order of the
+	 * statements, or {@code null} for one that assigns no local variable. Rewriting a statement
+	 * leaves its destination as it is, so the names hold for every round.
+	 */
+	private final List<String> assignedLocals;
+
+	/**
 	 * Prepares the replacement of the common sub-expressions of the given statements by
 	 * variables of the given scope.
 	 *
@@ -101,6 +109,13 @@ public class CommonSubexpressions implements ConsoleFeatures {
 		this.scope = scope;
 		this.declarations = new ArrayList<>();
 		this.statements = statements;
+		this.assignedLocals = new ArrayList<>(statements.size());
+
+		for (Statement<?> statement : statements) {
+			Expression<?> destination = statement instanceof ExpressionAssignment ?
+					((ExpressionAssignment<?>) statement).getDestination() : null;
+			assignedLocals.add(destination == null ? null : destination.getDeclaredName());
+		}
 	}
 
 	/**
@@ -186,16 +201,28 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	/**
 	 * Returns whether some statement {@link Statement#computes(Expression) computes}
 	 * {@code e} and none {@link Statement#isDeclarationOf(Expression) declares} it already.
+	 * A variable for {@code e} is declared ahead of all the statements, so {@code e} cannot be
+	 * replaced when a statement that computes it follows one that assigns a local variable it
+	 * reads: the declaration would hold a value from before that assignment.
 	 *
 	 * @param e the candidate
 	 * @return {@code true} if declaring a variable for {@code e} lets a statement use it
 	 */
 	private boolean isReplaceable(Expression<?> e) {
 		boolean computed = false;
+		boolean stale = false;
 
-		for (Statement<?> statement : statements) {
+		for (int i = 0; i < statements.size(); i++) {
+			Statement<?> statement = statements.get(i);
 			if (statement.isDeclarationOf(e)) return false;
-			computed = computed || statement.computes(e);
+
+			if ((stale || !computed) && statement.computes(e)) {
+				if (stale) return false;
+				computed = true;
+			}
+
+			String assigned = assignedLocals.get(i);
+			stale = stale || (assigned != null && e.containsReference(Set.of(assigned)));
 		}
 
 		return computed;

@@ -113,6 +113,7 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 			assertTrue("term " + i + " should be " + terms.get(i).signature() +
 							" but is " + actual.get(i).signature(),
 					terms.get(i).signature().equals(actual.get(i).signature()));
+			assertEquals(terms.get(i), actual.get(i));
 		}
 	}
 
@@ -123,6 +124,28 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		RepeatingTerms repeating = RepeatingTerms.of(terms, MAX_OTHER).orElseThrow();
 		assertTrue(repeating.getCount() > 10);
 		assertReproduces(terms, repeating);
+	}
+
+	/**
+	 * The terms are reproduced when they read a view of another array, whose offset is part of the
+	 * position already, and when a reference is masked because its position may be negative.
+	 */
+	@Test(timeout = 60000)
+	public void delegatedAndMaskedElementsRepeat() {
+		ArrayVariable<Double> view = new ArrayVariable<>(array, new IntegerConstant(10));
+		List<Expression<?>> delegated = terms(500, i -> view.reference(position.add(i)));
+		assertReproduces(delegated, RepeatingTerms.of(delegated, MAX_OTHER).orElseThrow());
+
+		boolean masking = ScopeSettings.enableInstanceReferenceMasking;
+		ScopeSettings.enableInstanceReferenceMasking = true;
+
+		try {
+			List<Expression<?>> masked = terms(500, i -> array.reference(position.multiply(-1).add(i)));
+			assertTrue(masked.get(0).isMasked());
+			assertReproduces(masked, RepeatingTerms.of(masked, MAX_OTHER).orElseThrow());
+		} finally {
+			ScopeSettings.enableInstanceReferenceMasking = masking;
+		}
 	}
 
 	/** Coefficients that recur every 8 or every 3 terms repeat with a group that holds them all. */
@@ -345,11 +368,12 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 
 	/**
 	 * Runs an assignment that is listed twice in one compiled list, which reads what it writes, and
-	 * checks that it took effect twice.
+	 * checks that it took effect twice in every iteration.
 	 *
-	 * @param terms the number of terms the assignment adds to its destination
+	 * @param terms      the number of terms the assignment adds to its destination
+	 * @param iterations the number of times the list is run by an enclosing loop
 	 */
-	private void verifyListedTwice(int terms) {
+	private void verifyListedTwice(int terms, int iterations) {
 		PackedCollection input = new PackedCollection(shape(SIZE + terms)).randFill();
 		PackedCollection destination = new PackedCollection(shape(SIZE)).randFill();
 		double[] in = input.toArray();
@@ -366,12 +390,12 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		OperationList list = new OperationList("Listed Twice");
 		list.add(assignment);
 		list.add(assignment);
-		list.get().run();
+		(iterations > 1 ? new Loop(list, iterations) : list).get().run();
 
 		double[] after = destination.toArray();
 		for (int i = 0; i < SIZE; i++) {
 			double expected = before[i];
-			for (int k = 0; k < terms; k++) expected += 2 * Math.exp(in[i] * in[i + 1]) * in[i + k];
+			for (int k = 0; k < terms; k++) expected += 2 * iterations * Math.exp(in[i] * in[i + 1]) * in[i + k];
 			assertEquals("element " + i, expected, after[i], 1e-3 * expected);
 		}
 	}
@@ -382,8 +406,18 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	 */
 	@Test(timeout = 5 * 60000)
 	public void assignmentListedTwice() {
-		verifyListedTwice(40);
-		verifyListedTwice(2048);
+		verifyListedTwice(40, 1);
+		verifyListedTwice(2048, 1);
+	}
+
+	/**
+	 * One assignment listed twice in the body of a loop declares the same loop invariant variables
+	 * twice, which are declared once ahead of the loop.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void assignmentListedTwiceInLoop() {
+		verifyListedTwice(40, 3);
+		verifyListedTwice(2048, 3);
 	}
 
 	/** A wide sum whose terms do not repeat, inside another computation, has the value of its terms. */
@@ -402,6 +436,94 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 			double expected = 0.0;
 			for (int k = 0; k < terms; k++) expected += in[i + k] * (k + 0.5) / terms;
 			assertEquals("element " + i, Math.sqrt(expected), out[i], 1e-3 * Math.sqrt(expected));
+		}
+	}
+
+	/**
+	 * An expression of a wide sum that a value uses several times is computed from the whole sum,
+	 * including the irregular terms added after the loop, though it is declared only once.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void commonSubexpressionReadsWholeSum() {
+		int terms = 2048;
+		int trailing = 5;
+		int uses = 6;
+		PackedCollection input = new PackedCollection(shape(SIZE + terms)).randFill();
+
+		List<Producer<?>> operands = new ArrayList<>();
+		for (int k = 0; k < terms; k++) {
+			operands.add(cp(input).subset(shape(SIZE), k).multiply(c(1.0 / terms)));
+		}
+		for (int k = 0; k < trailing; k++) {
+			operands.add(cp(input).subset(shape(SIZE), k * k).multiply(c(k + 0.3)));
+		}
+
+		CollectionProducer shared = exp(add(operands));
+		List<Producer<?>> values = new ArrayList<>();
+		for (int k = 0; k < uses; k++) {
+			values.add(shared.multiply(cp(input).subset(shape(SIZE), k * k + 1)));
+		}
+
+		double[] out = add(values).evaluateExplicit().toArray();
+		double[] in = input.toArray();
+		for (int i = 0; i < SIZE; i++) {
+			double sum = 0.0;
+			for (int k = 0; k < terms; k++) sum += in[i + k] / terms;
+			for (int k = 0; k < trailing; k++) sum += in[i + k * k] * (k + 0.3);
+
+			double expected = 0.0;
+			for (int k = 0; k < uses; k++) expected += Math.exp(sum) * in[i + k * k + 1];
+			assertEquals("element " + i, expected, out[i], 1e-3 * expected);
+		}
+	}
+
+	/**
+	 * An ordinary reduction that another computation embeds adds the elements of each row in one
+	 * expression, whose terms repeat, so that the kernel is far smaller than one character for
+	 * each of them would make it. The graph is evaluated without optimization, which would give
+	 * the reduction a kernel of its own.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void embeddedReductionRepeats() {
+		int length = 8 * ScopeSettings.maxSumTerms;
+		PackedCollection input = new PackedCollection(shape(SIZE, length)).randFill();
+
+		CompilationMeasurement measurement = measureCompilation("embeddedReduction", () ->
+				cp(input).traverse(1).sum().multiply(c(2.0)).add(c(1.0)).evaluateExplicit());
+		log(measurement.summary());
+		assertTrue(measurement.getSourceChars() < length);
+
+		double[] out = measurement.getOutput().toArray();
+		double[] in = input.toArray();
+		for (int i = 0; i < SIZE; i++) {
+			double expected = 1.0;
+			for (int k = 0; k < length; k++) expected += 2.0 * in[i * length + k];
+			assertEquals("row " + i, expected, out[i], 1e-3 * expected);
+		}
+	}
+
+	/**
+	 * Irregular terms that occur several times over,so that the statements that divide them add
+	 * the same terms to the total, are added as many times as they occur.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void recurringIrregularTermsAreAdded() {
+		int batch = ScopeSettings.maxSumTerms - 1;
+		int batches = 4;
+		PackedCollection input = new PackedCollection(shape(SIZE + batch)).randFill();
+
+		List<Producer<?>> operands = new ArrayList<>();
+		for (int k = 0; k < batch * batches; k++) {
+			int position = k % batch;
+			operands.add(cp(input).subset(shape(SIZE), position).multiply(c((position + 0.5) / batch)));
+		}
+
+		double[] out = add(operands).evaluate().toArray();
+		double[] in = input.toArray();
+		for (int i = 0; i < SIZE; i++) {
+			double expected = 0.0;
+			for (int k = 0; k < batch; k++) expected += batches * in[i + k] * (k + 0.5) / batch;
+			assertEquals("element " + i, expected, out[i], 1e-3 * expected);
 		}
 	}
 }

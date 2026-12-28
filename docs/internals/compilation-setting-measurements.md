@@ -136,10 +136,11 @@ entries. A process that keeps many large kernels cached holds all of their trees
 
 A sum of more than `ScopeSettings.maxSumTerms` terms whose terms repeat, as those of the wide sums
 do, is now accumulated by a loop (`ExpressionAssignment.divideWideSum`); when they do not repeat, by
-several statements of at most that many terms. As one statement, the sum of 16384 terms was a chain of additions over a million characters long in Metal's source, and the Metal
-compiler of macOS 15 rejected it with an internal error on every attempt, while those of later
-releases compiled it. On CUDA the test process ended with a segmentation fault every time it reached
-that workload. Both compile the 4096 terms. The figures elsewhere in this document are from before that change. The same
+several statements of at most that many terms. As one statement, the sum of 16384 terms was a chain
+of additions over a million characters long in Metal's source, and the Metal compiler of macOS 15
+rejected it with an internal error on every attempt, while those of later releases compiled it. On
+CUDA the test process ended with a segmentation fault every time it reached that workload. Both
+compile the 4096 terms. The figures elsewhere in this document are from before that change. The same
 measurement on a Linux aarch64 container (JNI backend) before and after it:
 
 | Workload | form | `sourceChars` | `treeNodes` | `medianCompileMs` | `medianWallMs` | `retainedExpressionBytes` | `peakLiveBytes` |
@@ -150,9 +151,10 @@ measurement on a Linux aarch64 container (JNI backend) before and after it:
 | | loop | 6,475 | 480 | 53 | 24,245 | 9,026,592 | 407,652,904 |
 
 `wideLeafHeavySum512` is below the limit and is unchanged. The whole sum is still built and
-simplified as an expression before the loop is made from it, which is why the peak barely moves and most of the wall
-time remains: what the loop saves is the native compile and the trees the compiled scope keeps. The
-expression bytes that remain belong to the operation's process tree and argument bindings.
+simplified as an expression before the loop is made from it, which is why the peak barely moves and
+most of the wall time remains: what the loop saves is the native compile and the trees the compiled
+scope keeps. The expression bytes that remain belong to the operation's process tree and argument
+bindings.
 
 ## Leaf interning: removed
 
