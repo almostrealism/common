@@ -902,14 +902,16 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param bias Bias, shape (outChannels,) or null
 	 * @param requirements Optional compute requirements
 	 * @return Block implementing weight-normalized Conv1d
+	 * @throws IllegalArgumentException if the bias does not hold one value per output channel
 	 */
 	default Block wnConv1d(int batchSize, int inChannels, int outChannels, int seqLength,
 						   int kernelSize, int stride, int padding,
 						   PackedCollection weightG, PackedCollection weightV,
 						   PackedCollection bias, ComputeRequirement... requirements) {
 		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
-			ConvolutionWeights conv = block.own(ConvolutionWeights.weightNormalized(weightG,
-					weightV.reshape(shape(outChannels, inChannels, kernelSize)), bias, false));
+			ConvolutionWeights conv = new ConvolutionWeights(
+					block.weight(shape(outChannels, inChannels, kernelSize), w -> weightNorm(weightG, weightV, w)),
+					bias);
 			block.add(convolution1d(batchSize, inChannels, outChannels, seqLength,
 					kernelSize, stride, padding, conv.getWeight(), conv.getBias(), requirements));
 		});
@@ -996,10 +998,10 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		// For transposed conv, weight shape is (inChannels, outChannels, kernelSize)
 		// Normalize over outChannels * kernelSize per input channel
 		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
-			ConvolutionWeights conv = block.own(ConvolutionWeights.weightNormalized(weightG,
-					weightV.reshape(shape(inChannels, outChannels, kernelSize)), bias, true));
+			PackedCollection filters = block.weight(shape(inChannels, outChannels, kernelSize),
+					w -> weightNorm(weightG, weightV, w));
 			block.add(convTranspose1d(batchSize, inChannels, outChannels, seqLength, kernelSize, stride,
-					padding, outputPadding, conv.getWeight(), conv.getBias(), requirements));
+					padding, outputPadding, filters, bias, requirements));
 		});
 	}
 }

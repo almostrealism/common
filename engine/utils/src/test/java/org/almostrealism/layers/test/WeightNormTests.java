@@ -21,6 +21,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ConvolutionLayerFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -69,6 +70,22 @@ public class WeightNormTests extends TestSuiteBase implements ConvolutionLayerFe
 				assertEquals(expected, standard.toDouble(c * vSize + i));
 				assertEquals(expected, flat.toDouble(c * vSize + i));
 			}
+		}
+	}
+
+	/**
+	 * A weight-normalized convolution refuses a bias that does not hold one value per output
+	 * channel, both for the pointwise kernel and for a longer one.
+	 */
+	@Test(timeout = 60000)
+	public void mismatchedBiasIsRejected() {
+		for (int kernel : new int[] { 1, 3 }) {
+			PackedCollection g = new PackedCollection(shape(4, 1, 1)).fill(1.0);
+			PackedCollection v = new PackedCollection(shape(4, 2, kernel)).fill(1.0);
+			PackedCollection bias = new PackedCollection(shape(3));
+
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> wnConv1d(1, 2, 4, 8, kernel, 1, kernel / 2, g, v, bias));
 		}
 	}
 

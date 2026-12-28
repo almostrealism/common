@@ -56,7 +56,7 @@ or a neural vocoder generator should use them.
 |---|---|---|
 | Dilated 1D convolution, producer and block forms (`convolution1d(..., dilation)`) | `ConvolutionLayerFeatures` | `DilatedConvolutionTests` |
 | Producer-level transposed 1D convolution (`convTranspose1d(Producer, ...)`, the existing block now delegates to it) | `ConvolutionLayerFeatures` | `ConvTranspose1dReferenceTest`, existing |
-| Convolution parameters read from a weight group, plain or weight-normalised (the `ConvolutionWeights(WeightGroup, String)` constructor), or given as a magnitude and direction (`ConvolutionWeights.weightNormalized`); `setup()` computes the filters of a weight-normalised one, which the object owns and releases | `ConvolutionWeights` | `SoVitsModelTest` (published names) |
+| Convolution parameters read from a weight group, plain or weight-normalised (the `ConvolutionWeights(WeightedBlock, WeightGroup, String)` constructor); the filters of a weight-normalised one are a weight of the block that applies it, which computes them during its setup and releases them | `ConvolutionWeights` | `SoVitsModelTest` (published names) |
 | Length-preserving convolution, WaveNet-style gated residual stack with global or local conditioning, HiFi-GAN-style dilated residual block | `ResidualConvolutionFeatures` | `ResidualConvolutionTests` |
 | Affine coupling (mean-only or scaling) and its inverse; channel flip | `CouplingFlowFeatures` | `CouplingFlowTests` (round trips to < 1e-5) |
 | Reverse along an axis | `SlicingFeatures.reverse` | `DilatedConvolutionTests.reverseHandChecked` |

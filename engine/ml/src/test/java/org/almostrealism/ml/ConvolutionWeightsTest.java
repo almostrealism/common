@@ -20,6 +20,7 @@ import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.ConvolutionWeights;
+import org.almostrealism.model.WeightedBlock;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -45,7 +46,8 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		map.put("conv.bias", pack(7, 8).reshape(1, 2));
 		StateDictionary dict = new StateDictionary(map);
 
-		ConvolutionWeights conv = new ConvolutionWeights(dict, "conv");
+		WeightedBlock block = new WeightedBlock(shape(1));
+		ConvolutionWeights conv = new ConvolutionWeights(block, dict, "conv");
 		Assert.assertEquals(2, conv.getOutputChannels());
 		Assert.assertEquals(1, conv.getInputChannels());
 		Assert.assertEquals(3, conv.getKernelSize());
@@ -54,7 +56,7 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		Assert.assertEquals(1, conv.getBias().getShape().getDimensions());
 		Assert.assertArrayEquals(new double[] {7, 8}, conv.getBias().doubleStream().toArray(), 0.0);
 
-		conv.destroy();
+		block.destroy();
 		Assert.assertArrayEquals("borrowed filters survive destroy", new double[] {1, 2, 3, 4, 5, 6},
 				dict.require("conv.weight").doubleStream().toArray(), 0.0);
 	}
@@ -62,7 +64,7 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 	/**
 	 * Weight-normalised filters are {@code g * v / ||v||} per output channel: with directions
 	 * {@code (3, 4)} and {@code (0, 5)}, both of norm 5, and magnitudes 2 and 3, the filters are
-	 * {@code (1.2, 1.6)} and {@code (0, 3)}. They belong to the {@link ConvolutionWeights}: computed
+	 * {@code (1.2, 1.6)} and {@code (0, 3)}. They are a weight of the {@link WeightedBlock}: computed
 	 * by its setup, zero before it, and released when it is destroyed. Without a bias entry the
 	 * bias is null.
 	 */
@@ -73,17 +75,18 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		map.put("conv.weight_v", pack(3, 4, 0, 5).reshape(2, 1, 2));
 		StateDictionary dict = new StateDictionary(map);
 
-		ConvolutionWeights conv = new ConvolutionWeights(dict, "conv");
+		WeightedBlock block = new WeightedBlock(shape(1));
+		ConvolutionWeights conv = new ConvolutionWeights(block, dict, "conv");
 		Assert.assertEquals(2, conv.getKernelSize());
 		Assert.assertNull(conv.getBias());
 		Assert.assertArrayEquals("the filters were computed before setup", new double[4],
 				conv.getWeight().doubleStream().toArray(), 0.0);
 
-		Process.optimized(conv.setup()).get().run();
+		Process.optimized(block.setup()).get().run();
 		Assert.assertArrayEquals(new double[] {1.2, 1.6, 0.0, 3.0},
 				conv.getWeight().doubleStream().toArray(), 1e-6);
 
-		conv.destroy();
+		block.destroy();
 		Assert.assertNull("the computed filters outlived their owner", conv.getWeight().getMem());
 		Assert.assertArrayEquals("the stored direction survives destroy", new double[] {3, 4, 0, 5},
 				dict.require("conv.weight_v").doubleStream().toArray(), 0.0);
@@ -102,27 +105,28 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		map.put("up.bias", pack(9));
 		StateDictionary dict = new StateDictionary(map);
 
-		ConvolutionWeights conv = ConvolutionWeights.transposed(dict, "up");
+		WeightedBlock block = new WeightedBlock(shape(1));
+		ConvolutionWeights conv = ConvolutionWeights.transposed(block, dict, "up");
 		Assert.assertEquals(1, conv.getOutputChannels());
 		Assert.assertEquals(2, conv.getInputChannels());
 		Assert.assertEquals(2, conv.getKernelSize());
 		Assert.assertArrayEquals(new double[] {9}, conv.getBias().doubleStream().toArray(), 0.0);
 
-		Process.optimized(conv.setup()).get().run();
+		Process.optimized(block.setup()).get().run();
 		Assert.assertArrayEquals(new double[] {1.2, 1.6, 0.0, 3.0},
 				conv.getWeight().doubleStream().toArray(), 1e-6);
-		conv.destroy();
+		block.destroy();
 		Assert.assertNull("the computed filters outlived their owner", conv.getWeight().getMem());
 
 		map.put("up.bias", pack(7, 8));
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> ConvolutionWeights.transposed(new StateDictionary(map), "up"));
+				() -> ConvolutionWeights.transposed(new WeightedBlock(shape(1)), new StateDictionary(map), "up"));
 	}
 
 	/**
 	 * When weight-normalised parameters do not fit together, because the magnitude does not hold
-	 * one value per channel or the bias does not match, the filters already allocated for them are
-	 * released: nobody holds the object whose construction failed.
+	 * one value per channel or the bias does not match, the filters already allocated for them
+	 * belong to the block all the same, and are released with it.
 	 */
 	@Test(timeout = 60000)
 	public void rejectedNormalisedGroupsReleaseTheirFilters() {
@@ -138,7 +142,9 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		for (Map<String, PackedCollection> map : List.of(wrongMagnitude, wrongBias)) {
 			StateDictionary dict = new StateDictionary(map);
 			Set<NativeRef<?>> baseline = allocatedBlocks();
-			Assert.assertThrows(IllegalArgumentException.class, () -> new ConvolutionWeights(dict, "conv"));
+			WeightedBlock block = new WeightedBlock(shape(1));
+			Assert.assertThrows(IllegalArgumentException.class, () -> new ConvolutionWeights(block, dict, "conv"));
+			block.destroy();
 			Assert.assertEquals(map.keySet() + " left memory allocated", 0, allocatedSince(baseline));
 		}
 	}
@@ -152,17 +158,17 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 		Map<String, PackedCollection> missing = new HashMap<>();
 		missing.put("other.weight", pack(1, 2).reshape(1, 1, 2));
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> new ConvolutionWeights(new StateDictionary(missing), "conv"));
+				() -> new ConvolutionWeights(new WeightedBlock(shape(1)), new StateDictionary(missing), "conv"));
 
 		Map<String, PackedCollection> flat = new HashMap<>();
 		flat.put("conv.weight", pack(1, 2, 3, 4).reshape(2, 2));
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> new ConvolutionWeights(new StateDictionary(flat), "conv"));
+				() -> new ConvolutionWeights(new WeightedBlock(shape(1)), new StateDictionary(flat), "conv"));
 
 		Map<String, PackedCollection> wrongBias = new HashMap<>();
 		wrongBias.put("conv.weight", pack(1, 2, 3, 4).reshape(2, 1, 2));
 		wrongBias.put("conv.bias", pack(1, 2, 3));
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> new ConvolutionWeights(new StateDictionary(wrongBias), "conv"));
+				() -> new ConvolutionWeights(new WeightedBlock(shape(1)), new StateDictionary(wrongBias), "conv"));
 	}
 }

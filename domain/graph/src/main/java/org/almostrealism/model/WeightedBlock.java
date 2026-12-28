@@ -17,11 +17,9 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.layers.ConvolutionWeights;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,22 +30,21 @@ import java.util.function.Supplier;
  * A {@link SequentialBlock} whose layers are built over weights that the block creates for them:
  * the randomly drawn weights of an untrained layer, or the effective weight a weight-normalized
  * convolution computes from its stored magnitude and direction. The layers borrow those weights,
- * so the block is their owner. It allocates a weight through {@link #weight}, or takes over the
- * parameters of a convolution through {@link #own}, computes their values during
- * {@link #setup()}, ahead of the setup of its children, and releases them when it is
- * {@link #destroy() destroyed}.
+ * so the block is their owner. It allocates every one of them itself, through {@link #weight},
+ * computes their values during {@link #setup()}, ahead of the setup of its children, and releases
+ * them when it is {@link #destroy() destroyed}.
  *
- * <p>Only what the block creates or is given to own belongs to it. A weight a caller already
- * holds, such as a checkpoint tensor, is passed to the layers directly and stays the caller's, and
- * state that outlives one forward pass, such as an attention cache, is allocated and owned by the
- * caller of the model that reads it.</p>
+ * <p>Only what the block creates belongs to it, and nothing can be handed to it to look after. A
+ * weight a caller already holds, such as a checkpoint tensor, is passed to the layers directly and
+ * stays the caller's, and state that outlives one forward pass, such as an attention cache, is
+ * allocated and owned by the caller of the model that reads it.</p>
  */
 public class WeightedBlock extends SequentialBlock {
-	/** The weights created through {@link #weight} and the parameters given to {@link #own}, in order. */
+	/** The weights created through {@link #weight}, in order. */
 	@Owned
-	private List<Destroyable> parts = new ArrayList<>();
+	private List<PackedCollection> created = new ArrayList<>();
 
-	/** The operations that compute the values of {@link #parts}, in the same order. */
+	/** The operations that compute the values of the {@link #created} weights, in the same order. */
 	private final List<Supplier<Runnable>> initialization = new ArrayList<>();
 
 	/**
@@ -72,45 +69,22 @@ public class WeightedBlock extends SequentialBlock {
 	 */
 	public PackedCollection weight(TraversalPolicy shape,
 								   Function<PackedCollection, Supplier<Runnable>> initialization) {
-		if (parts == null) {
+		if (created == null) {
 			throw new IllegalStateException("Cannot create a weight for a destroyed block");
 		}
 
 		PackedCollection weight = new PackedCollection(shape);
-		parts.add(weight);
+		created.add(weight);
 		weight.clear();
 		this.initialization.add(initialization.apply(weight));
 		return weight;
 	}
 
 	/**
-	 * Takes ownership of the parameters of a convolution that layers of this block are built over.
-	 * Their {@link ConvolutionWeights#setup() setup}, which computes the filters of a
-	 * weight-normalized convolution, becomes part of this block's {@link #setup()}, and they are
-	 * released with this block. A block owns the weights of its layers and nothing else, so no
-	 * other kind of object can be given to it.
-	 *
-	 * @param convolution the parameters, which nothing else may release from here on
-	 * @return {@code convolution}
-	 * @throws IllegalStateException if this block has been destroyed, in which case the parameters
-	 *                               remain the caller's
-	 */
-	public ConvolutionWeights own(ConvolutionWeights convolution) {
-		if (parts == null) {
-			throw new IllegalStateException("Cannot give parameters to a destroyed block");
-		}
-
-		parts.add(convolution);
-		initialization.add(convolution.setup());
-		return convolution;
-	}
-
-	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Computes the values of every {@link #weight weight} this block created and of the
-	 * convolution parameters it {@link #own owns}, in the order they were added, and then runs the
-	 * setup of each child block.</p>
+	 * <p>Computes the values of every {@link #weight weight} this block created, in the order they
+	 * were created, and then runs the setup of each child block.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
@@ -123,8 +97,7 @@ public class WeightedBlock extends SequentialBlock {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also releases the weights this block created and the parameters it owns, and forgets how
-	 * to initialize them.</p>
+	 * <p>Also releases the weights this block created, and forgets how to initialize them.</p>
 	 */
 	@Override
 	public void destroy() {

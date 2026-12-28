@@ -25,7 +25,6 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.CellularLayer;
-import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
@@ -197,31 +196,26 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * Parameters given to {@link WeightedBlock#own} are computed by the block's setup, here filters
-	 * {@code g * v / ||v||} with a norm of 5 and a magnitude of 2, and released with the block,
-	 * while the magnitude and direction it borrows are not. A destroyed block refuses
-	 * parameters, which then stay the caller's.
+	 * The filters of a weight-normalized convolution are a weight of its block: computed by the
+	 * block's setup, here {@code g * v / ||v||} with a norm of 5 and a magnitude of 2, and released
+	 * with the block, while the magnitude and direction it borrows are not. A destroyed block
+	 * refuses to create them.
 	 */
 	@Test(timeout = 60000)
-	public void ownedPartIsSetUpAndReleasedWithTheBlock() {
+	public void weightNormalizedFiltersAreSetUpAndReleasedWithTheBlock() {
 		PackedCollection g = pack(2.0).reshape(1, 1, 1);
 		PackedCollection v = pack(3.0, 4.0).reshape(1, 1, 2);
 		WeightedBlock block = new WeightedBlock(shape(SIZE));
-		ConvolutionWeights conv = ConvolutionWeights.weightNormalized(g, v, null, false);
-		PackedCollection filters = conv.getWeight();
-		Assert.assertSame(conv, block.own(conv));
+		PackedCollection filters = block.weight(v.getShape(), w -> weightNorm(g, v, w));
 		Assert.assertArrayEquals(new double[2], filters.toArray(), 0.0);
 
 		Destroyable.runOnce(Process.optimized(block.setup()).get());
 		Assert.assertArrayEquals(new double[] { 1.2, 1.6 }, filters.toArray(), 1e-6);
 
 		block.destroy();
-		Assert.assertTrue("the owned part was not released", filters.isDestroyed());
-
-		ConvolutionWeights refused = ConvolutionWeights.weightNormalized(g, v, null, false);
-		Assert.assertThrows(IllegalStateException.class, () -> block.own(refused));
-		Assert.assertFalse("a refused part was released", refused.getWeight().isDestroyed());
-		refused.destroy();
+		Assert.assertTrue("the filters were not released", filters.isDestroyed());
+		Assert.assertThrows(IllegalStateException.class,
+				() -> block.weight(v.getShape(), w -> weightNorm(g, v, w)));
 
 		for (PackedCollection supplied : List.of(g, v)) {
 			Assert.assertFalse(supplied.isDestroyed());
@@ -230,17 +224,17 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * A {@link Model} built over a {@link WeightedBlock} chain computes the parts that chain owns
+	 * A {@link Model} built over a {@link WeightedBlock} chain computes the weights that chain created
 	 * during the model's setup and releases them with the model, as it does the layers added to
 	 * it. A chain that already holds blocks is refused, since the model's shape starts from it.
 	 */
 	@Test(timeout = 60000)
-	public void modelOverWeightedChainSetsUpAndReleasesItsParts() {
+	public void modelOverWeightedChainSetsUpAndReleasesItsWeights() {
 		PackedCollection g = pack(2.0).reshape(1, 1, 1);
 		PackedCollection v = pack(3.0, 4.0).reshape(1, 1, 2);
 		WeightedBlock chain = new WeightedBlock(shape(SIZE));
 		Model model = new Model(chain, null);
-		PackedCollection filters = chain.own(ConvolutionWeights.weightNormalized(g, v, null, false)).getWeight();
+		PackedCollection filters = chain.weight(v.getShape(), w -> weightNorm(g, v, w));
 		CellularLayer layer = layer();
 		PackedCollection layerWeight = layer.getWeights().get(0);
 		model.add(layer);
@@ -250,7 +244,7 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		Assert.assertArrayEquals(new double[] { 1.2, 1.6 }, filters.toArray(), 1e-6);
 
 		model.destroy();
-		Assert.assertTrue("the chain's part was not released", filters.isDestroyed());
+		Assert.assertTrue("the chain's weight was not released", filters.isDestroyed());
 		Assert.assertTrue("the layer was not released", layerWeight.isDestroyed());
 
 		SequentialBlock occupied = new SequentialBlock(shape(SIZE));
