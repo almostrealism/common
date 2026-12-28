@@ -34,9 +34,12 @@ network (``test_dispatch_conflict_resolution.py``):
   controller already knows about handled automatically (off by default, where
   every dirty branch is registered on demand);
 - a pull request whose branch belongs to a **workstream another repository
-  owns** is skipped: this repository is only a dependent there, and the owning
-  repository's job resolves both sides, matching how auto-review stands down
-  (the controller's ``matchedAsDependentRepo``);
+  owns** (the controller's ``matchedAsDependentRepo``: a companion branch) is
+  worked through that owning workstream and no other: its in-flight check below
+  is made on the owner, and the controller dispatches the submission on the
+  owner, with this repository as the job's checkout. Nothing is registered for
+  this repository, and when the controller cannot name one owner it refuses the
+  registration and the pull request is skipped (``register-failed``);
 - a workstream that already has a **job pending or running**
   (``workstream-idle.sh``) is skipped, so a second agent is not started beside
   the first;
@@ -314,8 +317,10 @@ class Controller:
         """Find-or-create the branch's workstream, returning
         ``(workstream_id, matched_as_dependent)``. ``matched_as_dependent`` is
         true when the branch's workstream is owned by another repository and
-        this one only lists it as a dependent — the case the owning repository's
-        job resolves. Returns ``(None, False)`` when the controller could not be
+        this one only lists it as a dependent — the workstream id is then the
+        owner's, through which the branch is worked; an owner answered without a
+        usable id gives ``(None, True)``, which dispatches nothing. Returns
+        ``(None, False)`` when the controller could not be
         reached or answered an error, and reports why with a warning (the HTTP
         status or the exception, never the service-token credential) rather than
         skipping the pull request silently. The answer is read strictly so a
@@ -584,13 +589,15 @@ def _dispatch_one(github, controller, repo, pr, branch, poll_attempts, sleep,
             skip(branch, "unregistered")
             return
 
+    # A companion branch is worked through its owning workstream: the in-flight
+    # check is on the owner, and the controller dispatches the job there.
     workstream_id, matched_dependent = controller.register(branch)
-    if matched_dependent:
-        skip(branch, "dependent-repo")
-        return
     if workstream_id is None:
         skip(branch, "register-failed")
         return
+    if matched_dependent:
+        log("::notice::%s belongs to workstream %s of another repository; "
+            "conflict resolution goes through it" % (branch, workstream_id))
     if not controller.idle(workstream_id):
         skip(branch, "in-flight")
         return
