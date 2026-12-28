@@ -57,12 +57,21 @@
 #                       is cloned from it — hence the SSH form, matching
 #                       submit-agent-job.sh.
 #
+# A branch that a workstream of another repository carries as a dependent
+# repository (a companion branch) is that workstream's: the controller answers
+# with it (`matchedAsDependentRepo`) and registers nothing, and this script then
+# applies none of the settings above to it — they describe this repository's
+# work, not the owner's. When the owner cannot be determined (several live
+# owners, or only archived ones) the controller refuses with a 400 naming them,
+# and this script fails: nothing is registered beside an owner.
+#
 # Exit codes:
 #   0 - registration succeeded
 #   1 - registration failed
 #
 # Outputs (to stdout, and to $GITHUB_OUTPUT when set):
-#   workstream_id=<id>   (on success)
+#   workstream_id=<id>   (on success; the owning workstream for a companion branch)
+#   companion=true       (only for a companion branch)
 
 set -euo pipefail
 
@@ -171,6 +180,16 @@ fi
 
 WORKSTREAM_ID=$(echo "$BODY" | jq -r '.workstreamId // empty')
 EXISTING=$(echo "$BODY" | jq -r '.existing // false')
+
+if [ "$(echo "$BODY" | jq -r '.matchedAsDependentRepo // false')" = "true" ]; then
+    echo "::notice::Branch ${BRANCH} belongs to workstream ${WORKSTREAM_ID} of another repository, which carries this repository as a dependent; nothing was registered and its settings were left unchanged"
+    echo "workstream_id=$WORKSTREAM_ID"
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "workstream_id=$WORKSTREAM_ID" >> "$GITHUB_OUTPUT"
+        echo "companion=true" >> "$GITHUB_OUTPUT"
+    fi
+    exit 0
+fi
 
 # If the workstream already existed, registration returned it unchanged, so
 # the planning document and tracker roles are applied with an update.
