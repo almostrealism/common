@@ -17,10 +17,12 @@
 package io.almostrealism.collect.test;
 
 import io.almostrealism.collect.Algebraic;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionSumComputation;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestSuiteBase;
@@ -148,5 +150,15 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		Assert.assertFalse(Algebraic.isConstant(1.0, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4))));
 		Assert.assertFalse(Algebraic.getConstant(
 				new ReshapeProducer(shape(2, 2), cp(new PackedCollection(shape(4))))).isPresent());
+	}
+
+	/**
+	 * A {@link ReshapeProducer} whose explicit shape carries an ordering of its own reports no
+	 * constant, even when the producer it reshapes is one.
+	 */
+	@Test(timeout = 30000)
+	public void orderedReshapeReportsNoConstant() {
+		TraversalPolicy reversed = shape(4).withOrder(SplitIndexTraversalOrdering.of(3, 2, 1, 0));
+		Assert.assertFalse(Algebraic.getConstant(new ReshapeProducer(reversed, c(2.5).repeat(4))).isPresent());
 	}
 }

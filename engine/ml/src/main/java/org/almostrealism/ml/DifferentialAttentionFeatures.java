@@ -527,10 +527,7 @@ public interface DifferentialAttentionFeatures extends AttentionFeatures {
 
 		TraversalPolicy shape = shape(lambda);
 		if (shape.equalsIgnoreAxis(shape(batchSize, heads))) return lambda;
-		if (shape.getTotalSize() == heads) {
-			CollectionProducer perHead = c(lambda).reshape(heads);
-			return batchSize == 1 ? perHead.reshape(batchSize, heads) : perHead.repeat(0, batchSize);
-		}
+		if (shape.getTotalSize() == heads) return c(lambda).reshape(heads).repeat(0, batchSize);
 
 		throw new IllegalArgumentException("Differential attention requires one lambda per head, ["
 				+ heads + "] or [" + batchSize + ", " + heads + "], got " + shape);
