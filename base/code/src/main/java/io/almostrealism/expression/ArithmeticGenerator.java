@@ -227,7 +227,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	/**
 	 * Divides this arithmetic generator by another expression.
 	 * <p>
-	 * This method performs several optimizations when the operand is a constant value:
+	 * This method performs several optimizations when the operand is an integer constant:
 	 * </p>
 	 * <ul>
 	 *   <li>If the generator's upper bound is less than the divisor (and non-negative),
@@ -237,8 +237,9 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *       by the remaining factor, leaving only the sign of the scale</li>
 	 * </ul>
 	 * <p>
-	 * For non-constant operands or when optimizations don't apply, falls back to
-	 * creating a {@link Quotient} expression.
+	 * For any other operand or when optimizations don't apply, falls back to creating a
+	 * {@link Quotient} expression. A floating-point constant is such an operand even when it is
+	 * integral, since the result keeps the fraction that an integer division would drop.
 	 * </p>
 	 *
 	 * @param operand the expression to divide this generator by
@@ -248,7 +249,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	public Expression<? extends Number> divide(Expression<?> operand) {
 		OptionalLong d = operand.longValue();
 
-		if (d.isPresent()) {
+		if (d.isPresent() && !operand.isFP()) {
 			long bound = upperBound().orElse(Long.MAX_VALUE);
 
 			if (!isPossiblyNegative() && bound < d.getAsLong()) {

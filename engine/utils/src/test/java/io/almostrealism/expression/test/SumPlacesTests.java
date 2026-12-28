@@ -282,6 +282,31 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that a generator, or the quotient it scales, divided by a floating-point constant is a
+	 * floating-point quotient that keeps its fraction, even when the constant is integral: neither
+	 * a divisor above every value of the generator, nor one that divides its scale, nor one that
+	 * its scale divides makes the division an integer one.
+	 */
+	@Test(timeout = 30000)
+	public void floatingPointDivisorKeepsFraction() {
+		KernelIndex k = kernel();
+
+		for (int scale : new int[] { 1, 3, 6 }) {
+			Expression<?> generator = ArithmeticGenerator.create(k, scale, 4, 16);
+
+			for (double divisor : new double[] { 2.0, 3.0, 12.0, 100.0 }) {
+				Expression<?> e = generator.divide(divisor);
+				Assert.assertTrue(scale + " / " + divisor, e.isFP());
+
+				for (int i = 0; i < 16; i++) {
+					Assert.assertEquals(scale * (i / 4) / divisor,
+							e.value(new IndexValues().put(k, i)).doubleValue(), 1e-12);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Tests that the coefficients of like integer terms are added exactly, beyond the integers
 	 * that a double can represent.
 	 */
