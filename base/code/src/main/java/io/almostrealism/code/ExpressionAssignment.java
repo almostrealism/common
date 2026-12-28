@@ -17,15 +17,25 @@
 package io.almostrealism.code;
 
 import io.almostrealism.compute.PhysicalScope;
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
+import io.almostrealism.expression.RepeatingTerms;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.expression.Sum;
 import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ReadPositions;
+import io.almostrealism.scope.Repeated;
+import io.almostrealism.scope.Scope;
+import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * A statement that assigns an expression value to a destination expression.
@@ -125,6 +135,74 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	public ExpressionAssignment<T> replaceComputed(Expression<?> target, Expression<?> replacement) {
 		if (!computes(target)) return this;
 		return create(getDestination(), getExpression().replace(target, replacement));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The sum is accumulated in a local variable that starts at zero. When its
+	 * {@link RepeatingTerms terms repeat}, a {@link Repeated loop} adds one group of them in each
+	 * iteration, so that the generated code does not grow with the number of terms. The terms
+	 * before and after the repetition, or all of them when there is none, are added by statements
+	 * of at most {@link ScopeSettings#maxSumTerms} terms. The terms are added in the order the sum
+	 * lists them, except that each {@link Sum} created on the way combines equal terms among its
+	 * first few, as the sum itself did.</p>
+	 *
+	 * <p>The destination is assigned last, from an expression that refers to the variable, so a
+	 * sum that reads its own destination reads the value from before the assignment. A
+	 * {@link #isDeclaration() declaration} is not divided, because the statements that follow it
+	 * refer to the variable it declares.</p>
+	 */
+	@Override
+	public <S> Optional<Scope<S>> divideWideSum(String name) {
+		Expression<?> sum = declaration ? null :
+				Sum.findWide(getExpression(), ScopeSettings.maxSumTerms).orElse(null);
+		if (sum == null) return Optional.empty();
+
+		List<Expression<?>> terms = sum.getChildren();
+		RepeatingTerms repeating = RepeatingTerms.of(terms, ScopeSettings.maxSumTerms / 2).orElse(null);
+		StaticReference<?> total = new StaticReference<>((Class) sum.getType(), name + "_sum");
+
+		Scope<S> scope = new Scope<>(name);
+		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
+		appendAdditions(total, repeating == null ? terms : repeating.getLeading(), scope);
+
+		Scope<S> store = new Scope<>(name + "_store");
+
+		if (repeating != null) {
+			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
+			Scope<S> body = new Scope<>(name + "_body");
+			appendAdditions(total, repeating.getTerms(iteration), body);
+
+			Repeated<S> loop = new Repeated<>(name + "_loop",
+					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
+			loop.add(body);
+			scope.add(loop);
+			appendAdditions(total, repeating.getTrailing(), store);
+		}
+
+		store.getStatements().add(replaceComputed(sum, total));
+		scope.add(store);
+		return Optional.of(scope);
+	}
+
+	/**
+	 * Appends statements to a scope that add terms to a total, in order, none of them a sum of more
+	 * than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
+	 *
+	 * @param total the variable the terms are added to
+	 * @param terms the terms, possibly none
+	 * @param scope the scope the statements are appended to
+	 */
+	private static void appendAdditions(StaticReference<?> total, List<Expression<?>> terms, Scope<?> scope) {
+		int step = ScopeSettings.maxSumTerms - 1;
+
+		for (int i = 0; i < terms.size(); i += step) {
+			List<Expression<?>> operands = new ArrayList<>();
+			operands.add(total);
+			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
+			scope.getStatements().add(new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
+		}
 	}
 
 	/**

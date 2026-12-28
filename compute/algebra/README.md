@@ -615,6 +615,13 @@ single-precision members to fill a 128-byte cache line per iteration. A group wh
 span several members keeps one step per iteration: a convolution over 1024 channels with a kernel of
 7 compiles to a loop of 1024 iterations of 7 products instead of a single sum of 7168 products.
 
+A sum that no reduction declares, such as `add(operands)` of thousands of operands, is recognized
+from its terms instead. When a value a kernel assigns contains a sum of more than
+`ScopeSettings.maxSumTerms` terms, `Scope.simplify` has the assignment divide it
+(`ExpressionAssignment.divideWideSum`): if the terms repeat a group whose integer constants advance
+evenly (`RepeatingTerms`), a loop over the groups accumulates it, and otherwise several statements of
+at most that many terms do. Either adds the terms in the order the sum lists them.
+
 See [relation/README.md](../../base/relation/README.md) for comprehensive Process optimization documentation.
 
 ---

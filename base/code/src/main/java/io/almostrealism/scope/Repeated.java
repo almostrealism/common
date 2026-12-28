@@ -267,7 +267,7 @@ public class Repeated<T> extends Scope<T> {
 		for (Statement s : getStatements()) { w.println(s); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
-		for (Scope v : getChildren()) { v.write(w); }
+		writeChildren(w);
 		w.println(getIndex().getName() + " = " + getIndex().getName() + " + " + interval.getExpression(w.getLanguage()) + ";");
 		w.println("}");
 

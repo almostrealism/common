@@ -27,6 +27,7 @@ import io.almostrealism.scope.Variable;
 import io.almostrealism.scope.VariableReferenceSupport;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -256,5 +257,22 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 */
 	default Statement<?> replaceComputed(Expression<?> target, Expression<?> replacement) {
 		return this;
+	}
+
+	/**
+	 * Returns a scope that does what this statement does in several smaller statements, when the
+	 * value it computes contains a floating-point sum of more than
+	 * {@link io.almostrealism.scope.ScopeSettings#maxSumTerms} terms.
+	 *
+	 * <p>This default returns nothing: a statement that does not say otherwise is left as it
+	 * is.</p>
+	 *
+	 * @param name the name of the scope, from which its variables are named
+	 * @param <S>  the return type of the scope
+	 * @return the scope that takes the place of this statement, or empty if it needs none
+	 * @see io.almostrealism.scope.Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)
+	 */
+	default <S> Optional<Scope<S>> divideWideSum(String name) {
+		return Optional.empty();
 	}
 }

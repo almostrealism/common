@@ -212,10 +212,14 @@ public class MetalProgram implements OperationInfo, Signature, Destroyable, Cons
 	 * {@link MTLComputePipelineState#threadExecutionWidth() execution width} differs from the
 	 * lanes is released and refused.</p>
 	 *
+	 * <p>Metal generates the machine code of a function when its pipeline is created, so the compiler
+	 * can fail here for a function that {@link #compile()} accepted. It then returns no pipeline, and
+	 * encoding a dispatch without one ends the process, so the failure is reported here instead.</p>
+	 *
 	 * @return New {@link MTLComputePipelineState} for the compiled function
-	 * @throws HardwareException if program has not been compiled, or if its kernel assigns several
-	 *                           lanes to each work item and the pipeline's SIMD groups have a
-	 *                           different number of threads
+	 * @throws HardwareException if program has not been compiled, if Metal cannot create the pipeline,
+	 *                           or if its kernel assigns several lanes to each work item and the
+	 *                           pipeline's SIMD groups have a different number of threads
 	 */
 	public MTLComputePipelineState newComputePipelineState() {
 		if (function == null) {
@@ -223,6 +227,10 @@ public class MetalProgram implements OperationInfo, Signature, Destroyable, Cons
 		}
 
 		MTLComputePipelineState pipeline = device.newComputePipelineState(function);
+
+		if (pipeline.getNativePointer() == 0) {
+			throw new HardwareException("Failed to create a pipeline for " + func);
+		}
 
 		if (laneCount > 1 && pipeline.threadExecutionWidth() != laneCount) {
 			int width = pipeline.threadExecutionWidth();

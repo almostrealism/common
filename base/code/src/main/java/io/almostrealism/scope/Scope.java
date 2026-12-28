@@ -59,6 +59,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * A {@link Scope} is the primary container for executable code elements in the Almost Realism
@@ -250,19 +251,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			throw new IllegalArgumentException();
 	}
 
-	/**
-	 * Returns the unique name identifier for this scope.
-	 *
-	 * @return the scope name, or null if not set
-	 */
+	/** Returns the unique name identifier for this scope, or null if not set. */
 	@Override
 	public String getName() { return name; }
 
-	/**
-	 * Sets the unique name identifier for this scope.
-	 *
-	 * @param name the scope name to set
-	 */
+	/** Sets the unique name identifier for this scope. */
 	@Override
 	public void setName(String name) { this.name = name; }
 
@@ -285,26 +278,14 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		return metadata;
 	}
 
-	/**
-	 * Sets the operation metadata for this scope.
-	 *
-	 * @param metadata the operation metadata to associate with this scope
-	 */
+	/** Sets the operation metadata for this scope. */
 	public void setMetadata(OperationMetadata metadata) { this.metadata = metadata; }
 
-	/**
-	 * Returns the list of compute requirements for this scope.
-	 *
-	 * @return the compute requirements, or null if none specified
-	 */
+	/** Returns the compute requirements of this scope, or null if none are specified. */
 	@Override
 	public List<ComputeRequirement> getComputeRequirements() { return requirements; }
 
-	/**
-	 * Sets the compute requirements for this scope.
-	 *
-	 * @param requirements the list of hardware/compute constraints
-	 */
+	/** Sets the compute requirements for this scope. */
 	public void setComputeRequirements(List<ComputeRequirement> requirements) { this.requirements = requirements; }
 
 	/**
@@ -510,25 +491,13 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	@Deprecated
 	public void setKernelChildren(Set<KernelIndexChild> kernelChildren) { this.kernelChildren = kernelChildren; }
 
-	/**
-	 * Returns the performance metrics associated with this scope.
-	 *
-	 * @return the mutable list of metrics
-	 */
+	/** Returns the performance metrics associated with this scope. */
 	public List<Metric> getMetrics() { return metrics; }
 
-	/**
-	 * Checks whether this scope is embedded within another scope as a required dependency.
-	 *
-	 * @return true if this scope is embedded, false otherwise
-	 */
+	/** Checks whether this scope is embedded within another scope as a required dependency. */
 	public boolean isEmbedded() { return embedded; }
 
-	/**
-	 * Sets whether this scope is embedded within another scope as a required dependency.
-	 *
-	 * @param embedded true to mark this scope as embedded
-	 */
+	/** Sets whether this scope is embedded within another scope as a required dependency. */
 	public void setEmbedded(boolean embedded) { this.embedded = embedded; }
 
 	/**
@@ -813,14 +782,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			return Collections.emptyList();
 		}
 
-		// Because of the fact that child scopes have dependencies which are included in
-		// the dependencies of the parent scope, this conversion must be depth first.
-		// This gives the scope where the dependency originated the opportunity to
-		// converted it into a dependency, rather than converting everything into a
-		// required scope at the top level which will often not preserve the expected
-		// order of execution of those requirements, unless somehow the dependency list
-		// is coincidentally in the correct order
-
+		// Children first, so a dependency is converted by the scope where it originated, which
+		// preserves the order the required scopes must run in
 		List<String> convertedScopes = new ArrayList<>();
 		stream().map(tScope -> tScope.convertArgumentsToRequiredScopes(context))
 				.flatMap(List::stream).forEach(convertedScopes::add);
@@ -834,21 +797,15 @@ public class Scope<T> extends ArrayList<Scope<T>>
 				.map(arg -> {
 					Variable<?, ?> var = arg.getVariable();
 
-					// Argument references may be Computations, but they cannot
-					// be converted to required scopes because they refer directly
-					// to data passed into evaluation of the compiled Scope
+					// An argument reference stands for data passed into the compiled Scope
 					if (var.getProducer() instanceof ProducerArgumentReference) {
 						return Collections.singletonList(arg);
 					}
 
 					Computation computation = null;
 
-					// If the argument variable is produced by a computation, or is
-					// produced by something that delegates to a computation, it
-					// should be converted to a required scope
-					// DynamicProducers are excluded, however, because it is not
-					// generally possible to generate a Scope from a producer
-					// that is powered by a Function, as most are
+					// A variable produced by a computation, or by a delegate to one, is converted,
+					// except for a DynamicProducer, whose Function cannot generally become a Scope
 					if (var.getProducer() instanceof Computation &&
 							!(var.getProducer() instanceof DynamicProducer)) {
 						computation = (Computation) var.getProducer();
@@ -865,36 +822,28 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						return Collections.singletonList(arg);
 					}
 
-					// If the computation has already been converted,
-					// skip over it
 					if (convertedComputations.contains(computation)) {
 						return Collections.emptyList();
 					}
 
-					// If the variable in fact refers to this Scope, it should not be
-					// recursively made into a requirement of itself
-					// Function names are globally unique, making this detection possible
-					// but there is perhaps a better way than string comparison eventually
+					// A variable that refers to this Scope is not a requirement of it (function names
+					// are globally unique, though there may be a better way than comparing them)
 					Scope<?> s = computation.getScope(context);
 					if (s.getName() != null && s.getName().equals(getName())) {
 						return Collections.singletonList(arg);
 					}
 
-					// If the computation produces a Scope that was already
-					// converted by a child scope, skip over it
+					// Already converted by a child scope
 					if (convertedScopes.contains(s.getName())) {
 						return Collections.singletonList(arg);
 					}
 
-					// If the Scope contains this Scope, it should not be
-					// recursively made into a requirement of itself
+					// A Scope that contains this one cannot be a requirement of it
 					if (s.contains(this)) {
 						return Collections.singletonList(arg);
 					}
 
-					// If the Scope has ComputeRequirements that are not
-					// included in this Scope, it should not be included
-					// as it may need to target a different computing device
+					// Requirements this Scope lacks may need a different computing device
 					if (s.getComputeRequirements() != null &&
 							s.getComputeRequirements().stream().anyMatch(r -> !includesComputeRequirement(r))) {
 						return Collections.singletonList(arg);
@@ -906,9 +855,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						return Collections.singletonList(arg);
 					}
 
-					// Recursively convert the required Scope's arguments
-					// into required scopes themselves
-					// s.convertArgumentsToRequiredScopes();
 					convertedScopes.addAll(s.convertArgumentsToRequiredScopes(context));
 
 					// Inline the scope, otherwise call it ahead of this scope's content
@@ -924,8 +870,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 						convertedComputations.add(computation);
 						convertedScopes.add(s.getName());
 
-						// Dependencies will be covered by inspecting the required scope,
-						// so no need to add them here
+						// Its dependencies are found by inspecting the required scope
 						return Collections.emptyList();
 					}
 				})
@@ -1013,9 +958,37 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		}
 
 		for (Statement s : getStatements()) { w.println(s); }
-		for (Scope s : getChildren()) { s.write(w); }
+		writeChildren(w);
 		for (Metric m : getMetrics()) { w.println(m); }
 		w.flush();
+	}
+
+	/**
+	 * Writes the children of this scope in order. A child that declares a name an earlier child
+	 * also declares, as the second scope of an operation listed twice does, is written in a block
+	 * of its own, since a block may declare a name only once.
+	 *
+	 * @param w the writer to use
+	 */
+	protected void writeChildren(CodePrintWriter w) {
+		Set<String> declared = new HashSet<>();
+
+		for (Scope<?> child : getChildren()) {
+			Set<String> names = child.collectDeclaredNames();
+			boolean block = !Collections.disjoint(declared, names);
+			if (block) w.println("{");
+			child.write(w);
+			if (block) w.println("}");
+			declared.addAll(names);
+		}
+	}
+
+	/** Returns the name of every variable and array that this scope and its descendants declare. */
+	private Set<String> collectDeclaredNames() {
+		List<ArrayVariable<?>> arrays = new ArrayList<>();
+		appendDeclaredArrays(arrays);
+		return Stream.concat(arrays.stream().map(Variable::getName),
+				collectDeclarations().stream().map(ExpressionAssignment::getDeclaredName)).collect(Collectors.toSet());
 	}
 
 	/**
@@ -1039,9 +1012,14 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		scope.getParameters().addAll(getParameters());
 
 		UnaryOperator simplification = simplification(context);
-		scope.getStatements().addAll(processReplacements((List) getStatements().stream()
-						.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
-								: simplification.apply(s)).collect(Collectors.toList()),
+		List<Statement<?>> simplified = (List) getStatements().stream()
+				.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
+						: simplification.apply(s)).collect(Collectors.toList());
+		List<Scope<T>> divided = divideWideSums(simplified);
+		scope.getChildren().addAll(0, divided.stream()
+				.map(s -> s.simplify(context, depth + 1)).collect(Collectors.toList()));
+		scope.getStatements().addAll(processReplacements(
+				simplified.subList(0, simplified.size() - divided.size()),
 				ExpressionCache::getCurrentFrequentExpressions));
 		scope.getMetrics().addAll(getMetrics());
 
@@ -1050,6 +1028,37 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		scope.setKernelChildren(kernelChildren);
 
 		return scope;
+	}
+
+	/**
+	 * Returns the scopes that take the place of the last of the given statements, from the first
+	 * that must be {@link Statement#divideWideSum(String) divided} because it adds too many terms.
+	 * There is one for each statement, in order, to run ahead of the children of this scope. None
+	 * are returned for a scope that is not a {@link #isSequence() sequence}, whose children do not
+	 * run once each after its statements.
+	 *
+	 * @param simplified the simplified statements of this scope
+	 * @return the scopes for the statements this scope cannot hold itself, usually none
+	 */
+	private List<Scope<T>> divideWideSums(List<Statement<?>> simplified) {
+		List<Scope<T>> divided = new ArrayList<>();
+		if (!isSequence()) return divided;
+
+		for (int i = 0; i < simplified.size(); i++) {
+			Statement<?> statement = simplified.get(i);
+			String part = getName() + "_s" + i;
+			Optional<Scope<T>> replacement = statement.divideWideSum(part);
+
+			if (replacement.isPresent()) {
+				divided.add(replacement.get());
+			} else if (!divided.isEmpty()) {
+				Scope<T> single = new Scope<>(part);
+				single.getStatements().add(statement);
+				divided.add(single);
+			}
+		}
+
+		return divided;
 	}
 
 	/**
@@ -1466,29 +1475,17 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		return Objects.equals(getName(), ((Scope) o).getName());
 	}
 
-	/**
-	 * Returns a hash code for this scope based on its name.
-	 *
-	 * @return the hash code value
-	 */
+	/** Returns a hash code for this scope based on its name. */
 	@Override
 	public int hashCode() {
 		return getName() == null ? 0 : getName().hashCode();
 	}
 
-	/**
-	 * Returns a description of this scope (its name).
-	 *
-	 * @return the scope name
-	 */
+	/** Returns a description of this scope (its name). */
 	@Override
 	public String describe() { return getName(); }
 
-	/**
-	 * Returns the console instance for logging.
-	 *
-	 * @return the scope's console
-	 */
+	/** Returns the console instance for logging. */
 	@Override
 	public Console console() { return console; }
 

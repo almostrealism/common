@@ -166,6 +166,20 @@ public class ScopeSettings {
 	public static int maxUnrolledNodes = 1 << 13;
 
 	/**
+	 * The most terms of a floating-point sum that a kernel adds in one statement, at least two. A
+	 * sum with more is accumulated by several statements instead, or by a {@link Repeated loop}
+	 * when its terms repeat (see {@link io.almostrealism.code.Statement#divideWideSum(String)}).
+	 *
+	 * <p>A sum is written as one flat chain of additions, which a compiler reads as a tree as deep
+	 * as the sum has terms and usually walks recursively. The Metal compiler of macOS 15 compiles a
+	 * chain of 4,096 terms, but fails with an internal error for one of 16,384 terms, about a million
+	 * characters of source, which those of later releases compile. The process that compiles the same
+	 * 16,384 terms for CUDA ends with a segmentation fault. The limit is well below the 4,096 terms
+	 * that all of these compile.</p>
+	 */
+	public static int maxSumTerms = 1 << 10;
+
+	/**
 	 * Returns whether the given number of consecutive elements that one kernel thread writes,
 	 * each with a value about the size of {@code value}, are written by a statement each rather
 	 * than by a single statement inside a {@link Repeated loop} over the elements.

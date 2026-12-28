@@ -218,11 +218,12 @@ JNIEXPORT jlong JNICALL Java_org_almostrealism_hardware_metal_MTL_createFunction
     MTL::CompileOptions* compileOptions = MTL::CompileOptions::alloc();
     compileOptions->setFastMathEnabled(true);
 
-    NS::Error* error;
+    // stdout belongs to the host program, which may use it as a protocol channel
+    NS::Error* error = nullptr;
     MTL::Library* library = dev->newLibrary(funcSourceStr, compileOptions, &error);
 
     if (error != nullptr) {
-        printf("Error: %s\n", error->localizedDescription()->utf8String());
+        fprintf(stderr, "Error: %s\n", error->localizedDescription()->utf8String());
     }
 
     MTL::Function* function = library->newFunction(funcNameStr);
@@ -238,11 +239,11 @@ JNIEXPORT jlong JNICALL Java_org_almostrealism_hardware_metal_MTL_createComputeP
     MTL::Device* dev = (MTL::Device*) device;
     MTL::Function* func = (MTL::Function*) function;
 
-    NS::Error* error;
+    NS::Error* error = nullptr;
     MTL::ComputePipelineState* pipeline = dev->newComputePipelineState(func, &error);
 
     if (error != nullptr) {
-        printf("Error: %s\n", error->localizedDescription()->utf8String());
+        fprintf(stderr, "Error: %s\n", error->localizedDescription()->utf8String());
     }
 
     return (jlong) pipeline;
