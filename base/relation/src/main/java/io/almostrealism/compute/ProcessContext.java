@@ -96,6 +96,11 @@ public interface ProcessContext {
 	 * them, so a decision that requires {@link ProcessReaders#hasSingleReader(Process) a
 	 * known single reader} is never made for it.</p>
 	 *
+	 * <p>The {@link ProcessReaders#observe() observations} of a pass are kept with its reader
+	 * counts, so an implementation returns the same instance for every context of a pass.
+	 * The default creates new counts on each call and is only suitable for a context whose
+	 * optimizations are not cached across passes.</p>
+	 *
 	 * @return the reader counts of the graph being optimized, never {@code null}
 	 */
 	default ProcessReaders getReaders() { return ProcessReaders.unknown(); }
