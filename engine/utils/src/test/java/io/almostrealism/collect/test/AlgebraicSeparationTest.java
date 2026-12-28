@@ -24,6 +24,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionSumComputation;
+import org.almostrealism.collect.computations.EpsilonConstantComputation;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -168,6 +169,23 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		double[] values = repeated.evaluate().toArray();
 		Assert.assertEquals(12, values.length);
 		for (double value : values) Assert.assertEquals(2.5, value, 0.0);
+	}
+
+	/**
+	 * Repeating an epsilon gives an epsilon of the repeated shape, whether it is repeated directly or
+	 * through a {@link ReshapeProducer} over it, rather than the zero its nominal value would give.
+	 */
+	@Test(timeout = 30000)
+	public void repeatKeepsAnEpsilon() {
+		TraversalPolicy expected = repeat(3, cp(new PackedCollection(shape(2, 2)))).getShape();
+
+		for (Producer<?> epsilon : List.<Producer<?>>of(
+				new EpsilonConstantComputation(shape(2, 2)),
+				new ReshapeProducer(shape(2, 2), new EpsilonConstantComputation(shape(4))))) {
+			CollectionProducer repeated = repeat(3, epsilon);
+			Assert.assertTrue(repeated instanceof EpsilonConstantComputation);
+			Assert.assertEquals(expected, repeated.getShape());
+		}
 	}
 
 	/**

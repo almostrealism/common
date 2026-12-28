@@ -627,6 +627,31 @@ public class ResamplingTransformerAssetTest extends SAMEResamplingTestBase imple
 	}
 
 	/**
+	 * A {@code 1x1} channel mapping stored without its trailing kernel dimension, which
+	 * {@link StateDictionary#requireShapes} accepts, builds the block that the weight stored at the
+	 * full {@link ResamplingConfig#weightShapes} shape builds.
+	 */
+	@Test(timeout = 300000)
+	public void mappingStoredWithoutItsKernelDimensionIsAccepted() {
+		ResamplingConfig config = slidingConfig();
+		StateDictionary weights = seededWeights(config, WEIGHT_SEED, WEIGHT_SCALE);
+		Map<String, TraversalPolicy> shapes = config.weightShapes(PREFIX);
+
+		Map<String, PackedCollection> stored = new HashMap<>();
+		shapes.keySet().forEach(key -> stored.put(key, weights.get(key)));
+		stored.computeIfPresent(PREFIX + ".mapping.weight", (key, weight) ->
+				weight.range(shape(config.getOutChannels(), config.getInChannels())));
+		StateDictionary trimmed = new StateDictionary(stored);
+		trimmed.requireShapes(shapes);
+
+		int length = 8;
+		PackedCollection input = seeded(shape(1, config.getInChannels(), length), INPUT_SEED);
+		double[] expected = values(evalBlock(transformerResamplingBlock(1, length, config, weights, PREFIX), input));
+		double[] actual = values(evalBlock(transformerResamplingBlock(1, length, config, trimmed, PREFIX), input));
+		assertClose("mapping stored without its kernel dimension", expected, actual, PARITY_TOLERANCE);
+	}
+
+	/**
 	 * Builds the asset's layer the way a caller binds it, independently of
 	 * {@link TransformerResamplingFeatures#resamplingLayerBlock}: the layer's checkpoint group, the
 	 * groups of the two feed-forward projections, an all-ones mask, a window spanning the chunk and the

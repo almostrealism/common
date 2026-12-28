@@ -264,7 +264,9 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * bias, returning the channels-first mapped output. Each tap is a {@link #resamplingLinear} matmul
 	 * over a contiguous window of {@code paddedChannelsLast}; when that input is a materialized leaf the
 	 * matmul reductions never embed the padding {@code concat}, which is what keeps the compiled kernel
-	 * bounded at full SAME dimensions.
+	 * bounded at full SAME dimensions. The weight is read at the shape
+	 * {@link ResamplingConfig#weightShapes} gives it, so a {@code 1x1} mapping stored without its
+	 * trailing kernel dimension, which {@link StateDictionary#requireShapes} accepts, is supported.
 	 *
 	 * @param paddedChannelsLast the padded channels-last sequence;
 	 *                           {@code [batch, L + 2 * (mappingKernel / 2), inChannels]}
@@ -286,7 +288,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 
 		PackedCollection weight = weights.get(keyPrefix + ".mapping.weight");
 		PackedCollection bias = weights.get(keyPrefix + ".mapping.bias");
-		CollectionProducer w = cp(weight);
+		CollectionProducer w = cp(weight.range(shape(outChannels, inChannels, kernel)));
 
 		CollectionProducer accumulated = null;
 		for (int k = 0; k < kernel; k++) {
