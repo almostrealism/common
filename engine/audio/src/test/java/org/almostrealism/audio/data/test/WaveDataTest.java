@@ -25,10 +25,13 @@ import org.almostrealism.audio.test.support.TestAudioDataFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 
 /**
@@ -419,6 +422,43 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 			data.destroy();
 			plain.delete();
 			noted.delete();
+		}
+	}
+
+	/**
+	 * A save whose frames cannot all be written reports failure, so a file cut short part way
+	 * through never counts as saved. The file is a named pipe whose reader leaves once the
+	 * frames have begun, and the audio is larger than a pipe holds.
+	 *
+	 * @throws Exception if the pipe cannot be made or its reader does not finish
+	 */
+	@Test(timeout = 30000)
+	public void saveCutShortReportsFailure() throws Exception {
+		Assume.assumeFalse("needs named pipes", System.getProperty("os.name").startsWith("Windows"));
+
+		File directory = Files.createTempDirectory("wave_pipe_").toFile();
+		File pipe = new File(directory, "pipe.wav");
+		Assert.assertEquals(0, new ProcessBuilder("mkfifo", pipe.getPath()).start().waitFor());
+
+		Thread reader = new Thread(() -> {
+			try (FileInputStream in = new FileInputStream(pipe)) {
+				in.readNBytes(4096);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		}, "wave-pipe-reader");
+		reader.setDaemon(true);
+		reader.start();
+
+		WaveData data = new WaveData(2, 40000, TEST_SAMPLE_RATE);
+
+		try {
+			Assert.assertFalse("a file cut short must not count as saved", data.save(pipe));
+			reader.join();
+		} finally {
+			data.destroy();
+			pipe.delete();
+			directory.delete();
 		}
 	}
 

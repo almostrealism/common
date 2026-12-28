@@ -334,13 +334,7 @@ whenever the tree is refreshed, so callers that need the shortcut and the
 ordinary `fileFor` path see the same answers for any identifier the tree
 holds.
 
-### Looking Up Stored Details for a File
-
-`library.getStoredDetailsForFile(path)` returns the details the library already holds
-for a file's content, and never starts an analysis: a file that has not been analysed,
-or cannot be read, gives an empty result. The `getDetailsForFile` family submits a job
-for missing details instead. Identifying a file reads it the first time its path is
-seen, so an interactive application calls either off its event thread.
+### Releasing Records
 
 A caller finished with a record it was given calls `library.release(details)`. The library
 frees the record's native memory only when no one else can still be using it, so callers

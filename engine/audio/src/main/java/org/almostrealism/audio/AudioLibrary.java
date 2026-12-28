@@ -749,24 +749,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the details already held for the content of the given file, complete or
-	 * not, and never starts an analysis: a file this library has not analysed has
-	 * none. Use {@link #getDetailsForFileNow(String)} to have missing details computed.
-	 *
-	 * <p>The content is identified by reading the file the first time its path is
-	 * seen, so an interactive caller should not call this on its event thread.</p>
-	 *
-	 * @param filePath the filesystem path to the audio file, or {@code null}
-	 * @return the held details, or empty if there are none or the file cannot be read
-	 */
-	public Optional<WaveDetails> getStoredDetailsForFile(String filePath) {
-		if (filePath == null) return Optional.empty();
-
-		String identifier = new FileWaveDataProvider(filePath).getIdentifier();
-		return identifier == null ? Optional.empty() : Optional.ofNullable(get(identifier));
-	}
-
-	/**
 	 * Returns current details for the given file path without blocking,
 	 * marking the entry as persistent if requested.
 	 *
