@@ -16,15 +16,12 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.compute.Process;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorMath;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.color.Colorable;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.Ray;
@@ -234,19 +231,17 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		CollectionProducer ray = ray(film.add(cp(location)), normalize(film).minus());
 		if (colorable == null) return ray;
 
-		Evaluable<? extends PackedCollection> position = Process.optimized(uv).get();
-		Evaluable<? extends PackedCollection> compiled =Process.optimized(ray).get();
-
-		return new DynamicCollectionProducer(shape(6), args -> {
-			updateColor(new Pair(position.evaluate(args), 0));
-			return compiled.evaluate(args);
-		});
+		return func(shape(6), inputs -> args -> {
+			updateColor(new Pair(inputs[0], 0));
+			return inputs[1];
+		}, uv, ray);
 	}
 
 	/**
 	 * Gives the {@link #setColorable(Colorable) colour receiver} the colour recorded on the film
 	 * near a position: the mean of the closest recorded pixels, weighted by the inverse of their
-	 * distances, or black when nothing has been recorded.
+	 * distances, or black when nothing has been recorded. A film without a display holds null
+	 * for each pixel that no photon has reached, and those are passed over like black ones.
 	 *
 	 * @param uv the position on the film, each coordinate in {@code [0, 1]}
 	 */
@@ -264,7 +259,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 
 			for (int ai = Math.max(0, a - 4); ai < Math.min(im.length, a + 4); ai++) {
 				for (int aj = Math.max(0, b - 4); aj < Math.min(im[ai].length, b + 4); aj++) {
-					if (c.equals(im[ai][aj])) continue;
+					if (im[ai][aj] == null || c.equals(im[ai][aj])) continue;
 
 					double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
 					d = d == 0 ? 1.0 : 1 / Math.sqrt(d);

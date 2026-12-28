@@ -33,10 +33,10 @@ import org.almostrealism.geometry.Curve;
  * {@link #intersection(Producer, Producer)}, {@link #surfaceCoordinates(Producer)} and
  * {@link #spatialCoordinates(Producer)} each build a graph over their arguments, so a volume can
  * be composed with the computation that uses it (another volume, a photon step) and optimized
- * together with it. The host forms, {@link #inside(Producer)}, {@link #intersect(Vector, Vector)},
- * {@link #getSurfaceCoords(Producer)} and {@link #getSpatialCoords(double[])}, evaluate those
- * computations for callers that decide something about a single photon on the host, such as an
- * absorber that chooses whether to keep it.</p>
+ * together with it. The host forms, {@link #inside(Producer)}, {@link #intersect(Vector, Vector)}
+ * and {@link #getSurfaceCoords(Producer)}, evaluate those computations for callers that decide
+ * something about a single photon on the host, such as an absorber that chooses whether to keep
+ * it.</p>
  *
  * <p>An intersection is shaped {@code (2)}: the distance and a flag that is {@code 1} when the
  * line meets the volume ahead of its starting point and {@code 0} when it does not, in which case
@@ -117,33 +117,10 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	/**
 	 * Evaluates {@link #surfaceCoordinates(Producer)}.
 	 *
-	 * <p>A constant position is evaluated first and read from memory, as
-	 * {@link #getSpatialCoords(double[])} reads its coordinates, so that the computation has the
-	 * same structure for every constant position and simplifications of constant operands do not
-	 * evaluate parts of it while the graph is built.</p>
-	 *
 	 * @param xyz  {x, y, z} - Position in spatial coordinates.
 	 * @return  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
 	 */
 	default double[] getSurfaceCoords(Producer<PackedCollection> xyz) {
-		Producer<PackedCollection> position = xyz.isConstant() ? cp(xyz.evaluate()) : xyz;
-		return surfaceCoordinates(position).evaluate().toArray();
-	}
-
-	/**
-	 * Evaluates {@link #spatialCoordinates(Producer)}.
-	 *
-	 * <p>The coordinates are evaluated first and read from memory rather than embedded in the
-	 * graph as constants, so the computation has the same structure whatever the coordinates
-	 * are, and simplifications of constant operands do not evaluate parts of it while the graph
-	 * is built. The evaluated coordinates are released once the result is read.</p>
-	 *
-	 * @param uv  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
-	 * @return  {x, y, z} - Position in spatial coordinates.
-	 */
-	default double[] getSpatialCoords(double[] uv) {
-		try (PackedCollection coordinates = c(uv).evaluate()) {
-			return spatialCoordinates(cp(coordinates)).evaluate().toArray();
-		}
+		return surfaceCoordinates(xyz).evaluate().toArray();
 	}
 }

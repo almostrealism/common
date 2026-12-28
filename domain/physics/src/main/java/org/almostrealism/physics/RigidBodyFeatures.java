@@ -225,9 +225,9 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		int n = shape(states).length(0);
 		int pairs = shape(contacts).length(0);
 
-		CollectionProducer point = subset(shape(pairs, 3), contacts, 0, 0);
-		CollectionProducer normal = subset(shape(pairs, 3), contacts, 0, 3);
-		CollectionProducer touching = subset(shape(pairs, 1), contacts, 0, 6);
+		CollectionProducer point = slice(1, 0, 3, contacts);
+		CollectionProducer normal = slice(1, 3, 3, contacts);
+		CollectionProducer touching = slice(1, 6, 1, contacts);
 
 		TraversalPolicy perContact = shape(pairs, 3);
 		CollectionProducer armA = point.subtract(rows(perContact, stateRow(states, LOCATION), first));

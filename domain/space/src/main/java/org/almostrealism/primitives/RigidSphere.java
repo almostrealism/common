@@ -16,6 +16,7 @@
 
 package org.almostrealism.primitives;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -108,10 +109,10 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	 */
 	protected CollectionProducer unitVertices() {
 		int count = radialSample * radialSample;
-		CollectionProducer index = integers(0, count).reshape(count, 1);
-		CollectionProducer ring = floor(index.divide(radialSample));
-		CollectionProducer theta = ring.multiply(2 * Math.PI / radialSample);
-		CollectionProducer phi = index.subtract(ring.multiply(radialSample)).multiply(2 * Math.PI / radialSample);
+		double step = 2 * Math.PI / radialSample;
+		TraversalPolicy grid = shape(radialSample, radialSample);
+		CollectionProducer theta = gridIndex(grid, 0).reshape(count, 1).multiply(step);
+		CollectionProducer phi = gridIndex(grid, 1).reshape(count, 1).multiply(step);
 		return cylindricalPoint(sin(theta), phi, cos(theta));
 	}
 	
@@ -148,7 +149,6 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 
 		if (this.light != null) this.light.setLocation(super.getLocation());
 	}
-
 
 	/**
 	 * Returns the outward normal of this sphere in the direction of the given point.

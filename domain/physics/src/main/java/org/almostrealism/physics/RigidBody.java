@@ -389,7 +389,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setMass(double mass) {
 			this.properties.get(MASS, shape(1)).fill(mass);
-			assign(cp(this.v).multiply(mass), this.p);
+			assign(cp(this.v).multiply(mass()), this.p);
 			refreshAngularMomentum();
 		}
 

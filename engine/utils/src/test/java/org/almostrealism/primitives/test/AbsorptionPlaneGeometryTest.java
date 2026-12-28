@@ -92,8 +92,8 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link Plane#getSpatialCoords(double[])} maps unit-square coordinates onto
-	 * a point expressed along the across and up axes.
+	 * {@link Plane#spatialCoordinates(io.almostrealism.relation.Producer)} maps unit-square
+	 * coordinates onto a point expressed along the across and up axes.
 	 */
 	@Test(timeout = 60000)
 	public void spatialCoords() {
@@ -102,7 +102,7 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 		plane.setWidth(4.0);
 		plane.setHeight(2.0);
 
-		double[] xyz = plane.getSpatialCoords(new double[] { 1.0, 0.0 });
+		double[] xyz = plane.spatialCoordinates(pair(1.0, 0.0)).evaluate().toArray();
 		assertEquals(2.0, xyz[0]);
 		assertEquals(1.0, xyz[1]);
 		assertEquals(0.0, xyz[2]);
@@ -110,7 +110,7 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 
 	/**
 	 * {@link Plane#getSurfaceCoords(io.almostrealism.relation.Producer)} inverts
-	 * {@link Plane#getSpatialCoords(double[])}.
+	 * {@link Plane#spatialCoordinates(io.almostrealism.relation.Producer)}.
 	 */
 	@Test(timeout = 60000)
 	public void surfaceCoords() {

@@ -176,8 +176,7 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 		double in = 1.0 / total;
 		
 		for (int i = 0; i < total; i++) {
-			double[] x = this.getSpatialCoords(new double[] {Math.random(), Math.random()});
-			Vector p = new Vector(x[0], x[1], x[2]);
+			Vector p = new Vector(spatialCoordinates(rand(shape(2))).evaluate(), 0);
 			p.addTo(this.location);
 			RGB sampleColor = this.color != null ? this.color : new RGB(1.0, 1.0, 1.0);
 			l[i] = new PointLight(p, in, sampleColor);

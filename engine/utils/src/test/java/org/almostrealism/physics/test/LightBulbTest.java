@@ -116,7 +116,7 @@ public class LightBulbTest extends TestSuiteBase {
 		assertEquals(Volume.MISS,
 				bulb.intersect(new Vector(0.0, 0.0, 5.0), new Vector(0.0, 0.0, -1.0)), 0.0);
 
-		double[] xyz = bulb.getSpatialCoords(new double[] {0.3, 0.6});
+		double[] xyz = bulb.spatialCoordinates(pair(0.3, 0.6)).evaluate().toArray();
 		double[] uv = bulb.getSurfaceCoords(vector(1.0, 2.0, 3.0));
 		assertEquals(3, xyz.length);
 		assertEquals(2, uv.length);

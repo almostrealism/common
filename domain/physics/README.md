@@ -144,8 +144,7 @@ Vector newPosition = body.getLocation();
 
 A `Volume` is a set of computations - `containment`, `intersection` (a distance and a hit
 flag), `surfaceCoordinates` and `spatialCoordinates` - that compose with the graph using them.
-`inside`, `intersect`, `getSurfaceCoords` and `getSpatialCoords` evaluate them for an absorber
-deciding about one photon on the host; `VolumeFeatures.nearest` combines the intersections of a
+`inside`, `intersect` and `getSurfaceCoords` evaluate the first three for an absorber deciding about one photon on the host; `VolumeFeatures.nearest` combines the intersections of a
 volume's parts.
 
 ## Integration

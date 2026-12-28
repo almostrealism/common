@@ -86,7 +86,7 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 	 */
 	private void assertRoundTrip(Volume<?> volume, double[][] uvs) {
 		for (double[] uv : uvs) {
-			double[] xyz = volume.getSpatialCoords(uv);
+			double[] xyz = volume.spatialCoordinates(pair(uv[0], uv[1])).evaluate().toArray();
 			double[] back = volume.getSurfaceCoords(v(new Vector(xyz)));
 			assertEquals("u for " + uv[0] + ", " + uv[1], uv[0], back[0], TOLERANCE);
 			assertEquals("v for " + uv[0] + ", " + uv[1], uv[1], back[1], TOLERANCE);
@@ -129,7 +129,7 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 	public void sphereSurfaceCoordinatesRoundTrip() {
 		SphericalVolume ball = new SphericalVolume(2.0);
 		assertRoundTrip(ball, new double[][] { {0.5, 0.5}, {0.25, 0.1}, {0.9, 0.75}, {0.1, 0.99} });
-		assertEquals(2.0, new Vector(ball.getSpatialCoords(new double[] {0.3, 0.6})).length(), TOLERANCE);
+		assertEquals(2.0, new Vector(ball.spatialCoordinates(pair(0.3, 0.6)).evaluate(), 0).length(), TOLERANCE);
 	}
 
 	/** A slab is hit at the face nearest the starting point, from either side. */

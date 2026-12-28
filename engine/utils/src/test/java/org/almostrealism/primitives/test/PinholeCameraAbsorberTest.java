@@ -21,6 +21,7 @@ import io.almostrealism.relation.Evaluable;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.color.RGB;
 import org.almostrealism.primitives.AbsorptionPlane;
 import org.almostrealism.primitives.Pinhole;
 import org.almostrealism.primitives.PinholeCameraAbsorber;
@@ -191,6 +192,34 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Once a photon is recorded on the film the receiver gets its colour, a sixth of it at the
+	 * pixel itself and half as much two pixels away. The photon at {@code (-0.5, -0.5)} falls on
+	 * pixel {@code (2, 1)}; the rest of the film, which has no display, holds no colour at all.
+	 */
+	@Test(timeout = 60000)
+	public void rayColorIsWeightedByDistanceToRecordedPixels() {
+		List<double[]> received = new ArrayList<>();
+		PinholeCameraAbsorber cam = camera();
+		cam.setLocation(new Vector(0.0, 0.0, 0.0));
+		cam.setColorable((r, g, b) -> received.add(new double[] { r, g, b }));
+
+		AbsorptionPlane film = cam.getAbsorptionPlane();
+		assertTrue(film.absorb(new Vector(-0.5, -0.5, 0.0), new Vector(0.0, 0.0, 1.0), 2.5));
+		RGB recorded = film.getImage()[2][1];
+		assertTrue(recorded.length() > 0.0);
+
+		cam.rayAt(pair(2.0, 1.0), pair(4.0, 4.0)).evaluate();
+		cam.rayAt(pair(2.0, 3.0), pair(4.0, 4.0)).evaluate();
+
+		assertEquals(2, received.size());
+		double[] expected = { recorded.getRed(), recorded.getGreen(), recorded.getBlue() };
+		for (int i = 0; i < 3; i++) {
+			assertEquals(expected[i] / 6.0, received.get(0)[i], TOLERANCE);
+			assertEquals(expected[i] / 12.0, received.get(1)[i], TOLERANCE);
+		}
+	}
+
+	/**
 	 * Asserts the origin of a ray and that its direction is the unit vector along the given one.
 	 *
 	 * @param expected the origin followed by a vector along the direction
@@ -210,7 +239,7 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void spatialCoordsDelegateToFilm() {
 		PinholeCameraAbsorber cam = camera();
-		double[] xyz = cam.getSpatialCoords(new double[] { 1.0, 0.0 });
+		double[] xyz = cam.spatialCoordinates(pair(1.0, 0.0)).evaluate().toArray();
 		assertEquals(2.0, xyz[0], TOLERANCE);
 		assertEquals(2.0, xyz[1], TOLERANCE);
 		assertEquals(0.0, xyz[2], TOLERANCE);

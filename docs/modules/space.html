@@ -234,7 +234,7 @@ public interface Volume&lt;T&gt; extends Curve&lt;T&gt; {
     // Convert 2D surface coordinates to 3D position
     CollectionProducer spatialCoordinates(Producer&lt;PackedCollection&gt; uv);
 
-    // inside, intersect, getSurfaceCoords and getSpatialCoords evaluate these for one point
+    // inside, intersect and getSurfaceCoords evaluate the first three for one point
 }
 
 // Example: the point where a line meets a ball, in one computation

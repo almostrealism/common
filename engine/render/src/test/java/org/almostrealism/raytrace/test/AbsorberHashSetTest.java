@@ -82,9 +82,6 @@ public class AbsorberHashSetTest extends TestSuiteBase {
 		public double[] getSurfaceCoords(Producer<PackedCollection> xyz) { return new double[] { 0.0, 0.0 }; }
 
 		@Override
-		public double[] getSpatialCoords(double[] uv) { return new double[] { uv[0], uv[1], 0.0 }; }
-
-		@Override
 		public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) { return vector(0.0, 0.0, 1.0); }
 
 		@Override

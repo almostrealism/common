@@ -118,6 +118,24 @@ public class PlanarLightColorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Samples lie on the plane through the location of the light, and each holds a position of
+	 * its own: moving one moves neither the light nor the others.
+	 */
+	@Test(timeout = 5000)
+	public void samplesLieOnThePlane() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(1.0, 2.0, 3.0));
+
+		Light[] samples = light.getSamples(3);
+		((PointLight) samples[0]).getLocation().setZ(7.0);
+
+		Assert.assertEquals(3.0, ((PointLight) samples[1]).getLocation().getZ(), 1e-6);
+		Assert.assertEquals(3.0, ((PointLight) samples[2]).getLocation().getZ(), 1e-6);
+		PointLight later = (PointLight) light.getSamples(1)[0];
+		Assert.assertEquals(3.0, later.getLocation().getZ(), 1e-6);
+	}
+
+	/**
 	 * Creates a minimally configured {@link PlanarLight} for testing.
 	 */
 	private PlanarLight createPlanarLight() {

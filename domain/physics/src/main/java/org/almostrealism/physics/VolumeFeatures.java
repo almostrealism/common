@@ -58,8 +58,8 @@ public interface VolumeFeatures extends CollectionFeatures {
 		if (candidates.length == 1) return candidates[0];
 
 		CollectionProducer all = concat(candidates).reshape(candidates.length, 2);
-		CollectionProducer distances = subset(shape(candidates.length, 1), all, 0, 0);
-		CollectionProducer hits = subset(shape(candidates.length, 1), all, 0, 1);
+		CollectionProducer distances = slice(1, 0, 1, all);
+		CollectionProducer hits = slice(1, 1, 1, all);
 		CollectionProducer missed = max(distances.reshape(candidates.length)).multiply(2.0).add(1.0);
 
 		CollectionProducer ranks = greaterThan(hits, c(0.0), distances, missed);
