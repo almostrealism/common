@@ -251,6 +251,31 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that an integer with its places from {@code n} upward taken away is its remainder by
+	 * {@code n}, both for a product that the factory orders and for the one a generator holds, and
+	 * that the difference is kept when the integer may be negative, where the quotient truncates
+	 * and the remainder does not.
+	 */
+	@Test(timeout = 30000)
+	public void higherPlacesTakenAwayLeaveRemainder() {
+		KernelIndex k = kernel();
+		DefaultIndex x = new DefaultIndex("x", 64);
+		Expression<?> minusThree = new IntegerConstant(-3);
+
+		Assert.assertEquals(k.imod(3), Sum.of(k, Product.of(Quotient.of(k, new IntegerConstant(3)), minusThree)));
+		Assert.assertEquals(x.imod(16).imod(4), Sum.of(x.imod(16), ArithmeticGenerator.create(x, -4, 4, 16)));
+
+		Expression<?> negative = k.add(-5);
+		Expression<?> difference = Sum.of(negative,
+				Product.of(Quotient.of(negative, new IntegerConstant(3)), minusThree));
+
+		for (int i = 0; i < 24; i++) {
+			Assert.assertEquals("at " + i, (i - 5) % 3,
+					difference.value(new IndexValues().put(k, i)).longValue());
+		}
+	}
+
+	/**
 	 * Tests that a quotient and a remainder of one value are added as they are when they do not
 	 * hold adjacent places of it, or when it may be negative and has no upper place, where the
 	 * quotient truncates and the remainder does not.

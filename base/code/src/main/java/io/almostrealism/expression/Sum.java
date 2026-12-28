@@ -756,38 +756,25 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Checks whether a subtraction (denoted as "neg") can be rewritten
-	 * as a modulus operation involving the given positive expression (denoted as "pos").
-	 * <p>
-	 * Example:
-	 * Given pos = x and neg = ((x / y) * -y), this identifies that neg is equivalent
-	 * to x % |y| and returns the modulus expression.
+	 * Checks whether a two-term sum is an integer with its {@link Places places} from {@code n}
+	 * upward taken away, which leaves the places below them: given {@code pos = x} and
+	 * {@code neg = (x / n) * -n}, the sum is {@code x % n}. This is the law that
+	 * {@link #joinPlaces(List)} applies in the other direction, so it is recognised by the same
+	 * {@link Places#of(Expression)} and holds under the same condition, that {@code x} is not
+	 * negative (see {@link Places#below()}).
 	 *
-	 * @param pos The positive expression to be checked.
-	 * @param neg The subtraction that may match the modulus pattern.
-	 * @return A new modulus expression if compatible, or {@code null} otherwise.
+	 * @param pos the integer
+	 * @param neg the term that may be the negation of its higher places
+	 * @return the remainder that holds the lower places, or {@code null} if the terms do not
+	 *         have this form
 	 */
 	private static Expression<?> checkMod(Expression<?> pos, Expression<?> neg) {
 		if (pos.countNodes() > maxModDetectionNodes) return null;
-
 		if (neg.countNodes() != pos.countNodes() + 4) return null;
-		if (pos.isFP() || neg.isFP()) return null;
-		if (!(neg instanceof Product)) return null;
-		if (neg.getChildren().size() != 2) return null;
 
-		Expression<?> negLeft = neg.getChildren().get(0);
-		Expression<?> negRight = neg.getChildren().get(1);
-		OptionalLong m = negRight.longValue();
-		if (!(negLeft instanceof Quotient) || negLeft.getChildren().size() != 2) return null;
-		if (m.isEmpty()) return null;
-
-		Expression<?> comp = negLeft.getChildren().get(0);
-		OptionalLong n = negLeft.getChildren().get(1).longValue();
-
-		if (n.isEmpty() || n.getAsLong() != -m.getAsLong()) return null;
-		if (!Objects.equals(pos, comp)) return null;
-
-		return Mod.of(pos, ExpressionFeatures.getInstance().e(Math.abs(n.getAsLong())), false);
+		Places upper = Places.of(neg);
+		if (upper == null || !upper.negated || !Objects.equals(pos, upper.dividend)) return null;
+		return upper.below();
 	}
 
 	/**
@@ -915,6 +902,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		/** The value of the lowest place, 1 for the units. */
 		private final long low;
 
+		/** Whether the expression is the negation of these places rather than the places. */
+		private final boolean negated;
+
 		/** The integer that the places below these belong to, or {@code null} until it is needed. */
 		private Expression<?> remainder;
 
@@ -923,16 +913,21 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 *
 		 * @param dividend the integer
 		 * @param low      the value of the lowest place
+		 * @param negated  whether the expression is the negation of the places
 		 */
-		private Places(Expression<?> dividend, long low) {
+		private Places(Expression<?> dividend, long low, boolean negated) {
 			this.dividend = dividend;
 			this.low = low;
+			this.negated = negated;
 		}
 
 		/**
-		 * Recognises an expression as places of an integer. An integer that does not have the form
-		 * of a scaled quotient is all of its own places, as is a scaled quotient wider than its
-		 * dividend, which the dividend could not replace without narrowing the sum.
+		 * Recognises an expression as places of an integer, or as their negation. A scaled
+		 * quotient {@code (x / n) * c} with {@code |c| = |n| > 1} holds the places of {@code x}
+		 * from {@code |n|} upward when {@code c = n}, and their negation when {@code c = -n}, since
+		 * the quotient truncates. An integer that does not have that form is all of its own
+		 * places, as is a scaled quotient wider than its dividend, which the dividend could not
+		 * replace without narrowing the sum.
 		 *
 		 * @param e the expression
 		 * @return the places, or {@code null} if the expression is not an integer
@@ -942,25 +937,40 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 			if (e instanceof Product && e.getChildren().size() == 2) {
 				int constant = e.getChildren().get(0).longValue().isPresent() ? 0 : 1;
-				long low = e.getChildren().get(constant).longValue().orElse(0);
+				long scale = e.getChildren().get(constant).longValue().orElse(0);
 				Expression<?> quotient = e.getChildren().get(1 - constant);
 
-				if (low > 1 && quotient instanceof Quotient && quotient.getChildren().size() == 2 &&
-						quotient.getChildren().get(1).longValue().orElse(0) == low &&
+				if (Math.abs(scale) > 1 && quotient instanceof Quotient && quotient.getChildren().size() == 2 &&
 						Objects.equals(e.getType(), quotient.getChildren().get(0).getType())) {
-					return new Places(quotient.getChildren().get(0), low);
+					long divisor = quotient.getChildren().get(1).longValue().orElse(0);
+
+					if (divisor == scale || divisor == -scale) {
+						return new Places(quotient.getChildren().get(0), Math.abs(scale), divisor != scale);
+					}
 				}
 			}
 
-			return new Places(e, 1);
+			return new Places(e, 1, false);
 		}
 
 		/**
-		 * Joins these places with the ones directly below them, which are places of the remainder
-		 * {@code dividend % low}. The remainder is compared in the form {@link Mod} gives it, which
-		 * may no longer mention the dividend: the units of {@code 4 * k + i} by 4 are {@code i}
-		 * when {@code i} is below 4. The dividend must not be negative, since its quotient
-		 * truncates while its remainder does not.
+		 * Returns the integer that the places below these belong to, {@code dividend % low}, in
+		 * the form {@link Mod} gives it, which may no longer mention the dividend: the units of
+		 * {@code 4 * k + i} by 4 are {@code i} when {@code i} is below 4. It is the dividend with
+		 * these places taken away only when the dividend is not negative, since the quotient
+		 * truncates while the remainder does not.
+		 *
+		 * @return the remainder, or {@code null} if the dividend may be negative
+		 */
+		private Expression<?> below() {
+			if (dividend.isPossiblyNegative()) return null;
+			if (remainder == null) remainder = dividend.imod(low);
+			return remainder;
+		}
+
+		/**
+		 * Joins these places with the ones directly below them, which are places of the
+		 * {@link #below() remainder} {@code dividend % low}.
 		 *
 		 * <p>Places above the units are joined only if their expression is still recognised as
 		 * places. {@link Quotient} may distribute the division over the terms of the dividend, and
@@ -968,16 +978,20 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 *
 		 * @param below the lower places
 		 * @return all of the places, or {@code null} if the others are not directly below these,
-		 *         the dividend may be negative, or the result would not be recognised
+		 *         either is negated, the dividend may be negative, or the result would not be
+		 *         recognised
 		 */
 		private Places join(Places below) {
-			if (low == 1 || low % below.low != 0 || dividend.isPossiblyNegative()) return null;
+			if (negated || below.negated || low == 1 || low % below.low != 0) return null;
 
-			if (remainder == null) remainder = dividend.imod(low);
-			if (!below.dividend.equals(remainder)) return null;
+			Expression<?> units = below();
+			if (units == null || !below.dividend.equals(units)) return null;
 
-			Places joined = new Places(dividend, below.low);
-			return joined.low == 1 || of(joined.result()).low == joined.low ? joined : null;
+			Places joined = new Places(dividend, below.low, false);
+			if (joined.low == 1) return joined;
+
+			Places recognised = of(joined.result());
+			return !recognised.negated && recognised.low == joined.low ? joined : null;
 		}
 
 		/**
