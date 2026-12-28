@@ -21,11 +21,13 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.color.computations.AdaptProducerRGB;
+import org.almostrealism.graph.Cell;
 import org.almostrealism.hardware.computations.DelegatedProducer;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
@@ -155,7 +157,8 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 				c(shape, new DynamicCollectionProducer(shape, first, false, true, input), c(0.0)),
 				cp(pack(0.0)).add(new DynamicCollectionProducer(shape, first, false, true, input)),
 				new AdaptProducerRGB(() -> args -> (PackedCollection) args[0], input),
-				new DelegatedProducer<>(input, false));
+				new DelegatedProducer<>(input, false),
+				Cell.of((Factor<PackedCollection>) in -> in).apply(input));
 
 		for (int i = 0; i < combinations.size(); i++) {
 			releases.set(0);
@@ -303,6 +306,38 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 			Memoizing.release(held);
 			assertEquals("the constant must be destroyed by the release",
 					0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+		} finally {
+			heap.destroy();
+		}
+	}
+
+	/**
+	 * Operations compiled and evaluated within a {@link Heap} stage let go of their constants when
+	 * the stage exits, so that staged work which compiles something new every time does not grow
+	 * the memory allocated. The operations stay reachable, so the collector cannot be what
+	 * releases the constants, and they stay usable after the stage.
+	 */
+	@Test(timeout = 120000)
+	public void constantsOfOperationsCompiledInHeapStageAreReleasedOnExit() {
+		TraversalPolicy shape = shape(ROWS, COLUMNS);
+		List<Evaluable<? extends PackedCollection>> compiled = new ArrayList<>();
+		Heap heap = new Heap(ROWS * COLUMNS * 4, ROWS * COLUMNS * 4);
+
+		try {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+
+			for (int r = 0; r < REPEATS; r++) {
+				heap.use(() -> Heap.stage(() -> {
+					Evaluable<? extends PackedCollection> evaluable =
+							Process.optimized(constantExpression(shape)).get();
+					compiled.add(evaluable);
+					assertExpectedAndDestroy(evaluable.evaluate());
+				}));
+			}
+
+			assertEquals("staged operations must not accumulate constants: " + describeAllocatedMemory(5),
+					0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
+			compiled.forEach(evaluable -> assertExpectedAndDestroy(evaluable.evaluate()));
 		} finally {
 			heap.destroy();
 		}

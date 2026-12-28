@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -219,18 +220,33 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 					Optional.ofNullable(capture.getReceipt())
 					.map(Producer::get).orElse(null);
 
-			Runnable[] compiled = new Runnable[1];
+			/** Runs the operation of the cell, and releases what it and its result have cached. */
+			class ResultantEvaluable implements Evaluable<T>, Memoizing {
+				/** The compiled operation, or {@code null} before the first evaluation. */
+				private Runnable compiled;
 
-			return args -> {
-				synchronized (compiled) {
-					if (compiled[0] == null) compiled[0] = operation.get();
+				/** Returns the operation, compiling it on the first call. */
+				private synchronized Runnable getCompiled() {
+					if (compiled == null) compiled = operation.get();
+					return compiled;
 				}
 
-				compiled[0].run();
-				return Optional.ofNullable(result)
-							.orElseGet(capture.getReceipt()::get)
-							.evaluate(args);
-			};
+				@Override
+				public T evaluate(Object... args) {
+					getCompiled().run();
+					return Optional.ofNullable(result)
+								.orElseGet(capture.getReceipt()::get)
+								.evaluate(args);
+				}
+
+				@Override
+				public synchronized void releaseCachedValues() {
+					Memoizing.release(compiled);
+					Memoizing.release(result);
+				}
+			}
+
+			return new ResultantEvaluable();
 		};
 	}
 

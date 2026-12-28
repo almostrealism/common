@@ -236,14 +236,13 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 		PackedCollection v = new PackedCollection(shape).randnFill();
 
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long initial = sampler.trackedBytes();
+			long initial = sampler.allocatedMemory();
 			Model model = new Model(shape);
 			model.add(windowedScaledDotProductAttention(1, length, 1, DIM_HEAD,
 					reach, reach, cp(k), cp(v), null));
 			CompiledModel compiled = model.compile(false);
 			Assert.assertEquals(shape.getTotalSize(), compiled.forward(q).getMemLength());
-			sampler.sampleTracked();
-			long peak = sampler.getPeakTracked() - initial;
+			long peak = sampler.peakAllocatedMemory() - initial;
 			compiled.destroy();
 			return peak;
 		}

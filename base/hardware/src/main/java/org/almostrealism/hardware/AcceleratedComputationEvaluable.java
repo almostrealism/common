@@ -28,6 +28,7 @@ import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.instructions.ComputableInstructionSetManager;
 import org.almostrealism.hardware.instructions.ScopeInstructionsManager;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
+import org.almostrealism.hardware.mem.Heap;
 
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
@@ -211,11 +212,15 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * <p>Initializes the accelerated operation with the computation and enables
 	 * compilation. The evaluable will be ready to execute after compilation.</p>
 	 *
+	 * <p>If a {@link Heap} stage is active, it releases the constant values this evaluable has
+	 * cached when it exits (see {@link Heap#addMemoizing}). The evaluable remains usable.</p>
+	 *
 	 * @param context The {@link ComputeContext} to execute on (OpenCL, Metal, JNI, etc.)
 	 * @param c The {@link Computation} to evaluate
 	 */
 	public AcceleratedComputationEvaluable(ComputeContext<MemoryData> context, Computation<T> c) {
 		super(context, c);
+		Heap.addMemoizing(this);
 	}
 
 	/**

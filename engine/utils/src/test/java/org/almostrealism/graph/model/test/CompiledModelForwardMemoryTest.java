@@ -25,8 +25,6 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.Set;
-
 /**
  * Verifies that repeated inference through a {@link CompiledModel} does not keep the memory of
  * earlier passes alive: once the inputs of finished passes are released and a collection has run,
@@ -103,7 +101,7 @@ public class CompiledModelForwardMemoryTest extends TestSuiteBase implements All
 	/** Returns the number of live native bytes across all providers, after collecting garbage. */
 	private long liveBytes() {
 		collect();
-		return allocatedSince(Set.of());
+		return allocatedMemory();
 	}
 
 	/** Requests several collections, giving released memory time to be returned. */

@@ -534,14 +534,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * ({@link Evaluable#createDestinationFor(Object...)}), and in either case
 	 * {@link Heap#unstaged outside any heap}: memory allocated or registered while a
 	 * {@link Heap} is the default belongs to its stage, whose exit would destroy a value that
-	 * later invocations, possibly on other threads, still bind.
+	 * later invocations, possibly on other threads, still bind. When the operation itself was
+	 * compiled within a stage, that stage asks it to release its constants on exit
+	 * ({@link Heap#addMemoizing}), which respects the invocations still reading them.
 	 *
 	 * @param evaluable the evaluable of the constant argument
 	 * @param args      the positional arguments of the invocation being prepared
 	 * @return the value
 	 */
 	private static MemoryData evaluateConstant(Evaluable<?> evaluable, Object args[]) {
-		// TODO(review): confirm factories of operations built per stage are destroyed, else unstaged constants outlive the stage
 		return Heap.unstaged(() -> {
 			MemoryData destination = (MemoryData) evaluable.createDestinationFor(args);
 			if (destination == null) return (MemoryData) evaluable.evaluate(args);
