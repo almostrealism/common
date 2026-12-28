@@ -90,7 +90,7 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		CountingSource replacement = new CountingSource("/d.wav");
 		NoteAudioChoice choice = choice(first, middle, last);
 
-		Assert.assertTrue(choice.replaceSource(middle, replacement));
+		Assert.assertEquals(NoteAudioChoice.Replacement.REPLACED, choice.replaceSource(middle, replacement));
 		Assert.assertEquals(List.of(first, replacement, last), choice.getSources());
 		Assert.assertEquals(1, middle.released.get());
 		Assert.assertEquals(0, first.released.get() + last.released.get() + replacement.released.get());
@@ -103,7 +103,7 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		CountingSource absent = new CountingSource("/b.wav");
 		NoteAudioChoice choice = choice(held);
 
-		Assert.assertFalse(choice.replaceSource(absent, new CountingSource("/c.wav")));
+		Assert.assertEquals(NoteAudioChoice.Replacement.ABSENT, choice.replaceSource(absent, new CountingSource("/c.wav")));
 		Assert.assertEquals(List.of(held), choice.getSources());
 		Assert.assertEquals(0, held.released.get() + absent.released.get());
 	}
@@ -122,9 +122,12 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		NoteAudioChoice choice = choice(first, middle, last);
 		List<PatternNoteAudio> offered = choice.getValidPatternNotes();
 
-		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/unplayable.wav", note(false))));
-		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/empty.wav", new PatternNoteAudio[0])));
-		Assert.assertFalse(choice.replaceSource(middle, new CountingSource("/two.wav", note(true), note(true))));
+		Assert.assertEquals(NoteAudioChoice.Replacement.REFUSED,
+				choice.replaceSource(middle, new CountingSource("/unplayable.wav", note(false))));
+		Assert.assertEquals(NoteAudioChoice.Replacement.REFUSED,
+				choice.replaceSource(middle, new CountingSource("/empty.wav", new PatternNoteAudio[0])));
+		Assert.assertEquals(NoteAudioChoice.Replacement.REFUSED,
+				choice.replaceSource(middle, new CountingSource("/two.wav", note(true), note(true))));
 
 		Assert.assertEquals(List.of(first, middle, last), choice.getSources());
 		Assert.assertEquals(offered, choice.getValidPatternNotes());

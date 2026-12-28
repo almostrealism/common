@@ -273,19 +273,38 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 *
 	 * @param from the source to take out
 	 * @param to   the source to put in its place
-	 * @return whether {@code from} was in this choice and was replaced; {@code false}
-	 *         when it is not in this choice, or when {@code to} does not offer as many
-	 *         valid pattern notes as {@code from}
+	 * @return how it ended: {@link Replacement#REPLACED}, {@link Replacement#ABSENT} when
+	 *         {@code from} is not in this choice, or {@link Replacement#REFUSED} when
+	 *         {@code to} does not offer as many valid pattern notes as {@code from}
 	 */
-	public boolean replaceSource(NoteAudioSource from, NoteAudioSource to) {
+	public Replacement replaceSource(NoteAudioSource from, NoteAudioSource to) {
 		Objects.requireNonNull(to, "to");
 		int position = sources == null ? -1 : sources.indexOf(from);
-		if (position < 0) return false;
-		if (to.getValidPatternNotes().size() != from.getValidPatternNotes().size()) return false;
+		if (position < 0) return Replacement.ABSENT;
+		if (to.getValidPatternNotes().size() != from.getValidPatternNotes().size()) return Replacement.REFUSED;
 
 		sources.set(position, to);
 		release(from);
-		return true;
+		return Replacement.REPLACED;
+	}
+
+	/**
+	 * How {@link #replaceSource(NoteAudioSource, NoteAudioSource)} ended, so a caller can
+	 * tell a source that is gone from one that was refused without inspecting the
+	 * choice's sources afterwards.
+	 */
+	public enum Replacement {
+		/** The source was replaced. */
+		REPLACED,
+
+		/** The source to take out is not in this choice; nothing changed. */
+		ABSENT,
+
+		/**
+		 * The replacement does not offer as many valid pattern notes as the source it
+		 * would replace; nothing changed.
+		 */
+		REFUSED
 	}
 
 	/**
