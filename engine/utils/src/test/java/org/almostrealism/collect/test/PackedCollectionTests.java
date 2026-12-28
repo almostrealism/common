@@ -345,4 +345,27 @@ public class PackedCollectionTests extends TestSuiteBase {
 			// expected
 		}
 	}
+
+	/**
+	 * Tests that {@link PackedCollection#identityFill()} writes one on the diagonal and zero
+	 * everywhere else, overwriting existing values, for a square matrix, a non-square matrix and
+	 * a three-dimensional collection, where only the positions whose indices are all equal are one.
+	 */
+	@Test(timeout = 10000)
+	public void identityFillWritesOnlyTheDiagonal() {
+		PackedCollection square = new PackedCollection(shape(3, 3)).fill(7.0);
+		square.identityFill();
+		Assert.assertArrayEquals(new double[] { 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+				square.toArray(0, 9), 0.0);
+
+		PackedCollection wide = new PackedCollection(shape(2, 3)).fill(-2.0);
+		wide.identityFill();
+		Assert.assertArrayEquals(new double[] { 1, 0, 0, 0, 1, 0 },
+				wide.toArray(0, 6), 0.0);
+
+		PackedCollection cube = new PackedCollection(shape(2, 2, 2)).fill(5.0);
+		cube.identityFill();
+		Assert.assertArrayEquals(new double[] { 1, 0, 0, 0, 0, 0, 0, 1 },
+				cube.toArray(0, 8), 0.0);
+	}
 }

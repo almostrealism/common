@@ -88,8 +88,7 @@ PackedCollection data = new PackedCollection(100);
 
 data.fill(0.0);                        // Fill with a constant
 data.fill(1.0, 2.0, 3.0);             // Fill repeating pattern
-data.fill(() -> Math.random());        // Fill from a DoubleSupplier
-data.fill(pos -> pos[0] * pos[1]);     // Fill from a position function
+integers(0, 100).multiply(0.5).into(data.each()).evaluate();  // Index-derived values, on the device
 data.replace(x -> x * 2.0);           // Transform values in-place
 data.identityFill();                   // Identity matrix (2D only)
 data.randFill();                       // Uniform random [0, 1)

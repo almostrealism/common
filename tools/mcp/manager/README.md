@@ -705,6 +705,12 @@ repository, a `target_branch` other than its default branch must still pass the
 repository and branch scope gate, because the workstream authorizes only its own branch
 and another workspace may own that one.
 
+A branch can also be shared through a workstream's `dependentRepos`, which its jobs check
+out on the same branch. The guard does not look for such workstreams: the controller's
+own check, described below, does. When the controller skips a submission for any other
+reason (`skipped: true`, for example a companion review its owner's pull request covers),
+the tool returns that answer with `next_steps` saying that no job was started.
+
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
@@ -1559,7 +1565,7 @@ client on what to do next:
 {
     "ok": true,
     "job_id": "task-abc123",
-    "workstream_id": "ws-rings",
+    "workstream_id": "ws-app",
     "next_steps": [
         "Use workstream_get_status to check job progress",
         "The agent will push commits to branch 'feature/my-work'"
