@@ -23,7 +23,6 @@ import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.TimeCell;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 
 /**
  * A low-pass filter with ADSR-controlled cutoff frequency.
@@ -86,8 +85,12 @@ public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implement
 		// TODO  This can be done without the copy to input
 		// TODO  by just using a Provider that can be made to
 		// TODO  refer to the provided data collection directly.
-		new MemoryDataCopy("FilterEnvelopeProcessor input", input, this.input).get().run();
+		int inputLength = input.getMemLength();
+		copy("FilterEnvelopeProcessor input", p(input.delegate(0, inputLength)),
+				p(this.input.delegate(0, inputLength)), inputLength).get().run();
 		process.run();
-		new MemoryDataCopy("FilterEnvelopeProcessor output", this.output.range(shape(output.getMemLength())), output).get().run();
+		int outputLength = output.getMemLength();
+		copy("FilterEnvelopeProcessor output", p(this.output.delegate(0, outputLength)),
+				p(output.delegate(0, outputLength)), outputLength).get().run();
 	}
 }
