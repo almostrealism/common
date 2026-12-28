@@ -119,7 +119,7 @@ Job (interface)
  |               overrides: createEvent() -> returns a populated CodingAgentJobEvent
  |               |
  |               +-- ClaudeCodeJob.Factory (static inner class)
- |                       extends: AbstractJobFactory
+ |                       extends: GitManagedJobFactory
  |                       holds: List<String> prompts
  |                       produces: ClaudeCodeJob instances via nextJob()
  |
@@ -128,7 +128,10 @@ Job (interface)
 
 AbstractJobFactory
  |
- +-- ClaudeCodeJob.Factory
+ +-- GitManagedJobFactory (abstract)
+         |
+         +-- ClaudeCodeJob.Factory
+         +-- ShellCommandJob.Factory
 ```
 
 ### Helper Classes
@@ -424,7 +427,9 @@ build upon:
 
 ### ClaudeCodeJob.Factory
 
-The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
+The `ClaudeCodeJob.Factory` extends `GitManagedJobFactory` (an `AbstractJobFactory` that holds the
+repository, target branch, working directories and workstream URL of any git-managed job, shared
+with the shell-command job's factory) and adds:
 
 - **Prompt list storage** -- Prompts are joined with the `;;PROMPT;;` separator, Base64-encoded,
   and stored under the `"prompts"` property key. On the receiving side, `getPrompts()` decodes
@@ -439,10 +444,10 @@ The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
   parent's property map (via `super.set()`) and populates the factory's typed fields. This
   ensures the value is available both for re-serialization and for typed access.
 
-- **Task ID persistence** -- The factory generates a random task ID in its constructor and
-  stores it under the `"factoryTaskId"` property key. This is necessary because
-  `AbstractJobFactory.encode()` does not serialize the `taskId` field -- it only serializes
-  the properties map. Without this, a deserialized factory would receive a new random ID.
+- **Task ID persistence** -- The factory generates a random task ID in its constructor, and
+  `AbstractJobFactory` keeps it in the properties map under the `"factoryTaskId"` key. The ID
+  is therefore encoded with the other properties, and decoding restores it in place of the ID
+  the receiving instance generated.
 
 ```java
 public Job nextJob() {
