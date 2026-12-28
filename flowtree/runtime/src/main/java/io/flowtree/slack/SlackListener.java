@@ -26,6 +26,7 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -724,6 +725,11 @@ public class SlackListener implements ConsoleFeatures {
         JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());
         startEvent.withGitInfo(workstream.getDefaultBranch(), null, null, null, false);
 
+        JobStatsStore statsStore = wsNotifier.getStatsStore();
+        if (statsStore != null) {
+            statsStore.recordJobSubmitted(factory, null, workstream.getWorkstreamId(),
+                    factory.getDisplaySummary(), null, Instant.now());
+        }
         wsNotifier.onJobSubmitted(workstream.getWorkstreamId(), startEvent, replyTo);
 
         // Queue locally — the NodeGroup relay mechanism distributes

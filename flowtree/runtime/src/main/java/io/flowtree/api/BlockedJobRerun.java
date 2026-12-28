@@ -296,7 +296,9 @@ final class BlockedJobRerun implements JobCompletionListener, ConsoleFeatures {
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             return;
         }
-        String rerunJobId = response == null ? null : JsonFieldExtractor.extractString(response, "jobId");
+        // A skip dispatched nothing: the job ids a collision refusal names are those of the jobs in its way.
+        String rerunJobId = response == null || JsonFieldExtractor.extractBoolean(response, "skipped")
+                ? null : JsonFieldExtractor.extractString(response, "jobId");
         String queueId = response == null ? null : JsonFieldExtractor.extractString(response, "queueId");
         if ((rerunJobId == null || rerunJobId.isEmpty()) && queueId != null && !queueId.isEmpty()) {
             log("Queued the re-run of blocked job " + request.jobId() + " as queue entry " + queueId);
