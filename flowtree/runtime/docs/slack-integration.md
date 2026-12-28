@@ -117,10 +117,10 @@ appear in `/flowtree help`.
   request for it is refused at once rather than queued, so concurrent standard-job requests
   for one workstream cannot both pass the one-job-in-flight check, and the submitter holds
   at most one request per workstream. Requests for different workstreams run in parallel,
-  so a slow prompt build for one workstream does not delay another's reply. The check is a
-  pre-check, though. `/api/submit` does not refuse a job because another one is in flight,
-  so a CI or ar-manager submission that arrives between the check and the submit is not
-  excluded by it.
+  so a slow prompt build for one workstream does not delay another's reply. Whether
+  another job is in flight on the branch is decided by `/api/submit` itself, atomically
+  and whatever the source (`BranchSubmissionGate`); its refusal names the blocking jobs
+  and is relayed as the reply.
 
 ### SlackNotifier
 

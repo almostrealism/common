@@ -33,6 +33,7 @@ class _ControllerStub:
     that is ``bytes`` is sent as it is);
     ``existing`` makes workstream registration report an existing workstream;
     ``update`` is the (status, body) the ``/update`` endpoint answers with;
+    ``registration`` replaces the registration answer when given;
     ``claimable_delay`` sleeps that many seconds before answering the
     claimable endpoint, to stand in for a controller that accepts the
     connection but stops responding.
@@ -41,8 +42,9 @@ class _ControllerStub:
 
     def __init__(self, claimable=(200, {"ok": True, "count": 0}), existing=False,
                  update=(200, {"ok": True}), claimable_delay=0,
-                 claim=(200, {"ok": True, "task": None})):
+                 claim=(200, {"ok": True, "task": None}), registration=None):
         self.claimable = claimable
+        self.registration = registration
         self.claim = claim
         self.existing = existing
         self.update = update
@@ -79,6 +81,8 @@ class _ControllerStub:
                     self._reply(*stub.update)
                 elif path == "/api/tracker/claim":
                     self._reply(*stub.claim)
+                elif stub.registration is not None:
+                    self._reply(*stub.registration)
                 else:
                     self._reply(200, {"workstreamId": "ws-1", "existing": stub.existing})
 
