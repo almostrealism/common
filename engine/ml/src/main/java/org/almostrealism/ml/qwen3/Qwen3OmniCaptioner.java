@@ -91,6 +91,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The classpath resource of the audio encoder's PDSL model. */
 	static final String ENCODER_RESOURCE = "/pdsl/qwen3_omni_audio.pdsl";
 
+	/** The configuration file every checkpoint directory has, the first of its {@link #checkpointFiles}. */
+	public static final String CHECKPOINT_CONFIG = "config.json";
+
 	/** The name of the audio encoder's model in {@link #ENCODER_RESOURCE}. */
 	static final String ENCODER_MODEL = "qwen3_omni_audio";
 
@@ -183,7 +186,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
 		requireDuration(seconds, tokens);
-		JsonNode config = CheckpointJson.read(Paths.get(directory, "config.json"));
+		JsonNode config = CheckpointJson.read(Paths.get(directory, CHECKPOINT_CONFIG));
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
 		int[] markers = markers(CheckpointJson.object(config, "thinker_config"), tokenizer);
 		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
@@ -406,19 +409,36 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Hashes {@code config.json} and the safetensors shards of a checkpoint directory.
+	 * Returns the files of a checkpoint directory whose contents make its
+	 * {@link #getCheckpointHash() identity}: {@value #CHECKPOINT_CONFIG} followed by every
+	 * {@code .safetensors} shard in name order. Nothing is read but the directory's listing, so a
+	 * program can tell cheaply whether those files changed (by their sizes and times) without
+	 * hashing them.
+	 *
+	 * @param directory the checkpoint directory
+	 * @return the files, in the order their contents are hashed
+	 * @throws IOException if the directory cannot be listed
+	 */
+	public static List<Path> checkpointFiles(Path directory) throws IOException {
+		try (Stream<Path> files = Files.list(directory)) {
+			List<Path> contents = new ArrayList<>(List.of(directory.resolve(CHECKPOINT_CONFIG)));
+			contents.addAll(files.filter(file -> file.getFileName().toString().endsWith(".safetensors"))
+					.sorted().toList());
+			return contents;
+		}
+	}
+
+	/**
+	 * Hashes the {@link #checkpointFiles files} of a checkpoint directory.
 	 *
 	 * @param directory the checkpoint directory
 	 * @return the hexadecimal SHA-256 of the files' contents, in that order
 	 * @throws UncheckedIOException if a file cannot be read
 	 */
 	private static String contentHash(Path directory) {
-		try (Stream<Path> files = Files.list(directory)) {
+		try {
 			MessageDigest digest = MessageDigest.getInstance("SHA-256");
-			List<Path> contents = new ArrayList<>(List.of(directory.resolve("config.json")));
-			contents.addAll(files.filter(file -> file.getFileName().toString().endsWith(".safetensors"))
-					.sorted().toList());
-			for (Path file : contents) {
+			for (Path file : checkpointFiles(directory)) {
 				try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
 					in.transferTo(OutputStream.nullOutputStream());
 				}

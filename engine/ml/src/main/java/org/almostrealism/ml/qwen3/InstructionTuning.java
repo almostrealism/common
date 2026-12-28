@@ -26,6 +26,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionContainer;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.AdapterConfig;
+import org.almostrealism.ml.BundleMismatchException;
 import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
@@ -440,8 +441,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
-	 * @throws IllegalArgumentException if the bundle was trained on another checkpoint, other layers or
-	 *                                  another rank, or its matrices do not match the adapters
+	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers or
+	 *                                  another rank
+	 * @throws IllegalArgumentException if its matrices do not match the adapters
 	 */
 	public void loadAdapter(Path file) throws IOException {
 		ModelBundle bundle = ModelBundle.load(file);
@@ -449,7 +451,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			if (!bundle.isAdapterBundle()) {
 				throw new IOException(file + " holds a " + bundle.getModelType() + " bundle, not adapters");
 			} else if (!captioner.getCheckpointHash().equals(bundle.getBaseModelId())) {
-				throw new IllegalArgumentException("The adapters of " + file + " were trained on checkpoint "
+				throw new BundleMismatchException("The adapters of " + file + " were trained on checkpoint "
 						+ bundle.getBaseModelId() + ", not " + captioner.getCheckpointHash());
 			}
 

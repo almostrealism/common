@@ -24,6 +24,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.ml.BundleMismatchException;
 import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.ByteLevelEncoder;
@@ -458,7 +459,7 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			try {
 				tuning.loadAdapter(file);
 				Assert.fail("Adapters of another checkpoint were loaded");
-			} catch (IllegalArgumentException expected) {
+			} catch (BundleMismatchException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("another-checkpoint"));
 			}
 		} finally {

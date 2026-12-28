@@ -190,12 +190,12 @@ public class ModelBundle implements Destroyable {
 	 *
 	 * @param key      the configuration entry
 	 * @param expected the model's value of the entry
-	 * @throws IllegalArgumentException if the bundle records another value, or none
+	 * @throws BundleMismatchException if the bundle records another value, or none
 	 */
 	public void requireConfig(String key, String expected) {
 		String actual = config.get(key);
 		if (!expected.equals(actual)) {
-			throw new IllegalArgumentException("The bundle's " + key + " is " + actual + ", not " + expected);
+			throw new BundleMismatchException("The bundle's " + key + " is " + actual + ", not " + expected);
 		}
 	}
 
