@@ -211,7 +211,7 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 				try (PackedCollection sound = new PackedCollection(1, BINS).randnFill()) {
 					WaveDetails details = details("s-" + i, 5 + i);
 					details.putFeatures(new WaveFeatures(model, featureRate(), 1, BINS, FRAMES,
-							features(sound, silence, 5 + i, 1.0)));
+							features(cp(sound), cp(silence), 5 + i, 1.0)));
 					details.setActiveModelIdentifier(model);
 					earlier.put("s-" + i, details);
 
@@ -268,7 +268,6 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 				for (int take = 0; take < TAKES; take++) {
 					int frames = LENGTHS[l] + random.nextInt(1 + LENGTHS[l] / 20);
 					PackedCollection variation = new PackedCollection(1, BINS).randnFill(random);
-					PackedCollection sound = cp(timbre).add(cp(variation).multiply(0.4)).evaluate();
 					double level = Math.exp(0.8 * random.nextGaussian());
 
 					WaveDetails details = details(identifier(t, l, take), frames);
@@ -276,7 +275,8 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 					details.setFeatureChannelCount(1);
 					details.setFeatureBinCount(BINS);
 					details.setFeatureFrameCount(FRAMES);
-					details.setFeatureData(features(sound, silence, frames, level));
+					details.setFeatureData(features(cp(timbre).add(cp(variation).multiply(0.4)), cp(silence), frames, level));
+					variation.destroy();
 					library.include(details);
 					library.persist(details);
 
@@ -292,13 +292,13 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 	 * Creates the features of a sound that decays from its own features toward those
 	 * of silence, with silence in every frame after its end.
 	 *
-	 * @param sound   the features of the sound, one frame
-	 * @param silence the features of silence, one frame
+	 * @param sound   the features of the sound, one {@code [1, bins]} frame
+	 * @param silence the features of silence, one {@code [1, bins]} frame
 	 * @param length  the number of frames the sound lasts
 	 * @param gain    the level of the sound, which scales its features
 	 * @return the features
 	 */
-	private PackedCollection features(PackedCollection sound, PackedCollection silence, int length, double gain) {
+	private PackedCollection features(CollectionProducer sound, CollectionProducer silence, int length, double gain) {
 		try (PackedCollection count = pack((double) length);
 			 PackedCollection scale = pack(gain);
 			 PackedCollection noise = new PackedCollection(FRAMES, BINS).randnFill()) {
@@ -308,10 +308,10 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 					.multiply(bound(total.subtract(frame), 0.0, 1.0));
 			CollectionProducer weight = level.reshape(shape(FRAMES, 1)).repeat(1, BINS)
 					.reshape(shape(FRAMES, BINS));
-			CollectionProducer sounding = cp(sound).repeat(FRAMES).reshape(shape(FRAMES, BINS))
+			CollectionProducer sounding = sound.repeat(FRAMES).reshape(shape(FRAMES, BINS))
 					.add(cp(noise).multiply(0.4))
 					.multiply(cp(scale).repeat(FRAMES * BINS).reshape(shape(FRAMES, BINS)));
-			CollectionProducer rest = cp(silence).repeat(FRAMES).reshape(shape(FRAMES, BINS));
+			CollectionProducer rest = silence.repeat(FRAMES).reshape(shape(FRAMES, BINS));
 			return sounding.multiply(weight).add(rest.multiply(c(1.0).subtract(weight))).evaluate();
 		}
 	}

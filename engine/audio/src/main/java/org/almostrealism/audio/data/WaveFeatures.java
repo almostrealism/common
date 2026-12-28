@@ -255,6 +255,37 @@ public class WaveFeatures implements Destroyable {
 	 * @see WaveDetails#meanPooledEmbedding(String)
 	 */
 	public PackedCollection meanPooledEmbedding(int sounding) {
+		PackedCollection rows = getPoolableRows();
+		if (rows == null) return null;
+
+		int available = rows.getShape().length(0);
+		int bins = rows.getShape().length(1);
+
+		if (sounding <= 0 || sounding >= available) {
+			return Ops.o().cp(rows).transpose().sum(1)
+					.multiply(1.0 / featureData.getShape().length(0))
+					.reshape(Ops.o().shape(bins))
+					.evaluate();
+		}
+
+		try (PackedCollection count = Ops.o().pack((double) sounding)) {
+			return meanOfLeadingRows(Ops.o().cp(rows), Ops.o().cp(count)).evaluate();
+		}
+	}
+
+	/**
+	 * Returns the whole {@code [frames, bins]} rows of feature data that this feature set's
+	 * memory holds, the rows {@link #meanPooledEmbedding(int)} pools.
+	 *
+	 * <p>Data laid out as {@code [frames, bins, 1, ...]}, with every dimension after the bins
+	 * of size one, holds the same values as {@code [frames, bins]} and is viewed the same way.
+	 * Data whose later dimensions hold more than one value per bin is not {@code [frames, bins]}
+	 * data and has no rows.</p>
+	 *
+	 * @return a {@code [frames, bins]} view of the feature data, or {@code null} when there is
+	 *         no {@code [frames, bins]} feature data
+	 */
+	public PackedCollection getPoolableRows() {
 		if (featureData == null || featureData.getShape().getDimensions() < 2) return null;
 
 		int frames = featureData.getShape().length(0);
@@ -265,26 +296,27 @@ public class WaveFeatures implements Destroyable {
 		int available = Math.min(frames, featureData.getMemLength() / bins);
 		if (available == 0) return null;
 
-		CollectionProducer rows = Ops.o().cp(
-				featureData.range(Ops.o().shape(available, bins)));
+		return featureData.range(Ops.o().shape(available, bins));
+	}
 
-		if (sounding <= 0 || sounding >= available) {
-			return rows.transpose().sum(1)
-					.multiply(1.0 / frames)
-					.reshape(Ops.o().shape(bins))
-					.evaluate();
-		}
+	/**
+	 * Returns the computation of the mean of the leading rows of {@code [frames, bins]} feature
+	 * rows. The number of rows is an argument of the computation rather than part of it, so rows
+	 * of every count are pooled by the same compiled program; a count of at least the number of
+	 * rows pools them all.
+	 *
+	 * @param rows  the {@code [frames, bins]} rows
+	 * @param count the number of leading rows to pool, a single value of at least one
+	 * @return the {@code [bins]} mean
+	 */
+	public static CollectionProducer meanOfLeadingRows(CollectionProducer rows, CollectionProducer count) {
+		Ops o = Ops.o();
+		int frames = o.shape(rows).length(0);
+		int bins = o.shape(rows).length(1);
 
-		try (PackedCollection count = Ops.o().pack((double) sounding)) {
-			CollectionProducer limit = Ops.o().cp(count).repeat(available)
-					.reshape(Ops.o().shape(available));
-			CollectionProducer included = Ops.o().bound(
-					limit.subtract(Ops.o().integers(0, available)), 0.0, 1.0)
-					.divide(limit);
-			return Ops.o().matmul(included.reshape(Ops.o().shape(1, available)), rows)
-					.reshape(Ops.o().shape(bins))
-					.evaluate();
-		}
+		CollectionProducer limit = o.min(count, o.c((double) frames)).repeat(frames).reshape(o.shape(frames));
+		CollectionProducer included = o.bound(limit.subtract(o.integers(0, frames)), 0.0, 1.0).divide(limit);
+		return o.matmul(included.reshape(o.shape(1, frames)), rows).reshape(o.shape(bins));
 	}
 
 	/**

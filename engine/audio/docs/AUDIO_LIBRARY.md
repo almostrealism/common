@@ -129,9 +129,11 @@ them in `WaveDataFeatureProvider.getReplacedModelIdentifiers()`. They are droppe
 when the provider's own features are recorded instead of being kept beside them.
 
 A provider is given audio at the library's sample rate, which need not be the
-`getAudioSampleRate()` its model expects. `WaveData.atRate(rate, maxFrames)` converts
-it, on the device and with the content a lower rate cannot hold filtered out;
-`AutoEncoderFeatureProvider` does so itself.
+`getAudioSampleRate()` its model expects. `WaveData.atRate(rate, maxFrames)` returns
+the computation that converts it, with the content a lower rate cannot hold filtered
+out, so the conversion stays part of whatever consumes it: `AutoEncoderFeatureProvider`
+hands it to the autoencoder as its input, and `WaveData.conform(rate, channels, frames)`
+converts and conforms a fixed-size model input in one evaluation.
 
 The `featureData`/`feature*`/`similarities` fields remain as the **legacy
 unkeyed slot** — the data an older application wrote with no provenance —

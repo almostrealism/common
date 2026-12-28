@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -63,10 +64,17 @@ public final class NeighborVector {
 	public static final float CONTENT_SCALE = (float) Math.sqrt(2.0);
 
 	/**
-	 * The computation that builds a vector, by the width of the embedding: the
-	 * embedding is argument 0 and the length in frames argument 1.
+	 * The computation that builds a vector from a pooled embedding, by the width of the
+	 * embedding: the embedding is argument 0 and the length in frames argument 1.
 	 */
-	private static final Map<Integer, Evaluable<PackedCollection>> builders = new ConcurrentHashMap<>();
+	private static final Map<Integer, Evaluable<PackedCollection>> fromEmbedding = new ConcurrentHashMap<>();
+
+	/**
+	 * The computation that pools a record's feature rows and builds its vector in one program,
+	 * by the frames and bins of the rows: the rows are argument 0 and the number of frames the
+	 * record sounds for, which is both the number of rows pooled and the length, argument 1.
+	 */
+	private static final Map<List<Integer>, Evaluable<PackedCollection>> fromFeatures = new ConcurrentHashMap<>();
 
 	/** Not instantiated. */
 	private NeighborVector() { }
@@ -75,7 +83,8 @@ public final class NeighborVector {
 	 * Builds the vector of a record: the pooled embedding of the feature frames it
 	 * sounds for, with that number of frames as its length. This is the vector a
 	 * store indexes for a record and searches with for it, so a caller that keeps an
-	 * index of its own finds the candidates a store's index finds.
+	 * index of its own finds the candidates a store's index finds. The pooling and the
+	 * vector are one computation, evaluated once.
 	 *
 	 * @param details the record
 	 * @param modelId the model whose features are pooled, or {@code null} for the
@@ -85,14 +94,27 @@ public final class NeighborVector {
 	 * @see WaveFeatures#soundingFrames(WaveDetails, String)
 	 */
 	public static PackedCollection of(WaveDetails details, String modelId) {
-		try (PackedCollection embedding = details.meanPooledEmbedding(modelId)) {
-			return embedding == null ? null : of(embedding, WaveFeatures.soundingFrames(details, modelId));
+		WaveFeatures features = WaveFeatures.of(details, modelId);
+		PackedCollection rows = features == null ? null : features.getPoolableRows();
+		if (rows == null) return null;
+
+		int frames = rows.getShape().length(0);
+		int bins = rows.getShape().length(1);
+
+		try (PackedCollection length = Ops.o().pack((double) WaveFeatures.soundingFrames(details, modelId))) {
+			return fromFeatures.computeIfAbsent(List.of(frames, bins), key -> {
+				Ops o = Ops.o();
+				CollectionProducer sounding = o.cv(o.shape(1), 1);
+				return vector(WaveFeatures.meanOfLeadingRows(o.cv(o.shape(frames, bins), 0), sounding),
+						sounding, bins).get();
+			}).evaluate(rows, length);
 		}
 	}
 
 	/**
-	 * Builds the vector for a pooled embedding and a length. The length is an
-	 * argument of the computation, so one compiled program serves every record.
+	 * Builds the vector for a pooled embedding a caller already holds, such as one
+	 * given to a store, and a length. The length is an argument of the computation,
+	 * so one compiled program serves every record.
 	 *
 	 * @param embedding the pooled embedding, which stays owned by the caller
 	 * @param frames    the length in feature frames; {@code 0} leaves the length out
@@ -102,21 +124,11 @@ public final class NeighborVector {
 		int bins = embedding.getMemLength();
 
 		try (PackedCollection length = Ops.o().pack((double) frames)) {
-			return builders.computeIfAbsent(bins, NeighborVector::compile)
-					.evaluate(embedding.range(Ops.o().shape(bins)), length);
+			return fromEmbedding.computeIfAbsent(bins, key -> {
+				Ops o = Ops.o();
+				return vector(o.cv(o.shape(bins), 0), o.cv(o.shape(1), 1), bins).get();
+			}).evaluate(embedding.range(Ops.o().shape(bins)), length);
 		}
-	}
-
-	/**
-	 * Compiles the computation that builds a vector, taking the embedding as argument 0
-	 * and the length as argument 1.
-	 *
-	 * @param bins the width of the embedding
-	 * @return the compiled computation
-	 */
-	private static Evaluable<PackedCollection> compile(int bins) {
-		Ops o = Ops.o();
-		return vector(o.cv(o.shape(bins), 0), o.cv(o.shape(1), 1), bins).get();
 	}
 
 	/**

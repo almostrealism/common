@@ -491,25 +491,46 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		WaveData stereo = new WaveData(samples, 48000);
 
 		for (int rate : new int[] { 16000, 96000 }) {
-			WaveData converted = stereo.atRate(rate, 150);
-			Assert.assertEquals(rate, converted.getSampleRate());
-			Assert.assertEquals(2, converted.getChannelCount());
-			Assert.assertEquals(150, converted.getFrameCount());
+			Assert.assertEquals(150, stereo.frameCountAt(rate, 150));
+			PackedCollection converted = stereo.atRate(rate, 150).evaluate();
+			Assert.assertArrayEquals(new int[] { 2, 150 }, converted.getShape().extent());
 
 			for (int c = 0; c < 2; c++) {
 				double[] channel = mono(stereo.getChannelData(c), 48000).mono(rate, 150)
 						.getChannelData(0).toArray(0, 150);
-				Assert.assertArrayEquals(channel, converted.getChannelData(c).toArray(0, 150), 1e-6);
+				Assert.assertArrayEquals(channel, converted.toArray(c * 150, 150), 1e-6);
 			}
 		}
 
 		Assert.assertFalse("the source is left alone", samples.isDestroyed());
 	}
 
-	/** Audio already at the requested rate is returned itself, whatever its length. */
+	/** Audio already at the requested rate keeps its samples, up to the requested frames. */
 	@Test(timeout = 60000)
-	public void atRateReturnsAudioAlreadyAtTheRate() {
+	public void atRateKeepsAudioAlreadyAtTheRate() {
 		WaveData audio = mono(ramp0to3(), 44100);
-		Assert.assertSame(audio, audio.atRate(44100, 2));
+		Assert.assertArrayEquals(new double[] { 0.0, 1.0, 2.0, 3.0 },
+				audio.atRate(44100, 8).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.0, 1.0 },
+				audio.atRate(44100, 2).evaluate().toArray(), 0.0);
+	}
+
+	/**
+	 * Conforming at another rate gives the converted samples, truncated or padded, with the
+	 * channels filled as {@link WaveData#conform(int, int)} fills them.
+	 */
+	@Test(timeout = 60000)
+	public void conformAtAnotherRate() {
+		PackedCollection samples = new PackedCollection(600).randnFill();
+		WaveData audio = mono(samples, 48000);
+
+		double[] expected = audio.mono(16000, 200).getChannelData(0).toArray();
+		PackedCollection conformed = audio.conform(16000, 2, 250).evaluate();
+		Assert.assertArrayEquals(new int[] { 2, 250 }, conformed.getShape().extent());
+
+		for (int c = 0; c < 2; c++) {
+			Assert.assertArrayEquals(expected, conformed.toArray(c * 250, 200), 1e-6);
+			Assert.assertArrayEquals(new double[50], conformed.toArray(c * 250 + 200, 50), 0.0);
+		}
 	}
 }

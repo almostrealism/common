@@ -99,21 +99,22 @@ public class AutoEncoderFeatureProviderTest extends TestSuiteBase {
 		new AutoEncoderFeatureProvider(autoencoder, "model-x").computeFeatures(new WaveData(source, 48000));
 
 		Assert.assertEquals(frames, encoded[0].getMemLength());
-		double[] expected = tone(rate, frames).toArray();
-		double[] actual = encoded[0].toArray();
-		double[] unconverted = source.toArray(0, frames);
-		double error = 0;
-		double unconvertedError = 0;
-
-		// The filter's window runs past the ends of the tone
-		for (int i = 200; i < frames - 200; i++) {
-			error = Math.max(error, Math.abs(expected[i] - actual[i]));
-			unconvertedError = Math.max(unconvertedError, Math.abs(expected[i] - unconverted[i]));
-		}
+		PackedCollection expected = tone(rate, frames);
+		double error = largestDifference(expected, encoded[0], frames);
+		double unconvertedError = largestDifference(expected, source, frames);
 
 		Assert.assertTrue("resampled tone differs by " + error, error < 0.02);
 		Assert.assertTrue("unconverted tone differs by " + unconvertedError, unconvertedError > 1.0);
 		Assert.assertFalse("the caller's audio is left alone", source.isDestroyed());
+	}
+
+	/**
+	 * Returns the largest difference between two signals over their first {@code frames} frames,
+	 * leaving out the 200 at each end, which the filter's window runs past.
+	 */
+	private double largestDifference(PackedCollection a, PackedCollection b, int frames) {
+		return cp(a.range(shape(frames - 400), 200)).subtract(cp(b.range(shape(frames - 400), 200)))
+				.abs().max().evaluate().toDouble();
 	}
 
 	/** Returns a 1 kHz tone sampled at the given rate. */
