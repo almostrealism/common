@@ -29,6 +29,7 @@ import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputableProcessContext;
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
@@ -418,13 +419,13 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		PackedCollection b = new PackedCollection(SIZE).fill(2.0);
 		Process<?, ?> sum = (Process<?, ?>) cp(a).add(cp(b));
 
-		Assert.assertFalse(sum.isIsolated());
+		Assert.assertFalse(sum instanceof Isolated);
 		Assert.assertEquals(1, sum.countLeaves(node -> false, 1000));
 		Assert.assertEquals(sum.countLeaves(1000), sum.countLeaves(node -> true, 1000));
 		Assert.assertTrue(Computation.getArgumentBound(sum, 1000) > 1);
 
 		Process<?, ?> isolated = sum.isolate();
-		Assert.assertTrue(isolated.isIsolated());
+		Assert.assertTrue(isolated instanceof Isolated);
 		Assert.assertEquals(1, Computation.getArgumentBound(isolated, 1000));
 
 		PackedCollection out = new PackedCollection(SIZE);

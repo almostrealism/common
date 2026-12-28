@@ -134,14 +134,16 @@ public interface Volume<T> extends Curve<T>, CollectionFeatures {
 	 * Evaluates {@link #spatialCoordinates(Producer)}.
 	 *
 	 * <p>The coordinates are evaluated first and read from memory rather than embedded in the
-	 * graph as constants, so the
-	 * computation has the same structure whatever the coordinates are, and simplifications of
-	 * constant operands do not evaluate parts of it while the graph is built.</p>
+	 * graph as constants, so the computation has the same structure whatever the coordinates
+	 * are, and simplifications of constant operands do not evaluate parts of it while the graph
+	 * is built. The evaluated coordinates are released once the result is read.</p>
 	 *
 	 * @param uv  {u, v} - Position in surface coordinates (u,v between 0.0 and 1.0).
 	 * @return  {x, y, z} - Position in spatial coordinates.
 	 */
 	default double[] getSpatialCoords(double[] uv) {
-		return spatialCoordinates(cp(c(uv).evaluate())).evaluate().toArray();
+		try (PackedCollection coordinates = c(uv).evaluate()) {
+			return spatialCoordinates(cp(coordinates)).evaluate().toArray();
+		}
 	}
 }

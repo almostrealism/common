@@ -542,7 +542,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 		Evaluable<?> ev = in.get();
 
-		if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Process<?, ?> root && root.isIsolated() &&
+		if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
 				ev instanceof HardwareEvaluable<?> &&
 				((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
 				((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
