@@ -20,6 +20,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.Server;
+import io.flowtree.controller.JobLifecycleRecorder;
+import io.flowtree.controller.JobStatsStore;
+import io.flowtree.controller.PendingJob;
 import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.ShellCommandJob;
 import io.flowtree.slack.NotifierRegistry;
@@ -29,8 +32,10 @@ import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -72,8 +77,17 @@ public class ShellCommandSubmissionHandlerTest extends TestSuiteBase {
      */
     private static ShellCommandSubmissionHandler handler(NotifierRegistry notifiers,
             SlackListener listener, RecordingServer server, Set<String> selfNotifyJobs) {
+        return handler(notifiers, listener, server, selfNotifyJobs, new JobLifecycleRecorder(null));
+    }
+
+    /**
+     * Builds a handler as {@link #handler(NotifierRegistry, SlackListener, RecordingServer, Set)}
+     * does, recording each job's {@code SUBMITTED} row through {@code lifecycle}.
+     */
+    private static ShellCommandSubmissionHandler handler(NotifierRegistry notifiers, SlackListener listener,
+            RecordingServer server, Set<String> selfNotifyJobs, JobLifecycleRecorder lifecycle) {
         return new ShellCommandSubmissionHandler(notifiers, listener,
-                new DelayedJobQueue(server), () -> 7780, selfNotifyJobs);
+                new DelayedJobQueue(server), () -> 7780, selfNotifyJobs, lifecycle);
     }
 
     /** Builds and registers a minimal workstream with the given ID on {@code notifier}. */
@@ -105,6 +119,32 @@ public class ShellCommandSubmissionHandlerTest extends TestSuiteBase {
         assertEquals(1, server.added.size());
         ShellCommandJob.Factory factory = (ShellCommandJob.Factory) server.added.get(0);
         assertEquals("/workspace/project", factory.getDefaultWorkspacePath());
+    }
+
+    /**
+     * A shell job gets the controller-owned {@code SUBMITTED} row a coding-agent
+     * submission gets, so the job store, and every reader of in-flight work on a
+     * branch, sees it before a worker starts it.
+     */
+    @Test(timeout = 10000)
+    public void submissionRecordsTheSubmittedRow() throws IOException {
+        SlackNotifier notifier = new SlackNotifier(null);
+        Workstream workstream = ws("ws-shell-row", notifier);
+        RecordingServer server = new RecordingServer();
+        File dir = Files.createTempDirectory("shell-submitted").toFile();
+        JobStatsStore store = new JobStatsStore(new File(dir, "stats").getAbsolutePath());
+        store.initialize();
+        try {
+            handler(new NotifierRegistry(notifier, Collections.emptyMap()), null, server,
+                    ConcurrentHashMap.newKeySet(), new JobLifecycleRecorder(store))
+                    .handle(workstream, "echo hi", null, null, Collections.emptyMap(), 0, false);
+
+            List<PendingJob> pending = store.getPendingJobs("ws-shell-row");
+            assertEquals(1, pending.size());
+            assertEquals(server.added.get(0).getTaskId(), pending.get(0).jobId());
+        } finally {
+            store.close();
+        }
     }
 
     /** With no listener configured, the default workspace path is left unset. */
@@ -248,7 +288,7 @@ public class ShellCommandSubmissionHandlerTest extends TestSuiteBase {
 
         Response response = new ShellCommandSubmissionHandler(
                 new NotifierRegistry(notifier, Collections.emptyMap()), null,
-                delayedJobs, () -> 7780, ConcurrentHashMap.newKeySet())
+                delayedJobs, () -> 7780, ConcurrentHashMap.newKeySet(), new JobLifecycleRecorder(null))
                 .handle(workstream, "echo hi", null, null, Collections.emptyMap(), 3600, false);
 
         String jobId = MAPPER.readTree(readBody(response)).get("jobId").asText();

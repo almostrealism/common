@@ -23,6 +23,7 @@ import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.submission.SkippedSubmission;
 
 import java.util.List;
 import java.util.concurrent.locks.Lock;
@@ -124,7 +125,7 @@ final class InFlightSubmissionGuard {
                 if (notifiers.notifierFor(workstreamId).hasJobStartedAfter(workstreamId, startedAfterMillis)) {
                     log.accept("Skipping job submission — newer job exists on workstream "
                             + workstreamId + " (startedAfter=" + startedAfterMillis + ")");
-                    return FlowTreeApiEndpoint.skippedResponse("Newer job exists on this workstream", "");
+                    return new SkippedSubmission("Newer job exists on this workstream").toResponse();
                 }
             } catch (NumberFormatException e) {
                 log.accept("Invalid startedAfter value: " + startedAfter);
@@ -144,8 +145,8 @@ final class InFlightSubmissionGuard {
         }
         if (inFlight == null) return null;
         log.accept("Skipping job submission — job " + inFlight + " is in flight on workstream " + workstreamId);
-        return FlowTreeApiEndpoint.skippedResponse(IN_FLIGHT_REASON + " (" + inFlight + ")",
-                ",\"inFlightJobId\":\"" + JsonFieldExtractor.escapeJson(inFlight) + "\"");
+        return new SkippedSubmission(IN_FLIGHT_REASON + " (" + inFlight + ")")
+                .with("inFlightJobId", inFlight).toResponse();
     }
 
     /**

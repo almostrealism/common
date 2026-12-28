@@ -24,7 +24,8 @@ import java.util.List;
  * What the remediation submit gate ({@link RemediationBudgetGuard#admit}) reads
  * from a job submission: whether it is an automated remediation pass, the head
  * it was sent for, what kind of pass it is, who asked for it, which gates it is
- * for, and whether it carries an owner grant.
+ * for, whether it carries an owner grant, and what it declares about the gates of
+ * the validate run that sent it.
  *
  * @param remediationPass whether the submission is a remediation pass
  * @param triggerCommit   the commit that triggered it, or {@code null}
@@ -39,21 +40,52 @@ import java.util.List;
  *                        a trusted caller can set (protected files unlocked, or
  *                        agent permission prompts bypassed), which is the owner
  *                        acting on a gate
+ * @param settlesWithoutReview whether the pass asks for the branch's test run when
+ *                        no review is dispatched for it, which only a trusted CI
+ *                        submit step does; never for a submission that is not a
+ *                        remediation pass
+ * @param gatesPassed     whether the pass declares that its validate run's gates
+ *                        passed: a review of a clean commit rather than a fix for a
+ *                        finding. The field {@code gatesPassed} says so without asking
+ *                        for the test run yet, because a further job of the run must
+ *                        succeed first; a pass that settles without a review says so
+ *                        too. Never for a submission that is not a remediation pass
  * @author Michael Murray
  */
 public record RemediationSubmission(boolean remediationPass, String triggerCommit, String passLabel,
                                     boolean requestedByPerson, List<String> failingGates,
-                                    boolean ownerGrant) {
+                                    boolean ownerGrant, boolean settlesWithoutReview,
+                                    boolean gatesPassed) {
 
     /**
-     * Creates a submission, taking an empty trigger commit to mean none and
-     * copying the gate list.
+     * Creates a submission, taking an empty trigger commit to mean none, copying
+     * the gate list, and keeping what it declares about its gates only when it is
+     * a remediation pass.
      */
     public RemediationSubmission {
         if (triggerCommit != null && triggerCommit.isEmpty()) triggerCommit = null;
         if (failingGates != null) {
             failingGates = failingGates.stream().map(String::strip).filter(g -> !g.isEmpty()).toList();
         }
+        settlesWithoutReview = remediationPass && settlesWithoutReview;
+        gatesPassed = settlesWithoutReview || (remediationPass && gatesPassed);
+    }
+
+    /**
+     * Creates a submission that declares nothing about its validate run's gates.
+     *
+     * @param remediationPass   whether the submission is a remediation pass
+     * @param triggerCommit     the commit that triggered it, or {@code null}
+     * @param passLabel         the submitter's description of the pass, or {@code null}
+     * @param requestedByPerson whether a person asked for the pass by Slack command
+     * @param failingGates      the gates the pass is for, or {@code null}
+     * @param ownerGrant        whether the submission carries an operator grant
+     */
+    public RemediationSubmission(boolean remediationPass, String triggerCommit, String passLabel,
+                                 boolean requestedByPerson, List<String> failingGates,
+                                 boolean ownerGrant) {
+        this(remediationPass, triggerCommit, passLabel, requestedByPerson, failingGates, ownerGrant,
+                false, false);
     }
 
     /**
@@ -86,7 +118,9 @@ public record RemediationSubmission(boolean remediationPass, String triggerCommi
                 JsonFieldExtractor.getBoolean(body, "remediationPass", false),
                 JsonFieldExtractor.extractString(body, "triggerCommit"),
                 JsonFieldExtractor.extractString(body, "description"),
-                requestedByPerson, gates, grant);
+                requestedByPerson, gates, grant,
+                JsonFieldExtractor.getBoolean(body, "settleWithoutReview", false),
+                JsonFieldExtractor.getBoolean(body, "gatesPassed", false));
     }
 
     /**
