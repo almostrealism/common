@@ -741,11 +741,10 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			}
 
 			int frames = converted.get(0).getFrameCount();
-			PackedCollection result = new PackedCollection(converted.size(), frames);
-			for (int c = 0; c < converted.size(); c++) {
-				result.setFrom(c * frames, converted.get(c).getData(), 0, frames);
-			}
-			return new WaveData(result, sampleRate);
+			Producer<PackedCollection>[] rows = converted.stream()
+					.map(channel -> cp(channel.getChannelData(0)).reshape(1, frames))
+					.toArray(Producer[]::new);
+			return new WaveData(concat(shape(converted.size(), frames), rows).evaluate(), sampleRate);
 		} finally {
 			converted.forEach(WaveData::destroy);
 		}
@@ -1064,6 +1063,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
 			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
 
+			// TODO(review): write all frames in one call, wav.writeFrames(new double[][]{leftFrames, rightFrames}, frameCount), instead of one frame per call
 			for (int i = 0; i < frameCount; i++) {
 				double l = leftFrames[i];
 				double r = rightFrames[i];
