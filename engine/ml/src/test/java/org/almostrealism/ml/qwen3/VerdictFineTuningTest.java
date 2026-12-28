@@ -280,6 +280,65 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A captioner {@link Qwen3OmniCaptioner#overlay overlaid} with a tuning's merged projections
+	 * answers through them while leaving the checkpoint and the base captioner as they were: untrained
+	 * adapters (whose second matrix is zero) merge to the checkpoint's own weights, so the overlaid
+	 * captioner answers exactly as the base does; trained ones give an overlaid captioner that answers,
+	 * after which the base still gives its own answer and every weight of the checkpoint is
+	 * bit-identical. A replacement that names no weight of the decoder is refused.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void overlaidCaptionerAnswersThroughMergedAdapters() {
+		InstructionTuning untrained = tuning();
+		InstructionTuning tuning = tuning();
+		InstructionCache training = tuning.cache(trainingExamples());
+		InstructionExample probe = example("probe", 770.0, 0.8, LOUD);
+		StateDictionary zero = untrained.getUpperModel().mergedProjections();
+		StateDictionary merged = null;
+		Qwen3OmniCaptioner same = null;
+		Qwen3OmniCaptioner tuned = null;
+		try {
+			PackedCollection clip = probe.getClips().get(0);
+			Map<String, double[]> before = values(checkpoint().getAllWeights());
+			String base = captioner().caption(clip, 8);
+
+			same = captioner().overlay(zero);
+			Assert.assertEquals(CHECKPOINT_HASH, same.getCheckpointHash());
+			Assert.assertEquals("untrained adapters merge to the checkpoint's own weights",
+					base, same.caption(clip, 8));
+
+			tuning.train(training, EPOCHS);
+			merged = tuning.getUpperModel().mergedProjections();
+			tuned = captioner().overlay(merged);
+			String taught = tuned.caption(clip, 8);
+			log("base=" + base + " taught=" + taught);
+			Assert.assertNotNull(taught);
+
+			tuned.destroy();
+			tuned = null;
+			Assert.assertEquals("the base answers as before", base, captioner().caption(clip, 8));
+			Map<String, double[]> after = values(checkpoint().getAllWeights());
+			before.forEach((name, values) ->
+					Assert.assertArrayEquals(name + " must be unchanged", values, after.get(name), 0.0));
+
+			Map<String, PackedCollection> strayWeights = new HashMap<>();
+			strayWeights.put("model.layers.0.self_attn.no_proj.weight", new PackedCollection(1));
+			StateDictionary stray = new StateDictionary(strayWeights);
+			Assert.assertThrows(IllegalArgumentException.class, () -> captioner().overlay(stray));
+			stray.destroy();
+		} finally {
+			if (same != null) same.destroy();
+			if (tuned != null) tuned.destroy();
+			if (merged != null) merged.destroy();
+			zero.destroy();
+			probe.destroy();
+			training.destroy();
+			tuning.destroy();
+			untrained.destroy();
+		}
+	}
+
+	/**
 	 * The upper layers over an example's cached lower-layer activations give the logits of the whole
 	 * decoder run on the example, and, for the same loss, the same gradient for every adapter matrix.
 	 */

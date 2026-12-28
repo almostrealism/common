@@ -94,6 +94,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The name of the audio encoder's model in {@link #ENCODER_RESOURCE}. */
 	static final String ENCODER_MODEL = "qwen3_omni_audio";
 
+	/** The checkpoint's group holding the decoder's weights, and the audio encoder's under its own group. */
+	private static final String DECODER_GROUP = "thinker";
+
 	/** The chat template's text that opens the user message. */
 	private static final String PROMPT_START = "<|im_start|>user\n";
 
@@ -290,7 +293,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
 		}
 
-		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group(DECODER_GROUP),
 				CheckpointJson.object(thinker, "text_config"), promptLength + tokens);
 		return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
 				maxSamples, tokens, markers[0], markers[1], directory, checkpointHash);
@@ -318,7 +321,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 							   Qwen3Tokenizer tokenizer, PdslNode.Program encoderProgram,
 							   int maxSamples, int maxTokens, int audioToken, int endToken,
 							   Path directory, String checkpointHash) {
-		super(decoder, checkpoint.group("thinker"), tokenizer);
+		super(decoder, checkpoint.group(DECODER_GROUP), tokenizer);
 		this.checkpoint = checkpoint;
 		this.decoder = decoder;
 		this.tower = checkpoint.group("thinker.audio_tower");
@@ -351,7 +354,38 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @return the decoder's weights
 	 */
 	public StateDictionary getDecoderWeights() {
-		return checkpoint.group("thinker");
+		return checkpoint.group(DECODER_GROUP);
+	}
+
+	/**
+	 * Returns a captioner whose decoder reads some weights in place of this captioner's, such as the
+	 * projections an {@link InstructionTuning} adapted, merged with their adapters by
+	 * {@link Qwen3MoeSequenceModel#mergedProjections()}. Its decoder is built over this captioner's
+	 * checkpoint {@link StateDictionary#overlay overlaid} with the replacements, so every other weight,
+	 * the audio encoder's among them, is read where this captioner reads it, at no further memory;
+	 * only the compiled decoder and its caches are its own. It describes clips of the same length in
+	 * answers of the same length, and has the same {@link #getCheckpointHash() identity}: that of the
+	 * checkpoint the replacements were made for.
+	 *
+	 * <p>Destroying it releases its compiled decoder and nothing of the checkpoint. This captioner and
+	 * {@code replacements} keep owning their tensors and must outlive it; the replacements are read,
+	 * never copied or modified.</p>
+	 *
+	 * @param replacements weights of the decoder under the names {@link #getDecoderWeights()} uses, such
+	 *                     as {@code model.layers.47.self_attn.q_proj.weight}
+	 * @return the captioner
+	 * @throws IllegalArgumentException if a replacement names no weight of the decoder, or has another
+	 *                                  shape than the weight it replaces; nothing is compiled then
+	 */
+	public Qwen3OmniCaptioner overlay(StateDictionary replacements) {
+		Map<String, PackedCollection> named = new HashMap<>();
+		for (String key : replacements.keySet()) {
+			named.put(DECODER_GROUP + "." + key, replacements.require(key));
+		}
+
+		StateDictionary view = checkpoint.overlay(new StateDictionary(named));
+		return new Qwen3OmniCaptioner(view, audio, decoder, getTokenizer(), encoderProgram, maxSamples, maxTokens,
+				audioToken, endToken, directory, checkpointHash);
 	}
 
 	/**
