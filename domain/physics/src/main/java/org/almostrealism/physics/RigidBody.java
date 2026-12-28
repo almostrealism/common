@@ -135,13 +135,6 @@ public interface RigidBody extends RigidBodyFeatures {
 	void updateModel();
 
 	/**
-	 * Refers again to the vectors of the {@link #getState() state}, which are replaced when the
-	 * memory holding it moves into or out of the banks of a {@link RigidBodySystem}. The values
-	 * of the state are the same before and after the move, so nothing is computed from them.
-	 */
-	void refreshViews();
-
-	/**
 	 * Returns the physics state object for this rigid body.
 	 *
 	 * @return the {@link State} holding position, momentum, velocity, force, and torque
@@ -159,8 +152,9 @@ public interface RigidBody extends RigidBodyFeatures {
 	 * advanced by one kernel ({@link RigidBodySystem}). {@link #update(Producer)} and
 	 * {@link #impulse(Producer, Producer)} describe changes to this body alone, as operations
 	 * that the caller composes and runs. Setters copy the given values into the views; the views
-	 * must not be reassigned. When the state moves into a bank its views are replaced, so callers
-	 * keep the {@link RigidBody} or the {@link State}, not the vectors.</p>
+	 * must not be reassigned. When the state moves into or out of a bank its views are re-pointed
+	 * to the memory it moves to, so a view obtained at any time, and a surface that shares it as
+	 * its location, always refers to the current values of the state.</p>
 	 *
 	 * <p>A state owns the memory it allocates: its working buffer, and the collections that hold
 	 * its values until it moves into a bank, which it destroys when it moves. A bank is owned by
@@ -273,8 +267,9 @@ public interface RigidBody extends RigidBodyFeatures {
 
 		/**
 		 * Moves this state into row {@code index} of the given banks, copying its current values,
-		 * and makes its vectors views of that row. Views obtained before the move no longer
-		 * refer to this state, and the collections this state allocated for itself are destroyed.
+		 * and makes its vectors views of that row: the vectors it already has are
+		 * re-pointed with {@code setDelegate} rather than replaced, so they follow the move. The
+		 * collections this state allocated for itself are then destroyed.
 		 *
 		 * @param states         the state bank, shaped {@code (N, 8, 3)}
 		 * @param inertias       the inverse inertia bank, shaped {@code (N, 3, 3)}
@@ -298,14 +293,21 @@ public interface RigidBody extends RigidBodyFeatures {
 			this.inverseInertia = nextInertia;
 			this.properties = nextProperties;
 
-			this.x = Vector.view(data, LOCATION);
-			this.r = Vector.view(data, ROTATION);
-			this.p = Vector.view(data, LINEAR_MOMENTUM);
-			this.l = Vector.view(data, ANGULAR_MOMENTUM);
-			this.v = Vector.view(data, LINEAR_VELOCITY);
-			this.w = Vector.view(data, ANGULAR_VELOCITY);
-			this.f = Vector.view(data, FORCE);
-			this.t = Vector.view(data, TORQUE);
+			if (this.x == null) {
+				this.x = Vector.view(data, LOCATION);
+				this.r = Vector.view(data, ROTATION);
+				this.p = Vector.view(data, LINEAR_MOMENTUM);
+				this.l = Vector.view(data, ANGULAR_MOMENTUM);
+				this.v = Vector.view(data, LINEAR_VELOCITY);
+				this.w = Vector.view(data, ANGULAR_VELOCITY);
+				this.f = Vector.view(data, FORCE);
+				this.t = Vector.view(data, TORQUE);
+			} else {
+				List<Vector> views = List.of(x, r, p, l, v, w, f, t);
+				for (int row = 0; row < STATE_ROWS; row++) {
+					views.get(row).setDelegate(data, row * 3);
+				}
+			}
 
 			if (ownBanks != null) {
 				ownBanks.forEach(PackedCollection::destroy);
@@ -320,13 +322,11 @@ public interface RigidBody extends RigidBodyFeatures {
 		 * left as it is.
 		 *
 		 * @param states the state bank to leave
-		 * @return true if the state moved, so that its vectors have been replaced
 		 */
-		public boolean leave(PackedCollection states) {
-			if (bank != states || next == null) return false;
+		public void leave(PackedCollection states) {
+			if (bank != states || next == null) return;
 
 			bindOwn();
-			return true;
 		}
 
 		/**

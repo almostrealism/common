@@ -137,17 +137,10 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	public void updateModel() {
 		this.state.setInertia(inertia(this.state.mass(), getRadius()));
 
-		if (this.light != null) this.light.setSize(1.01 * getRadius());
-
-		refreshViews();
-	}
-
-	/** Places this sphere, and its light, at the location of the state. */
-	@Override
-	public void refreshViews() {
-		super.setLocation(this.state.getLocation());
-
-		if (this.light != null) this.light.setLocation(super.getLocation());
+		if (this.light != null) {
+			this.light.setSize(1.01 * getRadius());
+			this.light.setLocation(super.getLocation());
+		}
 	}
 
 	/**

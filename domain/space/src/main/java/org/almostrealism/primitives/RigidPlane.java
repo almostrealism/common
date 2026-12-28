@@ -70,6 +70,7 @@ public class RigidPlane extends Plane implements RigidBody {
 				{0.0, 1.0, 0.0, 0.0},
 				{0.0, 0.0, 1.0, 0.0},
 				{0.0, 0.0, 0.0, 1.0}}), e);
+		super.setLocation(this.state.getLocation());
 	}
 	
 	/**
@@ -127,13 +128,7 @@ public class RigidPlane extends Plane implements RigidBody {
 		// this.rotateXMatrix = TransformMatrix.createRotateXMatrix(Math.acos(rn.getX()));
 		// this.rotateYMatrix = TransformMatrix.createRotateYMatrix(Math.acos(rn.getY()));
 		// this.rotateZMatrix = TransformMatrix.createRotateZMatrix(Math.acos(rn.getZ()));
-		
-		refreshViews();
 	}
-
-	/** Places this plane at the location of the state. */
-	@Override
-	public void refreshViews() { super.setLocation(this.state.getLocation()); }
 
 	/** Returns the current rigid-body simulation state. */
 	@Override

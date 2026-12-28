@@ -124,7 +124,6 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 
 		for (int i = 0; i < n; i++) {
 			this.bodies.get(i).getState().bind(states, inertias, scalars, i);
-			this.bodies.get(i).refreshViews();
 		}
 	}
 
@@ -251,8 +250,8 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	public void destroy() {
 		if (states != null) {
 			bodies.stream()
-					.filter(body -> body.getState() != null && body.getState().leave(states))
-					.forEach(RigidBody::refreshViews);
+					.filter(body -> body.getState() != null)
+					.forEach(body -> body.getState().leave(states));
 		}
 
 		Destroyable.super.destroy();

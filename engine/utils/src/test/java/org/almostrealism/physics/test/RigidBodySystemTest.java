@@ -29,6 +29,7 @@ import org.almostrealism.primitives.RigidPlane;
 import org.almostrealism.primitives.RigidSphere;
 import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -430,8 +431,10 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 	/**
 	 * A state destroys the memory it allocated for its values when it moves into the bank of a
-	 * system, and never destroys the bank: after the sphere is destroyed the bank still holds its
-	 * values, a second destroy releases nothing further, and the bank is released by the system.
+	 * system, and never destroys the bank: the vector obtained before the move is re-pointed to
+	 * the bank rather than left on the released memory, the sphere shares it as its location,
+	 * after the sphere is destroyed the bank still holds its values, a second destroy releases
+	 * nothing further, and the bank is released by the system.
 	 */
 	@Test(timeout = 60000)
 	public void stateReleasesOnlyItsOwnMemory() {
@@ -442,7 +445,9 @@ public class RigidBodySystemTest extends TestSuiteBase {
 
 		RigidBodySystem system = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
 		Vector bound = state.getLocation();
-		assertTrue(initial.isDestroyed());
+		Assert.assertSame(initial, bound);
+		Assert.assertSame(bound, s.getLocation());
+		assertFalse(initial.isDestroyed());
 		assertVector(1.0, 2.0, 3.0, bound);
 		assertEquals(2.0, state.getMass(), 0.0);
 		assertEquals(0.5, state.getRestitution(), 0.0);

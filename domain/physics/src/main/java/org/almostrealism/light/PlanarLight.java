@@ -19,6 +19,7 @@ package org.almostrealism.light;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
@@ -26,6 +27,8 @@ import org.almostrealism.color.RGB;
 import org.almostrealism.color.RGBFeatures;
 import org.almostrealism.color.SurfaceLight;
 import org.almostrealism.geometry.Locatable;
+
+import java.util.stream.IntStream;
 
 /**
  * A planar area light source that emits photons from a rectangular surface.
@@ -169,19 +172,35 @@ public class PlanarLight extends LightBulb implements SurfaceLight, Locatable, V
 	@Override
 	public void setLocation(Vector l) { this.location = l; }
 
+	/**
+	 * Returns point lights at random positions on the surface of this light, each carrying an
+	 * equal share of its intensity. The positions of all samples are one computation, the
+	 * {@link #spatialCoordinates(Producer) spatial coordinates} of a batch of random surface
+	 * coordinates offset by the location of the light, evaluated once; each sample holds a
+	 * position of its own within the result.
+	 *
+	 * @param total the number of samples
+	 * @return the samples
+	 */
 	@Override
 	public Light[] getSamples(int total) {
 		Light[] l = new Light[total];
-		
+		if (total == 0) return l;
+
+		CollectionProducer uv = rand(shape(total, 2));
+		PackedCollection positions = concat(0, IntStream.range(0, total)
+				.mapToObj(i -> reshape(shape(1, 3), spatialCoordinates(slice(0, i, 1, uv).reshape(2))))
+				.toArray(Producer[]::new))
+				.add(repeat(total, v(this.location)))
+				.evaluate();
+
 		double in = 1.0 / total;
-		
+
 		for (int i = 0; i < total; i++) {
-			Vector p = new Vector(spatialCoordinates(rand(shape(2))).evaluate(), 0);
-			p.addTo(this.location);
 			RGB sampleColor = this.color != null ? this.color : new RGB(1.0, 1.0, 1.0);
-			l[i] = new PointLight(p, in, sampleColor);
+			l[i] = new PointLight(new Vector(positions, 3 * i), in, sampleColor);
 		}
-		
+
 		return l;
 	}
 
