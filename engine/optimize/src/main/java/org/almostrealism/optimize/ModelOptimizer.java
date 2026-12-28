@@ -441,9 +441,13 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Sets a callback to receive progress updates at the end of each epoch.
+	 * Sets a callback to receive progress updates at the end of each epoch. It is told once the
+	 * epoch's work has finished and the epoch is counted, before any decision to stop. A runtime
+	 * exception it throws stops training there and is passed on unchanged by {@link #optimize(int)},
+	 * so a caller that keeps each epoch (such as by saving the weights) can report a failure to keep
+	 * one by throwing; the weights hold the updates of every epoch the callback was told of.
 	 *
-	 * @param callback the progress callback
+	 * @param callback the progress callback, or null for none
 	 */
 	public void setProgressCallback(Consumer<TrainingProgress> callback) {
 		this.progressCallback = callback;
@@ -692,6 +696,8 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * @throws RuntimeException if no dataset samples produce valid results
 	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for training
 	 *                               to stop, once the work already issued has finished
+	 * @throws RuntimeException      whatever the {@link #setProgressCallback progress callback}
+	 *                               threw, unchanged, ending training after the epoch it was told of
 	 * @throws IllegalStateException if a validation dataset is set and none of its samples
 	 *                               produces a valid loss, including when it has no samples
 	 */

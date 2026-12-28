@@ -33,7 +33,9 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Tests that {@link ModelOptimizer#setCancellation} stops training between two samples.
+ * Tests the two ways a caller stops {@link ModelOptimizer} training: {@link ModelOptimizer#setCancellation}
+ * between two samples, and an exception thrown by the {@link ModelOptimizer#setProgressCallback progress
+ * callback} after an epoch.
  */
 public class ModelOptimizerCancellationTest extends TestSuiteBase implements LayerFeatures {
 
@@ -45,18 +47,7 @@ public class ModelOptimizerCancellationTest extends TestSuiteBase implements Lay
 	 */
 	@Test(timeout = 120000)
 	public void cancellationStopsBetweenSamples() {
-		Model model = new Model(shape(4), 1e-2);
-		model.add(dense(pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09)
-				.reshape(shape(3, 4)), pack(0.05, -0.1, 0.02)));
-		CompiledModel compiled = model.compile();
-
-		List<ValueTarget<PackedCollection>> samples = new ArrayList<>();
-		for (int i = 0; i < 4; i++) {
-			samples.add(ValueTarget.of(pack(i, 1.0, -1.0, 0.5 * i), pack(0.1 * i, -0.2, 0.3)));
-		}
-
-		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> Dataset.of(samples));
-		optimizer.setLogFrequency(0);
+		ModelOptimizer optimizer = optimizer();
 		AtomicInteger asked = new AtomicInteger();
 		optimizer.setCancellation(() -> asked.incrementAndGet() > 2);
 
@@ -73,5 +64,52 @@ public class ModelOptimizerCancellationTest extends TestSuiteBase implements Lay
 		Assert.assertEquals(1, optimizer.optimize(1).getEpochsCompleted());
 		Assert.assertEquals(1, optimizer.getTotalIterations());
 		optimizer.destroy();
+	}
+
+	/**
+	 * A runtime exception thrown by the progress callback after the second epoch of five ends
+	 * training there and reaches the caller unchanged, with both epochs counted; once the callback
+	 * stops throwing, the same optimizer trains on.
+	 */
+	@Test(timeout = 120000)
+	public void callbackExceptionStopsAfterTheEpoch() {
+		ModelOptimizer optimizer = optimizer();
+		IllegalStateException failure = new IllegalStateException("Could not keep the epoch");
+		AtomicInteger told = new AtomicInteger();
+		optimizer.setProgressCallback(progress -> {
+			if (told.incrementAndGet() == 2) throw failure;
+		});
+
+		try {
+			optimizer.optimize(5);
+			Assert.fail("Training went on after the progress callback failed");
+		} catch (IllegalStateException e) {
+			Assert.assertSame("The callback's exception is passed on unchanged", failure, e);
+		}
+
+		Assert.assertEquals("Told of the first two epochs only", 2, told.get());
+		Assert.assertEquals("Both epochs the callback was told of are counted", 2, optimizer.getTotalIterations());
+
+		optimizer.setProgressCallback(null);
+		Assert.assertEquals(1, optimizer.optimize(1).getEpochsCompleted());
+		Assert.assertEquals(3, optimizer.getTotalIterations());
+		optimizer.destroy();
+	}
+
+	/** Returns an optimizer of a small dense layer over four samples, which logs nothing. */
+	private ModelOptimizer optimizer() {
+		Model model = new Model(shape(4), 1e-2);
+		model.add(dense(pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09)
+				.reshape(shape(3, 4)), pack(0.05, -0.1, 0.02)));
+		CompiledModel compiled = model.compile();
+
+		List<ValueTarget<PackedCollection>> samples = new ArrayList<>();
+		for (int i = 0; i < 4; i++) {
+			samples.add(ValueTarget.of(pack(i, 1.0, -1.0, 0.5 * i), pack(0.1 * i, -0.2, 0.3)));
+		}
+
+		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> Dataset.of(samples));
+		optimizer.setLogFrequency(0);
+		return optimizer;
 	}
 }

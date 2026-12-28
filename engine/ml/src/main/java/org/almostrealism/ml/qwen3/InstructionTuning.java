@@ -242,7 +242,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * {@link ModelOptimizer#setProgressCallback progress}, given once the epoch's work has finished
 	 * and before any decision to stop, so that the adapters can be {@link #save saved} as that epoch
 	 * left them. A caller that keeps every epoch this way trains in one run, which is the same
-	 * computation as a run without the callback.
+	 * computation as a run without the callback. A runtime exception the callback throws ends
+	 * {@link #train} after that epoch and is passed on unchanged, as the optimizer documents.
 	 *
 	 * @param progress told of each finished epoch, or null for none
 	 */
