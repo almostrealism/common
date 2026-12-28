@@ -295,17 +295,24 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * that may need it.</p>
 	 *
 	 * <p>The block is {@link #allocated(RAM) registered} once this provider's monitor is released,
-	 * as the other providers register theirs. A {@link #destroy()} in between is met by the
-	 * rejection path of that registration, which releases the block and so unwinds its
-	 * reservation, as for a destroy that precedes the allocation.</p>
+	 * as the other providers register theirs, and like them under a {@link #beginAllocation()}
+	 * lease. A {@link #destroy()} in between is met by the rejection path of that registration,
+	 * which releases the block and so unwinds its reservation, and the lease holds back the
+	 * {@link #onFullyReleased(Runnable)} callback until that has happened.</p>
 	 */
 	@Override
 	public RAM allocate(int size) {
 		if (direct) collectReleasedDirectMemory();
 
-		RAM mem = allocated(allocateNow(size));
-		allocationSizes.addEntry(getNumberSize() * (long) size);
-		return mem;
+		beginAllocation();
+
+		try {
+			RAM mem = allocated(allocateNow(size));
+			allocationSizes.addEntry(getNumberSize() * (long) size);
+			return mem;
+		} finally {
+			endAllocation();
+		}
 	}
 
 	/**

@@ -96,11 +96,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	public static int maxCoefficientExtractionWidth = 8;
 
 	/**
-	 * Maximum number of expression nodes allowed in the modulo-pattern detection pass.
-	 */
-	public static int maxModDetectionNodes = 8;
-
-	/**
 	 * Constructs a sum expression from a list of numeric operands.
 	 *
 	 * @param values the operands; must not contain zero-valued expressions
@@ -517,8 +512,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 	/**
 	 * Creates a sum expression, applying all active simplification passes including
-	 * zero-pruning, opposite-term cancellation, constant collection, coefficient
-	 * extraction, and mod-pattern detection.
+	 * zero-pruning, opposite-term cancellation, constant collection, like-term
+	 * combination, and the joining of the places of an integer.
 	 *
 	 * <p>A term that is itself a sum is merged into the sum being created (see
 	 * {@link NAryExpression#createMerged(Class, List, java.util.function.Function)}), so a
@@ -527,15 +522,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * follows the rewrites that recognize a two-term form, so those still see the terms as
 	 * they were given.</p>
 	 *
-	 * <p>Adjacent places of one integer are joined (see {@link #joinPlaces(List)}) once nested
-	 * sums are merged and like terms are combined, so they are joined however the terms are
-	 * grouped or ordered, and when a place is divided over several terms. Like terms are combined
-	 * for the first {@link #maxCoefficientExtractionWidth} distinct terms only, so in a wider sum
-	 * a divided place may stay divided.</p>
-	 *
-	 * <p>An {@link ArithmeticGenerator} of unit scale is held as the quotient it scales, so the
-	 * scale is not written in the generated code. A sum that reduces to such a generator alone is
-	 * the generator, as {@link Quotient#of(Expression...)} would give it.</p>
+	 * <p>Places of one integer are joined, or taken away from it (see {@link #joinPlaces(List)}),
+	 * once nested sums are merged and like terms are combined, so they are joined however the
+	 * terms are grouped or ordered, and when a place is divided over several terms. Like terms
+	 * are combined for the first {@link #maxCoefficientExtractionWidth} distinct terms only, so
+	 * in a wider sum a divided place may stay divided.</p>
 	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
@@ -593,12 +584,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				return (Expression) new IntegerConstant(0);
 			}
 
-			Expression m = checkMod(operands.get(0), operands.get(1));
-			if (m != null) return m;
-
-			m = checkMod(operands.get(1), operands.get(0));
-			if (m != null) return m;
-
 			// Detect the presence of an index child
 			int index[] = IntStream.range(0, 2).filter(i -> operands.get(i) instanceof DefaultIndex &&
 					!(operands.get(i) instanceof KernelIndex)).toArray();
@@ -633,18 +618,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			// Combine any like terms
 			List<Expression<?>> combinedOperands = new ArrayList<>();
 
-			int operandIndex = 0;
-
-			i: for (int i = 0; i < maxCoefficientExtractionWidth && operandIndex < operands.size(); i++) {
-				Expression<?> t = operands.get(operandIndex);
-				Optional<Term> d = extractCoefficients(t, operandIndex, operands, true);
-
-				if (d.isPresent()) {
-					combinedOperands.add(d.get().result(fp));
-				} else {
-					// The target should always at least match itself
-					throw new UnsupportedOperationException();
-				}
+			for (int i = 0; i < maxCoefficientExtractionWidth && !operands.isEmpty(); i++) {
+				combinedOperands.add(combineLikeTerms(operands));
 			}
 
 			// The combined terms come first, where they were taken from, so a sum wider
@@ -661,135 +636,48 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
-		if (operands.size() == 1) {
-			// A quotient that a sum held in place of a generator is the generator when alone
-			Expression<?> term = operands.get(0);
-			return (Expression) (term instanceof Quotient ? term.recreate(term.getChildren()) : term);
-		}
+		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		// The unit scale of a generator is not written in a sum
-		operands.replaceAll(e -> e instanceof ArithmeticGenerator &&
-				((ArithmeticGenerator<?>) e).getScale() == 1 ? e.getChildren().get(0) : e);
 		return (Expression) new Sum(additionOrder(operands, fp));
 	}
 
 	/**
-	 * Attempts to extract a scalar coefficient from the given target expression by examining
-	 * sibling terms in {@code children} that are multiples of the target.
+	 * Removes the first of the given terms, and every other term that differs from it only by a
+	 * constant coefficient (see {@link Term#of(Expression)}), and returns their sum as one term.
 	 *
-	 * <p>The coefficient of an {@link ArithmeticGenerator} is its scale, so generators that
-	 * differ only in scale are like terms. When any of the like terms is a generator, the term is
-	 * of the generator with unit scale rather than of the quotient it scales, so the result is a
-	 * generator whatever the coefficient and whichever of the terms comes first.</p>
-	 *
-	 * @param target      the expression whose coefficient is being gathered
-	 * @param targetIndex the index of {@code target} in {@code children}, or {@code -1}
-	 * @param children    all sibling operands in the enclosing sum
-	 * @param prune       when {@code true}, removes processed operands from {@code children}
-	 * @return a {@link Term} with the combined coefficient, or empty if no coefficient
-	 *         could be extracted
+	 * @param terms the terms of a sum, not empty, from which the like terms are removed
+	 * @return the first term with the coefficients of all its like terms added together
 	 */
-	private static Optional<Term> extractCoefficients(Expression<?> target, int targetIndex, List<Expression<?>> children, boolean prune) {
+	private static Expression<?> combineLikeTerms(List<Expression<?>> terms) {
+		Expression<?> target = Term.of(terms.get(0)).expression;
 		List<Expression<?>> coefficients = new ArrayList<>();
-		List<Expression<?>> processed = new ArrayList<>();
 
-		// Check if the target has a coefficient of its own
-		if (targetIndex >= 0 && target instanceof Product && target.getChildren().size() == 2) {
-			if (target.getChildren().get(0).doubleValue().isPresent()) {
-				coefficients.add(target.getChildren().get(0));
-				processed.add(target);
-				target = target.getChildren().get(1);
-			} else if (target.getChildren().get(1).doubleValue().isPresent()) {
-				coefficients.add(target.getChildren().get(1));
-				processed.add(target);
-				target = target.getChildren().get(0);
-			}
-		}
+		terms.removeIf(e -> {
+			Term term = Term.of(e);
+			if (!Objects.equals(target, term.expression)) return false;
+			coefficients.add(term.coefficient);
+			return true;
+		});
 
-		// If the target has not been processed already,
-		// then there is no need to skip over it during
-		// the actual extraction process
-		if (processed.isEmpty()) {
-			targetIndex = -1;
-		}
-
-		i: for (int i = 0; i < children.size(); i++) {
-			if (i == targetIndex) {
-				// The target was already processed
-				continue i;
-			}
-
-			Expression<?> e = children.get(i);
-
-			if (Objects.equals(target, e)) {
-				coefficients.add(new IntegerConstant(1));
-				processed.add(e);
-			} else if (e instanceof Product && e.getChildren().size() == 2 && e.getChildren().contains(target)) {
-				if (Objects.equals(target, e.getChildren().get(0)) && e.getChildren().get(1).doubleValue().isPresent()) {
-					coefficients.add(e.getChildren().get(1));
-					processed.add(e);
-				} else if (Objects.equals(target, e.getChildren().get(1)) && e.getChildren().get(0).doubleValue().isPresent()) {
-					coefficients.add(e.getChildren().get(0));
-					processed.add(e);
-				} else if (!prune) {
-					return Optional.empty();
-				}
-			} else if (!prune) {
-				return Optional.empty();
-			}
-		}
-
-		if (prune) {
-			children.removeAll(processed);
-		}
-
-		for (Expression<?> e : processed) {
-			if (e instanceof ArithmeticGenerator) {
-				ArithmeticGenerator<?> generator = (ArithmeticGenerator<?>) e;
-				target = ArithmeticGenerator.create(generator.getIndex(), 1,
-						generator.getGranularity(), generator.getMod());
-				break;
-			}
-		}
-
-		return Optional.of(new Term(Sum.of(coefficients.toArray(new Expression[0])), target));
+		return new Term(Sum.of(coefficients.toArray(new Expression[0])), target).result();
 	}
 
 	/**
-	 * Checks whether a two-term sum is an integer with its {@link Places places} from {@code n}
-	 * upward taken away, which leaves the places below them: given {@code pos = x} and
-	 * {@code neg = (x / n) * -n}, the sum is {@code x % n}. This is the law that
-	 * {@link #joinPlaces(List)} applies in the other direction, so it is recognised by the same
-	 * {@link Places#of(Expression)} and holds under the same condition, that {@code x} is not
-	 * negative (see {@link Places#below()}).
-	 *
-	 * @param pos the integer
-	 * @param neg the term that may be the negation of its higher places
-	 * @return the remainder that holds the lower places, or {@code null} if the terms do not
-	 *         have this form
-	 */
-	private static Expression<?> checkMod(Expression<?> pos, Expression<?> neg) {
-		if (pos.countNodes() > maxModDetectionNodes) return null;
-		if (neg.countNodes() != pos.countNodes() + 4) return null;
-
-		Places upper = Places.of(neg);
-		if (upper == null || !upper.negated || !Objects.equals(pos, upper.dividend)) return null;
-		return upper.below();
-	}
-
-	/**
-	 * Joins the two terms of a sum that hold the lowest adjacent {@link Places places} of one
-	 * integer, wherever they are among the terms and in either order:
-	 * {@code (x / n) * n + x % n} is {@code x} when {@code x} is not negative. With
+	 * Joins two terms of a sum that hold {@link Places places} of one integer, wherever they are
+	 * among the terms and in either order: {@code (x / n) * n + x % n} is {@code x} when
+	 * {@code x} is not negative, and so {@code x + (x / n) * -n} is {@code x % n}. With
 	 * {@code y % m} for {@code x}, it follows that {@code ((y % m) / n) * n + y % n} is
 	 * {@code y % m} when {@code n} divides {@code m}. An index that is separated into a position
 	 * and assembled again takes this form, as one term per axis; creating the sum of the result
 	 * joins the remaining places in turn. The lowest places are joined first, since with the units
 	 * they give the integer itself, while higher places alone have to be divided again.
 	 *
+	 * <p>The integer that completes higher places may itself be a sum, whose terms are then terms
+	 * of this one, since nested sums are merged. It is recognised when all of them are present.</p>
+	 *
 	 * @param terms the terms of the sum
-	 * @return the terms with the two joined into one, or {@code null} if no two of them are
-	 *         adjacent places of the same integer
+	 * @return the terms with those that {@link Places#join(Places) join} replaced by one, or
+	 *         {@code null} if none do
 	 */
 	private static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
 		if (terms.size() < 2) return null;
@@ -813,6 +701,19 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 					second = j;
 				}
 			}
+		}
+
+		for (int i = 0; i < places.length && (joined == null || joined.low > 1); i++) {
+			Expression<?> complement = places[i] == null ? null : places[i].complement();
+			if (!(complement instanceof Sum)) continue;
+
+			// The place is held open while the others are removed, so the result takes its position
+			List<Expression<?>> others = new ArrayList<>(terms);
+			others.set(i, null);
+			if (!complement.getChildren().stream().allMatch(others::remove)) continue;
+
+			others.set(others.indexOf(null), places[i].join(new Places(complement, 1, false)).result());
+			return others;
 		}
 
 		if (joined == null) return null;
@@ -850,10 +751,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * for the coefficient-extraction simplification pass.
 	 */
 	private static class Term {
-		/**
-		 * The scalar multiplier for this term, a constant. Coefficients gathered from like terms
-		 * are added by {@link Sum#of(Expression...)}, which adds integers exactly.
-		 */
+		/** The scalar multiplier for this term, a constant. */
 		private final Expression<?> coefficient;
 
 		/** The expression that this term represents (stripped of its coefficient). */
@@ -871,18 +769,31 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
-		 * Produces the final expression for this term by multiplying the expression
-		 * by its coefficient, using floating-point or integer multiplication.
+		 * Separates an expression into a constant coefficient and the rest. The coefficient of a
+		 * product of two factors is the constant one, which for an {@link ArithmeticGenerator} is
+		 * its scale; any other expression has the coefficient 1.
 		 *
-		 * @param fp {@code true} to multiply by the coefficient as a double, {@code false} as a long
+		 * @param e the expression
+		 * @return the expression as a term
+		 */
+		private static Term of(Expression<?> e) {
+			if (e instanceof Product && e.getChildren().size() == 2) {
+				Expression<?> left = e.getChildren().get(0);
+				Expression<?> right = e.getChildren().get(1);
+				if (left.doubleValue().isPresent()) return new Term(left, right);
+				if (right.doubleValue().isPresent()) return new Term(right, left);
+			}
+
+			return new Term(new IntegerConstant(1), e);
+		}
+
+		/**
+		 * Returns the product of the expression and the coefficient, in the arithmetic of the two.
+		 *
 		 * @return the scaled expression
 		 */
-		public Expression<?> result(boolean fp) {
-			if (fp) {
-				return expression.multiply(coefficient.doubleValue().getAsDouble());
-			} else {
-				return expression.multiply(coefficient.longValue().getAsLong());
-			}
+		private Expression<?> result() {
+			return expression.multiply(coefficient);
 		}
 	}
 
@@ -969,38 +880,69 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
-		 * Joins these places with the ones directly below them, which are places of the
-		 * {@link #below() remainder} {@code dividend % low}.
+		 * Returns the integer that completes these places when it is added to them: the
+		 * {@link #below() remainder} below them, or when they are negated, the dividend that they
+		 * are taken away from.
 		 *
-		 * <p>Places above the units are joined only if their expression is still recognised as
-		 * places. {@link Quotient} may distribute the division over the terms of the dividend, and
-		 * units added to the sum later would then have nothing to join.</p>
-		 *
-		 * @param below the lower places
-		 * @return all of the places, or {@code null} if the others are not directly below these,
-		 *         either is negated, the dividend may be negative, or the result would not be
-		 *         recognised
+		 * @return the integer, or {@code null} if these places start at the units or the dividend
+		 *         may be negative
 		 */
-		private Places join(Places below) {
-			if (negated || below.negated || low == 1 || low % below.low != 0) return null;
-
-			Expression<?> units = below();
-			if (units == null || !below.dividend.equals(units)) return null;
-
-			Places joined = new Places(dividend, below.low, false);
-			if (joined.low == 1) return joined;
-
-			Places recognised = of(joined.result());
-			return !recognised.negated && recognised.low == joined.low ? joined : null;
+		private Expression<?> complement() {
+			if (low == 1 || dividend.isPossiblyNegative()) return null;
+			return negated ? dividend : below();
 		}
 
 		/**
-		 * Returns the expression of these places.
+		 * Joins these places with the ones directly below them, which are places of the
+		 * {@link #below() remainder} {@code dividend % low}. When these are the negation of the
+		 * places, they join with the integer itself instead, which leaves that remainder.
+		 *
+		 * <p>Places above the units are joined only if the units would still complete them to the
+		 * integer when added to the sum later (see {@link #isCompletedByUnits()}).</p>
+		 *
+		 * @param other the places to join these with
+		 * @return the sum of both, or {@code null} if it does not hold places of one integer or the
+		 *         dividend may be negative
+		 */
+		private Places join(Places other) {
+			if (other.negated || low % other.low != 0) return null;
+			if (!other.dividend.equals(complement())) return null;
+			if (negated) return other.low == 1 ? new Places(below(), 1, false) : null;
+
+			Places joined = new Places(dividend, other.low, false);
+			return joined.isCompletedByUnits() ? joined : null;
+		}
+
+		/**
+		 * Returns whether adding the units {@code dividend % low} to the {@link #result() expression}
+		 * of these places gives the dividend. {@link Quotient} may give the quotient a form that is
+		 * no longer recognised as places of the dividend, and that the units do not join.
+		 *
+		 * @return {@code true} if these places and the units below them sum to the dividend
+		 */
+		private boolean isCompletedByUnits() {
+			if (low == 1) return true;
+
+			Expression<?> result = result();
+			Places recognised = of(result);
+			if (!recognised.negated && recognised.low == low) return true;
+			return dividend.equals(Sum.of(result, below()));
+		}
+
+		/**
+		 * Returns the expression of these places. When {@link Quotient} distributes the division
+		 * over the terms of the dividend, the multiplication is distributed as well, so that each
+		 * term is itself an integer or the places of one.
 		 *
 		 * @return the expression
 		 */
 		private Expression<?> result() {
-			return low == 1 ? dividend : dividend.divide(low).multiply(low);
+			if (low == 1) return dividend;
+
+			Expression<?> quotient = dividend.divide(low);
+			if (!(quotient instanceof Sum)) return quotient.multiply(low);
+			return Sum.of(quotient.getChildren().stream()
+					.map(e -> e.multiply(low)).toArray(Expression[]::new));
 		}
 	}
 

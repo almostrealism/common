@@ -26,17 +26,24 @@ import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.kernel.KernelIndex;
+import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.IndexValues;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.HashSet;
+
 /**
  * Tests for the way {@link Sum} combines the places of an integer, {@code (x / n) * n} and
  * {@code x % n}, and the {@link ArithmeticGenerator}s that hold them.
  */
 public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures {
+	/** Renders expressions as generated code. */
+	private final LanguageOperations lang = new LanguageOperationsStub();
 
 	/**
 	 * Tests that an index separated into a position and assembled again is the index itself, for
@@ -78,6 +85,33 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 			for (TraversalPolicy shape : shapes) {
 				Assert.assertEquals(index, shape.index(shape.position(index)));
 			}
+		}
+	}
+
+	/**
+	 * Tests that the places of a computed index above its units are joined before the units are
+	 * added, whether or not dividing the index distributes over its terms, and that the units
+	 * still complete them to the index.
+	 */
+	@Test(timeout = 30000)
+	public void upperPlacesOfComputedIndexAreJoined() {
+		KernelIndex k = kernel();
+		DefaultIndex z = new DefaultIndex("z", 9);
+
+		Expression<?>[] indices = { k.multiply(6).add(z), k.multiply(8).add(z) };
+		Expression<?>[] expected = {
+				k.multiply(6).add(z).divide(4).multiply(4), k.multiply(8).add(z.divide(4).multiply(4))
+		};
+
+		for (int i = 0; i < indices.length; i++) {
+			Expression<?> upper = indices[i].divide(12).multiply(12);
+			Expression<?> middle = indices[i].imod(12).divide(4).multiply(4);
+			Expression<?> joined = Sum.of(upper, middle);
+
+			Assert.assertEquals(expected[i], joined);
+			Assert.assertEquals(joined, Sum.of(middle, upper));
+			Assert.assertEquals(indices[i], Sum.of(joined, indices[i].imod(4)));
+			Assert.assertEquals(indices[i], Sum.of(upper, middle, indices[i].imod(4)));
 		}
 	}
 
@@ -147,7 +181,7 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 		Expression<?>[] operands = {
 				x.imod(4), x.imod(16), y, y.imod(2), new IntegerConstant(5), generator.minus(),
 				ArithmeticGenerator.create(x, 3, 4, 16), ArithmeticGenerator.create(x, 16, 16, 64),
-				ArithmeticGenerator.create(y, 3, 2, 4), x.imod(16).divide(4).multiply(y)
+				ArithmeticGenerator.create(y, 3, 2, 4), x.imod(16).divide(4).add(1).multiply(y)
 		};
 
 		for (Expression<?> operand : operands) {
@@ -165,26 +199,27 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 			}
 		}
 
+		Expression<?> product = x.imod(16).divide(4).multiply(y);
+		assertSameTerms(Sum.of(generator, product), Sum.of(product, generator));
 		Assert.assertEquals(x.imod(4), Sum.of(ArithmeticGenerator.create(x, -4, 4, 16), x.imod(16)));
 		Assert.assertEquals(ArithmeticGenerator.create(x, 7, 4, 16),
 				Sum.of(generator, ArithmeticGenerator.create(x, 3, 4, 16)));
 	}
 
 	/**
-	 * Tests that like terms combine into one generator whichever of them comes first, including
-	 * when one of them is the bare quotient that a generator scales, which is how a sum holds a
-	 * generator of unit scale, and that a sum of one generator is the generator.
+	 * Tests that like terms combine into one generator whichever of them comes first and however
+	 * they are grouped, including when every one of them is the quotient that a generator scales.
 	 */
 	@Test(timeout = 30000)
 	public void likeGeneratorsCombineInAnyOrder() {
 		DefaultIndex x = new DefaultIndex("x", 64);
 		DefaultIndex y = new DefaultIndex("y", 4);
+		DefaultIndex z = new DefaultIndex("z", 5);
 		Expression<?> unit = x.imod(16).divide(4);
 		Expression<?> scaled = ArithmeticGenerator.create(x, 3, 4, 16);
-		Expression<?> quotient = scaled.getChildren().get(0);
 
-		Assert.assertTrue(unit instanceof ArithmeticGenerator);
-		Assert.assertTrue(Sum.of(unit, y).getChildren().contains(quotient));
+		Assert.assertEquals(unit, scaled.getChildren().get(0));
+		Assert.assertTrue(Sum.of(unit, y).getChildren().contains(unit));
 		Assert.assertEquals(Sum.of(unit, y), Sum.of(y, unit));
 		Assert.assertEquals(unit, Sum.of(scaled, ArithmeticGenerator.create(x, -2, 4, 16)));
 
@@ -192,8 +227,58 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 		Assert.assertEquals(expected, Sum.of(unit, scaled, y));
 		Assert.assertEquals(expected, Sum.of(Sum.of(unit, y), scaled));
 		Assert.assertEquals(expected, Sum.of(scaled, Sum.of(unit, y)));
-		Assert.assertEquals(expected, Sum.of(quotient, scaled, y));
-		Assert.assertEquals(expected, Sum.of(scaled, quotient, y));
+		Assert.assertEquals(expected, Sum.of(scaled, unit, y));
+
+		Expression<?> twice = Sum.of(unit, y, unit, z);
+		Assert.assertTrue(twice.getChildren().contains(ArithmeticGenerator.create(x, 2, 4, 16)));
+		Assert.assertEquals(twice, Sum.of(Sum.of(unit, y), Sum.of(unit, z)));
+		Assert.assertEquals(twice, Sum.of(unit, Sum.of(y, Sum.of(z, unit))));
+	}
+
+	/**
+	 * Tests that a generator of unit scale is the quotient it would scale wherever it is used, so
+	 * no factor of 1 is written, and that scaling the quotient gives a generator, as does dividing
+	 * a generator until its scale is 1 and scaling it again.
+	 */
+	@Test(timeout = 30000)
+	public void unitScaleIsNotWritten() {
+		KernelIndex k = kernel();
+		DefaultIndex y = new DefaultIndex("y", 4);
+		Expression<?> unit = k.imod(16).divide(4);
+
+		Assert.assertEquals("(kernel0 % 16) / 4", unit.getExpression(lang));
+		Assert.assertEquals(unit, ArithmeticGenerator.create(k, 1, 4, 16));
+		Assert.assertEquals(unit, ArithmeticGenerator.create(k, 6, 4, 16).divide(6));
+		Assert.assertEquals(k.imod(16), ArithmeticGenerator.create(k, 1, 1, 16));
+		Assert.assertFalse(unit.multiply(y).getExpression(lang).contains("* 1"));
+		Assert.assertFalse(unit.imod(3).getExpression(lang).contains("* 1"));
+
+		Expression<?> scaled = ArithmeticGenerator.create(k, 6, 4, 16);
+		Assert.assertTrue(scaled instanceof ArithmeticGenerator);
+		Assert.assertEquals(scaled, unit.multiply(6));
+		Assert.assertEquals(scaled, Product.of(new IntegerConstant(3), unit, new IntegerConstant(2)));
+		Assert.assertEquals(scaled, scaled.divide(6).multiply(6));
+		Assert.assertEquals(ArithmeticGenerator.create(k, 1, 8, 16), unit.divide(2));
+
+		Assert.assertTrue(unit.sequence(k, 64) instanceof ArithmeticIndexSequence);
+		for (int i = 0; i < 64; i++) {
+			Assert.assertEquals(i % 16 / 4, unit.sequence(k, 64).valueAt(i).intValue());
+		}
+	}
+
+	/**
+	 * Tests that a generator, or the quotient it scales, times a floating-point constant is a
+	 * floating-point product, even when the constant is integral.
+	 */
+	@Test(timeout = 30000)
+	public void floatingPointScaleIsNotGenerator() {
+		KernelIndex k = kernel();
+
+		for (int scale : new int[] { 1, 3 }) {
+			Expression<?> e = ArithmeticGenerator.create(k, scale, 4, 16).multiply(2.0);
+			Assert.assertTrue(e.isFP());
+			Assert.assertEquals(scale / 4.0, e.divide(8).value(new IndexValues().put(k, 4)).doubleValue(), 0.0);
+		}
 	}
 
 	/**
@@ -265,6 +350,27 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 		Assert.assertEquals(k.imod(3), Sum.of(k, Product.of(Quotient.of(k, new IntegerConstant(3)), minusThree)));
 		Assert.assertEquals(x.imod(16).imod(4), Sum.of(x.imod(16), ArithmeticGenerator.create(x, -4, 4, 16)));
 
+		DefaultIndex y = new DefaultIndex("y", 4);
+		Expression<?> z = new DefaultIndex("z", 5);
+		Expression<?> wide = k.imod(90).add(x.multiply(y)).add(x.multiply(x)).add(y.multiply(z)).add(z);
+
+		for (Expression<?> integer : new Expression<?>[] { k, k.multiply(4).add(y), wide }) {
+			Expression<?> upper = Product.of(Quotient.of(integer, new IntegerConstant(3)), minusThree);
+			Expression<?> remainder = integer.imod(3);
+			Expression<?> other = x.divide(7);
+
+			Assert.assertEquals(remainder, Sum.of(integer, upper));
+			Assert.assertEquals(remainder, Sum.of(upper, integer));
+			assertSameTerms(Sum.of(remainder, other), Sum.of(Sum.of(integer, upper), other));
+			assertSameTerms(Sum.of(remainder, other), Sum.of(integer, upper, other));
+			assertSameTerms(Sum.of(remainder, other), Sum.of(other, upper, integer));
+			assertSameTerms(Sum.of(remainder, other), Sum.of(Sum.of(integer, other), upper));
+			assertSameTerms(Sum.of(remainder, other), Sum.of(integer, Sum.of(upper, other)));
+		}
+
+		Assert.assertEquals(Sum.of(k.imod(3), z), Sum.of(Sum.of(k, z),
+				Product.of(Quotient.of(k, new IntegerConstant(3)), minusThree)));
+
 		Expression<?> negative = k.add(-5);
 		Expression<?> difference = Sum.of(negative,
 				Product.of(Quotient.of(negative, new IntegerConstant(3)), minusThree));
@@ -305,5 +411,15 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 						sums[s].value(new IndexValues().put(k, i)).longValue());
 			}
 		}
+	}
+
+	/**
+	 * Asserts that two sums have the same terms in any order, since terms of equal depth are
+	 * added in the order they are given.
+	 */
+	private static void assertSameTerms(Expression<?> expected, Expression<?> actual) {
+		Assert.assertTrue(expected instanceof Sum && actual instanceof Sum);
+		Assert.assertEquals(expected.getChildren().size(), actual.getChildren().size());
+		Assert.assertEquals(new HashSet<>(expected.getChildren()), new HashSet<>(actual.getChildren()));
 	}
 }

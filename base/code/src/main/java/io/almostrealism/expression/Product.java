@@ -435,6 +435,9 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * a two-factor form, such as a negation, so those still see the factors as they were
 	 * given.</p>
 	 *
+	 * <p>An integer constant times an {@link ArithmeticGenerator}, or times the quotient that one
+	 * scales (see {@link Quotient#generator(long)}), is a generator.</p>
+	 *
 	 * @param values the operand expressions to multiply together
 	 * @return the simplified expression or a new {@link Product}
 	 * @throws IllegalArgumentException if no operands are provided
@@ -522,8 +525,13 @@ public class Product<T extends Number> extends NAryExpression<T> {
 		if (enableSort)
 			operands = combinationOrder(operands, fp);
 
-		if (operands.size() == 2 && operands.get(0) instanceof ArithmeticGenerator && operands.get(1).longValue().isPresent()) {
-			return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));
+		if (!fp && operands.size() == 2 && operands.get(1).longValue().isPresent()) {
+			if (operands.get(0) instanceof ArithmeticGenerator) {
+				return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));
+			} else if (operands.get(0) instanceof Quotient) {
+				Expression<?> generator = ((Quotient<?>) operands.get(0)).generator(operands.get(1).longValue().getAsLong());
+				if (generator != null) return generator;
+			}
 		}
 
 		return fp ? new Product(Double.class, operands) : new Product(operands);

@@ -1239,7 +1239,28 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
 	protected T allocated(T ram) {
-		registerAllocation(ram);
+		synchronized (this) {
+			NativeRef<T> ref = nativeRef(ram);
+
+			if (destroying || destroyed) {
+				// The backend has already produced the block; release it, since nothing will track it
+				release(ref);
+				throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
+						(destroying ? "is being destroyed" : "has been destroyed"));
+			}
+
+			NativeRef<T> existing = allocated.get(ref.getAddress());
+			if (existing != null && !existing.isFreed()) {
+				warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
+			}
+
+			try {
+				allocated.put(ref.getAddress(), ref);
+			} catch (ClassCastException e) {
+				warn("Unable to record allocation", e);
+			}
+		}
+
 		allocationListeners.forEach(listener -> listener.accept(ram));
 		return ram;
 	}
@@ -1249,6 +1270,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * registered and counted in {@link #getAllocatedMemory()}. A listener runs on the allocating
 	 * thread, so it can observe the memory in use at the moment each allocation completes, which
 	 * periodic sampling can miss.
+	 *
+	 * <p>An exception thrown by a listener is not swallowed: it reaches the caller of the
+	 * allocation, whose block stays registered and is released once it is collected.</p>
 	 *
 	 * @param listener the listener to add
 	 */
@@ -1263,35 +1287,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	public void removeAllocationListener(Consumer<? super T> listener) {
 		allocationListeners.remove(listener);
-	}
-
-	/**
-	 * Records the given block in the allocation map under this provider's monitor, the part of
-	 * {@link #allocated(RAM)} that runs before the allocation listeners are told of the block.
-	 *
-	 * @param ram The newly allocated memory block to register
-	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
-	 */
-	private synchronized void registerAllocation(T ram) {
-		NativeRef<T> ref = nativeRef(ram);
-
-		if (destroying || destroyed) {
-			// The backend has already produced the block; release it, since nothing will track it
-			release(ref);
-			throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
-					(destroying ? "is being destroyed" : "has been destroyed"));
-		}
-
-		NativeRef<T> existing = allocated.get(ref.getAddress());
-		if (existing != null && !existing.isFreed()) {
-			warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
-		}
-
-		try {
-			allocated.put(ref.getAddress(), ref);
-		} catch (ClassCastException e) {
-			warn("Unable to record allocation", e);
-		}
 	}
 
 	/**

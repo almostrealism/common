@@ -54,8 +54,8 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 	public static boolean enableProductModSimplify = true;
 
 	/**
-	 * When {@code true}, enables the arithmetic-generator simplification pass that
-	 * rewrites sums of products divided by a constant into simpler quotient forms.
+	 * When {@code true}, a quotient {@code (index % mod) / granularity} that is multiplied by an
+	 * integer constant becomes an {@link ArithmeticGenerator}; see {@link #generator(long)}.
 	 */
 	public static boolean enableArithmeticGenerator = true;
 
@@ -273,6 +273,38 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 
 		List<ArithmeticIndexSequence> terms = getChildren().get(0).arithmeticTerms(index, len);
 		return terms == null ? null : ArithmeticIndexSequence.quotientOf(terms, d.getAsLong());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A quotient that follows a progression (see {@link #arithmeticSequence(Index, long)}) is
+	 * answered by the progression, without computing its values.</p>
+	 */
+	@Override
+	public IndexSequence sequence(Index index, long len, long limit) {
+		ArithmeticIndexSequence arithmetic = arithmeticSequence(index, len);
+		return arithmetic == null ? super.sequence(index, len, limit) : arithmetic;
+	}
+
+	/**
+	 * Returns this quotient times a constant as an {@link ArithmeticGenerator}, when it has the
+	 * form {@code (index % mod) / granularity} that a generator scales. The quotient itself is
+	 * what a generator of unit scale would be, so there is no such generator.
+	 *
+	 * @param scale the constant
+	 * @return the generator, or {@code null} if this quotient does not have that form
+	 */
+	protected Expression<?> generator(long scale) {
+		if (!enableArithmeticGenerator || isFP() || getChildren().size() != 2) return null;
+		if (!(getNumerator() instanceof Mod)) return null;
+
+		Expression<?> index = getNumerator().getChildren().get(0);
+		OptionalLong mod = getNumerator().getChildren().get(1).longValue();
+		OptionalLong granularity = getDenominator().longValue();
+		if (!(index instanceof Index) || mod.isEmpty() || granularity.orElse(0) <= 0) return null;
+
+		return ArithmeticGenerator.create(index, scale, granularity.getAsLong(), mod.getAsLong());
 	}
 
 	/**
@@ -649,15 +681,6 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 				simple = tryBoundedRemainderSimplify((Sum) numerator, d.getAsLong());
 				if (simple != null)
 					return simple;
-			}
-		} else if (enableArithmeticGenerator && !fp && numerator instanceof Mod) {
-			Expression<?> u = ((BinaryExpression) numerator).getLeft();
-			OptionalLong m = ((BinaryExpression) numerator).getRight().longValue();
-
-			// The divisor becomes the generator's granularity, which must be positive;
-			// a negative divisor falls through to the unoptimized Quotient below
-			if (u instanceof Index && m.isPresent() && d.getAsLong() > 0) {
-				return ArithmeticGenerator.create(u, 1, d.getAsLong(), m.getAsLong());
 			}
 		}
 
