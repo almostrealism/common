@@ -23,6 +23,10 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -131,7 +135,25 @@ public class PullRequestDetector implements ConsoleFeatures {
         /** No pull request has ever named this branch as its head. */
         NONE,
         /** GitHub could not be queried (no proxy, a transport error, or a non-GitHub remote). */
-        UNKNOWN
+        UNKNOWN;
+
+        /**
+         * Classifies the pull requests whose head is a branch, listed in every
+         * state. An open pull request wins outright; otherwise the newest one
+         * decides between {@link #MERGED} and {@link #CLOSED}. The newest is the
+         * one with the highest number, whichever way the listing is sorted.
+         *
+         * @param pullRequests the branch's pull requests, or {@code null} when
+         *                     they could not be listed
+         * @return the branch's state, never {@code null}
+         */
+        public static BranchPullRequestState of(List<PullRequest> pullRequests) {
+            if (pullRequests == null) return UNKNOWN;
+            if (pullRequests.isEmpty()) return NONE;
+            if (pullRequests.stream().anyMatch(PullRequest::isOpen)) return OPEN;
+            return Collections.max(pullRequests, Comparator.comparingInt(PullRequest::number)).isMerged()
+                    ? MERGED : CLOSED;
+        }
     }
 
     /**
@@ -184,9 +206,7 @@ public class PullRequestDetector implements ConsoleFeatures {
      * that is not a JSON array, since a proxy or API error object (or a
      * {@code null} literal) is not evidence that the branch has no pull request —
      * treating it as {@code NONE} could discard work on a branch behind its base.
-     * An empty array is a branch with no pull request ({@code NONE}). An open pull
-     * request wins outright; otherwise the newest pull request (GitHub returns the
-     * listing newest-first) decides between {@code MERGED} and {@code CLOSED}.</p>
+     * An array is classified by {@link BranchPullRequestState#of}.</p>
      *
      * @param responseBody the raw JSON array body, or {@code null} on failure
      * @return the classified state, never {@code null}
@@ -200,16 +220,9 @@ public class PullRequestDetector implements ConsoleFeatures {
             if (!root.isArray()) {
                 return BranchPullRequestState.UNKNOWN;
             }
-            if (root.isEmpty()) {
-                return BranchPullRequestState.NONE;
-            }
-            for (JsonNode node : root) {
-                if (new PullRequest(node).isOpen()) {
-                    return BranchPullRequestState.OPEN;
-                }
-            }
-            return new PullRequest(root.get(0)).isMerged()
-                    ? BranchPullRequestState.MERGED : BranchPullRequestState.CLOSED;
+            List<PullRequest> pullRequests = new ArrayList<>();
+            root.forEach(node -> pullRequests.add(new PullRequest(node)));
+            return BranchPullRequestState.of(pullRequests);
         } catch (Exception e) {
             log("Failed to parse branch PR state response: " + e.getMessage());
             return BranchPullRequestState.UNKNOWN;

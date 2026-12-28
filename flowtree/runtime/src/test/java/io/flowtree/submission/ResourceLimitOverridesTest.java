@@ -46,7 +46,7 @@ public class ResourceLimitOverridesTest extends TestSuiteBase {
         Workstream workstream = new Workstream("C1", "w-limits");
         workstream.setMaxTurns(maxTurns);
         workstream.setMaxBudgetUsd(maxBudgetUsd);
-        factory = workstream.newJobFactory("prompt", "feature/limits");
+        factory = workstream.newJobFactory("prompt", "feature/limits", null);
         ResourceLimitOverrides overrides = new ResourceLimitOverrides(body);
         overrides.applyTo(workstream, factory);
         return overrides;
@@ -209,7 +209,7 @@ public class ResourceLimitOverridesTest extends TestSuiteBase {
     public void invalidOverridesAreNotApplied() {
         Workstream workstream = new Workstream("C1", "w-limits");
         workstream.setMaxBudgetUsd(0.0);
-        CodingAgentJob.Factory unconfigured = workstream.newJobFactory("prompt", "feature/limits");
+        CodingAgentJob.Factory unconfigured = workstream.newJobFactory("prompt", "feature/limits", null);
         double budgetBefore = unconfigured.getMaxBudgetUsd();
         try {
             new ResourceLimitOverrides("{\"maxBudgetUsd\":\"Infinity\"}").applyTo(workstream, unconfigured);
