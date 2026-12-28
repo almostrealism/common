@@ -28,6 +28,7 @@ import io.almostrealism.scope.VariableReferenceSupport;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -138,6 +139,21 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 * @param arrays the list to add the declared arrays to
 	 */
 	default void appendDeclaredArrays(List<ArrayVariable<?>> arrays) { }
+
+	/**
+	 * Adds to {@code names} the name of every variable and array this statement declares, so that
+	 * a {@link io.almostrealism.scope.Scope} can tell whether two pieces of code written into one
+	 * block would declare the same name.
+	 *
+	 * <p>This default adds the names of the {@link #appendDeclaredArrays(List) declared arrays}.</p>
+	 *
+	 * @param names the set to add the declared names to
+	 */
+	default void appendDeclaredNames(Set<String> names) {
+		List<ArrayVariable<?>> arrays = new ArrayList<>();
+		appendDeclaredArrays(arrays);
+		arrays.stream().map(Variable::getName).filter(Objects::nonNull).forEach(names::add);
+	}
 
 	/**
 	 * Returns whether this statement updates memory with an atomic operation, so that a

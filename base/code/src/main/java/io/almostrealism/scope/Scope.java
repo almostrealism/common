@@ -59,7 +59,6 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 /**
  * A {@link Scope} is the primary container for executable code elements in the Almost Realism
@@ -976,25 +975,26 @@ public class Scope<T> extends ArrayList<Scope<T>>
 			}
 		}
 
-		for (Statement s : getStatements()) { w.println(s); }
-		writeChildren(w);
+		Set<String> declared = new HashSet<>();
+		for (Statement s : getStatements()) { w.println(s); s.appendDeclaredNames(declared); }
+		writeChildren(w, declared);
 		for (Metric m : getMetrics()) { w.println(m); }
 		w.flush();
 	}
 
 	/**
-	 * Writes the children of this scope in order. A child that declares a name an earlier child
-	 * also declares, as the second scope of an operation listed twice does, is written in a block
-	 * of its own, since a block may declare a name only once.
+	 * Writes the children of this scope in order. A child that declares a name already declared
+	 * in the block, by a statement written before the children or by an earlier child (as the
+	 * second scope of an operation listed twice does), is written in a block of its own, since a
+	 * block may declare a name only once.
 	 *
-	 * @param w the writer to use
+	 * @param w        the writer to use
+	 * @param declared the names already declared in the block, to which those of the children are added
 	 */
-	protected void writeChildren(CodePrintWriter w) {
-		// TODO(review): collisions with this scope's own statement declarations are not checked
-		Set<String> declared = new HashSet<>();
-
+	protected void writeChildren(CodePrintWriter w, Set<String> declared) {
 		for (Scope<?> child : getChildren()) {
-			Set<String> names = child.collectDeclaredNames();
+			Set<String> names = new HashSet<>();
+			child.appendDeclaredNames(names);
 			boolean block = !Collections.disjoint(declared, names);
 			if (block) w.println("{");
 			child.write(w);
@@ -1003,12 +1003,18 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		}
 	}
 
-	/** Returns the name of every variable and array that this scope and its descendants declare. */
-	private Set<String> collectDeclaredNames() {
-		List<ArrayVariable<?>> arrays = new ArrayList<>();
-		appendDeclaredArrays(arrays);
-		return Stream.concat(arrays.stream().map(Variable::getName),
-				collectDeclarations().stream().map(ExpressionAssignment::getDeclaredName)).collect(Collectors.toSet());
+	/**
+	 * Adds to {@code names} the name of every variable and array that the
+	 * {@link Statement#appendDeclaredNames(Set) statements} of this scope and its descendants declare.
+	 *
+	 * @param names the set to add the declared names to
+	 */
+	public void appendDeclaredNames(Set<String> names) {
+		getStatements().forEach(statement -> statement.appendDeclaredNames(names));
+
+		for (Scope<?> child : getChildren()) {
+			child.appendDeclaredNames(names);
+		}
 	}
 
 	/**

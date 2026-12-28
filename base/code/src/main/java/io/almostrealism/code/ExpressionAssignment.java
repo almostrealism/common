@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * A statement that assigns an expression value to a destination expression.
@@ -236,6 +237,18 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	public String getDeclaredName() {
 		if (!declaration || getDestination() == null) return null;
 		return getDestination().getDeclaredName();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Adds the {@link #getDeclaredName() declared name}, if this assignment declares one.</p>
+	 */
+	@Override
+	public void appendDeclaredNames(Set<String> names) {
+		super.appendDeclaredNames(names);
+		String name = getDeclaredName();
+		if (name != null) names.add(name);
 	}
 
 	/**
