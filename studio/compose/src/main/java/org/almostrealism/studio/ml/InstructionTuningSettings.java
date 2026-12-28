@@ -129,8 +129,25 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 	 * @throws IOException if the checkpoint cannot be read
 	 */
 	public Qwen3OmniCaptioner loadCaptioner(String checkpoint) throws IOException {
-		return Qwen3OmniCaptioner.load(checkpoint, seconds * SampleQuestion.MAX_SAMPLES,
-				SampleCaptions.DEFAULT_TOKENS);
+		return Qwen3OmniCaptioner.load(checkpoint, clipSeconds(), SampleCaptions.DEFAULT_TOKENS);
+	}
+
+	/**
+	 * Returns the captioner to tune over a captioner already loaded from the checkpoint, for clips
+	 * of another length, as {@link #loadCaptioner} would load it, without reading the checkpoint
+	 * again ({@link Qwen3OmniCaptioner#resized}).
+	 *
+	 * @param loaded a captioner of the checkpoint, which must outlive the result
+	 * @return the captioner, owned by the caller; destroying it leaves the checkpoint to
+	 *         {@code loaded}
+	 */
+	public Qwen3OmniCaptioner captioner(Qwen3OmniCaptioner loaded) {
+		return loaded.resized(clipSeconds(), SampleCaptions.DEFAULT_TOKENS);
+	}
+
+	/** Returns the longest clip a question has: its {@link SampleQuestion#MAX_SAMPLES} each heard for {@link #seconds()}. */
+	private double clipSeconds() {
+		return seconds * SampleQuestion.MAX_SAMPLES;
 	}
 
 	/**

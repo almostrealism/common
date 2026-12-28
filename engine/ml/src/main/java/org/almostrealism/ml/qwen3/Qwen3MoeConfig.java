@@ -89,6 +89,19 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	}
 
 	/**
+	 * Returns this configuration with key and value caches of another number of positions, every
+	 * other size kept.
+	 *
+	 * @param seqLen number of positions the key and value caches hold
+	 * @return the configuration
+	 * @throws IllegalArgumentException if {@code seqLen} is not positive
+	 */
+	public Qwen3MoeConfig withSeqLen(int seqLen) {
+		return new Qwen3MoeConfig(dim, hiddenDim, layerCount, headCount, kvHeadCount, headSize, vocabSize, seqLen,
+				ropeTheta, experts, expertsPerToken, renormalize, epsilon);
+	}
+
+	/**
 	 * Reads a configuration's sizes from a checkpoint whose names are those of a Hugging Face
 	 * Qwen3 MoE decoder: {@code model.embed_tokens.weight}, {@code model.layers.<i>.self_attn.*},
 	 * {@code model.layers.<i>.mlp.experts.<e>.*} and so on. For a Qwen3-Omni checkpoint these are

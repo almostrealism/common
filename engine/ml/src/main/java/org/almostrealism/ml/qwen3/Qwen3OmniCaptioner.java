@@ -281,6 +281,33 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		JsonNode thinker = CheckpointJson.object(config, "thinker_config");
 		Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
 				checkpoint.group("thinker.audio_tower"), CheckpointJson.object(thinker, "audio_config"));
+		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group(DECODER_GROUP),
+				CheckpointJson.object(thinker, "text_config"), 1);
+		return sized(checkpoint, audio, decoder, tokenizer, markers, encoderProgram, directory, checkpointHash,
+				seconds, tokens);
+	}
+
+	/**
+	 * Sizes the caches of a captioner over a checkpoint for the longest clip and the caption
+	 * length, and creates it.
+	 *
+	 * @param checkpoint     the checkpoint, released with the captioner
+	 * @param audio          the audio encoder's configuration
+	 * @param decoder        the decoder's configuration, whose number of positions is replaced
+	 *                       by the prompt's for the longest clip and the caption's
+	 * @param tokenizer      the checkpoint's tokenizer
+	 * @param markers        the ids {@link #markers} resolved
+	 * @param encoderProgram the parsed audio encoder model
+	 * @param directory      the checkpoint's directory, whose contents are hashed on request, or null
+	 * @param checkpointHash the checkpoint's identity, or null to hash {@code directory}
+	 * @param seconds        the longest clip, in seconds
+	 * @param tokens         the most tokens of a caption
+	 * @return the captioner
+	 */
+	private static Qwen3OmniCaptioner sized(StateDictionary checkpoint, Qwen3OmniAudioConfig audio,
+											Qwen3MoeConfig decoder, Qwen3Tokenizer tokenizer, int[] markers,
+											PdslNode.Program encoderProgram, Path directory,
+											String checkpointHash, double seconds, int tokens) {
 		double samples = Math.ceil(seconds * audio.sampleRate);
 		if (samples > Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("A clip of " + seconds + " seconds has more than "
@@ -296,10 +323,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
 		}
 
-		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group(DECODER_GROUP),
-				CheckpointJson.object(thinker, "text_config"), promptLength + tokens);
-		return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
-				maxSamples, tokens, markers[0], markers[1], directory, checkpointHash);
+		return new Qwen3OmniCaptioner(checkpoint, audio, decoder.withSeqLen(promptLength + tokens), tokenizer,
+				encoderProgram, maxSamples, tokens, markers[0], markers[1], directory, checkpointHash);
 	}
 
 	/**
@@ -389,6 +414,30 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		StateDictionary view = checkpoint.overlay(new StateDictionary(named));
 		return new Qwen3OmniCaptioner(view, audio, decoder, getTokenizer(), encoderProgram, maxSamples, maxTokens,
 				audioToken, endToken, directory, checkpointHash);
+	}
+
+	/**
+	 * Returns a captioner over this captioner's checkpoint sized for another longest clip and
+	 * caption length, as {@link #load(String, double, int)} sizes one, so that one loaded checkpoint
+	 * serves clips of different lengths (such as describing whole clips and fine-tuning on shorter
+	 * ones). Every weight is read where this captioner reads it, at no further memory; only the
+	 * compiled decoder and its caches, sized for the new lengths, are its own. It has the same
+	 * {@link #getCheckpointHash() identity}.
+	 *
+	 * <p>Destroying it releases its compiled decoder and nothing of the checkpoint. This captioner
+	 * keeps owning the checkpoint and must outlive it.</p>
+	 *
+	 * @param seconds the longest clip to be described, in seconds
+	 * @param tokens  the most tokens a caption may have
+	 * @return the captioner
+	 * @throws IllegalArgumentException for the reasons {@link #load(String, double, int)} gives for a
+	 *                                  duration or caption length
+	 */
+	public Qwen3OmniCaptioner resized(double seconds, int tokens) {
+		requireDuration(seconds, tokens);
+		StateDictionary view = checkpoint.overlay(new StateDictionary(new HashMap<>()));
+		return sized(view, audio, decoder, getTokenizer(), new int[] { audioToken, endToken }, encoderProgram,
+				directory, checkpointHash, seconds, tokens);
 	}
 
 	/**

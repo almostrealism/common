@@ -340,6 +340,39 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A captioner {@link Qwen3OmniCaptioner#resized resized} for a longer clip and caption reads the
+	 * base captioner's checkpoint, the same tensors rather than copies: it is sized for the new
+	 * lengths, has the same identity, answers a clip both can hear as the base does, and destroying
+	 * it leaves the base answering as before.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void resizedCaptionerSharesTheCheckpoint() {
+		InstructionExample probe = example("probe", 770.0, 0.8, LOUD);
+		Qwen3OmniCaptioner longer = null;
+		try {
+			PackedCollection clip = probe.getClips().get(0);
+			String base = captioner().caption(clip, 8);
+
+			longer = captioner().resized(1.0, 16);
+			Assert.assertEquals(CHECKPOINT_HASH, longer.getCheckpointHash());
+			Assert.assertEquals(2 * captioner().getMaxSamples(), longer.getMaxSamples());
+			Assert.assertEquals(16, longer.getMaxTokens());
+			Assert.assertTrue(longer.getConfig().seqLen > captioner().getConfig().seqLen);
+			Assert.assertSame(captioner().getDecoderWeights().require("model.embed_tokens.weight"),
+					longer.getDecoderWeights().require("model.embed_tokens.weight"));
+			Assert.assertEquals("the resized captioner answers as the base does", base, longer.caption(clip, 8));
+
+			longer.destroy();
+			longer = null;
+			Assert.assertEquals("the base answers as before", base, captioner().caption(clip, 8));
+			Assert.assertThrows(IllegalArgumentException.class, () -> captioner().resized(0.0, 8));
+		} finally {
+			if (longer != null) longer.destroy();
+			probe.destroy();
+		}
+	}
+
+	/**
 	 * The upper layers over an example's cached lower-layer activations give the logits of the whole
 	 * decoder run on the example, and, for the same loss, the same gradient for every adapter matrix.
 	 */
