@@ -192,7 +192,7 @@ public class DefaultVertexData implements Mesh.VertexData, TriangleFeatures, Cod
 	 */
 	@Override
 	public int[] getTriangle(int index) {
-		return Mesh.VertexData.triangle(triangles, index);
+		return Mesh.VertexData.triangles(triangles, index, 1)[0];
 	}
 
 	/** {@inheritDoc} */

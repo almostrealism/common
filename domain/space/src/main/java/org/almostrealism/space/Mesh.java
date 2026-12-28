@@ -169,16 +169,23 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		int[] getTriangle(int index);
 
 		/**
-		 * Returns the vertex indices of a triangle in packed connectivity: a collection of
-		 * triangles shaped {@code (n, 3)}, one row of three vertex indices per triangle.
+		 * Returns the vertex indices of consecutive triangles in packed connectivity: a collection
+		 * of triangles shaped {@code (n, 3)}, one row of three vertex indices per triangle. The
+		 * rows are read in one transfer. This is the only place packed connectivity is decoded
+		 * into host indices, which select the host {@link Vertex} objects of a triangle.
 		 *
 		 * @param triangles the packed connectivity
-		 * @param index     the index of the triangle
-		 * @return the indices of its three vertices
+		 * @param first     the index of the first triangle
+		 * @param count     the number of triangles
+		 * @return the indices of the three vertices of each triangle
 		 */
-		static int[] triangle(PackedCollection triangles, int index) {
-			double[] t = triangles.toArray(index * 3, 3);
-			return new int[] { (int) t[0], (int) t[1], (int) t[2] };
+		static int[][] triangles(PackedCollection triangles, int first, int count) {
+			if (count == 0) return new int[0][];
+
+			double[] t = triangles.toArray(first * 3, count * 3);
+			return IntStream.range(0, count)
+					.mapToObj(i -> new int[] { (int) t[3 * i], (int) t[3 * i + 1], (int) t[3 * i + 2] })
+					.toArray(int[][]::new);
 		}
 
 		/**
@@ -677,13 +684,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
   	public int[][] getTriangleData(boolean b) {
   		if (!b) return null;
-  		if (triangleCount == 0) return new int[0][];
-
-  		double[] indices = triangleBank.toArray(0, triangleCount * 3);
-  		return IntStream.range(0, triangleCount)
-  				.mapToObj(i -> new int[] {
-  						(int) indices[3 * i], (int) indices[3 * i + 1], (int) indices[3 * i + 2] })
-  				.toArray(int[][]::new);
+  		return VertexData.triangles(triangleBank, 0, triangleCount);
   	}
   	
 	/**
@@ -763,7 +764,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		if (this.tcache[face] != null) return this.tcache[face];
 		
 		if (this.vertexData == null) {
-			int[] v = VertexData.triangle(triangleBank, face);
+			int[] v = VertexData.triangles(triangleBank, face, 1)[0];
 			
 			Vertex v1 = this.points.get(v[0]);
 			Vertex v2 = this.points.get(v[1]);

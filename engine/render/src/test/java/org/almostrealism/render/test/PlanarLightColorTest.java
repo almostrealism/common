@@ -136,6 +136,23 @@ public class PlanarLightColorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Asking for no samples gives an empty array without building a computation, and a single
+	 * sample still carries the whole intensity of the light.
+	 */
+	@Test(timeout = 5000)
+	public void sampleCountBoundaries() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(-1.0, 4.0, 2.0));
+
+		Assert.assertEquals(0, light.getSamples(0).length);
+
+		Light[] one = light.getSamples(1);
+		Assert.assertEquals(1, one.length);
+		Assert.assertEquals(1.0, one[0].getIntensity(), 1e-10);
+		Assert.assertEquals(2.0, ((PointLight) one[0]).getLocation().getZ(), 1e-6);
+	}
+
+	/**
 	 * Creates a minimally configured {@link PlanarLight} for testing.
 	 */
 	private PlanarLight createPlanarLight() {
