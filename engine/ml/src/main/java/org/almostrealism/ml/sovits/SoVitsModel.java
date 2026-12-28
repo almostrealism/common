@@ -22,7 +22,6 @@ import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.layers.ParameterUpdate;
@@ -30,11 +29,8 @@ import org.almostrealism.ml.RelativePositionAttentionFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 import org.almostrealism.time.HarmonicSourceFeatures;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * The inference path of the so-vits-svc singing voice conversion synthesizer, from frame-rate
@@ -116,12 +112,11 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	private final ConvolutionWeights[] upsample;
 
 	/**
-	 * Every convolution and transposed convolution this model read, each of which owns the filters
-	 * it computed from a weight-normalised form; {@link #setup()} runs their setup and destroying
-	 * this model releases them.
+	 * The model's main chain, which {@link WeightedBlock#own owns} every convolution and transposed
+	 * convolution this model read: its setup computes the filters they create from a
+	 * weight-normalised form, and destroying this model releases them.
 	 */
-	@Owned
-	private List<ConvolutionWeights> convolutionWeights = new ArrayList<>();
+	private final WeightedBlock parameters;
 
 	/** The decoder's excitation convolutions, one per stage. */
 	private final ConvolutionWeights[] excitation;
@@ -158,10 +153,10 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/**
 	 * Binds the weights of the inference path and assembles the model for a batch of sequences of
-	 * one length. The effective filters of weight-normalised convolutions, like the buffers the
-	 * auxiliary inputs are captured into, are {@link Owned owned} fields of this model, which
-	 * releases them when it is destroyed; {@link #setup()} computes the filters, reading the weights when it
-	 * runs. The weights belong to the caller and are not released. When a weight is missing, the
+	 * one length. The effective filters of weight-normalised convolutions belong to the model's
+	 * main chain, a {@link WeightedBlock}, and the buffers the auxiliary inputs are captured into
+	 * are {@link Owned owned} fields of this model; destroying the model releases both, and
+	 * {@link #setup()} computes the filters, reading the weights when it runs. The weights belong to the caller and are not released. When a weight is missing, the
 	 * state allocated before it was read is released.
 	 *
 	 * @param config  the hyperparameters
@@ -171,7 +166,25 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	 * @throws IllegalArgumentException if a weight is missing
 	 */
 	public SoVitsModel(SoVitsConfig config, StateDictionary weights, int batch, int frames) {
-		super(new TraversalPolicy(batch, config.getContentChannels(), frames), ParameterUpdate.disabled());
+		this(config, weights, batch, frames,
+				new WeightedBlock(new TraversalPolicy(batch, config.getContentChannels(), frames)));
+	}
+
+	/**
+	 * Assembles the model over {@code parameters}, its main chain, as
+	 * {@link #SoVitsModel(SoVitsConfig, StateDictionary, int, int)} describes.
+	 *
+	 * @param config     the hyperparameters
+	 * @param weights    the weights under the published names
+	 * @param batch      the batch size
+	 * @param frames     the number of content frames
+	 * @param parameters the empty main chain, which owns the convolutions
+	 * @throws IllegalArgumentException if a weight is missing
+	 */
+	private SoVitsModel(SoVitsConfig config, StateDictionary weights, int batch, int frames,
+						WeightedBlock parameters) {
+		super(parameters, ParameterUpdate.disabled());
+		this.parameters = parameters;
 		this.config = config;
 		this.weights = weights;
 		this.batch = batch;
@@ -241,21 +254,6 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/** Returns the hyperparameters. */
 	public SoVitsConfig getConfig() { return config; }
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Computes the filters of every {@link #convolution(ConvolutionWeights) convolution} from
-	 * their weight-normalised form first, reading the weights when it runs, and then sets up the
-	 * inputs and layers.</p>
-	 */
-	@Override
-	public Supplier<Runnable> setup() {
-		OperationList setup = new OperationList("SoVits Setup");
-		convolutionWeights.forEach(conv -> setup.add(conv.setup()));
-		setup.add(super.setup());
-		return setup;
-	}
 
 	/**
 	 * Adds an auxiliary input whose value is copied into a collection the layers read.
@@ -498,15 +496,15 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	}
 
 	/**
-	 * Takes ownership of the parameters of a convolution this model read: filters they computed
-	 * from a weight-normalised form are computed by {@link #setup()} and released with this model.
+	 * Gives the parameters of a convolution this model read to the model's main chain: filters
+	 * they computed from a weight-normalised form are computed by its setup and released with
+	 * this model.
 	 *
 	 * @param conv the parameters, which nothing else holds
 	 * @return {@code conv}
 	 */
 	private ConvolutionWeights convolution(ConvolutionWeights conv) {
-		convolutionWeights.add(conv);
-		return conv;
+		return parameters.own(conv);
 	}
 
 	/**

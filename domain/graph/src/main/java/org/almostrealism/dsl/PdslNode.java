@@ -796,9 +796,11 @@ public abstract class PdslNode implements Tree<PdslNode> {
 	 *
 	 * <p>The body is built once for each member of the group, in the group's order, with the
 	 * member bound to {@code name}. The number of repetitions is the number of members the data
-	 * holds, and the body has no index to compute with: each repetition differs from the others
-	 * only in the weights it reads. That keeps the text the same shape as a diagram of the
-	 * model, which draws the stack as one box repeated.</p>
+	 * holds. A repetition differs from the others in the weights it reads and, when the statement
+	 * names an index ({@code stack weights.model.layers as layer, i { body }}), in the member's
+	 * zero-based position, which locates per-member state such as a slice of a cache. That keeps
+	 * the text the same shape as a diagram of the model, which draws the stack as one box
+	 * repeated.</p>
 	 */
 	public static class StackStatement extends Statement {
 		/** The weight group whose members the body is repeated over. */

@@ -243,14 +243,16 @@ layer transformer(heads: int, kv_heads: int, head_size: int,
 
                 <pre><code class="language-pdsl-asset" data-asset="/pdsl/qwen3.pdsl">import "/pdsl/transformer.pdsl"
 
-model qwen3(settings: model_settings, weights: checkpoint, position: scalar) {
+model qwen3(settings: model_settings, weights: checkpoint, position: scalar,
+            key_caches: weight, value_caches: weight) {
     let rope = rope_freqs(settings.rope_theta, settings.dim / settings.heads, settings.seq_len)
 
-    stack weights.model.layers as block {
+    stack weights.model.layers as block, i {
         transformer_qk_norm(settings.heads, settings.kv_heads, settings.dim / settings.heads,
                             block.input_layernorm.weight,
                             ...
-                            zeros([settings.seq_len, settings.dim]), zeros([settings.seq_len, settings.dim]))
+                            range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
+                            range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
     }
 
     rmsnorm(weights.model.norm.weight, 1e-6)
@@ -262,13 +264,17 @@ model qwen3(settings: model_settings, weights: checkpoint, position: scalar) {
                     <li><strong><code>weights: checkpoint</code></strong> receives the checkpoint. A dotted path such as
                     <code>weights.model.norm.weight</code> names one tensor by its checkpoint key, and
                     <code>weights.model.layers</code> names the group of everything under that prefix.</li>
-                    <li><strong><code>stack weights.model.layers as block { }</code></strong> repeats its body once per
+                    <li><strong><code>stack weights.model.layers as block, i { }</code></strong> repeats its body once per
                     member of the group (<code>model.layers.0</code>, <code>model.layers.1</code>, ...), with
-                    <code>block</code> bound to that member. There is no index to compute keys from; each layer's
-                    weights are read as <code>block.self_attn.q_proj.weight</code> and so on.</li>
+                    <code>block</code> bound to that member and <code>i</code> to its position. Each layer's weights
+                    are read as <code>block.self_attn.q_proj.weight</code> and so on, never by computing keys from
+                    <code>i</code>.</li>
                     <li><strong><code>let rope = ...</code></strong> binds a value for the rest of the body, here the
-                    rotary frequency table every layer shares. <code>zeros([...])</code> allocates a fresh cache for
-                    each layer.</li>
+                    rotary frequency table every layer shares.</li>
+                    <li><strong><code>key_caches</code></strong> and <code>value_caches</code> are the attention
+                    caches of every layer, <code>[layers, seq_len, dim]</code>, which the caller allocates, owns and
+                    releases. <code>range(key_caches, [...], i * ...)</code> hands layer <code>i</code> its own slice
+                    of them.</li>
                     <li>After the stack, a final <code>rmsnorm</code> and a <code>dense</code> onto the vocabulary give
                     one score per token of the vocabulary.</li>
                 </ul>

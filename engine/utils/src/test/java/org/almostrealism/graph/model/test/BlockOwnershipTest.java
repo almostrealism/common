@@ -230,6 +230,41 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
+	 * A {@link Model} built over a {@link WeightedBlock} chain computes the parts that chain owns
+	 * during the model's setup and releases them with the model, as it does the layers added to
+	 * it. A chain that already holds blocks is refused, since the model's shape starts from it.
+	 */
+	@Test(timeout = 60000)
+	public void modelOverWeightedChainSetsUpAndReleasesItsParts() {
+		PackedCollection g = pack(2.0).reshape(1, 1, 1);
+		PackedCollection v = pack(3.0, 4.0).reshape(1, 1, 2);
+		WeightedBlock chain = new WeightedBlock(shape(SIZE));
+		Model model = new Model(chain, null);
+		PackedCollection filters = chain.own(ConvolutionWeights.weightNormalized(g, v, null, false)).getWeight();
+		CellularLayer layer = layer();
+		PackedCollection layerWeight = layer.getWeights().get(0);
+		model.add(layer);
+		Assert.assertEquals(List.of(layer), chain.getBlocks());
+
+		Destroyable.runOnce(Process.optimized(model.setup()).get());
+		Assert.assertArrayEquals(new double[] { 1.2, 1.6 }, filters.toArray(), 1e-6);
+
+		model.destroy();
+		Assert.assertTrue("the chain's part was not released", filters.isDestroyed());
+		Assert.assertTrue("the layer was not released", layerWeight.isDestroyed());
+
+		SequentialBlock occupied = new SequentialBlock(shape(SIZE));
+		occupied.add(layer());
+		Assert.assertThrows(IllegalArgumentException.class, () -> new Model(occupied, null));
+		occupied.destroy();
+
+		for (PackedCollection supplied : List.of(g, v)) {
+			Assert.assertFalse(supplied.isDestroyed());
+			supplied.destroy();
+		}
+	}
+
+	/**
 	 * {@link Model#destroy()} releases the {@link Owned} fields a subclass declares, together with
 	 * the model's layers, and a repeated destroy is harmless.
 	 */
