@@ -268,12 +268,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	/** Number of loop iterations (queue poll plus deferred sweep) the process thread has completed. */
 	private final AtomicLong processIterations = new AtomicLong();
 
-	/**
-	 * The high-water mark of the bytes this provider has held at once since it was created or
-	 * since the last {@link #resetPeakAllocatedMemory()}; see {@link #recordAllocated(long)}.
-	 */
-	private final AtomicLong peakAllocated = new AtomicLong();
-
 	/** Releases held back while kernels are still using the memory, by address. */
 	private final ConcurrentHashMap<Long, DeferredRelease<T>> deferred = new ConcurrentHashMap<>();
 	/** Reference queue populated by the GC when tracked {@link RAM} objects become unreachable. */
@@ -298,6 +292,14 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * is not released out from under it.
 	 */
 	private int pendingAllocations;
+
+	/**
+	 * The largest value the provider's tracked allocated total has reached since the provider
+	 * was created or since the last {@link #resetPeakAllocatedMemory()}. Raised by
+	 * {@link #recordAllocatedTotal(long)} with a compare-and-set loop, never under a lock, so
+	 * concurrent allocations do not serialize on it.
+	 */
+	private final AtomicLong peakAllocatedMemory = new AtomicLong();
 
 	/**
 	 * Initializes allocation tracking and starts the background deallocation threads.
@@ -464,7 +466,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 
 			while (current + size <= max) {
 				if (used.compareAndSet(current, current + size)) {
-					recordAllocated(current + size);
+					recordAllocatedTotal(current + size);
 					return true;
 				}
 
@@ -564,56 +566,52 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Raises the {@link #getPeakAllocatedMemory() high-water mark} to {@code allocatedBytes}
-	 * if it is lower. A provider that keeps a running counter of its allocated bytes calls this
-	 * with the counter's new value each time it increases the counter, so that every
-	 * allocation, however short-lived, is reflected in the mark.
+	 * Raises the {@link #getPeakAllocatedMemory() peak} to {@code total} when it is larger.
+	 * A provider that keeps a running counter of its allocated bytes calls this with the
+	 * counter's new value each time it increments it; {@link #reserve(AtomicLong, long, long)}
+	 * does so for every reservation it makes. Lock-free: concurrent callers retry a
+	 * compare-and-set only while their total is still above the recorded peak, so the peak
+	 * ends at the largest total any of them reported.
 	 *
-	 * <p>The update is a compare-and-set loop that ends as soon as the mark is at least
-	 * {@code allocatedBytes}, so it never lowers a mark raised concurrently by another
-	 * allocation, and an allocation below the mark costs one volatile read.</p>
-	 *
-	 * @param allocatedBytes the bytes this provider holds after an allocation
+	 * @param total the provider's allocated bytes just after an increment
 	 */
-	protected final void recordAllocated(long allocatedBytes) {
-		long peak = peakAllocated.get();
-
-		while (allocatedBytes > peak) {
-			if (peakAllocated.compareAndSet(peak, allocatedBytes)) return;
-			peak = peakAllocated.get();
+	protected void recordAllocatedTotal(long total) {
+		long peak = peakAllocatedMemory.get();
+		while (total > peak && !peakAllocatedMemory.compareAndSet(peak, total)) {
+			peak = peakAllocatedMemory.get();
 		}
 	}
 
 	/**
-	 * Returns the high-water mark of {@link #getAllocatedMemory()}: the most bytes this
-	 * provider has held at once since it was created or since the last
-	 * {@link #resetPeakAllocatedMemory()}. Unlike a periodic sample of
-	 * {@link #getAllocatedMemory()}, the mark is raised by every allocation (each subclass
-	 * reports its counter through {@link #recordAllocated(long)}), so a transient allocation
-	 * that is released again before anyone looks is not missed.
+	 * Returns the high-water mark of the tracked allocated bytes: the largest value the
+	 * provider's running counter of allocated bytes (the total {@link #getAllocatedMemory()}
+	 * reports or agrees with) has reached since this provider was created or since the last
+	 * {@link #resetPeakAllocatedMemory()}. Unlike sampling
+	 * {@link #getAllocatedMemory()} from another thread, it cannot miss a short spike. A
+	 * reservation whose backend allocation then fails still counts, since the bytes were
+	 * charged against the ceiling while it was attempted.
 	 *
-	 * <p>The mark includes bytes reserved for an allocation whose backend call then failed,
-	 * since they were charged against the memory ceiling while the call ran. It is never
-	 * lower than the bytes allocated at the moment it is read.</p>
+	 * <p>The current {@link #getAllocatedMemory()} is folded in before the peak is read, so
+	 * the result is never lower than the bytes allocated at the moment it is read, even for a
+	 * provider that keeps no running counter and so never calls
+	 * {@link #recordAllocatedTotal(long)}.</p>
 	 *
 	 * @return the peak allocated bytes
 	 */
 	public long getPeakAllocatedMemory() {
-		recordAllocated(getAllocatedMemory());
-		return peakAllocated.get();
+		recordAllocatedTotal(getAllocatedMemory());
+		return peakAllocatedMemory.get();
 	}
 
 	/**
-	 * Restarts the high-water mark reported by {@link #getPeakAllocatedMemory()} from the
-	 * bytes allocated now, so that the next reading covers only what happens after this call.
-	 *
-	 * <p>The mark is cleared before the current allocation is read, so an allocation that
-	 * completes concurrently with the reset is either included in that reading or raises
-	 * the mark itself; it cannot be lost.</p>
+	 * Starts a new measurement of {@link #getPeakAllocatedMemory()}: the peak becomes the
+	 * bytes allocated now, and rises from there as allocations are made. An allocation that
+	 * races with the reset is never lost, because the current total is folded in with the same
+	 * maximum the allocations use.
 	 */
 	public void resetPeakAllocatedMemory() {
-		peakAllocated.set(0);
-		recordAllocated(getAllocatedMemory());
+		peakAllocatedMemory.set(0);
+		recordAllocatedTotal(getAllocatedMemory());
 	}
 
 	/**

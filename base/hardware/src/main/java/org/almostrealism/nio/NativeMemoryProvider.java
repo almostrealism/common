@@ -392,7 +392,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 		// Accounted for before registration, so allocated()'s rejection path can unwind it.
 		long added = (long) getNumberSize() * size;
 		memoryUsed += added;
-		recordAllocated(memoryUsed);
+		recordAllocatedTotal(memoryUsed);
 
 		RAM mem;
 		if (direct) {

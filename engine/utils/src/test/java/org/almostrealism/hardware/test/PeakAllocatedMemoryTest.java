@@ -51,6 +51,12 @@ public class PeakAllocatedMemoryTest extends TestSuiteBase implements Allocation
 	/** Ceiling of the standalone providers, in bytes. */
 	private static final long CEILING = 1024 * BLOCK_BYTES;
 
+	/** The size of the larger collections, in elements. */
+	private static final int SIZE = 1 << 20;
+
+	/** How long a reading may take to settle after a release, in milliseconds. */
+	private static final long SETTLE_MILLIS = 5000;
+
 	/**
 	 * Allocating two blocks and releasing them raises the mark to both, a reset brings it down
 	 * to what is held (nothing), and a later smaller allocation is what the mark then reports.
@@ -145,6 +151,50 @@ public class PeakAllocatedMemoryTest extends TestSuiteBase implements Allocation
 		resetPeakAllocatedMemory();
 		assertTrue("a reset must drop the released collection from the peak",
 				peakAllocatedMemory() < before + bytes);
+	}
+
+	/**
+	 * Two buffers held together and then freed set the peak; a smaller buffer allocated after
+	 * they are gone does not raise it. After a reset the peak is what is held at that moment,
+	 * and the next buffer raises it by exactly that buffer's size.
+	 */
+	@Test(timeout = 120000)
+	public void peakAfterResetIsTheMostHeldAtOnce() {
+		resetPeakAllocatedMemory();
+		long start = allocatedMemory();
+		assertEquals("a reset starts from what is allocated now", start, peakAllocatedMemory());
+
+		PackedCollection first = new PackedCollection(SIZE);
+		PackedCollection second = new PackedCollection(SIZE);
+		long firstBytes = allocatedMemoryOf(List.of(first));
+		long secondBytes = allocatedMemoryOf(List.of(second));
+		assertTrue("the buffers must be tracked", firstBytes > 0 && secondBytes > 0);
+
+		first.destroy();
+		second.destroy();
+		long released = settledAllocatedMemory(start, SETTLE_MILLIS);
+		assertEquals("the buffers must be released", start, released);
+
+		PackedCollection third = new PackedCollection(SIZE / 4);
+		long thirdBytes = allocatedMemoryOf(List.of(third));
+		third.destroy();
+		settledAllocatedMemory(start, SETTLE_MILLIS);
+
+		assertEquals("the peak is both large buffers together",
+				start + firstBytes + secondBytes, peakAllocatedMemory());
+
+		resetPeakAllocatedMemory();
+		long current = allocatedMemory();
+		assertEquals("a reset drops the released buffers from the peak", current, peakAllocatedMemory());
+
+		PackedCollection fourth = new PackedCollection(SIZE / 4);
+		try {
+			assertEquals(thirdBytes, allocatedMemoryOf(List.of(fourth)));
+			assertEquals("the next buffer raises the peak by its size",
+					current + thirdBytes, peakAllocatedMemory());
+		} finally {
+			fourth.destroy();
+		}
 	}
 
 	/** A provider that exposes {@link #reserve} so that reservations can race each other. */

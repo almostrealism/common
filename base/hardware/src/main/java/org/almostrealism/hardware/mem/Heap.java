@@ -372,16 +372,7 @@ public class Heap {
 	 * @return a new callable that activates this heap during execution
 	 */
 	public <T> Callable<T> wrap(Callable<T> r) {
-		return () -> {
-			Heap old = defaultHeap.get();
-			defaultHeap.set(this);
-
-			try {
-				return r.call();
-			} finally {
-				defaultHeap.set(old);
-			}
-		};
+		return () -> withDefault(this, r::call);
 	}
 
 	/**
@@ -432,7 +423,7 @@ public class Heap {
 	 * @return the value produced by the supplier
 	 */
 	public <T> T use(Supplier<T> r) {
-		return withDefault(this, r);
+		return withDefault(this, r::get);
 	}
 
 	/**
@@ -450,27 +441,49 @@ public class Heap {
 	 * @return the value produced by the supplier
 	 */
 	public static <T> T unstaged(Supplier<T> r) {
-		return withDefault(null, r);
+		return withDefault(null, r::get);
 	}
 
 	/**
-	 * Evaluates a {@link Supplier} with the given heap as the default of the current thread and
-	 * returns the result, restoring the previous default afterwards.
+	 * Evaluates {@code work} with the given heap as the default of the current thread and
+	 * returns the result, restoring the previous default afterwards. This is the single
+	 * implementation behind {@link #use(Supplier)}, {@link #use(Runnable)},
+	 * {@link #unstaged(Supplier)} and the callables returned by {@link #wrap(Callable)}.
 	 *
-	 * @param <T>  the return type of the supplier
+	 * @param <T>  the return type of the work
+	 * @param <E>  the checked exception the work may throw
 	 * @param heap the heap to make the default, or {@code null} for none
-	 * @param r    the supplier to evaluate
-	 * @return the value produced by the supplier
+	 * @param work the work to evaluate
+	 * @return the value produced by the work
+	 * @throws E if the work throws it
 	 */
-	private static <T> T withDefault(Heap heap, Supplier<T> r) {
+	private static <T, E extends Exception> T withDefault(Heap heap, DefaultHeapWork<T, E> work) throws E {
 		Heap old = defaultHeap.get();
 		defaultHeap.set(heap);
 
 		try {
-			return r.get();
+			return work.call();
 		} finally {
 			defaultHeap.set(old);
 		}
+	}
+
+	/**
+	 * Work evaluated by {@link #withDefault}, which may throw the checked exception {@code E}:
+	 * {@link Supplier} work throws none, and {@link Callable} work throws {@link Exception}.
+	 *
+	 * @param <T> the return type of the work
+	 * @param <E> the checked exception the work may throw
+	 */
+	@FunctionalInterface
+	private interface DefaultHeapWork<T, E extends Exception> {
+		/**
+		 * Performs the work.
+		 *
+		 * @return the result
+		 * @throws E if the work fails with it
+		 */
+		T call() throws E;
 	}
 
 	/**
