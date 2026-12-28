@@ -291,7 +291,17 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @return the layer name
 	 */
 	public static String mixdownLayerName() {
-		return MixdownManager.enableEfx ? "mixdown_master_wet" : "mixdown_master";
+		return mixdownLayerName(MixdownManager.enableEfx);
+	}
+
+	/**
+	 * Returns the PDSL mixdown layer built with the effects on or off.
+	 *
+	 * @param effects whether the effects are on
+	 * @return {@code mixdown_master_wet} with the effects on, {@code mixdown_master} otherwise
+	 */
+	private static String mixdownLayerName(boolean effects) {
+		return effects ? "mixdown_master_wet" : "mixdown_master";
 	}
 
 	/**
@@ -299,10 +309,11 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * count: MAIN and WET rows per channel when effects are on, MAIN only when off.
 	 *
 	 * @param channelCount the number of channels rendered
+	 * @param effects      whether the effects are on
 	 * @return the per-side row count
 	 */
-	private static int perSideRows(int channelCount) {
-		return MixdownManager.enableEfx ? channelCount * 2 : channelCount;
+	private static int perSideRows(int channelCount, boolean effects) {
+		return effects ? channelCount * 2 : channelCount;
 	}
 
 	/**
@@ -350,11 +361,26 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 */
 	public MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
 												   int bufferSize) {
+		return resolveRouting(routing, channels, bufferSize, MixdownManager.enableEfx);
+	}
+
+	/**
+	 * Resolves the given {@link MixdownRouting} as {@link #resolveRouting(MixdownRouting, List, int)}
+	 * does, for the mixdown built with the effects on or off.
+	 *
+	 * @param routing    the routing to resolve; {@code null} means the bundled default
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
+	 * @param effects    whether the effects are on
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	private MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
+													int bufferSize, boolean effects) {
 		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
 		return MixdownRoutingResolver.resolve(
-				routing, mixdownLayerName(),
-				new TraversalPolicy(perSideRows(channels.size()), bufferSize), config, channels,
-				layer -> dryRunAdapter(config).buildArgsMap());
+				routing, mixdownLayerName(effects),
+				new TraversalPolicy(perSideRows(channels.size(), effects), bufferSize), config, channels,
+				layer -> dryRunAdapter(config, effects).buildArgsMap());
 	}
 
 	/**
@@ -377,8 +403,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 *
 	 * <p>Each channel is annotated with its index and name, whether it is sent through the
 	 * effects ({@link MixdownManagerPdslAdapter#isEffectsSend}) and whether it is sent to the
-	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as answered by the adapter that
-	 * supplied the traced layer's arguments. Whether the traced routing fell back to the
+	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as {@link #channelAttrs} answers
+	 * for the effects setting the layer was traced with. Whether the traced routing fell back to the
 	 * bundled default is a property of the whole trace, read from its resolution
 	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
 	 *
@@ -397,10 +423,13 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			return MixdownTrace.notAvailable(unsupported);
 		}
 
+		// The effects setting is read once, so the resolution, the traced layer, its input shape,
+		// the channels' sends and the trace's own record of the setting all agree
+		boolean effects = MixdownManager.enableEfx;
 		MixdownRoutingResolution routing =
-				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize);
-		String layerName = mixdownLayerName();
-		MixdownManagerPdslAdapter adapter = dryRunAdapter(pdslConfig(resolved, bufferSize));
+				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize, effects);
+		String layerName = mixdownLayerName(effects);
+		MixdownManagerPdslAdapter adapter = dryRunAdapter(pdslConfig(resolved, bufferSize), effects);
 
 		PdslTrace trace = new PdslTrace();
 		PdslLoader loader = new PdslLoader(AudioDspPrimitives::registerWith, trace);
@@ -409,7 +438,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			PdslNode.Program program = routing.parseWith(loader);
 			stage = "built";
 			MixdownRoutingResolver.dryRun(loader, program, layerName,
-					new TraversalPolicy(perSideRows(resolved.size()), bufferSize),
+					new TraversalPolicy(perSideRows(resolved.size(), effects), bufferSize),
 					layer -> adapter.buildArgsMap());
 		} catch (PdslParseException e) {
 			// Separate catch so the PdslParseException overload records the source position
@@ -421,7 +450,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			trace.detachBlocks();
 		}
 
-		return MixdownTrace.of(layerName, trace, routing, channelAttrs(resolved, adapter));
+		return MixdownTrace.of(layerName, trace, routing, effects, channelAttrs(resolved, effects));
 	}
 
 	/**
@@ -429,29 +458,37 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * (a routing's validation, or a {@link #traceMixdown trace}): the LEFT side's, configured as
 	 * {@link #buildSide} configures it for playback.
 	 *
-	 * @param config the adapter configuration
+	 * @param config  the adapter configuration
+	 * @param effects whether the effects are on
 	 * @return a new adapter
 	 */
-	private MixdownManagerPdslAdapter dryRunAdapter(MixdownManagerPdslAdapter.Config config) {
+	private MixdownManagerPdslAdapter dryRunAdapter(MixdownManagerPdslAdapter.Config config,
+													boolean effects) {
 		return new MixdownManagerPdslAdapter(scene.getMixdownManager(),
-				MixdownManager.enableEfx ? scene.getEfxManager() : null,
+				effects ? scene.getEfxManager() : null,
 				config, ChannelInfo.StereoChannel.LEFT);
 	}
 
 	/**
-	 * Builds the per-channel annotations of a {@link #traceMixdown trace}. The adapter that
-	 * supplied the layer's arguments decides the sends, so an annotation never contradicts the
-	 * traced layer.
+	 * Describes channels as this scene's mixdown sees them: each one's index, name and sends, in
+	 * the form {@link MixdownTrace#channelAttrs} makes, as a {@link #traceMixdown trace} carries
+	 * them. The adapter that supplies the mixdown layer's arguments decides the sends, so with the
+	 * effects off no channel is sent anywhere. Nothing is built or evaluated, so a caller that
+	 * needs only the channels needs no trace.
 	 *
-	 * @param channels the traced channels
-	 * @param adapter  the adapter that supplied the traced layer's arguments
+	 * @param channels the channel indices to describe
+	 * @param effects  whether the effects are on
 	 * @return one annotation per channel, in selection order
 	 */
-	private List<Map<String, Object>> channelAttrs(List<Integer> channels,
-												   MixdownManagerPdslAdapter adapter) {
+	public List<Map<String, Object>> channelAttrs(List<Integer> channels, boolean effects) {
+		MixdownManagerPdslAdapter adapter =
+				dryRunAdapter(pdslConfig(channels, ROUTING_VALIDATION_FRAMES), effects);
+		// Copied, as the names may be changed while they are read
+		List<String> names = new ArrayList<>(scene.getChannelNames());
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (int channel : channels) {
-			attrs.add(MixdownTrace.channelAttrs(channel, scene.getChannelName(channel, null),
+			String name = channel < names.size() ? names.get(channel) : null;
+			attrs.add(MixdownTrace.channelAttrs(channel, name,
 					adapter.isEffectsSend(channel), adapter.isReverbSend(channel)));
 		}
 		return attrs;
@@ -776,9 +813,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		boolean wetVoicing = MixdownManager.enableEfx;
 		// Rows one side's forward reads (MAIN+WET when efx is on, MAIN only when off); the
 		// render region holds both sides, so twice that.
-		int perSideRows = perSideRows(channelCount);
+		int perSideRows = perSideRows(channelCount, wetVoicing);
 		int fullRegionRows = perSideRows * 2;
-		String layerName = mixdownLayerName();
+		String layerName = mixdownLayerName(wetVoicing);
 
 		MixdownManager mixdown = scene.getMixdownManager();
 		EfxManager efx = wetVoicing ? scene.getEfxManager() : null;

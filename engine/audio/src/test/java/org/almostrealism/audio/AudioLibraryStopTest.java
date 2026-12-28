@@ -24,6 +24,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -87,6 +88,38 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 			Assert.assertTrue("Stopping a stopped library must report the terminated worker",
 					library.stop(1));
 		} finally {
+			library.stop(1);
+		}
+	}
+
+	/**
+	 * Stopping the library cancels the jobs still waiting, so whoever waits for their
+	 * details is told rather than left waiting for a job that never runs, while work that
+	 * follows a finished job is not started.
+	 */
+	@Test(timeout = 60000)
+	public void stopCancelsJobsStillWaiting() throws Exception {
+		AudioLibrary library = newLibrary();
+
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+
+		try {
+			library.submitJob(interruptIgnoringJob(started, release));
+			Assert.assertTrue("Worker never started", started.await(10, TimeUnit.SECONDS));
+
+			WaveDetailsJob waiting = library.submitJob(new WaveDetailsJob(j -> null, null, true,
+					AudioLibrary.DEFAULT_PRIORITY));
+			CompletableFuture<Void> similarities = library.submitSimilarityJobs(null);
+			AtomicBoolean followed = new AtomicBoolean();
+			waiting.getFuture().thenRun(() -> followed.set(true));
+
+			library.stop(1);
+			Assert.assertTrue("a job that never ran is cancelled", waiting.getFuture().isCancelled());
+			Assert.assertTrue("so are the similarity jobs", similarities.isCompletedExceptionally());
+			Assert.assertFalse("work that follows the job does not go ahead", followed.get());
+		} finally {
+			release.countDown();
 			library.stop(1);
 		}
 	}

@@ -19,7 +19,9 @@ package org.almostrealism.audio.data;
 import org.almostrealism.concurrent.SuspendableThreadPoolExecutor;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -30,8 +32,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The worker can be paused, which holds back every job whose priority is
  * below the pause priority given at construction, and resumed. It can be
- * stopped and started again; stopping discards the jobs still waiting and
- * waits a bounded time for the job in flight.</p>
+ * stopped and started again; stopping {@link WaveDetailsJob#cancel() cancels} the
+ * jobs still waiting and waits a bounded time for the job in flight.</p>
  */
 public class WaveDetailsJobQueue implements ConsoleFeatures {
 	/** Jobs waiting to run, highest priority first. */
@@ -148,7 +150,8 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * wait inside its taken job until interrupted), then waiting up to the given number
 	 * of seconds for the job in flight. If it does not finish in time the worker is
 	 * interrupted and this waits that long again. Stopping a stopped queue reports
-	 * whether the worker last stopped has since terminated.
+	 * whether the worker last stopped has since terminated. A job that never ran is
+	 * {@link WaveDetailsJob#cancel() cancelled}, so nothing goes on waiting for it.
 	 *
 	 * @param timeout the maximum number of seconds to wait, and again after interrupting
 	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if
@@ -158,14 +161,16 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 		boolean terminated = true;
 
 		try {
-			queue.clear();
+			List<WaveDetailsJob> waiting = new ArrayList<>();
+			queue.drainTo(waiting);
+			waiting.forEach(WaveDetailsJob::cancel);
 			if (executor == null) return stoppedExecutor == null || stoppedExecutor.isTerminated();
 
 			stoppedExecutor = executor;
 			executor.resumeAllTasks();
 			executor.shutdown();
 			if (!executor.awaitTermination(timeout, TimeUnit.SECONDS)) {
-				executor.shutdownNow();
+				executor.shutdownNow().forEach(job -> ((WaveDetailsJob) job).cancel());
 				terminated = executor.awaitTermination(timeout, TimeUnit.SECONDS);
 				if (!terminated) warn("Analysis did not stop within " + 2 * timeout +
 						" seconds; the job in flight may still write to the store");

@@ -617,8 +617,10 @@ exactly what it builds without one. A trace records a single run, so use one ded
 trace. Errors are recorded too (`recordError`), with the structured position when the
 `PdslParseException` has one. `toPayload()` serialises the trace; the `PdslTraceCommand` entry
 point in `ar-tools` writes it as `pdsl-trace.json` for the
-[PDSL visualiser](../visualise/pdsl/README.md). `for each channel` bodies, which the interpreter
-may interpret more than once, are not represented faithfully.
+[PDSL visualiser](../visualise/pdsl/README.md), and `outline()` renders the built stage as short
+plain text for a reader: one line per statement, in build order, with its shapes and source line.
+`for each channel` bodies, which the interpreter may interpret more than once, are not represented
+faithfully.
 
 ## Worked examples
 

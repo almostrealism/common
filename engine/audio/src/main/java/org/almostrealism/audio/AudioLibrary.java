@@ -520,6 +520,20 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Resolves a content identifier to a file backing it that a caller accepts, as
+	 * {@link #fileFor(String)} does when every file is accepted. A copy the caller does
+	 * not accept is passed over for the next one.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the existing file, or {@code null} if the identifier is blank or no
+	 *         accepted file has that content
+	 */
+	public File fileFor(String identifier, Predicate<File> included) {
+		return files.fileFor(identifier, included);
+	}
+
+	/**
 	 * Resolves a content identifier using only the index, never the tree, so a caller
 	 * invoked <em>while</em> the tree is being built (such as deciding where a group
 	 * belongs) does not re-enter that build through {@link #fileFor}. Before the tree
@@ -530,6 +544,19 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public File indexedFileFor(String identifier) {
 		return files.getIndex().fileFor(identifier);
+	}
+
+	/**
+	 * Resolves a content identifier to a file a caller accepts, using only the index as
+	 * {@link #indexedFileFor(String)} does.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the file {@link #indexedFileFor(String)} returns when it is accepted,
+	 *         otherwise the first other indexed copy that is, or {@code null}
+	 */
+	public File indexedFileFor(String identifier, Predicate<File> included) {
+		return files.getIndex().fileFor(identifier, included);
 	}
 
 	/**
@@ -586,7 +613,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Returns a read-only view of which indexed files share content, answered from the
 	 * index alone (nothing is hashed). It is complete only after {@link #refresh()} or
-	 * {@link #indexFiles()}; before either it reports no groups.
+	 * {@link #indexFiles()}, which {@link #isFileIndexComplete()} tells; before either it
+	 * holds at most the files given to {@link #indexFile(File)}.
 	 *
 	 * @return the groups of files recorded under the same content identifier
 	 */
@@ -609,6 +637,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the size of the index, or {@code -1}
 	 */
 	public int getIndexedFileCount() { return files.getIndex().size(); }
+
+	/**
+	 * Returns whether the whole tree has been indexed, by {@link #refresh()} or
+	 * {@link #indexFiles()}, since the index was last {@link #clearFileIndex() discarded}.
+	 * Until then {@link #getContentGroups()} may lack copies the library holds, even when
+	 * {@link #indexFile(File)} has already indexed some files.
+	 *
+	 * @return whether the index covers the tree
+	 */
+	public boolean isFileIndexComplete() { return files.getIndex().isComplete(); }
 
 	/**
 	 * Adds pre-computed {@link WaveDetails} to this library.
@@ -758,7 +796,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @param filePath   the filesystem path to the audio file
 	 * @param persistent whether to mark the entry as persistent
-	 * @return the completed WaveDetails
+	 * @return the completed WaveDetails, or {@code null} if the file cannot be analysed or
+	 *         the wait is interrupted (see {@link #getDetailsForFile(String, boolean)},
+	 *         which reports a file that cannot be analysed as a failure)
 	 */
 	public WaveDetails getDetailsForFileAwait(String filePath, boolean persistent) {
 		try {
@@ -1086,7 +1126,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * when all similarity jobs have finished.</p>
 	 *
 	 * @param statusCallback optional callback for progress messages (may be null)
-	 * @return a future that completes when all similarity jobs are done
+	 * @return a future that completes when all similarity jobs are done, or exceptionally
+	 *         when the library is stopped before they are
 	 */
 	public CompletableFuture<Void> submitSimilarityJobs(Consumer<String> statusCallback) {
 		List<String> ids = new ArrayList<>(completeIdentifiers);
@@ -1108,13 +1149,11 @@ public class AudioLibrary implements ConsoleFeatures {
 			submitJob(job);
 		}
 
-		CompletableFuture<Void> future = new CompletableFuture<>();
 		WaveDetailsJob sentinel = new WaveDetailsJob(
 				j -> null, null, false, -1.0);
-		sentinel.getFuture().thenRun(() -> future.complete(null));
 		submitJob(sentinel);
 
-		return future;
+		return sentinel.getFuture().thenRun(() -> { });
 	}
 
 	/**
@@ -1185,8 +1224,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Stops the background analysis executor, first resuming a paused worker (which would
 	 * otherwise wait inside its taken job until interrupted), then waiting up to the given
-	 * number of seconds for the job in flight. If it does not finish in time the worker is
-	 * interrupted and this waits that long again. The store is flushed either way. Stopping
+	 * number of seconds for the job in flight. The jobs still waiting are cancelled, so
+	 * every future for their details ends. If the job in flight does not finish in time
+	 * the worker is interrupted and this waits that long again. The store is flushed
+	 * either way. Stopping
 	 * a stopped library only flushes again. When this returns {@code false}, a job that
 	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
 	 *
