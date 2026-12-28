@@ -321,6 +321,34 @@ public class BranchSubmissionGateSubmitTest extends FlowTreeApiSubmitTestBase {
     }
 
     /**
+     * A job submitted for a workstream's dependent repository also checks out
+     * and commits to the workstream's primary one, so it blocks a submission to
+     * another workstream on the primary repository's branch, and the reverse.
+     *
+     * @throws IOException if a request fails
+     */
+    @Test(timeout = 30000)
+    public void companionJobHoldsItsWorkstreamsPrimaryRepository() throws IOException {
+        String library = "https://github.com/example-org/library.git";
+        register("ws-pair", "git@github.com:example-org/example-repo.git", BRANCH, library);
+        String companion = "{\"prompt\":\"companion work\",\"workstreamId\":\"ws-pair\",\"repoUrl\":\""
+                + library + "\"}";
+        String companionJob = submit(companion).path("jobId").asText();
+        assertFalse(companionJob.isEmpty());
+
+        JsonNode refused = submit(body(WORKSTREAM_ID));
+        Assert.assertEquals(refused.toString(), "collision", refused.path("refusal").asText());
+        assertEquals(companionJob, refused.path("blockingJobs").get(0).path("jobId").asText());
+
+        store.recordJobCompleted("ws-pair", JobCompletionEvent.success(companionJob, "done"));
+        String primaryJob = submit(body(WORKSTREAM_ID)).path("jobId").asText();
+        assertFalse(primaryJob.isEmpty());
+        JsonNode reverse = submit(companion);
+        Assert.assertEquals(reverse.toString(), "collision", reverse.path("refusal").asText());
+        assertEquals(primaryJob, reverse.path("blockingJobs").get(0).path("jobId").asText());
+    }
+
+    /**
      * A second workstream registered on the same repository branch counts as
      * the same branch.
      *
