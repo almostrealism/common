@@ -34,8 +34,8 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.jni.NativeComputeContext;
+import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.jni.NativeDataContext;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.util.TestSuiteBase;
@@ -47,24 +47,25 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
 /**
- * Verifies that a {@link MemoryDataCopy} that is a member of an {@link OperationList} is
- * chained like the compiled kernels around it, instead of completing everything ahead of it,
- * and then itself, on the host.
+ * Verifies that a copy, an {@link Assignment} created by {@code copy(...)}, that is a member of an
+ * {@link OperationList} is chained like the compiled kernels around it, instead of completing
+ * everything ahead of it, and then itself, on the host.
  *
  * <p>The copies cover the two ways a copy's source is resolved without a host wait: a
  * {@link io.almostrealism.relation.Provider} of a collection, which is bound as a handle, and a
- * compiled computation, which is requested in order after the previous member and delivers
- * its result together with the completion of its dispatch. The results must still reflect the
+ * computation, which is compiled with the assignment into a kernel ordered after the previous
+ * member. The results must still reflect the
  * order of the list, and on Metal the whole list must share one command buffer. Every test runs
  * with the quiet delay lengthened by {@link QuietCommitPin}, so a pause of the host between two
  * members cannot commit the buffer and add a commit the list did not cause.</p>
  */
-public class MemoryDataCopyChainingTest extends TestSuiteBase {
+public class AssignmentCopyChainingTest extends TestSuiteBase {
 	/** Keeps the open command buffer open until the list closes it (see the class documentation). */
 	@Rule
 	public final QuietCommitPin quietCommit = new QuietCommitPin();
@@ -133,8 +134,8 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy created from two fixed {@link MemoryData} instances binds them as handles, like a
-	 * {@link io.almostrealism.relation.Provider}, so on Metal it is chained after the kernel ahead
+	 * A copy between two fixed collections binds them as handles, through their
+	 * {@link io.almostrealism.relation.Provider}s, so on Metal it is chained after the kernel ahead
 	 * of it instead of committing that kernel and waiting for it on the host: running the list
 	 * commits exactly once, for the wait at its end.
 	 */
@@ -150,7 +151,7 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 
 		OperationList list = new OperationList("Fixed operand copy", false);
 		list.add(a(p(mid), cp(src).multiply(2.0)));
-		list.add(new MemoryDataCopy("fixed mid to dst", mid, dst));
+		list.add(copy("fixed mid to dst", p(mid), p(dst), SIZE));
 		list.setComputeRequirements(List.of(ComputeRequirement.MTL));
 
 		Runnable runner = list.get();
@@ -168,9 +169,9 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy created from two fixed {@link MemoryData} instances is issued in order after the
-	 * dependency it is submitted with, so it copies the value that dependency produces, and has
-	 * finished once the completion it returns has been waited for.
+	 * A copy between two fixed collections is issued in order after the dependency it is
+	 * submitted with, so it copies the value that dependency produces, and has finished once the
+	 * completion it returns has been waited for.
 	 */
 	@Test(timeout = 60000)
 	public void fixedOperandCopyFollowsDependency() {
@@ -185,7 +186,7 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 			cp(values).multiply(3.0).into(produced.traverseEach()).evaluate();
 		};
 
-		MemoryDataCopy copy = new MemoryDataCopy("fixed copy", produced, dst);
+		Supplier<Runnable> copy = copy("fixed copy", p(produced), p(dst), SIZE);
 		Semaphore done = ((Submittable) copy.get()).submit(dependsOn);
 		if (done != null) done.waitFor();
 
@@ -205,12 +206,12 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 		PackedCollection dst = new PackedCollection(SIZE);
 		rand(src.getShape()).add(1.0).into(src.traverseEach()).evaluate();
 
-		new MemoryDataCopy("standalone handle copy", p(src), p(dst), SIZE).get().run();
+		copy("standalone handle copy", p(src), p(dst), SIZE).get().run();
 		for (int i = 0; i < SIZE; i++) {
 			assertEquals(src.toDouble(i), dst.toDouble(i));
 		}
 
-		new MemoryDataCopy("standalone computed copy", cp(src).multiply(3.0), p(dst), SIZE).get().run();
+		copy("standalone computed copy", cp(src).multiply(3.0), p(dst), SIZE).get().run();
 		for (int i = 0; i < SIZE; i++) {
 			assertEquals(3.0 * src.toDouble(i), dst.toDouble(i));
 		}
@@ -229,8 +230,8 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 		PackedCollection dst = new PackedCollection(SIZE);
 		rand(src.getShape()).add(1.0).into(src.traverseEach()).evaluate();
 
-		MemoryDataCopy first = new MemoryDataCopy("profiled src to mid", p(src), p(mid), SIZE);
-		MemoryDataCopy second = new MemoryDataCopy("profiled mid to dst", p(mid), p(dst), SIZE);
+		Assignment<?> first = (Assignment<?>) copy("profiled src to mid", p(src), p(mid), SIZE);
+		Assignment<?> second = (Assignment<?>) copy("profiled mid to dst", p(mid), p(dst), SIZE);
 
 		OperationList list = new OperationList("Profiled copies", false);
 		list.add(first);
@@ -246,7 +247,7 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 
 		assertEquals((double) nodes, (double) profile.all().count());
 
-		for (MemoryDataCopy copy : List.of(first, second)) {
+		for (Assignment<?> copy : List.of(first, second)) {
 			String key = OperationProfile.metadataKey(copy.getMetadata());
 			assertTrue("The profile must have a node for " + copy.describe(),
 					profile.getProfileNode(key).isPresent());
@@ -260,33 +261,33 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy whose source is a raw supplier cannot order the supplier's own work, so the
-	 * dependency it is submitted with must have completed before the supplier is resolved. The
-	 * dependency here also produces the value being copied, so the copy must carry it.
+	 * A copy whose source is a raw supplier is compiled into a kernel that binds the supplied
+	 * memory as a handle, like the unfixed target in {@link #unfixedTargetCopyFollowsDependency()}:
+	 * the supplier may be resolved before the dependency completes, but the kernel's read of the
+	 * memory it supplies is ordered after the dependency, which here produces the value copied.
 	 */
 	@Test(timeout = 60000)
-	public void supplierSourceWaitsForDependency() {
+	public void supplierSourceCopyFollowsDependency() {
 		PackedCollection produced = new PackedCollection(1);
 		PackedCollection dst = new PackedCollection(1);
 
 		AtomicInteger waits = new AtomicInteger();
-		AtomicBoolean resolvedAfterDependency = new AtomicBoolean();
+		AtomicBoolean resolved = new AtomicBoolean();
 		Semaphore dependsOn = () -> {
 			waits.incrementAndGet();
 			produced.setMem(0, 7.0);
 		};
 
-		MemoryDataCopy copy = new MemoryDataCopy("supplier copy", () -> {
-			resolvedAfterDependency.set(waits.get() > 0);
+		Supplier<Runnable> copy = copy("supplier copy", () -> {
+			resolved.set(true);
 			return produced;
 		}, () -> dst, 1);
 
 		Semaphore done = ((Submittable) copy.get()).submit(dependsOn);
 		if (done != null) done.waitFor();
 
-		assertEquals(1, waits.get());
-		assertTrue("The supplier must be resolved after the dependency completes",
-				resolvedAfterDependency.get());
+		assertTrue("The dependency must be waited for", waits.get() > 0);
+		assertTrue("The supplier must be resolved", resolved.get());
 		assertEquals(7.0, dst.toDouble(0));
 	}
 
@@ -310,7 +311,7 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 
 		LateSource late = new LateSource(produced);
 		Producer<PackedCollection> source = () -> late;
-		MemoryDataCopy copy = new MemoryDataCopy("late source copy", source, p(dst), 1);
+		Supplier<Runnable> copy = copy("late source copy", source, p(dst), 1);
 
 		Semaphore done = ((Submittable) copy.get()).submit(dependsOn);
 		if (done != null) done.waitFor();
@@ -322,34 +323,35 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A copy whose target is a compiled evaluable that is not a fixed handle cannot know whether
-	 * resolving it reads memory the pending work is still producing, so the dependency must have
-	 * completed before the target is resolved, even though the source is a fixed handle.
+	 * A copy whose target is a plain evaluable rather than a fixed handle is compiled into a kernel
+	 * that binds the target as a handle; resolving a handle reads no memory, so the target may be
+	 * resolved before the dependency completes (see {@code ProcessDetailsFactory}). The kernel's
+	 * write must still be ordered after the dependency, which here produces the value copied.
 	 */
 	@Test(timeout = 60000)
-	public void unfixedTargetWaitsForDependency() {
+	public void unfixedTargetCopyFollowsDependency() {
 		PackedCollection src = new PackedCollection(1);
 		PackedCollection dst = new PackedCollection(1);
 
 		AtomicInteger waits = new AtomicInteger();
-		AtomicBoolean resolvedAfterDependency = new AtomicBoolean();
+		AtomicInteger resolutions = new AtomicInteger();
 		Semaphore dependsOn = () -> {
 			waits.incrementAndGet();
 			src.setMem(0, 5.0);
 		};
 
 		Evaluable<PackedCollection> target = args -> {
-			resolvedAfterDependency.set(waits.get() > 0);
+			resolutions.incrementAndGet();
 			return dst;
 		};
 		Producer<PackedCollection> targetProducer = () -> target;
 
-		MemoryDataCopy copy = new MemoryDataCopy("unfixed target copy", p(src), targetProducer, 1);
+		Supplier<Runnable> copy = copy("unfixed target copy", p(src), targetProducer, 1);
 		Semaphore done = ((Submittable) copy.get()).submit(dependsOn);
 		if (done != null) done.waitFor();
 
-		assertTrue("The target must be resolved after the dependency completes",
-				resolvedAfterDependency.get());
+		assertTrue("The dependency must be waited for", waits.get() > 0);
+		assertTrue("The target must be resolved", resolutions.get() > 0);
 		assertEquals(5.0, dst.toDouble(0));
 	}
 
@@ -523,8 +525,8 @@ public class MemoryDataCopyChainingTest extends TestSuiteBase {
 									  List<ComputeRequirement> requirements) {
 		OperationList list = new OperationList("Chained copies", false);
 		list.add(a(p(mid), cp(src).multiply(2.0)));
-		list.add(new MemoryDataCopy("mid to copied", p(mid), p(copied), SIZE));
-		list.add(new MemoryDataCopy("copied plus one to dst", cp(copied).add(1.0), p(dst), SIZE));
+		list.add(copy("mid to copied", p(mid), p(copied), SIZE));
+		list.add(copy("copied plus one to dst", cp(copied).add(1.0), p(dst), SIZE));
 
 		if (requirements != null) {
 			list.setComputeRequirements(requirements);
