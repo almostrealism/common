@@ -403,8 +403,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 *
 	 * <p>Each channel is annotated with its index and name, whether it is sent through the
 	 * effects ({@link MixdownManagerPdslAdapter#isEffectsSend}) and whether it is sent to the
-	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as answered by the adapter that
-	 * supplied the traced layer's arguments. Whether the traced routing fell back to the
+	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as {@link #channelAttrs} answers
+	 * for the effects setting the layer was traced with. Whether the traced routing fell back to the
 	 * bundled default is a property of the whole trace, read from its resolution
 	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
 	 *
@@ -450,7 +450,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			trace.detachBlocks();
 		}
 
-		return MixdownTrace.of(layerName, trace, routing, effects, channelAttrs(resolved, adapter));
+		return MixdownTrace.of(layerName, trace, routing, effects, channelAttrs(resolved, effects));
 	}
 
 	/**
@@ -470,17 +470,21 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	}
 
 	/**
-	 * Builds the per-channel annotations of a {@link #traceMixdown trace}. The adapter that
-	 * supplied the layer's arguments decides the sends, so an annotation never contradicts the
-	 * traced layer.
+	 * Describes channels as this scene's mixdown sees them: each one's index, name and sends, in
+	 * the form {@link MixdownTrace#channelAttrs} makes, as a {@link #traceMixdown trace} carries
+	 * them. The adapter that supplies the mixdown layer's arguments decides the sends, so with the
+	 * effects off no channel is sent anywhere. Nothing is built or evaluated, so a caller that
+	 * needs only the channels needs no trace.
 	 *
-	 * @param channels the traced channels
-	 * @param adapter  the adapter that supplied the traced layer's arguments
+	 * @param channels the channel indices to describe
+	 * @param effects  whether the effects are on
 	 * @return one annotation per channel, in selection order
 	 */
-	private List<Map<String, Object>> channelAttrs(List<Integer> channels,
-												   MixdownManagerPdslAdapter adapter) {
-		List<String> names = scene.getChannelNames();
+	public List<Map<String, Object>> channelAttrs(List<Integer> channels, boolean effects) {
+		MixdownManagerPdslAdapter adapter =
+				dryRunAdapter(pdslConfig(channels, ROUTING_VALIDATION_FRAMES), effects);
+		// Copied, as the names may be changed while they are read
+		List<String> names = new ArrayList<>(scene.getChannelNames());
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (int channel : channels) {
 			String name = channel < names.size() ? names.get(channel) : null;

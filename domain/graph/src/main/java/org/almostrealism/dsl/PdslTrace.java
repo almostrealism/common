@@ -517,9 +517,10 @@ public class PdslTrace {
 	 * {@code 2.2.}). When the statement has several inline blocks (the arms of a {@code product} or
 	 * of an accumulation), its records are grouped under a heading per arm ({@code branch 1 of 2:}),
 	 * by the arm whose span {@link PdslNode#encloses encloses} them (a record written outside every
-	 * arm is listed without a heading); how the arms' outputs combine is the statement's own, shown
-	 * on its line. A statement built more than once at one level (the body of a
-	 * {@code for each channel} built per channel) is listed once with the number of times.
+	 * arm is listed without a heading and numbered after the arms, so every number is unique); how
+	 * the arms' outputs combine is the statement's own, shown on its line. A statement built more
+	 * than once at one level (the body of a {@code for each channel} built per channel) is listed
+	 * once with the number of times.
 	 *
 	 * <p>This is the compact, readable counterpart of the {@code built} stage of
 	 * {@link #toPayload()}: the same records, shapes and spans, for a reader rather than a
@@ -578,18 +579,19 @@ public class PdslTrace {
 			if (builds.merge(record.getNode(), 1, Integer::sum) == 1) distinct.add(record);
 		}
 
+		// Statements outside every arm are numbered after the arms, so no number is given twice
+		int[] armPositions = new int[arms.size()];
+		int position = arms.size() > 1 ? arms.size() : 0;
 		int arm = -1;
-		int position = 0;
 		for (BlockRecord record : distinct) {
 			int a = arms.size() > 1 ? armOf(arms, record.getNode()) : -1;
 			if (a != arm) {
 				arm = a;
-				position = 0;
 				if (arm >= 0) out.add(indent + "branch " + (arm + 1) + " of " + arms.size() + ":");
 			}
 
 			String recordIndent = arm >= 0 ? indent + "  " : indent;
-			String recordNumber = number + (arm >= 0 ? (arm + 1) + "." : "") + (++position) + ".";
+			String recordNumber = number + (arm >= 0 ? (arm + 1) + "." + (++armPositions[arm]) : ++position) + ".";
 			out.add(recordIndent + recordNumber + " " + outlineLine(record, builds.get(record.getNode())));
 			appendOutline(out, record.getChildren(), record.getNode(), recordNumber, recordIndent + "  ");
 		}

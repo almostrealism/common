@@ -541,7 +541,8 @@ public class PdslTraceTest extends TestSuiteBase {
 	/**
 	 * An outline with nothing built is empty; with no source document each statement is named by its
 	 * label, and one that added no block shows no shapes. A record written outside every inline block
-	 * of its parent is listed without a branch heading, before or after the records of a branch.
+	 * of its parent is listed without a branch heading, before or after the records of a branch, and
+	 * numbered after the branches, so that no two statements share a number.
 	 */
 	@Test(timeout = 120000)
 	public void outlineWithoutSourceOrBranch() {
@@ -564,10 +565,10 @@ public class PdslTraceTest extends TestSuiteBase {
 
 		Assert.assertEquals(List.of(
 				"1. " + built.get(1).getLabel() + " ...  (line " + product.getLine() + ")",
-				"  1.1. rmsnorm  (line " + rmsnorm.getLine() + ")",
+				"  1.3. rmsnorm  (line " + rmsnorm.getLine() + ")",
 				"  branch 1 of 2:",
 				"    1.1.1. " + built.get(1).getChildren().get(0).getLabel() + "  (line " + gate.getLine() + ")",
-				"  1.1. dense  (line " + projection.getLine() + ")"), trace.outline());
+				"  1.4. dense  (line " + projection.getLine() + ")"), trace.outline());
 	}
 
 	/** A node encloses what starts from its first position up to, but not at, the end of its span. */
