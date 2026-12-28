@@ -33,6 +33,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -283,7 +284,7 @@ public class PdslLanguageReferenceExamplesTest extends TestSuiteBase {
 	 */
 	private static boolean dispatches(String name) {
 		try {
-			return new PdslBuiltins().call(name, new ArrayList<>(), new PdslProgramScope()) != null;
+			return new PdslBuiltins().call(name, new ArrayList<>(), new HashSet<>()) != null;
 		} catch (RuntimeException rejectedArguments) {
 			return true;
 		}

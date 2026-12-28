@@ -287,8 +287,7 @@ public class PdslInterpreter {
 	 * The requirements are applied to each layer called during the build as soon as it is
 	 * built, not only to the outer block, because some compositions ({@code accum_blocks},
 	 * {@code concat_blocks}) capture the blocks they combine and do not forward requirements
-	 * to them. The block owns the storage the build allocated with {@code zeros} and releases it
-	 * when it is destroyed.
+	 * to them.
 	 *
 	 * @param name         the layer name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape for the block
@@ -304,7 +303,7 @@ public class PdslInterpreter {
 		}
 		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 		return Destroyable.initialize(new SequentialBlock(inputShape), block ->
-				buildLayer(def, block, args, programScope(args, block::state, requirements)));
+				buildLayer(def, block, args, programScope(args, requirements)));
 	}
 
 	/**
@@ -333,15 +332,11 @@ public class PdslInterpreter {
 	 * level means the same thing to every layer that names it.
 	 *
 	 * @param args         the arguments of the layer or model being built
-	 * @param stateOwner   allocates the state {@code zeros} creates as state of the block or model
-	 *                     being built, such as {@link SequentialBlock#state}
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 * @return the program scope
 	 */
-	private PdslProgramScope programScope(Map<String, Object> args,
-										  Function<TraversalPolicy, PackedCollection> stateOwner,
-										  ComputeRequirement... requirements) {
-		PdslProgramScope scope = new PdslProgramScope(args.values(), stateOwner, requirements);
+	private PdslProgramScope programScope(Map<String, Object> args, ComputeRequirement... requirements) {
+		PdslProgramScope scope = new PdslProgramScope(args.values(), requirements);
 		populateDataDefs(args, scope);
 		return scope;
 	}
@@ -421,8 +416,7 @@ public class PdslInterpreter {
 	/**
 	 * Build a {@link Model} from a named model definition, applying {@code requirements} to
 	 * every layer the model constructs, as {@link #buildLayer(String, TraversalPolicy, Map,
-	 * ComputeRequirement...)} does for a single layer. The model owns the storage the build
-	 * allocated with {@code zeros} and releases it when it is destroyed.
+	 * ComputeRequirement...)} does for a single layer.
 	 *
 	 * @param name         the model name as defined in the PDSL source
 	 * @param inputShape   the input tensor shape
@@ -437,7 +431,7 @@ public class PdslInterpreter {
 			throw new PdslParseException("Model '" + name + "' not found");
 		}
 		return Destroyable.initialize(new Model(inputShape), model -> {
-			PdslEnvironment env = new PdslEnvironment(programScope(args, model::state, requirements));
+			PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
 					throw new PdslParseException(
@@ -775,7 +769,8 @@ public class PdslInterpreter {
 	/**
 	 * Evaluates the weight group of a {@code stack} statement and returns one scope per member,
 	 * in the group's {@link WeightGroup#members() order}, each binding the statement's name
-	 * to that member's weights. The body is interpreted once in each scope.
+	 * to that member's weights and, when the statement names one, its index to the member's
+	 * zero-based position in that order. The body is interpreted once in each scope.
 	 *
 	 * @param stack The stack statement
 	 * @param env   The scope the statement appears in
@@ -798,9 +793,12 @@ public class PdslInterpreter {
 		}
 
 		List<PdslEnvironment> scopes = new ArrayList<>();
-		for (String member : members) {
+		for (int i = 0; i < members.size(); i++) {
 			PdslEnvironment memberEnv = new PdslEnvironment(env);
-			memberEnv.set(stack.getName(), weights.group(member));
+			memberEnv.set(stack.getName(), weights.group(members.get(i)));
+			if (stack.getIndex() != null) {
+				memberEnv.set(stack.getIndex(), i);
+			}
 			scopes.add(memberEnv);
 		}
 		return scopes;
@@ -1288,7 +1286,7 @@ public class PdslInterpreter {
 	 * @return The result of the built-in, or {@code null} if the name is not a built-in
 	 */
 	private Object tryCallBuiltin(String name, List<Object> args, PdslProgramScope programScope) {
-		return builtins.call(name, args, programScope);
+		return builtins.call(name, args, programScope.consumedBranchOperands());
 	}
 
 	// ---- Multi-channel statement-level dispatch ----

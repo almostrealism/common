@@ -173,18 +173,20 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 
 	/**
 	 * A transformer whose build fails after its layers are built, here because the weight of the
-	 * final norm is missing, releases those layers and their key/value caches, which nobody else
-	 * holds, and none of the weights. The reading is taken at once rather than settled: nothing
+	 * final norm is missing, releases those layers, which nobody else holds, and neither the weights
+	 * nor the key/value caches, which the caller owns and lends to the build. The reading is taken at once rather than settled: nothing
 	 * can keep the failed build's layers reachable, so waiting would let garbage collection release
 	 * what the build itself should have released.
 	 */
 	@Test(timeout = 120000)
-	public void failedTransformerBuildReleasesLayersAndCaches() {
+	public void failedTransformerBuildReleasesOnlyItsLayers() {
 		SkyTntConfig config = syntheticConfig();
 		PdslNode.Program program = new PdslLoader().parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
 
 		try (StateDictionary weights = createSyntheticWeights(config, new Random(107));
-			 PackedCollection position = new PackedCollection(1)) {
+			 PackedCollection position = new PackedCollection(1);
+			 PackedCollection keyCaches = new PackedCollection(config.keyValueCacheShape(config.netLayers));
+			 PackedCollection valueCaches = new PackedCollection(config.keyValueCacheShape(config.netLayers))) {
 			Map<String, PackedCollection> incomplete = new HashMap<>(weights.getAllWeights());
 			incomplete.remove("net.norm.weight");
 			StateDictionary borrowed = new StateDictionary(incomplete);
@@ -195,7 +197,8 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 
 			try {
 				SkyTntMidi.buildTransformerModel("net", borrowed, program,
-						config.netLayers, config.netHeads, freqCis, position, false, EPSILON, null);
+						config.netLayers, config.netHeads, freqCis, position, keyCaches, valueCaches,
+						false, EPSILON, null);
 			} catch (RuntimeException e) {
 				failure = e;
 			}
@@ -208,6 +211,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 			for (String key : weights.keySet()) {
 				Assert.assertFalse(key + " was released", weights.get(key).isDestroyed());
 			}
+
+			Assert.assertFalse("the key caches were released", keyCaches.isDestroyed());
+			Assert.assertFalse("the value caches were released", valueCaches.isDestroyed());
 		}
 	}
 
@@ -281,16 +287,24 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 			 SkyTntMidi midi = new SkyTntMidi(config, weights, new Random(103));
 			 PackedCollection netPosition = new PackedCollection(1);
 			 PackedCollection tokenPosition = new PackedCollection(1);
+			 PackedCollection netKeys = new PackedCollection(config.keyValueCacheShape(config.netLayers));
+			 PackedCollection netValues = new PackedCollection(config.keyValueCacheShape(config.netLayers));
+			 PackedCollection tokenKeys = new PackedCollection(config.keyValueCacheShape(config.netTokenLayers));
+			 PackedCollection tokenValues = new PackedCollection(config.keyValueCacheShape(config.netTokenLayers));
 			 Model net = SkyTntMidi.buildTransformerModel("net", weights, program,
 					 config.netLayers, config.netHeads,
 					 RotationFeatures.computeRopeFreqs(config.ropeTheta, config.netHeadSize, SEQ_LEN),
-					 netPosition, false, EPSILON, null);
+					 netPosition, netKeys, netValues, false, EPSILON, null);
 			 Model netToken = SkyTntMidi.buildTransformerModel("net_token", weights, program,
 					 config.netTokenLayers, config.netTokenHeads,
 					 RotationFeatures.computeRopeFreqs(config.ropeTheta, config.netTokenHeadSize, SEQ_LEN),
-					 tokenPosition, true, EPSILON, weights.get("lm_head.weight"));
+					 tokenPosition, tokenKeys, tokenValues, true, EPSILON, weights.get("lm_head.weight"));
 			 CompiledModel netReference = net.compile(false);
 			 CompiledModel tokenReference = netToken.compile(false)) {
+			netKeys.clear();
+			netValues.clear();
+			tokenKeys.clear();
+			tokenValues.clear();
 			midi.setTokenLogitsListener((event, step, logits) -> {
 				positions.add(new int[] { event, step });
 				actual.add(logits.toArray());
@@ -338,6 +352,21 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		}
 
 		return sum.reshape(shape(1, config.hiddenSize)).evaluate();
+	}
+
+	/**
+	 * Allocates zero-filled key or value caches for a transformer of {@code layers} layers, which a
+	 * caller of {@link SkyTntMidi#buildTransformerModel} owns and lends to the model it builds.
+	 *
+	 * @param config the configuration of the transformer
+	 * @param layers the number of layers
+	 * @return the caches, shaped by {@link SkyTntConfig#keyValueCacheShape}
+	 */
+	private PackedCollection emptyCaches(SkyTntConfig config, int layers) {
+		// TODO(review): callers pass these caches inline to buildTransformerModel and never release them.
+		PackedCollection caches = new PackedCollection(config.keyValueCacheShape(layers));
+		caches.clear();
+		return caches;
 	}
 
 	/**
@@ -389,7 +418,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CompiledModel model = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				freqCis, position, false, EPSILON, null).compile(false);
+				freqCis, position, emptyCaches(config, config.netLayers),
+				emptyCaches(config, config.netLayers),
+				false, EPSILON, null).compile(false);
 
 		CompiledModel reference = buildIndependentlyCachedReference(
 				"net", stateDict, config.netLayers, freqCis, position);
@@ -473,7 +504,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CompiledModel model = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				freqCis, position, false, EPSILON, null).compile(false);
+				freqCis, position, emptyCaches(config, config.netLayers),
+				emptyCaches(config, config.netLayers),
+				false, EPSILON, null).compile(false);
 
 		double[] output = null;
 		for (int step = 0; step < CACHE_STEPS; step++) {
@@ -575,7 +608,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CompiledModel netModel = SkyTntMidi.buildTransformerModel(
 				"net", stateDict, program,
 				config.netLayers, config.netHeads,
-				netFreqCis, netPos, false, EPSILON, null).compile(false);
+				netFreqCis, netPos, emptyCaches(config, config.netLayers),
+				emptyCaches(config, config.netLayers),
+				false, EPSILON, null).compile(false);
 
 		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
 		netPos.clear();
@@ -613,7 +648,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 		CompiledModel netTokenModel = SkyTntMidi.buildTransformerModel(
 				"net_token", stateDict, program,
 				config.netTokenLayers, config.netTokenHeads,
-				tokenFreqCis, tokenPos, true, EPSILON, lmHeadWeight).compile(false);
+				tokenFreqCis, tokenPos, emptyCaches(config, config.netTokenLayers),
+				emptyCaches(config, config.netTokenLayers),
+				true, EPSILON, lmHeadWeight).compile(false);
 
 		PackedCollection input = new PackedCollection(new TraversalPolicy(1, DIM));
 		tokenPos.clear();

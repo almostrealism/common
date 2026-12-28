@@ -18,9 +18,11 @@ package org.almostrealism.ml.sovits;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.ConvolutionWeights;
 import org.almostrealism.layers.ParameterUpdate;
@@ -29,6 +31,10 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.time.HarmonicSourceFeatures;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The inference path of the so-vits-svc singing voice conversion synthesizer, from frame-rate
@@ -106,11 +112,16 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	/** The decoder's last convolution {@code conv_post}. */
 	private final ConvolutionWeights decoderPost;
 
+	/** The decoder's upsampling transposed convolutions, filters {@code [in, out, kernel]}, one per stage. */
+	private final ConvolutionWeights[] upsample;
+
 	/**
-	 * The decoder's upsampling filters, {@code [in, out, kernel]} per stage: state of this model
-	 * that its setup computes from their weight-normalised form.
+	 * Every convolution and transposed convolution this model read, each of which owns the filters
+	 * it computed from a weight-normalised form; {@link #setup()} runs their setup and destroying
+	 * this model releases them.
 	 */
-	private final PackedCollection[] upsampleFilters;
+	@Owned
+	private List<ConvolutionWeights> convolutionWeights = new ArrayList<>();
 
 	/** The decoder's excitation convolutions, one per stage. */
 	private final ConvolutionWeights[] excitation;
@@ -122,28 +133,34 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	private final ConvolutionWeights[][][] residualSecond;
 
 	/** Pitch captured from its input, {@code [B, T]}. */
-	private final PackedCollection pitch;
+	@Owned
+	private PackedCollection pitch;
 
 	/** Voicing captured from its input, {@code [B, T]}. */
-	private final PackedCollection voicing;
+	@Owned
+	private PackedCollection voicing;
 
 	/** Speaker weights captured from their input, {@code [B, speakers]}. */
-	private final PackedCollection speaker;
+	@Owned
+	private PackedCollection speaker;
 
 	/** Prior noise captured from its input, {@code [B, latent, T]}. */
-	private final PackedCollection priorNoise;
+	@Owned
+	private PackedCollection priorNoise;
 
 	/** Initial harmonic phases captured from their input, {@code [B, harmonics]}. */
-	private final PackedCollection initialPhase;
+	@Owned
+	private PackedCollection initialPhase;
 
 	/** The merged excitation computed from the excitation noise input, {@code [B, 1, N]}. */
-	private final PackedCollection source;
+	@Owned
+	private PackedCollection source;
 
 	/**
 	 * Binds the weights of the inference path and assembles the model for a batch of sequences of
 	 * one length. The effective filters of weight-normalised convolutions, like the buffers the
-	 * auxiliary inputs are captured into, are {@link #state state} of this model, which releases
-	 * them when it is destroyed; {@link #setup()} computes the filters, reading the weights when it
+	 * auxiliary inputs are captured into, are {@link Owned owned} fields of this model, which
+	 * releases them when it is destroyed; {@link #setup()} computes the filters, reading the weights when it
 	 * runs. The weights belong to the caller and are not released. When a weight is missing, the
 	 * state allocated before it was read is released.
 	 *
@@ -179,15 +196,12 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 			int stages = config.getUpsampleStages();
 			int blocks = config.getResidualBlocks();
-			this.upsampleFilters = new PackedCollection[stages];
+			this.upsample = new ConvolutionWeights[stages];
 			this.excitation = new ConvolutionWeights[stages];
 			this.residualFirst = new ConvolutionWeights[stages][blocks][];
 			this.residualSecond = new ConvolutionWeights[stages][blocks][];
 			for (int i = 0; i < stages; i++) {
-				PackedCollection magnitude = weights.require("dec.ups." + i + ".weight_g");
-				PackedCollection direction = weights.require("dec.ups." + i + ".weight_v");
-				upsampleFilters[i] = state(direction.getShape(),
-						filters -> weightNorm(magnitude, direction, filters));
+				upsample[i] = convolution(ConvolutionWeights.transposed(weights, "dec.ups." + i));
 				excitation[i] = convolution("dec.noise_convs." + i);
 				for (int j = 0; j < blocks; j++) {
 					String block = "dec.resblocks." + (i * blocks + j) + ".";
@@ -198,12 +212,12 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 			int samples = frames * config.getHopLength();
 			int harmonics = config.getHarmonics();
-			this.pitch = state(shape(batch, frames));
-			this.voicing = state(shape(batch, frames));
-			this.speaker = state(shape(batch, config.getSpeakers()));
-			this.priorNoise = state(shape(batch, config.getLatentChannels(), frames));
-			this.initialPhase = state(shape(batch, harmonics));
-			this.source = state(shape(batch, 1, samples));
+			this.pitch = new PackedCollection(shape(batch, frames));
+			this.voicing = new PackedCollection(shape(batch, frames));
+			this.speaker = new PackedCollection(shape(batch, config.getSpeakers()));
+			this.priorNoise = new PackedCollection(shape(batch, config.getLatentChannels(), frames));
+			this.initialPhase = new PackedCollection(shape(batch, harmonics));
+			this.source = new PackedCollection(shape(batch, 1, samples));
 
 			// Added before the captures it reads: auxiliary inputs run in reverse order of addition (see Model.addInput).
 			SequentialBlock excitationInput = new SequentialBlock(shape(batch, harmonics, samples));
@@ -227,6 +241,21 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 
 	/** Returns the hyperparameters. */
 	public SoVitsConfig getConfig() { return config; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Computes the filters of every {@link #convolution(ConvolutionWeights) convolution} from
+	 * their weight-normalised form first, reading the weights when it runs, and then sets up the
+	 * inputs and layers.</p>
+	 */
+	@Override
+	public Supplier<Runnable> setup() {
+		OperationList setup = new OperationList("SoVits Setup");
+		convolutionWeights.forEach(conv -> setup.add(conv.setup()));
+		setup.add(super.setup());
+		return setup;
+	}
 
 	/**
 	 * Adds an auxiliary input whose value is copied into a collection the layers read.
@@ -428,8 +457,8 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	public CollectionProducer decoderStage(int stage, Producer<PackedCollection> x, Producer<PackedCollection> merged) {
 		int rate = config.getUpsampleRate(stage);
 		int padding = (config.getUpsampleKernel(stage) - rate) / 2;
-		CollectionProducer y = convTranspose1d(leakyRelu(x, SoVitsConfig.DECODER_SLOPE), upsampleFilters[stage],
-				weights.require("dec.ups." + stage + ".bias"), rate, padding, 0);
+		CollectionProducer y = convTranspose1d(leakyRelu(x, SoVitsConfig.DECODER_SLOPE), upsample[stage].getWeight(),
+				upsample[stage].getBias(), rate, padding, 0);
 
 		int stride = config.getExcitationStride(stage);
 		int excitationPadding = stage == config.getUpsampleStages() - 1 ? 0 : (stride + 1) / 2;
@@ -458,14 +487,26 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	}
 
 	/**
-	 * Reads the parameters of one convolution, whose filters are state of this model when they are
-	 * computed from a weight-normalised form.
+	 * Reads the parameters of one convolution, which this model owns, as
+	 * {@link #convolution(ConvolutionWeights)} describes.
 	 *
 	 * @param name the convolution's name in the weights
 	 * @return its parameters
 	 */
 	private ConvolutionWeights convolution(String name) {
-		return new ConvolutionWeights(weights, name, this::state);
+		return convolution(new ConvolutionWeights(weights, name));
+	}
+
+	/**
+	 * Takes ownership of the parameters of a convolution this model read: filters they computed
+	 * from a weight-normalised form are computed by {@link #setup()} and released with this model.
+	 *
+	 * @param conv the parameters, which nothing else holds
+	 * @return {@code conv}
+	 */
+	private ConvolutionWeights convolution(ConvolutionWeights conv) {
+		convolutionWeights.add(conv);
+		return conv;
 	}
 
 	/**

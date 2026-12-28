@@ -25,6 +25,7 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 import org.almostrealism.studio.dsl.audio.MultiChannelDspFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -647,8 +648,8 @@ public class DelayNetworkBehaviorTest extends TestSuiteBase
 		List<Block> blocks = new ArrayList<>();
 		for (int ch = 0; ch < 3; ch++) {
 			double value = ch + 1.5;
-			SequentialBlock body = new SequentialBlock(shape(1, signalSize));
-			states.add(body.state(shape(signalSize), s -> a(cp(s), cp(s).add(value))));
+			WeightedBlock body = new WeightedBlock(shape(1, signalSize));
+			states.add(body.weight(shape(signalSize), s -> a(cp(s), cp(s).add(value))));
 			blocks.add(body);
 		}
 

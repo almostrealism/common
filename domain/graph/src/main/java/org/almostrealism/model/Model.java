@@ -164,34 +164,6 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * Allocates a zero-filled collection of {@code shape} that this model owns and
-	 * {@link #destroy() releases}: state the model's layers read and write but that none of them
-	 * owns, such as a key/value cache a builder hands to a layer.
-	 *
-	 * @param shape the shape of the state
-	 * @return the zero-filled collection, valid until this model is destroyed
-	 * @see SequentialBlock#state(TraversalPolicy)
-	 */
-	public PackedCollection state(TraversalPolicy shape) {
-		return blocks.state(shape);
-	}
-
-	/**
-	 * Allocates state that this model owns, as {@link #state(TraversalPolicy)} does, whose values
-	 * are set by an initialization that runs as part of this model's {@link #setup()}.
-	 *
-	 * @param shape          the shape of the state
-	 * @param initialization the setup operation that initializes the allocated collection
-	 * @return the collection, zero-filled until {@link #setup()} runs and valid until this model
-	 *         is destroyed
-	 * @see SequentialBlock#state(TraversalPolicy, Function)
-	 */
-	public PackedCollection state(TraversalPolicy shape,
-								  Function<PackedCollection, Supplier<Runnable>> initialization) {
-		return blocks.state(shape, initialization);
-	}
-
-	/**
 	 * Sets the parameter update strategy for the main chain and every auxiliary input block that
 	 * implements {@link Learning}, so that a weight computed on an auxiliary input (the key/value
 	 * projection of cross-attention, which lives on a branch of the context input) trains like one
@@ -511,7 +483,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * Destroys this model and releases all resources.
+	 * Destroys this model and releases all resources: its blocks, its auxiliary inputs and the
+	 * {@link io.almostrealism.lifecycle.Owned} fields of subclasses.
 	 * After calling this method, the model should not be used.
 	 */
 	@Override
@@ -525,5 +498,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 			inputs.forEach(Block::destroy);
 			inputs = null;
 		}
+
+		Destroyable.super.destroy();
 	}
 }

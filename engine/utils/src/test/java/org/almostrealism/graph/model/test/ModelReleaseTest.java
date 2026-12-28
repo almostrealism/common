@@ -217,20 +217,25 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 	}
 
 	/**
-	 * The cells of a destroyed {@link SequentialBlock} report no receptor, and any other use of
-	 * the block fails rather than being taken for the use of an empty one.
+	 * Every use of a destroyed {@link SequentialBlock} fails rather than being taken for the use
+	 * of an empty one: reading, setting or pushing through the receptor of its forward and
+	 * backward cells, and asking for its first or last child.
 	 */
 	@Test(timeout = 60000)
 	public void destroyedBlockRejectsUse() {
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
 		block.add(dense(weight()));
 		Cell<PackedCollection> forward = block.getForward();
+		Cell<PackedCollection> backward = block.getBackward();
 		block.destroy();
 
-		Assert.assertNull(forward.getReceptor());
-		Assert.assertThrows(NullPointerException.class, block::firstBlock);
-		Assert.assertThrows(NullPointerException.class, block::lastBlock);
-		Assert.assertThrows(NullPointerException.class, () -> forward.setReceptor(in -> null));
+		Assert.assertThrows(IllegalStateException.class, forward::getReceptor);
+		Assert.assertThrows(IllegalStateException.class, backward::getReceptor);
+		Assert.assertThrows(IllegalStateException.class, block::firstBlock);
+		Assert.assertThrows(IllegalStateException.class, block::lastBlock);
+		Assert.assertThrows(IllegalStateException.class, () -> forward.setReceptor(in -> null));
+		Assert.assertThrows(IllegalStateException.class, () -> forward.push(c(1.0)));
+		Assert.assertThrows(IllegalStateException.class, () -> backward.push(c(1.0)));
 	}
 
 	/**

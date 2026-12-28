@@ -157,15 +157,15 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	private StateDictionary loadedWeights;
 
 	/**
-	 * Main transformer (net) that {@link #netCompiledModel} was compiled from. It owns its
-	 * key/value caches and borrows its weights.
+	 * Main transformer (net) that {@link #netCompiledModel} was compiled from. It borrows its
+	 * weights and the key/value caches of this instance.
 	 */
 	@Owned(order = 2)
 	private Model netModel;
 
 	/**
 	 * Token transformer (net_token) with LM head that {@link #netTokenCompiledModel} was
-	 * compiled from. It owns its key/value caches and borrows its weights.
+	 * compiled from. It borrows its weights and the key/value caches of this instance.
 	 */
 	@Owned(order = 2)
 	private Model netTokenModel;
@@ -233,6 +233,28 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 */
 	@Owned(order = 2)
 	private PackedCollection netTokenPosition;
+
+	/**
+	 * The key caches of every layer of {@link #netModel}, {@code [netLayers, maxEventSeqLen,
+	 * hiddenSize]}, which it writes and reads across forward passes.
+	 */
+	@Owned(order = 2)
+	private PackedCollection netKeyCaches;
+
+	/** The value caches of every layer of {@link #netModel}, laid out as {@link #netKeyCaches}. */
+	@Owned(order = 2)
+	private PackedCollection netValueCaches;
+
+	/**
+	 * The key caches of every layer of {@link #netTokenModel}, {@code [netTokenLayers,
+	 * maxEventSeqLen, hiddenSize]}.
+	 */
+	@Owned(order = 2)
+	private PackedCollection netTokenKeyCaches;
+
+	/** The value caches of every layer of {@link #netTokenModel}, laid out as {@link #netTokenKeyCaches}. */
+	@Owned(order = 2)
+	private PackedCollection netTokenValueCaches;
 
 	/** Random number generator for sampling. */
 	private final Random random;
@@ -314,6 +336,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.netTokenInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.permittedLogits = new PackedCollection(config.vocabSize);
 		this.permittedTokens = new PackedCollection(config.vocabSize);
+		this.netKeyCaches = keyValueCaches(config.netLayers);
+		this.netValueCaches = keyValueCaches(config.netLayers);
+		this.netTokenKeyCaches = keyValueCaches(config.netTokenLayers);
+		this.netTokenValueCaches = keyValueCaches(config.netTokenLayers);
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
@@ -327,8 +353,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 				config.hiddenSize + ", heads=" + config.netHeads + ")");
 		this.netModel = buildTransformerModel(
 				"net", weights, program,
-				config.netLayers, config.netHeads, netFreqCis, netPosition, false,
-				config.rmsNormEps, null);
+				config.netLayers, config.netHeads, netFreqCis, netPosition,
+				netKeyCaches, netValueCaches, false, config.rmsNormEps, null);
 		this.netCompiledModel = netModel.compile(false);
 
 		log("Building net_token model (" + config.netTokenLayers + " layers, hiddenSize=" +
@@ -336,7 +362,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.netTokenModel = buildTransformerModel(
 				"net_token", weights, program,
 				config.netTokenLayers, config.netTokenHeads, netTokenFreqCis, netTokenPosition,
-				true, config.rmsNormEps, weights.get("lm_head.weight"));
+				netTokenKeyCaches, netTokenValueCaches, true, config.rmsNormEps,
+				weights.get("lm_head.weight"));
 		this.netTokenCompiledModel = netTokenModel.compile(false);
 
 		PackedCollection eventTable = weights.get("net.embed_tokens.weight");
@@ -788,6 +815,37 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	// -----------------------------------------------------------------------
 
 	/**
+	 * Allocates the zero-filled key or value caches of a transformer of {@code layers} layers,
+	 * shaped by {@link SkyTntConfig#keyValueCacheShape}.
+	 *
+	 * @param layers the number of layers of the transformer
+	 * @return the caches, which the caller owns
+	 */
+	private PackedCollection keyValueCaches(int layers) {
+		PackedCollection caches = new PackedCollection(config.keyValueCacheShape(layers));
+		caches.clear();
+		return caches;
+	}
+
+	/**
+	 * Requires {@code caches} to hold one cache of {@code cacheShape} per layer.
+	 *
+	 * @param name       the parameter name, for the error message
+	 * @param caches     the caches given
+	 * @param layers     the number of layers
+	 * @param cacheShape the shape of one layer's cache
+	 * @throws IllegalArgumentException if {@code caches} is null or not {@code [layers, cacheShape]}
+	 */
+	private static void requireCaches(String name, PackedCollection caches, int layers,
+									  TraversalPolicy cacheShape) {
+		TraversalPolicy expected = cacheShape.prependDimension(layers);
+		if (caches == null || !expected.equalsIgnoreAxis(caches.getShape())) {
+			throw new IllegalArgumentException(name + " must be " + expected + ", not "
+					+ (caches == null ? "null" : caches.getShape()));
+		}
+	}
+
+	/**
 	 * Build and compile a LLaMA-style transformer using PDSL block definitions.
 	 *
 	 * <p>Each block is assembled via {@link PdslLoader#buildLayer} with layer-specific
@@ -800,16 +858,18 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * for its decomposed {@code attention} stage.</p>
 	 *
 	 * <p>That decomposed stage takes its key and value caches as the {@code key_cache} and
-	 * {@code value_cache} parameters of {@code skytnt_block}, so this method allocates one
-	 * cleared {@code [seqLen, hiddenSize]} pair per layer and binds them under those names.
-	 * They are state that persists across forward passes — row {@code position} is rewritten
-	 * on every pass and every row up to {@code position} is read — and the returned model
-	 * owns them, so destroying it releases them.</p>
+	 * {@code value_cache} parameters of {@code skytnt_block}, so this method binds, for layer
+	 * {@code i}, the {@code [seqLen, hiddenSize]} row {@code i} of {@code keyCaches} and of
+	 * {@code valueCaches} under those names. They are state that persists across forward passes —
+	 * row {@code position} is rewritten on every pass and every row up to {@code position} is
+	 * read — and belong to the caller, who clears them for a new sequence and releases them after
+	 * the model.</p>
 	 *
-	 * <p>The weights, {@code lmHeadWeight} and {@code position} are borrowed: destroying the
-	 * returned model, or anything compiled from it, leaves them to their owners. The caller
-	 * owns the returned model, and destroys whatever it compiles from it before the model. If the
-	 * build fails, the layers and caches built so far are released before the failure propagates.</p>
+	 * <p>The weights, {@code lmHeadWeight}, {@code position} and the caches are borrowed:
+	 * destroying the returned model, or anything compiled from it, leaves them to their owners.
+	 * The caller owns the returned model, and destroys whatever it compiles from it before the
+	 * model. If the build fails, the layers built so far are released before the failure
+	 * propagates.</p>
 	 *
 	 * @param prefix        weight key prefix ({@code "net"} or {@code "net_token"})
 	 * @param stateDict     weight source
@@ -819,16 +879,21 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * @param numHeads      number of attention heads
 	 * @param freqCis       precomputed RoPE frequency table
 	 * @param position      scalar position reference for KV cache indexing
+	 * @param keyCaches     the key caches of every layer, {@code [numLayers, seqLen, hiddenSize]}
+	 * @param valueCaches   the value caches of every layer, shaped as {@code keyCaches}
 	 * @param withLmHead    if true, append an LM head after the final norm
 	 * @param epsilon       RMSNorm epsilon
 	 * @param lmHeadWeight  LM head weight (only used when withLmHead is true)
 	 * @return the transformer, ready to be compiled
+	 * @throws IllegalArgumentException if a cache is not {@code [numLayers, seqLen, hiddenSize]}
 	 */
 	public static Model buildTransformerModel(String prefix, StateDictionary stateDict,
 											   PdslNode.Program program,
 											   int numLayers, int numHeads,
 											   CollectionProducer freqCis,
 											   PackedCollection position,
+											   PackedCollection keyCaches,
+											   PackedCollection valueCaches,
 											   boolean withLmHead,
 											   double epsilon,
 											   PackedCollection lmHeadWeight) {
@@ -837,14 +902,16 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		int headSize = hiddenSize / numHeads;
 		int seqLen = freqCis.getShape().length(0);
 		TraversalPolicy inputShape = new TraversalPolicy(1, hiddenSize);
+		TraversalPolicy cacheShape = new TraversalPolicy(seqLen, hiddenSize);
+		requireCaches("keyCaches", keyCaches, numLayers, cacheShape);
+		requireCaches("valueCaches", valueCaches, numLayers, cacheShape);
 
 		return Destroyable.initialize(new Model(inputShape), model -> {
 			for (int i = 0; i < numLayers; i++) {
 				String layerKey = prefix + ".layers." + i;
 
-				// One cleared [seqLen, hiddenSize] key/value cache pair per layer (see method javadoc).
-				PackedCollection keyCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
-				PackedCollection valueCache = model.state(new TraversalPolicy(seqLen, hiddenSize));
+				PackedCollection keyCache = keyCaches.range(cacheShape, i * cacheShape.getTotalSize());
+				PackedCollection valueCache = valueCaches.range(cacheShape, i * cacheShape.getTotalSize());
 
 				Map<String, Object> args = new HashMap<>();
 				args.put("heads", numHeads);

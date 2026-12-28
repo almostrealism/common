@@ -16,9 +16,7 @@
 
 package org.almostrealism.dsl;
 
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 
 import java.util.ArrayList;
@@ -28,15 +26,13 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * The outermost scope of one build (one layer or model build, or the evaluation of one
  * {@code config}, {@code data} or {@code state} block), which also holds the state that every
  * layer interpreted during the build shares: the compute requirements the caller asked for, the
  * layers currently under construction, outermost first, the branches already consumed as a
- * {@code scaled_dot_product} operand, and where the state allocated by {@code zeros} is owned.
- * Every other scope of the build reaches it through {@link PdslEnvironment#programScope()}.
+ * {@code scaled_dot_product} operand, and the blocks the caller supplied as arguments. Every other scope of the build reaches it through {@link PdslEnvironment#programScope()}.
  */
 final class PdslProgramScope extends PdslEnvironment {
 	/** Compute requirements applied to every layer the build constructs; empty for none. */
@@ -56,37 +52,19 @@ final class PdslProgramScope extends PdslEnvironment {
 	 * belong to the caller, so a block that places one as a stage borrows it rather than owning it.
 	 */
 	private final Set<Block> argumentBlocks = Collections.newSetFromMap(new IdentityHashMap<>());
-	/**
-	 * Allocates the state {@link #zeros(TraversalPolicy)} creates, as state of the block or model
-	 * the build returns, such as {@link org.almostrealism.model.Model#state}, so that it is owned
-	 * and released by that result. An evaluation that builds no block returns what it allocates
-	 * to its caller, who owns it.
-	 */
-	private final Function<TraversalPolicy, PackedCollection> stateOwner;
-
-	/**
-	 * Creates the program scope of an evaluation that builds no block, with no arguments. The
-	 * state it allocates is part of the result of the evaluation and belongs to the caller.
-	 */
+	/** Creates the program scope of an evaluation that builds no block, with no arguments. */
 	PdslProgramScope() {
-		this(Collections.emptyList(), shape -> {
-			PackedCollection storage = new PackedCollection(shape);
-			storage.clear();
-			return storage;
-		});
+		this(Collections.emptyList());
 	}
 
 	/**
 	 * Creates the program scope of a build.
 	 *
 	 * @param arguments    the values the caller supplied to the build
-	 * @param stateOwner   allocates zero-filled state owned by the block or model the build returns
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 */
-	PdslProgramScope(Collection<?> arguments, Function<TraversalPolicy, PackedCollection> stateOwner,
-					 ComputeRequirement... requirements) {
+	PdslProgramScope(Collection<?> arguments, ComputeRequirement... requirements) {
 		this.requirements = requirements;
-		this.stateOwner = stateOwner;
 		recordArgumentBlocks(arguments);
 	}
 
@@ -142,18 +120,6 @@ final class PdslProgramScope extends PdslEnvironment {
 	 * the record that built-in adds each branch operand to so that a second use is rejected.
 	 */
 	Set<Block> consumedBranchOperands() { return consumedBranchOperands; }
-
-	/**
-	 * Allocates a new collection of the given shape with every element zero: the storage a
-	 * stateful layer writes on one forward pass and reads on later ones, such as the key and
-	 * value caches of autoregressive attention. Each call allocates a distinct collection, so a
-	 * model that calls {@code zeros} once per layer gives every layer its own state. The block or
-	 * model the build returns owns it and releases it when destroyed.
-	 *
-	 * @param shape the shape of the collection
-	 * @return the zero-filled collection
-	 */
-	PackedCollection zeros(TraversalPolicy shape) { return stateOwner.apply(shape); }
 
 	/** Applies the build's compute requirements, if any, to {@code block}. */
 	void applyRequirements(Block block) {

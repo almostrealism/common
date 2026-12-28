@@ -23,9 +23,11 @@ import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -218,13 +220,13 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @return MLP block for timestep embedding projection, which owns its weights
 	 */
 	default Block timestepEmbeddings(int inputCount, int timeLen, int outLen) {
-		return Destroyable.initialize(new SequentialBlock(shape(inputCount)), mlp -> {
+		return Destroyable.initialize(new WeightedBlock(shape(inputCount)), mlp -> {
 			// As dense(int, int) does, the block's setup draws the weights from a scaled random normal
 			// (randn / inputSize) and the biases start from zero; the silu_mlp asset defines the structure.
-			PackedCollection weightIn = mlp.state(shape(timeLen, inputCount), w -> randnInit(w, 1.0 / inputCount));
-			PackedCollection biasIn = mlp.state(shape(timeLen));
-			PackedCollection weightOut = mlp.state(shape(outLen, timeLen), w -> randnInit(w, 1.0 / timeLen));
-			PackedCollection biasOut = mlp.state(shape(outLen));
+			PackedCollection weightIn = mlp.weight(shape(timeLen, inputCount), w -> randnInit(w, 1.0 / inputCount));
+			PackedCollection biasIn = mlp.weight(shape(timeLen), b -> new OperationList());
+			PackedCollection weightOut = mlp.weight(shape(outLen, timeLen), w -> randnInit(w, 1.0 / timeLen));
+			PackedCollection biasOut = mlp.weight(shape(outLen), b -> new OperationList());
 
 			mlp.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
 		});
@@ -350,10 +352,10 @@ public interface DiffusionFeatures extends LayerFeatures {
 	/**
 	 * Builds a layer of {@link #UNET_RESAMPLING_ASSET} for a {@code [batch, channels, height, width]}
 	 * feature map, binding the dimensions of the map and a new convolution weight and bias. The
-	 * block's {@link SequentialBlock#setup() setup} initializes them as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
+	 * block's {@link WeightedBlock#setup() setup} initializes them as {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)}
 	 * initializes an untrained convolution: normal samples scaled by
-	 * {@code 1 / (convChannels * kernel * kernel)}. The weight and bias are state of the returned
-	 * block and are released with it. The asset validates the map against the weight only while the
+	 * {@code 1 / (convChannels * kernel * kernel)}. The weight and bias are weights of the returned
+	 * {@link WeightedBlock} and are released with it. The asset validates the map against the weight only while the
 	 * layer is built, so when it rejects the map (for example because its channels do not match
 	 * {@code convChannels}) they are destroyed before the exception propagates.
 	 *
@@ -367,11 +369,11 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 */
 	private Block resamplingStage(String layer, TraversalPolicy inputShape,
 								  int convChannels, int outChannels, int kernel) {
-		return Destroyable.initialize(new SequentialBlock(inputShape), stage -> {
+		return Destroyable.initialize(new WeightedBlock(inputShape), stage -> {
 			double scale = 1.0 / (convChannels * kernel * kernel);
-			PackedCollection weight = stage.state(shape(outChannels, convChannels, kernel, kernel),
+			PackedCollection weight = stage.weight(shape(outChannels, convChannels, kernel, kernel),
 					w -> randnInit(w, scale));
-			PackedCollection bias = stage.state(shape(outChannels), b -> randnInit(b, scale));
+			PackedCollection bias = stage.weight(shape(outChannels), b -> randnInit(b, scale));
 			stage.add(resamplingStage(layer, inputShape, weight, bias, new HashMap<>()));
 		});
 	}

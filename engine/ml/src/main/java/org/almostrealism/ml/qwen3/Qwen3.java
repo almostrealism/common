@@ -119,6 +119,16 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	private PackedCollection position;
 
 	/**
+	 * The key caches of every decoder layer, {@link Qwen3Config#keyValueCacheShape() stacked} along
+	 * a leading layer axis: created with the transformer, which writes and reads them, and released
+	 * with it by {@link #destroy()}.
+	 */
+	private PackedCollection keyCaches;
+
+	/** The value caches of every decoder layer, laid out as {@link #keyCaches} are. */
+	private PackedCollection valueCaches;
+
+	/**
 	 * Main entry point for running Qwen3 from command line.
 	 *
 	 * Usage: java Qwen3 [checkpoint_path] [prompt]
@@ -335,8 +345,8 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint, the configuration and the position, compiles the result, and
 	 * looks up each token's embedding row as the model's input.
 	 *
-	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}. If building or compiling the transformer fails, they
+	 * <p>The position, the key and value caches and the compiled transformer created here belong to
+	 * this instance, which releases them in {@link #destroy()}. If building or compiling the transformer fails, they
 	 * are released here before the failure is rethrown, because a constructor that fails leaves
 	 * no instance for a caller to destroy; a failure to release them is attached to it as
 	 * suppressed.</p>
@@ -352,9 +362,16 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		this.position = new PackedCollection(1);
 
 		try {
+			this.keyCaches = new PackedCollection(config.keyValueCacheShape());
+			this.valueCaches = new PackedCollection(config.keyValueCacheShape());
+			keyCaches.clear();
+			valueCaches.clear();
+
 			Map<String, Object> args = new HashMap<>();
 			args.put("settings", config.toPdslSettings());
 			args.put("position", p(position));
+			args.put("key_caches", keyCaches);
+			args.put("value_caches", valueCaches);
 
 			PdslLoader loader = new PdslLoader();
 			this.transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
@@ -368,9 +385,13 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 			Try.runAfterFailure(e,
 					() -> Destroyable.destroy(compiledModel),
 					() -> Destroyable.destroy(transformer),
+					() -> Destroyable.destroy(keyCaches),
+					() -> Destroyable.destroy(valueCaches),
 					() -> Destroyable.destroy(position));
 			compiledModel = null;
 			transformer = null;
+			keyCaches = null;
+			valueCaches = null;
 			position = null;
 			throw e;
 		}
@@ -437,7 +458,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 	/**
 	 * Releases the generator, together with the compiled transformer, the transformer it was
-	 * compiled from and the position it was built with; every release is attempted even when an
+	 * compiled from and the position and key and value caches it was built with; every release is attempted even when an
 	 * earlier one fails. The transformer's layers borrow the checkpoint's weights, so the
 	 * {@link StateDictionary} and tokenizer are not released. This instance cannot generate
 	 * afterwards; a repeated call is harmless.
@@ -450,6 +471,8 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiledModel),
 				() -> Destroyable.destroy(source),
+				() -> Destroyable.destroy(keyCaches),
+				() -> Destroyable.destroy(valueCaches),
 				() -> Destroyable.destroy(position)));
 	}
 

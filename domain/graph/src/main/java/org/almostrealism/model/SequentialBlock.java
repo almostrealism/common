@@ -43,7 +43,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -88,19 +87,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * a caller through {@link #borrow(Block)}, and {@link #destroy()} leaves them alive.
 	 */
 	private final Set<Block> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
-
-	/**
-	 * State this block allocated through {@link #state(TraversalPolicy)}: collections its layers
-	 * read and write but do not own, released by {@link #destroy()} as an {@link Owned} field.
-	 */
-	@Owned
-	private List<PackedCollection> state = new ArrayList<>();
-
-	/**
-	 * The operations that initialize {@link #state(TraversalPolicy, Function) state} this block
-	 * allocated, run by {@link #setup()} ahead of the setup of its children.
-	 */
-	private final List<Supplier<Runnable>> stateSetup = new ArrayList<>();
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -279,44 +265,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		add(block);
 		borrowed.add(block);
 		return block;
-	}
-
-	/**
-	 * Allocates a zero-filled collection of {@code shape} that this block owns and
-	 * {@link #destroy() releases} with its children. It is for state the layers of this block
-	 * read and write but that none of them owns, such as a key/value cache a builder hands to a
-	 * layer as an argument.
-	 *
-	 * @param shape the shape of the state
-	 * @return the zero-filled collection, valid until this block is destroyed
-	 * @throws IllegalStateException if this block has been destroyed
-	 */
-	public PackedCollection state(TraversalPolicy shape) {
-		if (state == null) {
-			throw new IllegalStateException("Cannot allocate state for a destroyed block");
-		}
-
-		PackedCollection storage = new PackedCollection(shape);
-		state.add(storage);
-		storage.clear();
-		return storage;
-	}
-
-	/**
-	 * Allocates a collection of {@code shape} that this block owns, as {@link #state(TraversalPolicy)}
-	 * does, whose values are set by an initialization that runs as part of this block's
-	 * {@link #setup()}, such as the random initialization of a weight the block's layers borrow.
-	 *
-	 * @param shape          the shape of the state
-	 * @param initialization the setup operation that initializes the allocated collection
-	 * @return the collection, zero-filled until {@link #setup()} runs and valid until this block
-	 *         is destroyed
-	 */
-	public PackedCollection state(TraversalPolicy shape,
-								  Function<PackedCollection, Supplier<Runnable>> initialization) {
-		PackedCollection storage = state(shape);
-		stateSetup.add(initialization.apply(storage));
-		return storage;
 	}
 
 	/**
@@ -672,13 +620,11 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Initializes the {@link #state(TraversalPolicy, Function) state} this block allocated, and
-	 * then runs the setup of each child block in order.</p>
+	 * <p>Runs the setup of each child block in order.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return Stream.concat(stateSetup.stream(), blocks.stream().map(Block::setup))
-				.collect(OperationList.collector());
+		return blocks.stream().map(Block::setup).collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -701,18 +647,38 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * Returns the first block in the chain, or {@code null} if the chain is empty.
 	 *
 	 * @return the first {@link Block}, or {@code null}
+	 * @throws IllegalStateException if this block has been destroyed
 	 */
 	public Block firstBlock() {
-		return blocks.isEmpty() ? null : blocks.get(0);
+		List<Block> children = children();
+		return children.isEmpty() ? null : children.get(0);
 	}
 
 	/**
 	 * Returns the last block in the chain, or {@code null} if the chain is empty.
 	 *
 	 * @return the last {@link Block}, or {@code null}
+	 * @throws IllegalStateException if this block has been destroyed
 	 */
 	public Block lastBlock() {
-		return blocks.isEmpty() ? null : blocks.get(blocks.size() - 1);
+		List<Block> children = children();
+		return children.isEmpty() ? null : children.get(children.size() - 1);
+	}
+
+	/**
+	 * Returns the child blocks, failing for a destroyed block, which has none to consult: the
+	 * cells of a destroyed block route through here, so pushing to them, connecting them or
+	 * reading their receptor fails rather than reporting an empty chain.
+	 *
+	 * @return the child blocks
+	 * @throws IllegalStateException if this block has been destroyed
+	 */
+	private List<Block> children() {
+		if (blocks == null) {
+			throw new IllegalStateException("The block has been destroyed");
+		}
+
+		return blocks;
 	}
 
 	/**
@@ -770,8 +736,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 				@Override
 				public Receptor<PackedCollection> getReceptor() {
-					if (blocks == null) return null;
-
 					Block last = lastBlock();
 					if (last != null) {
 						return last.getForward().getReceptor();
@@ -825,8 +789,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 				@Override
 				public Receptor<PackedCollection> getReceptor() {
-					if (blocks == null) return null;
-
 					Block first = firstBlock();
 					if (first == null) {
 						return SequentialBlock.this.upstream;
@@ -844,10 +806,10 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * {@inheritDoc}
 	 *
 	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
-	 * belong to whoever supplied them, nulls the internal list, and releases the
-	 * {@link #state(TraversalPolicy) state} this block allocated. The receptors attached to this
-	 * block's own cells are dropped, so the cells of a destroyed block report none; pushing to
-	 * those cells, or connecting them to another receptor, fails.</p>
+	 * belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
+	 * fields of subclasses. The receptors attached to this block's own cells are dropped, and
+	 * pushing to those cells, connecting them to another receptor or reading their receptor
+	 * throws an {@link IllegalStateException}.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -859,7 +821,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 		downstream = null;
 		upstream = null;
-		stateSetup.clear();
 
 		Block.super.destroy();
 	}

@@ -80,6 +80,15 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	/** The sequence position the transformer reads, created by {@link #model}. */
 	private PackedCollection position;
 
+	/**
+	 * The key caches of every layer, {@link Llama2Config#keyValueCacheShape() stacked} along a
+	 * leading layer axis, created by {@link #model} for the transformer to write and read.
+	 */
+	private PackedCollection keyCaches;
+
+	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
+	private PackedCollection valueCaches;
+
 	/** The compiled transformer the generator decodes with, created by {@link #model}. */
 	private CompiledModel compiled;
 
@@ -194,8 +203,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * asset; this method binds the flat checkpoint tensors and the position, builds the model and
 	 * compiles it, then looks up each token's embedding row as the model's input.</p>
 	 *
-	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}.</p>
+	 * <p>The position, the key and value caches and the compiled transformer created here belong
+	 * to this instance, which releases them in {@link #destroy()}.</p>
 	 *
 	 * @param profile      the operation profile to record timing data
 	 * @param requirements optional compute requirements (e.g., GPU)
@@ -203,11 +212,17 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
 		position = new PackedCollection(1);
+		keyCaches = new PackedCollection(config.keyValueCacheShape());
+		valueCaches = new PackedCollection(config.keyValueCacheShape());
+		keyCaches.clear();
+		valueCaches.clear();
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.putAll(weights.toPdslArguments());
 		args.put("position", p(position));
+		args.put("key_caches", keyCaches);
+		args.put("value_caches", valueCaches);
 
 		PdslLoader loader = new PdslLoader();
 		Model transformer = loader.buildModel(loader.parseResource(LLAMA2_ASSET), "llama2",
@@ -219,8 +234,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Releases the generator, together with the compiled transformer and position it was built
-	 * with; every release is attempted even when an earlier one fails. The checkpoint weights
+	 * Releases the generator, together with the compiled transformer and the position and key and
+	 * value caches it was built with; every release is attempted even when an earlier one fails. The checkpoint weights
 	 * are not released. This instance cannot generate afterwards; a repeated call is harmless.
 	 */
 	@Override
@@ -228,6 +243,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiled),
+				() -> Destroyable.destroy(keyCaches),
+				() -> Destroyable.destroy(valueCaches),
 				() -> Destroyable.destroy(position)));
 	}
 

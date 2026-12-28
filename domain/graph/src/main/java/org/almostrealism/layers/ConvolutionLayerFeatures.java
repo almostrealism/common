@@ -30,6 +30,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.List;
 import java.util.function.Function;
@@ -938,9 +939,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	}
 
 	/**
-	 * Builds a block around a convolution whose filters are weight-normalized. The block owns the
-	 * filters, computes them during its setup by {@link #weightNorm} and releases them when it is
-	 * destroyed.
+	 * Builds a block around a convolution whose filters are weight-normalized: a
+	 * {@link WeightedBlock} that owns the filters, computes them during its setup by
+	 * {@link #weightNorm} and releases them when it is destroyed.
 	 *
 	 * @param inputShape  the input shape of the convolution
 	 * @param filterShape the shape of the filters, whose leading dimension is the channel count
@@ -952,9 +953,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	private Block weightNormalized(TraversalPolicy inputShape, TraversalPolicy filterShape,
 								   PackedCollection weightG, PackedCollection weightV,
 								   Function<PackedCollection, Block> convolution) {
-		return Destroyable.initialize(new SequentialBlock(inputShape), block ->
-				block.add(convolution.apply(block.state(filterShape,
-						filters -> weightNorm(weightG, weightV, filters)))));
+		return Destroyable.initialize(new WeightedBlock(inputShape), block ->
+				block.add(convolution.apply(block.weightNormalized(filterShape, weightG, weightV))));
 	}
 
 	/**

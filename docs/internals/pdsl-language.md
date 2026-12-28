@@ -174,7 +174,7 @@ concat_blocks_stmt = "concat_blocks" "(" block_arg { "," block_arg } ")"
 block_arg      = "{" body "}" | product_stmt | accum_blocks_stmt | concat_blocks_stmt | expr
 for_stmt       = "for" "each" "channel" "{" body "}"
                | "for" IDENT "in" expr ".." expr "{" body "}"
-stack_stmt     = "stack" expr "as" IDENT "{" body "}"
+stack_stmt     = "stack" expr "as" IDENT [ "," IDENT ] "{" body "}"
 mixture_stmt   = "mixture" expr "as" IDENT "by" expr "{" body "}"   (* "by" is contextual *)
 
 expr           = term { ( "+" | "-" ) term }
@@ -231,7 +231,7 @@ Every `PdslNode` subclass and the source construct that produces it:
 | `ConcatBlocksStatement` | statement | `concat_blocks(a, ...)` |
 | `ForStatement` | statement | `for i in a..b { }` |
 | `ForEachChannelStatement` | statement | `for each channel { }` |
-| `StackStatement` | statement | `stack group as name { }` |
+| `StackStatement` | statement | `stack group as name[, index] { }` |
 | `MixtureStatement` | statement | `mixture group as name by router { }` |
 | `ExpressionStatement` | statement | an expression on its own |
 | `Expression` | abstract | base of the expressions |
@@ -317,7 +317,7 @@ output shape. Anything else fails with "Cannot add *type* to block".
 | `accum_blocks(a, b, ...)` | `LayerRoutingFeatures.accumBlocks`: every part receives the same input, and the outputs are summed element-wise. The backward pass gives each part the full output gradient and sums their input gradients. | All parts start at the current shape. The parts' outputs must agree. |
 | `concat_blocks(a, b, ...)` | `LayerRoutingFeatures.concatBlocks`: every part receives the same input, and the outputs are concatenated. The backward pass gives each part the slice of the output gradient for its segment and sums the parts' input gradients. | Output: the flat `[sum of the parts' sizes]`. |
 | `for i in a..b { body }` | Interprets `body` once for each integer `i` from `a` (inclusive) to `b` (exclusive), each time in a new scope that binds `i`. Unrolled at build time. | Stages append in sequence. |
-| `stack group as m { body }` | Evaluates `group` to a `WeightGroup` and interprets `body` once per member, in `WeightGroup.members()` order (numeric names sorted numerically), with `m` bound to that member's sub-dictionary. The body has no index to compute with. | Stages append in sequence. |
+| `stack group as m { body }` | Evaluates `group` to a `WeightGroup` and interprets `body` once per member, in `WeightGroup.members()` order (numeric names sorted numerically), with `m` bound to that member's sub-dictionary. `stack group as m, i { body }` also binds `i` to the member's position, `0` for the first member, so the body can compute with it, for example to select layer `i`'s slice of a caller's cache with `range(caches, [rows, width], i * rows * width)`. | Stages append in sequence. |
 | `mixture group as m by router { body }` | A sparse mixture of experts. `router` must evaluate to a router (`top_k_router`) over as many members as `group` has. The router's stage is appended first (`LayerRoutingFeatures.topKRouting`): it passes the input on and records the `k` chosen members and their gates. `body` is then built `k` times, once per slot, with `m` bound to a `PdslRoutedMember`: a field path such as `m.gate_proj.weight` evaluates to a producer that selects the chosen member's tensor, a row of `WeightGroup.stacked(...)` at the recorded position. Each slot's output is multiplied by its gate and the slots are summed, as `accum_blocks` sums its parts. Only the chosen members' weights are read. When the input holds more than one row of the router's width (a sequence), the lowering is grouped by member instead: the stage is `LayerRoutingFeatures.sequenceTopKRouting`, which records a gate for every member and row (zero for a member a row did not choose), and `body` is built once per member with `m` bound to that member's own `WeightGroup`, so each member's weights are read once and applied to all rows, scaled per row by its gate. Every member is computed for every row, so this costs members/k times the routed work. | The input must have the router's width in total, or a whole number of rows of it. Every slot starts at the input shape; their outputs must agree. Output: that shape. No gradient reaches the router or the gates. In the one-row lowering no gradient reaches the chosen weights either: they are producers, constant operands of the body. In the sequence lowering each member's weights are ordinary registered weights of the layers its body builds, so they train unless the model that owns them freezes them (`Model.freeze`). |
 | `for each channel { body }` | Needs `channels` in scope and a `PdslMultiChannelDispatcher` installed (the audio registrar installs one). See [pdsl-audio-dsp.md](pdsl-audio-dsp.md#multi-channel-constructs). | `[C, S]` → per-channel body output. |
 

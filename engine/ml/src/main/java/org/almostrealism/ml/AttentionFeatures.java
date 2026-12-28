@@ -30,9 +30,10 @@ import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -1492,13 +1493,13 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * {@code [dim, heads * dimHead, 1, 1]} with its bias {@code [dim]}, drawn as
 	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
 	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels, drawn
-	 * by the block's {@link SequentialBlock#setup() setup}), and a
+	 * by the block's {@link WeightedBlock#setup() setup}), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
 	 * hardware epsilon.</p>
 	 *
-	 * <p>The returned block owns these weights, as its {@link SequentialBlock#state state}, and the
-	 * layer it holds borrows them, so destroying the block destroys them. If drawing them or
-	 * building the layer fails, they are destroyed before the exception propagates.</p>
+	 * <p>The returned {@link WeightedBlock} owns these weights, and the layer it holds borrows them,
+	 * so destroying the block destroys them. If drawing them or building the layer fails, they are
+	 * destroyed before the exception propagates.</p>
 	 *
 	 * @param batchSize Batch dimension
 	 * @param dim Output dimension, which must equal the input channels
@@ -1521,14 +1522,12 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy inputShape = shape(batchSize, inputChannels, rows, cols);
 		int hidden = heads * dimHead;
 
-		return Destroyable.initialize(new SequentialBlock(inputShape), attention -> {
-			PackedCollection toQkv = attention.state(shape(3 * hidden, dim, 1, 1), w -> randnInit(w, 1.0 / dim));
-			PackedCollection toOut = attention.state(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
-			PackedCollection toOutBias = attention.state(shape(dim), b -> randnInit(b, 1.0 / hidden));
-			PackedCollection normWeight = attention.state(shape(dim, rows, cols));
-			PackedCollection normBias = attention.state(shape(dim, rows, cols));
-
-			normWeight.fill(1.0);
+		return Destroyable.initialize(new WeightedBlock(inputShape), attention -> {
+			PackedCollection toQkv = attention.weight(shape(3 * hidden, dim, 1, 1), w -> randnInit(w, 1.0 / dim));
+			PackedCollection toOut = attention.weight(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
+			PackedCollection toOutBias = attention.weight(shape(dim), b -> randnInit(b, 1.0 / hidden));
+			PackedCollection normWeight = attention.weight(shape(dim, rows, cols), w -> a(p(w.each()), c(1.0)));
+			PackedCollection normBias = attention.weight(shape(dim, rows, cols), b -> new OperationList());
 
 			Map<String, Object> args = new HashMap<>();
 			args.put("batch", batchSize);

@@ -23,6 +23,7 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -135,7 +136,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param channels Number of channels (the convolutions map channels to channels)
 	 * @param prefix   Weight key prefix within {@link #stateDict}
 	 */
-	private void putResidualUnit(SequentialBlock block, Map<String, Object> args, String name,
+	private void putResidualUnit(WeightedBlock block, Map<String, Object> args, String name,
 								 int channels, String prefix) {
 		putSnake(args, name + "snake0", prefix + ".layers.0");
 		putConvolution(block, args, name + "conv1", prefix + ".layers.1", channels, channels, CONV1_KERNEL);
@@ -315,12 +316,12 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param layer      the layer name
 	 * @param inputShape the layer's input shape
 	 * @param bindings   adds the layer's argument bindings to a map, allocating the weights it
-	 *                   computes as state of the block it is given
+	 *                   computes as weights of the block it is given
 	 * @return the block holding the layer
 	 */
 	private Block buildLayer(String asset, String layer, TraversalPolicy inputShape,
-							 BiConsumer<SequentialBlock, Map<String, Object>> bindings) {
-		return Destroyable.initialize(new SequentialBlock(inputShape), block -> {
+							 BiConsumer<WeightedBlock, Map<String, Object>> bindings) {
+		return Destroyable.initialize(new WeightedBlock(inputShape), block -> {
 			Map<String, Object> args = new HashMap<>();
 			bindings.accept(block, args);
 
@@ -339,7 +340,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param stagePrefix weight key prefix of the stage
 	 * @param firstLayer  index, within the stage, of the first residual unit's checkpoint layer
 	 */
-	private void putResidualUnits(SequentialBlock block, Map<String, Object> args,
+	private void putResidualUnits(WeightedBlock block, Map<String, Object> args,
 								  int channels, String stagePrefix, int firstLayer) {
 		for (int unit = 0; unit < RESIDUAL_UNITS; unit++) {
 			putResidualUnit(block, args, "unit" + unit + "_", channels,
@@ -372,15 +373,16 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param inChannels  the convolution's input channels
 	 * @param kernel      the convolution's kernel size
 	 */
-	private void putConvolution(SequentialBlock block, Map<String, Object> args, String name, String prefix,
+	private void putConvolution(WeightedBlock block, Map<String, Object> args, String name, String prefix,
 								int outChannels, int inChannels, int kernel) {
 		args.put(name + "_weight", weightNormalized(block, prefix, shape(outChannels, inChannels, kernel)));
 		args.put(name + "_bias", stateDict.get(prefix + ".bias"));
 	}
 
 	/**
-	 * Allocates a weight-normalized convolution's effective weight as state of {@code block}, whose
-	 * setup computes it from the stored {@code weight_g} and {@code weight_v} parameters.
+	 * Allocates the effective weight of the weight-normalized convolution stored under
+	 * {@code prefix} as a {@link WeightedBlock#weightNormalized weight-normalized weight} of
+	 * {@code block}, from its stored {@code weight_g} and {@code weight_v} parameters.
 	 *
 	 * @param block       the block that owns the effective weight
 	 * @param prefix      weight key prefix of the convolution
@@ -388,9 +390,9 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 *                    channels of a convolution, the input channels of a transposed one
 	 * @return the effective weight, computed when the block's setup runs
 	 */
-	private PackedCollection weightNormalized(SequentialBlock block, String prefix, TraversalPolicy filterShape) {
-		return block.state(filterShape, weight -> weightNorm(stateDict.get(prefix + ".weight_g"),
-				stateDict.get(prefix + ".weight_v"), weight));
+	private PackedCollection weightNormalized(WeightedBlock block, String prefix, TraversalPolicy filterShape) {
+		return block.weightNormalized(filterShape, stateDict.get(prefix + ".weight_g"),
+				stateDict.get(prefix + ".weight_v"));
 	}
 
 	/** Builds one down- or up-sampling stage: {@link #buildEncoderBlock} or {@link #buildDecoderBlock}. */

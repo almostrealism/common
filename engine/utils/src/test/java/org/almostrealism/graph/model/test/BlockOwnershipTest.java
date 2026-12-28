@@ -17,7 +17,9 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.CellularLayer;
@@ -25,6 +27,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -37,7 +40,8 @@ import java.util.function.Function;
 
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
- * the weights that the layers it owns allocated and the state it allocated, but never the weights
+ * the weights that the layers it owns allocated and the weights a {@link WeightedBlock} created,
+ * but never the weights
  * of a child it {@link SequentialBlock#borrow(org.almostrealism.model.Block) borrows}, nor weights
  * a layer was given.
  */
@@ -125,15 +129,15 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * {@link SequentialBlock#state} allocates a distinct zero-filled collection of the requested
-	 * shape for every call, and {@link SequentialBlock#destroy()} releases each of them, including
+	 * {@link WeightedBlock#weight} allocates a distinct zero-filled collection of the requested
+	 * shape for every call, and {@link WeightedBlock#destroy()} releases each of them, including
 	 * when the block has no children.
 	 */
 	@Test(timeout = 60000)
-	public void stateIsZeroFilledAndReleasedWithTheBlock() {
-		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		PackedCollection first = block.state(shape(3, SIZE));
-		PackedCollection second = block.state(shape(2));
+	public void weightIsZeroFilledAndReleasedWithTheBlock() {
+		WeightedBlock block = new WeightedBlock(shape(SIZE));
+		PackedCollection first = block.weight(shape(3, SIZE), w -> new OperationList());
+		PackedCollection second = block.weight(shape(2), w -> new OperationList());
 
 		Assert.assertNotSame(first, second);
 		Assert.assertEquals(shape(3, SIZE), first.getShape());
@@ -149,62 +153,65 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * A destroyed {@link SequentialBlock} refuses to allocate further state, since nothing would
-	 * release it, while state allocated before the destruction stays released.
+	 * A destroyed {@link WeightedBlock} refuses to create further weights, since nothing would
+	 * release them, while weights created before the destruction stay released.
 	 */
 	@Test(timeout = 60000)
-	public void stateIsRejectedAfterDestroy() {
-		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		PackedCollection before = block.state(shape(SIZE));
+	public void weightIsRejectedAfterDestroy() {
+		WeightedBlock block = new WeightedBlock(shape(SIZE));
+		PackedCollection before = block.weight(shape(SIZE), w -> new OperationList());
 
 		block.destroy();
 		Assert.assertTrue(before.isDestroyed());
 
 		IllegalStateException error = Assert.assertThrows(IllegalStateException.class,
-				() -> block.state(shape(SIZE)));
-		Assert.assertEquals("Cannot allocate state for a destroyed block", error.getMessage());
-		Assert.assertThrows(IllegalStateException.class,
-				() -> block.state(shape(2), w -> a(cp(w), cp(w).add(2.5))));
+				() -> block.weight(shape(2), w -> a(cp(w), cp(w).add(2.5))));
+		Assert.assertEquals("Cannot create a weight for a destroyed block", error.getMessage());
 	}
 
 	/**
-	 * State allocated with an initialization is zero-filled when it is allocated and set by the
-	 * block's {@link SequentialBlock#setup() setup}, not before it, and is released with the block
-	 * like any other state.
+	 * A weight is zero-filled when it is created and set by the block's
+	 * {@link WeightedBlock#setup() setup}, not before it, and the initializations run in creation
+	 * order ahead of the setup of the children.
 	 */
 	@Test(timeout = 60000)
-	public void stateIsInitializedBySetup() {
-		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		PackedCollection weight = block.state(shape(3, SIZE), w -> a(cp(w), cp(w).add(2.5)));
+	public void weightIsInitializedBySetup() {
+		WeightedBlock block = new WeightedBlock(shape(SIZE));
+		PackedCollection weight = block.weight(shape(3, SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		PackedCollection derived = block.weight(shape(3, SIZE), w -> a(cp(w), cp(weight).multiply(2.0)));
 		block.add(layer());
 
 		for (double value : weight.toArray()) Assert.assertEquals(0.0, value, 0.0);
 
 		block.setup().get().run();
 		for (double value : weight.toArray()) Assert.assertEquals(2.5, value, 0.0);
+		for (double value : derived.toArray()) Assert.assertEquals(5.0, value, 0.0);
 
 		block.destroy();
 		Assert.assertTrue(weight.isDestroyed());
+		Assert.assertTrue(derived.isDestroyed());
 	}
 
 	/**
-	 * {@link Model#state} allocates state the model owns: it is released by
-	 * {@link Model#destroy()} together with the model's layers.
+	 * {@link Model#destroy()} releases the {@link Owned} fields a subclass declares, together with
+	 * the model's layers, and a repeated destroy is harmless.
 	 */
 	@Test(timeout = 60000)
-	public void modelStateIsReleasedWithTheModel() {
+	public void modelReleasesOwnedFieldsOfSubclass() {
 		CellularLayer layer = layer();
 		PackedCollection weight = layer.getWeights().get(0);
-		Model model = new Model(shape(SIZE));
+		CachingModel model = new CachingModel();
 		model.add(layer);
-		PackedCollection cache = model.state(shape(8, SIZE));
+		PackedCollection cache = model.cache;
 
-		Assert.assertEquals(8 * SIZE, cache.getShape().getTotalSize());
 		Assert.assertFalse(cache.isDestroyed());
 
 		model.destroy();
-		Assert.assertTrue("model state was not released", cache.isDestroyed());
+		Assert.assertTrue("an owned field of the model was not released", cache.isDestroyed());
+		Assert.assertNull(model.cache);
 		Assert.assertTrue("model layer weight was not released", weight.isDestroyed());
+
+		model.destroy();
 	}
 
 	/**
@@ -231,8 +238,8 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	 */
 	@Test(timeout = 60000)
 	public void forwardOnlyBlockRunsWrappedSetup() {
-		SequentialBlock wrapped = new SequentialBlock(shape(SIZE));
-		PackedCollection weight = wrapped.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		WeightedBlock wrapped = new WeightedBlock(shape(SIZE));
+		PackedCollection weight = wrapped.weight(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
 		block.add(new ForwardOnlyBlock(wrapped));
 
@@ -249,11 +256,11 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	@Test(timeout = 60000)
 	public void branchRunsSetupOnce() {
 		SequentialBlock block = new SequentialBlock(shape(SIZE));
-		PackedCollection branched = block.branch()
-				.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		WeightedBlock branch = block.branch((Function<TraversalPolicy, WeightedBlock>) WeightedBlock::new);
+		PackedCollection branched = branch.weight(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
 
-		SequentialBlock accumulated = new SequentialBlock(shape(SIZE));
-		PackedCollection residual = accumulated.state(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
+		WeightedBlock accumulated = new WeightedBlock(shape(SIZE));
+		PackedCollection residual = accumulated.weight(shape(SIZE), w -> a(cp(w), cp(w).add(2.5)));
 		accumulated.add(layer());
 		block.accum(accumulated);
 
@@ -410,5 +417,17 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	 */
 	private PackedCollection filled(int... dims) {
 		return new PackedCollection(shape(dims)).fill(0.5);
+	}
+
+	/** A model that owns a cache of its own, declared as an {@link Owned} field. */
+	private static final class CachingModel extends Model {
+		/** The cache this model created, released when it is destroyed. */
+		@Owned
+		PackedCollection cache = new PackedCollection(shape(8, SIZE));
+
+		/** Creates the model for inputs of {@link #SIZE}. */
+		CachingModel() {
+			super(new TraversalPolicy(SIZE));
+		}
 	}
 }
