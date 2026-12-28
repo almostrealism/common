@@ -752,7 +752,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			}
 		}
 
-		return Optional.of(new Term(coefficients, target));
+		return Optional.of(new Term(Sum.of(coefficients.toArray(new Expression[0])), target));
 	}
 
 	/**
@@ -864,44 +864,24 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 */
 	private static class Term {
 		/**
-		 * The scalar multiplier for this term: a {@link Long} while every gathered coefficient is
-		 * an integer, since a double is exact only up to 2^53, and a {@link Double} otherwise.
+		 * The scalar multiplier for this term, a constant. Coefficients gathered from like terms
+		 * are added by {@link Sum#of(Expression...)}, which adds integers exactly.
 		 */
-		private Number coefficient;
+		private final Expression<?> coefficient;
 
 		/** The expression that this term represents (stripped of its coefficient). */
-		private Expression<?> expression;
+		private final Expression<?> expression;
 
 		/**
-		 * Constructs a term whose coefficient is the sum of the given constants.
+		 * Constructs a term with the given coefficient and expression.
 		 *
-		 * @param coefficients the constant multipliers gathered from the like terms
-		 * @param expression   the expression for this term
+		 * @param coefficient the constant multiplier
+		 * @param expression  the expression for this term
 		 */
-		public Term(List<Expression<?>> coefficients, Expression<?> expression) {
-			long exact = 0;
-			double approximate = 0;
-			boolean integer = true;
-
-			for (Expression<?> c : coefficients) {
-				approximate += c.doubleValue().getAsDouble();
-				OptionalLong value = c.longValue();
-				if (value.isPresent()) {
-					exact += value.getAsLong();
-				} else {
-					integer = false;
-				}
-			}
-
-			this.coefficient = integer ? (Number) exact : (Number) approximate;
+		public Term(Expression<?> coefficient, Expression<?> expression) {
+			this.coefficient = coefficient;
 			this.expression = expression;
 		}
-
-		/** Returns the scalar coefficient for this term. */
-		public double getCoefficient() { return coefficient.doubleValue(); }
-
-		/** Returns the expression for this term, stripped of its coefficient. */
-		public Expression<?> getExpression() { return expression; }
 
 		/**
 		 * Produces the final expression for this term by multiplying the expression
@@ -912,9 +892,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 */
 		public Expression<?> result(boolean fp) {
 			if (fp) {
-				return expression.multiply(coefficient.doubleValue());
+				return expression.multiply(coefficient.doubleValue().getAsDouble());
 			} else {
-				return expression.multiply(coefficient.longValue());
+				return expression.multiply(coefficient.longValue().getAsLong());
 			}
 		}
 	}

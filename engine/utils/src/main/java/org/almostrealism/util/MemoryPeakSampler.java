@@ -116,7 +116,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 			}
 		}
 
-		thread =new Thread(() -> {
+		thread = new Thread(() -> {
 			int tick = 0;
 			while (running) {
 				sampleTracked();

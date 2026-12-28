@@ -34,8 +34,8 @@ import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -1232,26 +1232,14 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 *
 	 * <p>Once the block is registered, every {@link #addAllocationListener allocation listener}
 	 * is told of it. A caller must not hold this provider's monitor, so that a listener never
-	 * runs under it; a subclass that registers while holding its monitor calls
-	 * {@link #registerAllocation(RAM)} there and {@link #notifyAllocationListeners(RAM)} once it has
-	 * left the monitor.</p>
+	 * runs under it.</p>
 	 *
 	 * @param ram The newly allocated memory block to register
 	 * @return The same {@code ram} instance
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
 	protected T allocated(T ram) {
-		return notifyAllocationListeners(registerAllocation(ram));
-	}
-
-	/**
-	 * Tells every {@link #addAllocationListener allocation listener} of a block that
-	 * {@link #registerAllocation(RAM)} has recorded. The caller must not hold this provider's monitor.
-	 *
-	 * @param ram the registered block
-	 * @return the same {@code ram} instance
-	 */
-	protected T notifyAllocationListeners(T ram) {
+		registerAllocation(ram);
 		allocationListeners.forEach(listener -> listener.accept(ram));
 		return ram;
 	}
@@ -1278,14 +1266,13 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Records the given block in the allocation map, as {@link #allocated(RAM)} describes,
-	 * without telling the allocation listeners of it.
+	 * Records the given block in the allocation map under this provider's monitor, the part of
+	 * {@link #allocated(RAM)} that runs before the allocation listeners are told of the block.
 	 *
 	 * @param ram The newly allocated memory block to register
-	 * @return The same {@code ram} instance
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
-	protected synchronized T registerAllocation(T ram) {
+	private synchronized void registerAllocation(T ram) {
 		NativeRef<T> ref = nativeRef(ram);
 
 		if (destroying || destroyed) {
@@ -1305,8 +1292,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		} catch (ClassCastException e) {
 			warn("Unable to record allocation", e);
 		}
-
-		return ram;
 	}
 
 	/**

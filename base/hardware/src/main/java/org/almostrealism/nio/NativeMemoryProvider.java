@@ -293,11 +293,19 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * {@link #collectReleasedDirectMemory() collected} when enough of them have built up. That
 	 * happens before this provider's monitor is taken, since the collection waits for releases
 	 * that may need it.</p>
+	 *
+	 * <p>The block is {@link #allocated(RAM) registered} once this provider's monitor is released,
+	 * as the other providers register theirs. A {@link #destroy()} in between is met by the
+	 * rejection path of that registration, which releases the block and so unwinds its
+	 * reservation, as for a destroy that precedes the allocation.</p>
 	 */
 	@Override
 	public RAM allocate(int size) {
 		if (direct) collectReleasedDirectMemory();
-		return notifyAllocationListeners(allocateNow(size));
+
+		RAM mem = allocated(allocateNow(size));
+		allocationSizes.addEntry(getNumberSize() * (long) size);
+		return mem;
 	}
 
 	/**
@@ -377,11 +385,11 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	}
 
 	/**
-	 * Allocates and {@link #registerAllocation(RAM) registers} a block under this provider's monitor;
-	 * see {@link #allocate(int)}, which tells the allocation listeners of it after this returns.
+	 * Allocates a block under this provider's monitor, accounting for it in {@link #memoryUsed};
+	 * see {@link #allocate(int)}, which registers it after this returns.
 	 *
 	 * @param size the number of elements to allocate
-	 * @return the allocated memory
+	 * @return the allocated memory, not yet registered
 	 */
 	private synchronized RAM allocateNow(int size) {
 		if (memoryUsed + (long) getNumberSize() * size > memoryMax) {
@@ -390,32 +398,26 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 
 		logLargeAllocation(size, largeAllocationSize);
 
-		// Accounted for before registration, so registerAllocation()'s rejection path can unwind it.
+		// Accounted for before registration, so allocated()'s rejection path can unwind it.
 		long added = (long) getNumberSize() * size;
 		memoryUsed += added;
 
-		RAM mem;
 		if (direct) {
-			NativeBuffer buffer = allocateBackend(added, () -> NativeBuffer.create(this, size,
+			return allocateBackend(added, () -> NativeBuffer.create(this, size,
 					shared && getMemoryName() != null ? getMemoryName().apply(size) : null));
-			mem = registerAllocation(buffer);
-		} else {
-			long bytes = getNumberSize() * (long) size;
-			long pointer = allocateBackend(added, () -> {
-				if (malloc == null) malloc = new Malloc(compiler());
-				return malloc.apply(getNumberSize() * size);
-			});
-
-			mem = registerAllocation(new NativeMemory(this, pointer, bytes));
 		}
 
-		allocationSizes.addEntry(getNumberSize() * (long) size);
-		return mem;
+		long pointer = allocateBackend(added, () -> {
+			if (malloc == null) malloc = new Malloc(compiler());
+			return malloc.apply(getNumberSize() * size);
+		});
+
+		return new NativeMemory(this, pointer, added);
 	}
 
 	/**
 	 * Runs a backend allocation call that produces a block for a reservation already
-	 * added to {@link #memoryUsed}. {@link #registerAllocation(RAM)}'s own rejection path unwinds
+	 * added to {@link #memoryUsed}. {@link #allocated(RAM)}'s own rejection path unwinds
 	 * that reservation once a block exists, via the matching subtraction in
 	 * {@link #deallocate(NativeRef)}; this method covers the earlier failure where the
 	 * backend call itself throws and never produces a block for that path to unwind.
