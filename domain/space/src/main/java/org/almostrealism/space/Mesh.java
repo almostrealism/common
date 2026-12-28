@@ -677,8 +677,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
   	public int[][] getTriangleData(boolean b) {
   		if (!b) return null;
+  		if (triangleCount == 0) return new int[0][];
+
+  		double[] indices = triangleBank.toArray(0, triangleCount * 3);
   		return IntStream.range(0, triangleCount)
-  				.mapToObj(i -> VertexData.triangle(triangleBank, i))
+  				.mapToObj(i -> new int[] {
+  						(int) indices[3 * i], (int) indices[3 * i + 1], (int) indices[3 * i + 2] })
   				.toArray(int[][]::new);
   	}
   	

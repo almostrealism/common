@@ -66,7 +66,9 @@ import java.util.function.Supplier;
  *
  * <h2>Memory</h2>
  * <p>The system owns its banks and {@link #destroy()} releases them. The states of its bodies are
- * views of those banks, so the bodies must not be used once the system is destroyed.</p>
+ * views of those banks until they move into another system. A state that is still in the banks
+ * when they are released first moves back into memory of its own, with its current values, so a
+ * body outlives the systems it has been part of.</p>
  *
  * @author Michael Murray
  */
@@ -122,7 +124,7 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 
 		for (int i = 0; i < n; i++) {
 			this.bodies.get(i).getState().bind(states, inertias, scalars, i);
-			this.bodies.get(i).updateModel();
+			this.bodies.get(i).refreshViews();
 		}
 	}
 
@@ -238,5 +240,21 @@ public class RigidBodySystem implements RigidBodyFeatures, Temporal, Destroyable
 	 */
 	public void setTimeStep(double time) {
 		dt.fill(time);
+	}
+
+	/**
+	 * Releases the banks of this system, after every body whose state is still in them has
+	 * {@link RigidBody.State#leave moved} into memory of its own. A body that has itself been
+	 * destroyed no longer has a state to move.
+	 */
+	@Override
+	public void destroy() {
+		if (states != null) {
+			bodies.stream()
+					.filter(body -> body.getState() != null && body.getState().leave(states))
+					.forEach(RigidBody::refreshViews);
+		}
+
+		Destroyable.super.destroy();
 	}
 }

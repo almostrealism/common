@@ -114,7 +114,6 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 										 Producer<PackedCollection> properties,
 										 Producer<PackedCollection> dt) {
 		int n = shape(states).length(0);
-		CollectionProducer step = repeat(n, dt).reshape(n, 1);
 
 		CollectionProducer x = stateRow(states, LOCATION);
 		CollectionProducer r = stateRow(states, ROTATION);
@@ -125,10 +124,10 @@ public interface RigidBodyFeatures extends VectorFeatures, MatrixFeatures {
 		CollectionProducer t = stateRow(states, TORQUE);
 
 		CollectionProducer spin = crossProduct(matmul(inverseInertia, l).reshape(n, 3), r);
-		CollectionProducer nextP = p.add(scale(f, step));
-		CollectionProducer nextL = l.add(scale(t, step));
+		CollectionProducer nextP = p.add(f.multiply(dt));
+		CollectionProducer nextL = l.add(t.multiply(dt));
 
-		return bodyState(x.add(scale(v, step)), r.add(scale(spin, step)),
+		return bodyState(x.add(v.multiply(dt)), r.add(spin.multiply(dt)),
 				nextP, nextL, inverseInertia, properties, f, t);
 	}
 

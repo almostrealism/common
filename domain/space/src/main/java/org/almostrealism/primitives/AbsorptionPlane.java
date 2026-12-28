@@ -134,7 +134,7 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 	public boolean absorb(Vector x, Vector p, double energy) {
 		PackedCollection cell = cell(cp(x)).evaluate();
 
-		if (cell.toDouble(0) > this.thick) return false;
+		if (cell.toDouble(0) == 0.0) return false;
 
 		if (this.energy == null)
 			this.energy = new double[this.w][this.h];
@@ -183,16 +183,17 @@ public class AbsorptionPlane extends Plane implements Absorber, Fast, ConsoleFea
 	}
 
 	/**
-	 * Returns the computation of where a point falls on the sensor grid.
+	 * Returns the computation of where a point falls on the sensor grid. The grid is indexed from
+	 * the corner of the plane opposite the origin of its
+	 * {@link #surfaceCoordinates(Producer) surface coordinates}, as an image inverted by a pinhole is.
 	 *
 	 * @param x the point, relative to the centre of the plane, shaped {@code (3)}
-	 * @return the distance of the point from the middle of the slab followed by its position on
-	 *         the grid in cells, horizontal then vertical, shaped {@code (3)}
+	 * @return whether the point is {@link #slab(Producer) within the slab}, followed by its
+	 *         position on the grid in cells, horizontal then vertical, shaped {@code (3)}
 	 */
 	private CollectionProducer cell(Producer<PackedCollection> x) {
-		return concat(shape(3), abs(elevation(x)),
-				dotProduct(x, getAcross()).divide(this.pixel).minus().add(this.w / 2.0),
-				dotProduct(x, up).divide(this.pixel).add(this.h / 2.0));
+		return concat(shape(3), slab(x),
+				c(1.0).subtract(surfaceCoordinates(x)).multiply(c((double) this.w, (double) this.h)));
 	}
 
 	/** Returns {@code null}: this absorber does not emit photons. */

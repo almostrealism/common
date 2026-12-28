@@ -182,6 +182,21 @@ public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatu
 		CollectionProducer z = subset(shape(count, 1), values, 0, 0).multiply(-2.0).add(1.0);
 		CollectionProducer azimuth = subset(shape(count, 1), values, 0, 1).multiply(TWO_PI);
 		CollectionProducer radius = sqrt(max(z.multiply(z).multiply(-1.0).add(1.0), c(0.0)));
+		return cylindricalPoint(radius, azimuth, z);
+	}
+
+	/**
+	 * Computes the points at the given cylindrical coordinates about the z axis:
+	 * {@code (radius cos(azimuth), radius sin(azimuth), z)}. A point on a sphere is given by the
+	 * radius of its circle of latitude and its height.
+	 *
+	 * @param radius  the distances from the z axis, shaped {@code (N, 1)} or {@code (1)}
+	 * @param azimuth the angles about the z axis from the x axis, with the shape of {@code radius}
+	 * @param z       the heights, with the shape of {@code radius}
+	 * @return the points
+	 */
+	default CollectionProducer cylindricalPoint(CollectionProducer radius, CollectionProducer azimuth,
+												CollectionProducer z) {
 		return vector(radius.multiply(cos(azimuth)), radius.multiply(sin(azimuth)), z);
 	}
 

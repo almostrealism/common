@@ -101,6 +101,35 @@ public class LSystemTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The factory is given each surface after it has been placed: the locations it reads from the
+	 * current surface are the starting point followed by those of all but the last placed surface.
+	 */
+	@Test(timeout = 120000)
+	public void factorySeesPlacedSurfaces() {
+		List<Vector> seen = new ArrayList<>();
+		LSystem l = new LSystem(new HashMap());
+		l.setSurfaceFactory(current -> {
+			if (current == null) return new Sphere(new Vector(1.0, 2.0, 3.0), 0.1);
+			seen.add(current.getLocation());
+			return new Sphere();
+		});
+
+		ShadableSurface[] s = l.generate(SEQUENCE, new Vector(0.0, 2.0, 0.0));
+		assertEquals(EXPECTED.length, s.length);
+		assertEquals(EXPECTED.length, seen.size());
+
+		assertEquals(1.0, seen.get(0).getX(), TOLERANCE);
+		assertEquals(2.0, seen.get(0).getY(), TOLERANCE);
+		assertEquals(3.0, seen.get(0).getZ(), TOLERANCE);
+
+		for (int i = 1; i < seen.size(); i++) {
+			assertEquals(EXPECTED[i - 1][0], seen.get(i).getX(), TOLERANCE);
+			assertEquals(EXPECTED[i - 1][1], seen.get(i).getY(), TOLERANCE);
+			assertEquals(EXPECTED[i - 1][2], seen.get(i).getZ(), TOLERANCE);
+		}
+	}
+
+	/**
 	 * A sequence with no step places no surface.
 	 */
 	@Test(timeout = 60000)

@@ -16,6 +16,7 @@
 
 package org.almostrealism.physics;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -130,10 +131,15 @@ public interface RigidBody extends RigidBodyFeatures {
 
 	/**
 	 * Updates any visual or derived state of this rigid body to reflect the current physics state.
-	 * This is also called when the memory holding the state moves (see {@link RigidBodySystem}),
-	 * so anything that refers to the vectors of the state must refer to them again here.
 	 */
 	void updateModel();
+
+	/**
+	 * Refers again to the vectors of the {@link #getState() state}, which are replaced when the
+	 * memory holding it moves into or out of the banks of a {@link RigidBodySystem}. The values
+	 * of the state are the same before and after the move, so nothing is computed from them.
+	 */
+	void refreshViews();
 
 	/**
 	 * Returns the physics state object for this rigid body.
@@ -158,7 +164,8 @@ public interface RigidBody extends RigidBodyFeatures {
 	 *
 	 * <p>A state owns the memory it allocates: its working buffer, and the collections that hold
 	 * its values until it moves into a bank, which it destroys when it moves. A bank is owned by
-	 * whoever allocated it (such as a {@link RigidBodySystem}), never by the state.</p>
+	 * whoever allocated it (such as a {@link RigidBodySystem}), never by the state, and the state
+	 * {@link #leave leaves} it, for memory of its own again, before it is released.</p>
 	 */
 	class State implements RigidBodyFeatures, TransformMatrixFeatures, Destroyable {
 		/** {@code true} once {@link #init} has been called; prevents double-initialization. */
@@ -166,6 +173,9 @@ public interface RigidBody extends RigidBodyFeatures {
 
 		/** Listeners notified each time a {@link #update(Producer) step} advances the state. */
 		protected ArrayList<Temporal> listeners;
+
+		/** The state bank that {@link #data} is a row of. */
+		private PackedCollection bank;
 
 		/** The rows of the state, shaped {@code (8, 3)}. */
 		private PackedCollection data;
@@ -217,6 +227,11 @@ public interface RigidBody extends RigidBodyFeatures {
 		/** Creates a state whose memory is its own, holding zeros until {@link #init} is called. */
 		public State() {
 			this.next = new PackedCollection(shape(1, STATE_ROWS, 3));
+			bindOwn();
+		}
+
+		/** Moves this state into newly allocated memory of its own. */
+		private void bindOwn() {
 			List<PackedCollection> banks = List.of(new PackedCollection(shape(1, STATE_ROWS, 3)),
 					new PackedCollection(shape(1, 3, 3)), new PackedCollection(shape(1, PROPERTY_COUNT)));
 			bind(banks.get(0), banks.get(1), banks.get(2), 0);
@@ -278,6 +293,7 @@ public interface RigidBody extends RigidBodyFeatures {
 				nextProperties.setFrom(0, properties);
 			}
 
+			this.bank = states;
 			this.data = nextData;
 			this.inverseInertia = nextInertia;
 			this.properties = nextProperties;
@@ -295,6 +311,22 @@ public interface RigidBody extends RigidBodyFeatures {
 				ownBanks.forEach(PackedCollection::destroy);
 				ownBanks = null;
 			}
+		}
+
+		/**
+		 * Moves this state out of the given state bank into memory of its own, copying its current
+		 * values, so that the bank can be released while the state stays usable. A state that is
+		 * not in the bank, because it has moved on to another one, or that has been destroyed is
+		 * left as it is.
+		 *
+		 * @param states the state bank to leave
+		 * @return true if the state moved, so that its vectors have been replaced
+		 */
+		public boolean leave(PackedCollection states) {
+			if (bank != states || next == null) return false;
+
+			bindOwn();
+			return true;
 		}
 
 		/**
@@ -357,13 +389,24 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setMass(double mass) {
 			this.properties.get(MASS, shape(1)).fill(mass);
-			cp(this.v).multiply(mass).into(this.p).evaluate();
+			assign(cp(this.v).multiply(mass), this.p);
 			refreshAngularMomentum();
+		}
+
+		/**
+		 * Computes a value into the memory of this state. The computation is optimized first, as
+		 * {@link Producer#evaluate(Object...)} does, which {@link Producer#into(Object)} does not.
+		 *
+		 * @param value       the value to compute
+		 * @param destination the part of the state that receives it
+		 */
+		private void assign(Producer<PackedCollection> value, PackedCollection destination) {
+			Process.optimized(value).get().into(destination).evaluate();
 		}
 
 		/** Recomputes the angular momentum as the inertia tensor applied to the angular velocity. */
 		private void refreshAngularMomentum() {
-			transformAsOffset(this.in, cp(this.w)).into(this.l).evaluate();
+			assign(transformAsOffset(this.in, cp(this.w)), this.l);
 		}
 
 		/**
@@ -396,8 +439,8 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setInertia(TransformMatrix inertia) {
 			this.in = inertia;
-			subset(shape(3, 3), reshape(shape(4, 4), cp(inertia.getInverse())), 0, 0)
-					.into(this.inverseInertia).evaluate();
+			assign(subset(shape(3, 3), reshape(shape(4, 4), cp(inertia.getInverse())), 0, 0),
+					this.inverseInertia);
 			refreshAngularMomentum();
 		}
 
@@ -422,7 +465,7 @@ public interface RigidBody extends RigidBodyFeatures {
 		 */
 		public void setLinearVelocity(Vector v) {
 			this.v.setFrom(0, v);
-			cp(this.v).multiply(mass()).into(this.p).evaluate();
+			assign(cp(this.v).multiply(mass()), this.p);
 		}
 
 		/**

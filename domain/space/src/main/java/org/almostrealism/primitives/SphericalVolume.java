@@ -128,8 +128,7 @@ public class SphericalVolume implements Volume<Object>, VolumeFeatures, Geometry
 	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
 		CollectionProducer latitude = c(uv, 0).subtract(0.5).multiply(Math.PI);
 		CollectionProducer longitude = c(uv, 1).subtract(0.5).multiply(2.0 * Math.PI);
-		CollectionProducer ring = cos(latitude).multiply(radius);
-		return vector(ring.multiply(cos(longitude)), ring.multiply(sin(longitude)), sin(latitude).multiply(radius));
+		return cylindricalPoint(cos(latitude).multiply(radius), longitude, sin(latitude).multiply(radius));
 	}
 
 	/**

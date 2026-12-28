@@ -33,6 +33,7 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -235,6 +236,74 @@ public class AnimationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A body that leaves the scene keeps its state when the system it was part of is replaced, or
+	 * released because no body is left: it stays where the last run it took part in moved it, and
+	 * joins a later run from there.
+	 */
+	@Test(timeout = 120000)
+	public void removedBodyKeepsItsState() throws IOException {
+		RigidSphere first = rigidSphere(4.0);
+		RigidSphere second = rigidSphere(2.0);
+		second.getState().setLocation(new Vector(0.0, 50.0, 0.0));
+
+		TickAnimation anim = tickAnimation(0.5, 1);
+		anim.add(first);
+		anim.add(second);
+		anim.run();
+
+		anim.remove(second);
+		anim.run();
+		assertVector(4.0, 0.0, 0.0, first.getState().getLocation());
+		assertVector(1.0, 50.0, 0.0, second.getState().getLocation());
+		assertVector(1.0, 50.0, 0.0, second.getLocation());
+
+		anim.remove(first);
+		anim.run();
+		assertVector(4.0, 0.0, 0.0, first.getState().getLocation());
+		assertVector(4.0, 0.0, 0.0, first.getState().getLinearVelocity());
+
+		anim.add(second);
+		anim.run();
+		assertVector(2.0, 50.0, 0.0, second.getState().getLocation());
+	}
+
+	/**
+	 * A frame is written after its last iteration and a trailing partial frame only advances the
+	 * time: five steps of {@code 0.5} at one frame per second write images after the second and
+	 * the fourth iteration, at the locations and times reached then, and end at time {@code 2.5}.
+	 */
+	@Test(timeout = 120000)
+	public void framesAreWrittenAtFrameBoundaries() throws IOException {
+		RigidSphere body = rigidSphere(1.0);
+		List<Integer> iterations = new ArrayList<>();
+		List<Double> times = new ArrayList<>();
+		List<Double> positions = new ArrayList<>();
+
+		TickAnimation anim = new TickAnimation(0.5) {
+			@Override
+			public void writeImage(int i, String instance) {
+				iterations.add(i);
+				times.add(getTime());
+				positions.add(body.getState().getLocation().getX());
+			}
+		};
+		anim.setFPS(1.0);
+		anim.setIterations(5);
+		anim.setRenderEachFrame(true);
+		anim.setOutputDirectory(Files.createTempDirectory("animation-run").toFile().getAbsolutePath()
+				+ File.separator);
+		anim.add(body);
+		anim.run();
+
+		Assert.assertEquals(List.of(1, 3), iterations);
+		Assert.assertEquals(List.of(1.0, 2.0), times);
+		assertEquals(1.0, positions.get(0), 1e-5);
+		assertEquals(2.0, positions.get(1), 1e-5);
+		Assert.assertEquals(2.5, anim.getTime(), 0.0);
+		assertVector(2.5, 0.0, 0.0, body.getState().getLocation());
+	}
+
+	/**
 	 * The listener is ticked once per frame, on the device chain of the run: four steps of
 	 * {@code 0.5} at one frame per second are two frames, so a listener whose tick adds one to a
 	 * counter leaves it at two. With a velocity time step a frame is written every step, so the
@@ -399,7 +468,7 @@ public class AnimationTest extends TestSuiteBase {
 	 * An {@link Animation} that exposes its protected tick-duration setter, so a test can configure
 	 * the physics time step and exercise the frame-count derivation.
 	 */
-	private static final class TickAnimation extends Animation<ShadableSurface> {
+	private static class TickAnimation extends Animation<ShadableSurface> {
 		/**
 		 * Creates an animation with the given physics time step.
 		 *

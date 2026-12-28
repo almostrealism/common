@@ -16,7 +16,8 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
@@ -216,73 +217,71 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	/** Returns the f-number of this camera (focal length divided by aperture diameter). */
 	public double getFNumber() { return getFocalLength() / (2.0 * this.pinhole.getRadius()); }
 
+	/**
+	 * Returns the computation of the ray that leaves the film at the given position on the screen
+	 * and passes through the centre of the aperture, for the location and film plane this camera has
+	 * now. When there is a {@link #setColorable(Colorable) colour receiver}, each evaluation of the
+	 * ray also gives it the colour recorded on the film there.
+	 *
+	 * @param pos the position on the screen, shaped {@code (2)}
+	 * @param sd  the dimensions of the screen, shaped {@code (2)}
+	 * @return the ray, with a unit direction
+	 */
 	@Override
 	public CollectionProducer rayAt(Producer<?> pos, Producer<?> sd) {
-		return new DynamicCollectionProducer(new TraversalPolicy(6), args -> {
-				Pair ij = new Pair((PackedCollection) pos.get().evaluate(args), 0);
-				Pair screenDim = new Pair((PackedCollection) sd.get().evaluate(args), 0);
+		CollectionProducer uv = c((Producer<PackedCollection>) pos).divide((Producer<PackedCollection>) sd);
+		CollectionProducer film = plane.spatialCoordinates(uv).add(vector(planePos));
+		CollectionProducer ray = ray(film.add(cp(location)), normalize(film).minus());
+		if (colorable == null) return ray;
 
-				double u = ij.getX() / (screenDim.getX());
-				double v = (ij.getY() / screenDim.getY());
-				// v = 1.0 - v;
+		Evaluable<? extends PackedCollection> position = Process.optimized(uv).get();
+		Evaluable<? extends PackedCollection> compiled =Process.optimized(ray).get();
 
-				if (colorable != null) {
-					int tot = 6;
-					RGB c = new RGB(0.0, 0.0, 0.0);
+		return new DynamicCollectionProducer(shape(6), args -> {
+			updateColor(new Pair(position.evaluate(args), 0));
+			return compiled.evaluate(args);
+		});
+	}
 
-					if (plane.imageAvailable()) {
-						RGB[][] im = plane.getImage();
-						int a = (int) (u * im.length);
-						if (a == im.length) a = im.length -1;
-						int b = (int) (v * im[a].length);
+	/**
+	 * Gives the {@link #setColorable(Colorable) colour receiver} the colour recorded on the film
+	 * near a position: the mean of the closest recorded pixels, weighted by the inverse of their
+	 * distances, or black when nothing has been recorded.
+	 *
+	 * @param uv the position on the film, each coordinate in {@code [0, 1]}
+	 */
+	private void updateColor(Pair uv) {
+		int tot = 6;
+		RGB c = new RGB(0.0, 0.0, 0.0);
 
-						int x0 = a - 4;
-						int y0 = b - 4;
-						int x1 = a + 4;
-						int y1 = b + 4;
+		if (plane.imageAvailable()) {
+			RGB[][] im = plane.getImage();
+			int a = (int) (uv.getX() * im.length);
+			if (a == im.length) a = im.length - 1;
+			int b = (int) (uv.getY() * im[a].length);
 
-						PriorityQueue q = new PriorityQueue();
+			PriorityQueue q = new PriorityQueue();
 
-						i: for (int ai = x0; ai < x1; ai++) {
-							if (ai < 0 || ai >= im.length) continue i;
+			for (int ai = Math.max(0, a - 4); ai < Math.min(im.length, a + 4); ai++) {
+				for (int aj = Math.max(0, b - 4); aj < Math.min(im[ai].length, b + 4); aj++) {
+					if (c.equals(im[ai][aj])) continue;
 
-							j: for (int aj = y0; aj < y1; aj++) {
-								if (aj < 0 || aj >= im[ai].length) continue j;
-								if (c.equals(im[ai][aj])) continue j;
+					double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
+					d = d == 0 ? 1.0 : 1 / Math.sqrt(d);
 
-								double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
-								if (d == 0)
-									d = 1.0;
-								else
-									d = 1 / Math.sqrt(d);
-
-								if (q.peek() < d || q.size() < tot) q.put(im[ai][aj], d);
-								if (q.size() > tot) q.next();
-							}
-						}
-
-						while (q.size() > 0) {
-							double p = q.peek();
-							RGB cl = (RGB) q.next();
-							c.addTo(cl.multiply(p / tot));
-						}
-
-						// c = im[a][b];
-					}
-
-					colorable.setColor(c.getRed(), c.getGreen(), c.getBlue());
+					if (q.peek() < d || q.size() < tot) q.put(im[ai][aj], d);
+					if (q.size() > tot) q.next();
 				}
+			}
 
-				double[] x = plane.getSpatialCoords(new double[] {u, v});
-				VectorMath.addTo(x, planePos);
-				double[] d = VectorMath.multiply(x, -1.0 / VectorMath.length(x), true);
+			while (q.size() > 0) {
+				double p = q.peek();
+				RGB cl = (RGB) q.next();
+				c.addTo(cl.multiply(p / tot));
+			}
+		}
 
-				Vector vx = new Vector(x[0], x[1], x[2]);
-				Vector vd = new Vector(d[0], d[1], d[2]);
-				vx.addTo(location);
-
-				return new Ray(vx, vd);
-			});
+		colorable.setColor(c.getRed(), c.getGreen(), c.getBlue());
 	}
 
 	/** Sets the physics clock used by this absorber. */

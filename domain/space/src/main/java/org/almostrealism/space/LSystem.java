@@ -183,7 +183,8 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * direction graph by the rotation of that turn, and PUSH/POP save and restore the position and
 	 * direction graphs. The rotations of the four turns are worked out once, before the sequence is
 	 * read. The locations of every placed surface are then computed together by evaluating one
-	 * graph, however many symbols the sequence has.</p>
+	 * graph, however many symbols the sequence has. The factory is called after that, once for each
+	 * STEP in order, so the current surface it is given has already been placed.</p>
 	 *
 	 * <p>A turn is a composition of rotations, which preserve length, so the direction always
 	 * has the length of {@code d} and a step needs no rescaling. Rescaling it anyway would put
@@ -201,7 +202,6 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 	 * @return the array of surfaces placed during interpretation
 	 */
 	public ShadableSurface[] generate(Object[] data, Vector d) {
-		List<AbstractSurface> s = new ArrayList<>();
 		List<Producer<PackedCollection>> locations = new ArrayList<>();
 
 		AbstractSurface base = this.factory.next(null);
@@ -216,11 +216,7 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 		for (Object symbol : data) {
 			if (symbol.equals(LSystem.STEP)) {
 				p = add(p, dir);
-
-				AbstractSurface next = this.factory.next(base);
-				s.add(next);
 				locations.add(reshape(shape(1, 3), p));
-				base = next;
 			} else if (turns.containsKey(symbol)) {
 				dir = turns.get(symbol).apply(dir);
 			} else if (symbol.equals(LSystem.PUSH)) {
@@ -234,16 +230,20 @@ public class LSystem implements CodeFeatures, ConsoleFeatures {
 			}
 		}
 
-		if (!s.isEmpty()) {
-			PackedCollection placed = concat(shape(s.size(), 3),
-					locations.toArray(new Producer[0])).evaluate();
+		ShadableSurface[] surfaces = new ShadableSurface[locations.size()];
+		if (surfaces.length == 0) return surfaces;
 
-			for (int i = 0; i < s.size(); i++) {
-				s.get(i).setLocation(Vector.view(placed, i));
-			}
+		PackedCollection placed = concat(shape(surfaces.length, 3),
+				locations.toArray(new Producer[0])).evaluate();
+
+		for (int i = 0; i < surfaces.length; i++) {
+			AbstractSurface next = this.factory.next(base);
+			next.setLocation(Vector.view(placed, i));
+			surfaces[i] = next;
+			base = next;
 		}
 
-		return s.toArray(new ShadableSurface[0]);
+		return surfaces;
 	}
 
 	/**

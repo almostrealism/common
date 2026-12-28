@@ -16,12 +16,19 @@
 
 package org.almostrealism.primitives.test;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Evaluable;
+import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.primitives.AbsorptionPlane;
 import org.almostrealism.primitives.Pinhole;
 import org.almostrealism.primitives.PinholeCameraAbsorber;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Tests {@link PinholeCameraAbsorber}: how it assembles a pinhole aperture and an absorption-plane
@@ -138,6 +145,65 @@ public class PinholeCameraAbsorberTest extends TestSuiteBase {
 	public void absorbUsesPinholeFirst() {
 		PinholeCameraAbsorber cam = camera();
 		assertTrue(cam.absorb(new Vector(2.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0), 1.0));
+	}
+
+	/**
+	 * Surface coordinates are those of the four-by-four film: the point {@code (1, 0.5, 0)} is a
+	 * quarter of the width to the right of the centre and an eighth of the height above it.
+	 */
+	@Test(timeout = 30000)
+	public void surfaceCoordsDelegateToFilm() {
+		double[] uv = camera().getSurfaceCoords(vector(1.0, 0.5, 0.0));
+		assertEquals(0.75, uv[0], TOLERANCE);
+		assertEquals(0.375, uv[1], TOLERANCE);
+	}
+
+	/**
+	 * A ray leaves the film, one focal length behind the camera, towards the centre of the
+	 * aperture. At {@code (3, 1)} of a {@code (4, 4)} screen the film point is {@code (1, 1, -5)}
+	 * from the aperture, so the ray starts there plus the camera location and its direction is
+	 * {@code (-1, -1, 5) / sqrt(27)}. The position is an argument of the graph, so one compiled
+	 * ray serves every position: the middle of the screen gives the axis of the camera.
+	 */
+	@Test(timeout = 60000)
+	public void rayLeavesFilmThroughAperture() {
+		PinholeCameraAbsorber cam = camera();
+		cam.setLocation(new Vector(10.0, 20.0, 30.0));
+
+		Evaluable<? extends PackedCollection> ray =
+				Process.optimized(cam.rayAt(v(shape(2), 0), pair(4.0, 4.0))).get();
+		assertRay(new double[] { 11.0, 21.0, 25.0, -1.0, -1.0, 5.0 }, ray.evaluate(new Pair(3.0, 1.0)));
+		assertRay(new double[] { 10.0, 20.0, 25.0, 0.0, 0.0, 5.0 }, ray.evaluate(new Pair(2.0, 2.0)));
+	}
+
+	/** With a colour receiver the ray is the same, and each evaluation sets the colour. */
+	@Test(timeout = 60000)
+	public void rayUpdatesColorReceiver() {
+		List<double[]> received = new ArrayList<>();
+		PinholeCameraAbsorber cam = camera();
+		cam.setLocation(new Vector(10.0, 20.0, 30.0));
+		cam.setColorable((r, g, b) -> received.add(new double[] { r, g, b }));
+
+		assertRay(new double[] { 11.0, 21.0, 25.0, -1.0, -1.0, 5.0 },
+				cam.rayAt(pair(3.0, 1.0), pair(4.0, 4.0)).evaluate());
+		assertEquals(1, received.size());
+		for (double channel : received.get(0)) assertEquals(0.0, channel, 0.0);
+	}
+
+	/**
+	 * Asserts the origin of a ray and that its direction is the unit vector along the given one.
+	 *
+	 * @param expected the origin followed by a vector along the direction
+	 * @param ray      the ray
+	 */
+	private void assertRay(double[] expected, PackedCollection ray) {
+		double length = Math.sqrt(expected[3] * expected[3] + expected[4] * expected[4]
+				+ expected[5] * expected[5]);
+
+		for (int i = 0; i < 3; i++) {
+			assertEquals(expected[i], ray.toDouble(i), 1e-5);
+			assertEquals(expected[3 + i] / length, ray.toDouble(3 + i), TOLERANCE);
+		}
 	}
 
 	/** Coordinate mapping is delegated to the film plane. */

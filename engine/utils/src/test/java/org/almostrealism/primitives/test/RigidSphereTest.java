@@ -103,6 +103,27 @@ public class RigidSphereTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The vertices are laid out about the location of the sphere with one row per pair of angles:
+	 * row {@code 4 i + j} is at polar angle {@code i} quarter turns and azimuth {@code j} quarter
+	 * turns. The tolerance allows for single-precision sines and cosines.
+	 */
+	@Test(timeout = 30000)
+	public void verticesSurroundTheLocationInOrder() {
+		RigidSphere s = new RigidSphere(new Vector(1.0, -2.0, 3.0),
+				ZERO, ZERO, ZERO, ZERO, ZERO, 1.0, 1.0, 2.0, 4);
+		PackedCollection vertices = s.getParticleVertices().evaluate();
+		int[] rows = { 0, 4, 5, 6, 8, 12 };
+		double[][] expected = { {1.0, -2.0, 5.0}, {3.0, -2.0, 3.0}, {1.0, 0.0, 3.0},
+				{-1.0, -2.0, 3.0}, {1.0, -2.0, 1.0}, {-1.0, -2.0, 3.0} };
+
+		for (int k = 0; k < rows.length; k++) {
+			for (int i = 0; i < 3; i++) {
+				assertEquals(expected[k][i], vertices.toDouble(3 * rows[k] + i), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * Changing the radius rebuilds the inertia tensor and refreshes angular momentum so that
 	 * {@code L = I w} holds for the new tensor. A stale momentum (left over from the old radius)
 	 * would fail this assertion.

@@ -355,8 +355,10 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * Runs the animation. The rigid bodies of the scene form a {@link RigidBodySystem}, or a system
 	 * with nothing to step when there are none, and a {@link SimulationRunner} owns the loop over
 	 * its {@link #step(RigidBodySystem) steps}. The host work of the animation is a boundary
-	 * listener of that runner: before each step it {@link #completeIteration completes} the
-	 * iteration before it.
+	 * listener of that runner, due at the first step of every frame: it
+	 * {@link #completeIterations completes} the iterations of the frame before it. The host waits
+	 * for the device only there, so the steps within a frame are submitted without a wait. With a
+	 * velocity time step every step is a frame.
 	 * The tick of the {@link #setListener(Temporal) listener} is an input of the runner, chained
 	 * with the steps, so it is dispatched before the first step of every frame.
 	 */
@@ -376,7 +378,7 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			log("Error reading instance file. Zero will be used.");
 		}
 
-		int perFrame = iterationsPerFrame();
+		int perFrame = this.vdt > 0.0 ? 1 : iterationsPerFrame();
 		String name = instance;
 
 		RigidBodySystem system = rigidBodySystem(getRigidBodies());
@@ -384,17 +386,20 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 		SimulationRunner runner = new SimulationRunner(() -> step(system), this.dt);
 
 		try {
-			runner.addBoundaryListener(1, step -> {
-				if (step > 0) completeIteration((int) step - 1, perFrame, name, system);
-				awaitFrame((int) step);
+			runner.addBoundaryListener(perFrame, step -> {
+				if (step > 0) completeIterations((int) step, perFrame, perFrame, name, system);
+				awaitFrame();
 			});
 
 			if (this.listener != null) {
-				runner.addInput(this.vdt > 0.0 ? 1 : perFrame, this.listener.tick());
+				runner.addInput(perFrame, this.listener.tick());
 			}
 
 			runner.run(this.itr);
-			if (this.itr > 0) completeIteration(this.itr - 1, perFrame, name, system);
+
+			if (this.itr > 0) {
+				completeIterations(this.itr, (this.itr - 1) % perFrame + 1, perFrame, name, system);
+			}
 		} finally {
 			runner.destroy();
 		}
@@ -423,7 +428,8 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * Returns the system that holds the states of the given bodies: the system of the previous
 	 * run when it holds exactly these bodies, otherwise a new one. A replaced system is destroyed
 	 * once the bodies have moved into the new one, so each set of bodies holds one set of banks;
-	 * a body that has left the scene must not be used after the system it moved into is replaced.
+	 * a body that has left the scene {@link RigidBodySystem#destroy() keeps} its state in memory of
+	 * its own.
 	 *
 	 * @param bodies the rigid bodies of the scene, in scene order
 	 * @return the system, or {@code null} when there are no bodies
@@ -433,18 +439,16 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 		RigidBodySystem previous = system;
 		system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
-		if (previous != null && system != null) previous.destroy();
+		if (previous != null) previous.destroy();
 		return system;
 	}
 
 	/**
-	 * Sleeps for the duration of a frame when the given iteration starts one and
+	 * Sleeps for the duration of a frame, at the start of one, when
 	 * {@link #setSleepEachFrame(boolean) sleeping} is enabled.
-	 *
-	 * @param i the index of the iteration about to run
 	 */
-	private void awaitFrame(int i) {
-		if (!getSleepEachFrame() || i * this.dt % this.fdt != 0) return;
+	private void awaitFrame() {
+		if (!getSleepEachFrame()) return;
 
 		try {
 			Thread.sleep((int) (this.fdt * 1000));
@@ -454,20 +458,22 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	}
 
 	/**
-	 * Does the host work that follows an iteration: advances the total time and writes a frame when
-	 * the iteration ends one. With a velocity time step every iteration ends a frame, and the time
-	 * step that the iteration computed for the next one is read here, because the record of the
-	 * next frame holds it.
+	 * Does the host work that follows the iterations of a frame: advances the total time and writes
+	 * the frame, unless the run ended before the frame did. With a velocity time step a frame is one
+	 * iteration, and the time step that it computed for the next one is read here, because the
+	 * record of the next frame holds it.
 	 *
-	 * @param i        the index of the iteration that has run
+	 * @param end      the number of iterations that have run
+	 * @param count    how many of them have run since the previous frame
 	 * @param perFrame the number of iterations per frame
 	 * @param instance the simulation instance identifier
 	 * @param system   the system of the rigid bodies, or null when there are none
 	 */
-	private void completeIteration(int i, int perFrame, String instance, RigidBodySystem system) {
-		this.totalTime = this.totalTime + this.dt;
+	private void completeIterations(int end, int count, int perFrame,
+									String instance, RigidBodySystem system) {
+		this.totalTime = this.totalTime + count * this.dt;
 
-		if ((i + 1) % perFrame == 0 || this.vdt > 0.0) writeFrame(i, instance);
+		if (count == perFrame) writeFrame(end - 1, instance);
 
 		if (this.vdt > 0.0) {
 			this.dt = system == null ? this.vdt : system.timeStep().evaluate().toDouble(0);

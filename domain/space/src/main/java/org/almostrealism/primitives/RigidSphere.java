@@ -112,7 +112,7 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 		CollectionProducer ring = floor(index.divide(radialSample));
 		CollectionProducer theta = ring.multiply(2 * Math.PI / radialSample);
 		CollectionProducer phi = index.subtract(ring.multiply(radialSample)).multiply(2 * Math.PI / radialSample);
-		return vector(cos(phi).multiply(sin(theta)), sin(phi).multiply(sin(theta)), cos(theta));
+		return cylindricalPoint(sin(theta), phi, cos(theta));
 	}
 	
 	/**
@@ -136,14 +136,20 @@ public class RigidSphere extends Sphere implements RigidBody, ParticleGroup, Sur
 	public void updateModel() {
 		this.state.setInertia(inertia(this.state.mass(), getRadius()));
 
+		if (this.light != null) this.light.setSize(1.01 * getRadius());
+
+		refreshViews();
+	}
+
+	/** Places this sphere, and its light, at the location of the state. */
+	@Override
+	public void refreshViews() {
 		super.setLocation(this.state.getLocation());
 
-		if (this.light != null) {
-			this.light.setLocation(super.getLocation());
-			this.light.setSize(1.01 * getRadius());
-		}
+		if (this.light != null) this.light.setLocation(super.getLocation());
 	}
-	
+
+
 	/**
 	 * Returns the outward normal of this sphere in the direction of the given point.
 	 *

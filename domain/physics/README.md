@@ -67,6 +67,8 @@ clock.tick();  // Advance simulation
 is a `(8, 3)` collection (location, rotation, linear and angular momentum, linear and
 angular velocity, force, torque) with its inverse inertia tensor, mass and restitution beside it;
 the public `Vector` fields of `State` are views of those rows, and setters copy into them.
+A `RigidBodySystem` holds the states of its bodies in one bank; when it is destroyed, the states
+still in the bank move back into memory of their own, so the bodies stay usable.
 A contact between two bodies is a computation (`RigidBody.contact`) built from their surfaces
 (`surfaceDistance`, `surfaceNormal`) when at least one of them is a ball (`getContactRadius`).
 

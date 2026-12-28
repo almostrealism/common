@@ -29,6 +29,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Iterator;
+
 /**
  * Behavioral tests for {@link Mesh}, covering vertex/triangle management, caching,
  * flag accessors, unsupported operations, and vertex-data backed iteration.
@@ -325,6 +327,20 @@ public class MeshTest extends TestSuiteBase {
 		Mesh m = singleTriangle();
 		Assert.assertTrue(m.getSurface(0) instanceof Triangle);
 		Assert.assertEquals(0, m.getIndex(new Vector(0.0, 0.0, 0.0)));
+	}
+
+	/**
+	 * The vertices are iterated in index order, and cannot be removed through the iterator, which
+	 * would leave them out of step with the packed positions.
+	 */
+	@Test(timeout = 30000)
+	public void iterateVectorsIsOrderedAndReadOnly() {
+		Iterator<?> vertices = singleTriangle().iterateVectors();
+		Assert.assertEquals(0.0, ((Vertex) vertices.next()).length(), 0.0);
+		Assert.assertEquals(1.0, ((Vertex) vertices.next()).getX(), 0.0);
+		Assert.assertThrows(UnsupportedOperationException.class, vertices::remove);
+		Assert.assertEquals(1.0, ((Vertex) vertices.next()).getY(), 0.0);
+		Assert.assertFalse(vertices.hasNext());
 	}
 
 	/** setVectors and setTriangleData replace the mesh contents. */

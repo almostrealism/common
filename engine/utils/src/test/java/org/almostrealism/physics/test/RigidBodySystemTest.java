@@ -242,6 +242,31 @@ public class RigidBodySystemTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Destroying a system leaves its bodies usable: the state and the geometry keep the location
+	 * the system moved the body to, and the body can join another system. A body that has moved on
+	 * to another system before the first is destroyed stays in the banks of the second.
+	 */
+	@Test(timeout = 120000)
+	public void bodiesOutliveTheirSystem() {
+		RigidSphere s = sphere(ZERO, new Vector(1.0, 0.0, 0.0), 2.0, 1.0);
+		RigidBodySystem system = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
+		run(system, 0.5, 1);
+		system.destroy();
+
+		assertVector(0.5, 0.0, 0.0, s.getState().getLocation());
+		assertVector(0.5, 0.0, 0.0, s.getLocation());
+		assertVector(2.0, 0.0, 0.0, s.getState().getLinearMomentum());
+
+		RigidBodySystem second = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
+		RigidBodySystem third = new RigidBodySystem(List.of(s), body -> zeros(shape(3)));
+		second.destroy();
+		run(third, 0.5, 1);
+		assertVector(1.0, 0.0, 0.0, s.getState().getLocation());
+		assertVector(1.0, 0.0, 0.0, s.getLocation());
+		third.destroy();
+	}
+
+	/**
 	 * Integrating three bodies together in a system gives the same states as integrating each one
 	 * on its own, and the bodies move apart without touching, so no impulse is applied.
 	 */
