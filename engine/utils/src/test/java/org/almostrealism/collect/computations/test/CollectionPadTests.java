@@ -426,6 +426,29 @@ public class CollectionPadTests extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A {@link PackedCollectionPad} built directly over an output traversed along an axis before
+	 * its last places the input as a pad requested through {@code pad} does, so the element-wise
+	 * traversal that {@code pad} gives the computation is not a cover for a wrong result.
+	 */
+	@Test(timeout = 60000)
+	public void padComputationTraversedBeforeLastAxis() {
+		PackedCollection data = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0).reshape(shape(2, 3));
+
+		for (int axis = 0; axis <= 2; axis++) {
+			PackedCollection result = new PackedCollectionPad(shape(4, 5).traverse(axis),
+					new TraversalPolicy(true, 1, 1), cp(data).traverse(axis)).evaluate();
+
+			for (int r = 0; r < 4; r++) {
+				for (int c = 0; c < 5; c++) {
+					boolean inside = r >= 1 && r < 3 && c >= 1 && c < 4;
+					double expected = inside ? data.toDouble((r - 1) * 3 + (c - 1)) : 0.0;
+					assertEquals(expected, result.toDouble(r * 5 + c));
+				}
+			}
+		}
+	}
+
 	/** A pad regenerated over an input that is zero is zero, as a pad requested over that input is. */
 	@Test(timeout = 30000)
 	public void padRegeneratedOverZerosIsZero() {

@@ -82,8 +82,9 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 	/**
 	 * How many times the peaks have been reset. A tracked sample is read outside
-	 * {@link #sampleLock}, since an allocating thread takes it while it may hold its provider's
-	 * monitor, and is accumulated only if no reset happened since the read began.
+	 * {@link #sampleLock}, so the lock is never held while a provider's own lock is awaited
+	 * ({@code getAllocatedMemory} is synchronized on some providers), and is accumulated only if
+	 * no reset happened since the read began.
 	 */
 	private final AtomicLong resets = new AtomicLong();
 
