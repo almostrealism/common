@@ -416,14 +416,15 @@ public class Workstream {
 
     /**
      * Returns the repository a job on this workstream checks out: the one it
-     * names, or this workstream's {@link #getRepoUrl() own} when it names none
-     * ({@code null} or empty).
+     * names, written as this workstream lists it, or this workstream's
+     * {@link #getRepoUrl() own} when it names none. See
+     * {@link RepositoryBinding#repoFor}.
      *
-     * @param repoUrl the repository the job names, or {@code null} or empty
+     * @param repoUrl the repository the job names, or {@code null} or blank
      * @return the job's repository; {@code null} when neither is set
      */
     public String repoFor(String repoUrl) {
-        return repoUrl != null && !repoUrl.isEmpty() ? repoUrl : getRepoUrl();
+        return repositories.repoFor(repoUrl);
     }
 
     /**
@@ -670,9 +671,9 @@ public class Workstream {
     /** Sets the CI started when the review loop settles, {@code null} for none. */
     public void setSettledCiTrigger(CiTrigger trigger) { repositories.setSettledCiTrigger(trigger); }
 
-    /** Starts the settled CI for {@code branch} at {@code expectedHead} ({@code null}: any head); see {@link RepositoryBinding#startSettledCi}. */
-    public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String expectedHead) {
-        return repositories.startSettledCi(github, githubOrg, baseBranch, branch, expectedHead);
+    /** Starts the settled CI for {@code branch} after the review of {@code settledRepo} ({@code null}: the primary) settled at {@code expectedHead} ({@code null}: any head); see {@link RepositoryBinding#startSettledCi}. */
+    public CiTrigger.Outcome startSettledCi(GitHubProxyHandler github, String branch, String settledRepo, String expectedHead) {
+        return repositories.startSettledCi(github, githubOrg, baseBranch, branch, settledRepo, expectedHead);
     }
 
     /**
@@ -711,6 +712,12 @@ public class Workstream {
     public void setDependentRepos(List<String> dependentRepos) {
         repositories.setDependentRepos(dependentRepos);
     }
+
+    /** The repositories a job checks out, {@code primaryRepo} ({@code null}: this workstream's own) first; see {@link RepositoryBinding#checkouts}. */
+    public List<String> checkouts(String primaryRepo) { return repositories.checkouts(primaryRepo); }
+
+    /** The {@link #checkouts} beside {@code primaryRepo} ({@code null}: this workstream's own); see {@link RepositoryBinding#companions}. */
+    public List<String> companions(String primaryRepo) { return repositories.companions(primaryRepo); }
 
     /**
      * Returns the workstream IDs of completion listeners that should be
@@ -860,10 +867,10 @@ public class Workstream {
      *
      * @param prompt the prompt the job will run
      * @return a factory configured from this workstream
-     * @see #newJobFactory(String, String)
+     * @see #newJobFactory(String, String, String)
      */
     public CodingAgentJob.Factory newJobFactory(String prompt) {
-        return newJobFactory(prompt, null);
+        return newJobFactory(prompt, null, null);
     }
 
     /**
@@ -880,9 +887,11 @@ public class Workstream {
      * @param prompt       the prompt the job will run
      * @param targetBranch the branch the job targets, or {@code null} for this
      *                     workstream's default branch
+     * @param primaryRepo  the repository the job works in, or {@code null} for this
+     *                     workstream's own; see {@link #checkouts}
      * @return a factory configured from this workstream
      */
-    public CodingAgentJob.Factory newJobFactory(String prompt, String targetBranch) {
+    public CodingAgentJob.Factory newJobFactory(String prompt, String targetBranch, String primaryRepo) {
         CodingAgentJob.Factory factory = new CodingAgentJob.Factory(prompt);
         factory.setAllowedTools(allowedTools);
         factory.setAgentEnv(agentEnv);
@@ -896,11 +905,10 @@ public class Workstream {
         }
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
-        if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());
         if (gitUserName != null) factory.setGitUserName(gitUserName);
         if (gitUserEmail != null) factory.setGitUserEmail(gitUserEmail);
         if (planningDocument != null) factory.setPlanningDocument(planningDocument);
-        if (getDependentRepos() != null && !getDependentRepos().isEmpty()) factory.setDependentRepos(getDependentRepos());
+        repositories.configureCheckouts(factory, primaryRepo);
         factory.setUseTmux(useTmux);
         if (maxWallClockHours != null) factory.setMaxWallClockHours(maxWallClockHours);
         return factory;
@@ -915,15 +923,18 @@ public class Workstream {
      * @param command      the shell command the job will run
      * @param targetBranch the branch the job checks out, or {@code null} for
      *                     this workstream's default branch
+     * @param primaryRepo  the repository the job checks out, or {@code null} for
+     *                     this workstream's own
      * @return a factory configured from this workstream
-     * @see #newJobFactory(String, String)
+     * @see #newJobFactory(String, String, String)
      */
-    public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch) {
+    public ShellCommandJob.Factory newShellJobFactory(String command, String targetBranch, String primaryRepo) {
         ShellCommandJob.Factory factory = new ShellCommandJob.Factory(command);
         String branch = branchFor(targetBranch);
         if (branch != null) factory.setTargetBranch(branch);
         if (workingDirectory != null) factory.setWorkingDirectory(workingDirectory);
-        if (getRepoUrl() != null) factory.setRepoUrl(getRepoUrl());
+        String repo = repoFor(primaryRepo);
+        if (repo != null) factory.setRepoUrl(repo);
         return factory;
     }
 
@@ -1073,7 +1084,7 @@ public class Workstream {
      * aliases ({@code steward}) are stored as the role they stand for and
      * duplicates are dropped; see {@link TrackerRoles}. Callers taking the
      * list from a request should reject it first with
-     * {@link #unknownTrackerCapability(List)}.
+     * {@link TrackerRoles#firstUnknown(List)}.
      *
      * @param trackerCapabilities the roles to grant; {@code null} grants none
      * @throws IllegalArgumentException if a value is neither a known role nor
@@ -1081,18 +1092,6 @@ public class Workstream {
      */
     public void setTrackerCapabilities(List<String> trackerCapabilities) {
         this.trackerCapabilities = new TrackerRoles(trackerCapabilities).roles();
-    }
-
-    /**
-     * Returns the first entry of {@code capabilities} that is not an accepted
-     * tracker role; see {@link TrackerRoles#firstUnknown(List)}.
-     *
-     * @param capabilities the proposed roles; may be {@code null}
-     * @return the first unknown value ({@code "null"} for a null entry), or
-     *         {@code null} when every entry is accepted
-     */
-    public static String unknownTrackerCapability(List<String> capabilities) {
-        return TrackerRoles.firstUnknown(capabilities);
     }
 
     /**

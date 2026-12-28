@@ -16,7 +16,6 @@
 
 package io.flowtree.api;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
@@ -31,6 +30,7 @@ import io.flowtree.controller.QueuedJob.State;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.controller.JobCompletionListener;
 import io.flowtree.slack.NotifierRegistry;
+import io.flowtree.submission.SkippedSubmission;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -108,8 +108,9 @@ import java.util.function.Supplier;
  * unless the submission set {@value #ON_AHEAD_FAILURE} to {@value #RUN_ANYWAY}.
  * When the job ahead is lost (pending past the lost threshold), the entry is held
  * even with {@value #RUN_ANYWAY}: a lost job can still start, so the entry cannot
- * start beside it. An entry that cannot be submitted when its turn comes, and an
- * entry found mid-start after a restart, are held too. A held entry, and
+ * start beside it. An entry that cannot be submitted when its turn comes, a
+ * companion review whose owner's pull request could not be looked up then, and
+ * an entry found mid-start after a restart, are held too. A held entry, and
  * everything behind it, waits until the owner or an orchestrator releases or
  * withdraws it; it is never started silently and never waits unreported.</p>
  */
@@ -299,7 +300,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         if (!submitting.get()) throw new IllegalStateException("BranchQueue.admit outside BranchQueue.submit");
         if (!commits) {
             return JsonFieldExtractor.extractBoolean(body, QUEUE_ON_BRANCH) && releasing == null
-                    ? refusal("A shell-command job never commits, so it cannot collide on the branch and is not"
+                    ? BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                            "A shell-command job never commits, so it cannot collide on the branch and is not"
                             + " queued; submit it without " + QUEUE_ON_BRANCH) : null;
         }
         lock.lock();
@@ -330,18 +332,21 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         boolean concurrent = JsonFieldExtractor.extractBoolean(body, CONCURRENT_ON_BRANCH);
         String onAheadFailure = JsonFieldExtractor.extractString(body, ON_AHEAD_FAILURE);
         if (asked && concurrent) {
-            return refusal(QUEUE_ON_BRANCH + " runs the job after the branch's in-flight work and "
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    QUEUE_ON_BRANCH + " runs the job after the branch's in-flight work and "
                     + CONCURRENT_ON_BRANCH + " runs it beside that work; choose one");
         }
         if (onAheadFailure != null && !HOLD.equals(onAheadFailure) && !RUN_ANYWAY.equals(onAheadFailure)) {
-            return refusal(ON_AHEAD_FAILURE + " must be \"" + HOLD + "\" or \"" + RUN_ANYWAY + "\"");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    ON_AHEAD_FAILURE + " must be \"" + HOLD + "\" or \"" + RUN_ANYWAY + "\"");
         }
         if (concurrent) return null;
         if (branch == null || branch.isEmpty()) return refusal(target, gate.jobsInFlight(target));
         BranchQueueStore queue = store;
         JobStatsStore jobStore = jobs.get();
         if (queue == null || !queue.isOpen() || jobStore == null) {
-            return asked ? refusal(QUEUE_ON_BRANCH + " needs the controller's queue and job store, and"
+            return asked ? BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    QUEUE_ON_BRANCH + " needs the controller's queue and job store, and"
                     + " this controller has no data directory or no job store, so nothing can be queued")
                     : refusal(target, gate.jobsInFlight(target));
         }
@@ -361,7 +366,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, ahead, queue.nextSeq(), false)
                 .withState(State.QUEUED, null, QueuedJob.CONTROLLER, Instant.now());
         if (!queue.save(entry)) {
-            return refusal("The controller could not record the queue entry, so the job was not accepted");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    "The controller could not record the queue entry, so the job was not accepted");
         }
         log("Queued " + entry.queueId() + " on " + branch + " behind "
                 + (ahead != null ? "job " + ahead : waiting.size() + " queued entr" + (waiting.size() == 1 ? "y" : "ies")));
@@ -403,7 +409,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         long seq = waiting.isEmpty() ? queue.nextSeq() : waiting.get(0).seq() - 1;
         QueuedJob entry = newEntry(body, workstreamId, repoUrl, branch, asked, inFlight.get(0).jobId(), seq, true);
         if (!queue.save(entry)) {
-            return refusal("The controller could not record the queue entry, so the re-run was not accepted");
+            return BadRequestResponder.error(Response.Status.BAD_REQUEST,
+                    "The controller could not record the queue entry, so the re-run was not accepted");
         }
         log("Queued continuation " + entry.queueId() + " on " + branch + " at the head of the queue, behind job "
                 + entry.aheadJobId());
@@ -546,7 +553,8 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
      * {@link #admit} refused with a {@link BranchSubmissionGate} refusal (the
      * branch is taken, or whether it is taken cannot be read) has not had its
      * turn: it goes back to {@link State#QUEUED} at its place and is tried again
-     * when the queue next advances, rather than being finished as skipped.
+     * when the queue next advances, rather than being finished as skipped. Any
+     * other skip closes the entry; a failure holds it, so the work is not lost.
      *
      * @return {@code true} when the submission was skipped by a submit guard, so
      *         the entry is done and the next may go
@@ -675,7 +683,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
         QueuedJob entry = queue == null ? null : queue.find(queueId);
         if (entry == null) return null;
         List<String> rendered = render(e -> e.queueId().equals(queueId));
-        return rendered.isEmpty() ? entry.toJson(0, null) : rendered.get(0);
+        return rendered.isEmpty() ? entry.toJson(0, null).toString() : rendered.get(0);
     }
 
     /**
@@ -702,7 +710,7 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                     behind = other.queueId();
                 }
             }
-            rendered.add(entry.toJson(position, behind));
+            rendered.add(entry.toJson(position, behind).toString());
         }
         return rendered;
     }
@@ -783,26 +791,24 @@ final class BranchQueue implements JobCompletionListener, ConsoleFeatures {
                 ahead, null, null, now, now, QueuedJob.CONTROLLER);
     }
 
-    /** The response to a queued submission. */
+    /**
+     * The response to a queued submission: the queue entry, and, when the
+     * submission did not ask to queue, the {@link SkippedSubmission} saying that
+     * no job was dispatched for it.
+     *
+     * @param entry         the queue entry
+     * @param position      the entry's position on its branch
+     * @param behindQueueId the entry directly ahead, or {@code null}
+     * @return the response
+     */
     private static Response queuedResponse(QueuedJob entry, int position, String behindQueueId) {
-        ObjectNode json;
-        try {
-            json = JsonFieldExtractor.MAPPER.readValue(entry.toJson(position, behindQueueId), ObjectNode.class);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException(e);
+        ObjectNode json = entry.toJson(position, behindQueueId);
+        if (!entry.askedToQueue()) {
+            return new SkippedSubmission("Queued behind the work on branch " + entry.branch()
+                    + ", which the controller's queue is ordering; it starts when the branch is free (queue entry "
+                    + entry.queueId() + ")").withAll(json).toResponse();
         }
         json.put("ok", true);
-        if (!entry.askedToQueue()) {
-            json.put("skipped", true);
-            json.put("reason", "Queued behind the work on branch " + entry.branch() + ", which the controller's"
-                    + " queue is ordering; it starts when the branch is free (queue entry " + entry.queueId() + ")");
-        }
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK, "application/json", json.toString());
-    }
-
-    /** A 400 response refusing a submission. */
-    private static Response refusal(String error) {
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
-                "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(error) + "\"}");
     }
 }
