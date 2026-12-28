@@ -503,7 +503,7 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
-	 * Irregular terms that occur several times over,so that the statements that divide them add
+	 * Irregular terms that occur several times over, so that the statements that divide them add
 	 * the same terms to the total, are added as many times as they occur.
 	 */
 	@Test(timeout = 5 * 60000)

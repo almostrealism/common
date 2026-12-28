@@ -990,6 +990,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @param w the writer to use
 	 */
 	protected void writeChildren(CodePrintWriter w) {
+		// TODO(review): collisions with this scope's own statement declarations are not checked
 		Set<String> declared = new HashSet<>();
 
 		for (Scope<?> child : getChildren()) {
