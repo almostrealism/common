@@ -17,10 +17,18 @@
 package org.almostrealism.hardware.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * {@link MemoryPeakSampler} keeps the highest tracked memory seen since its last reset, after the
@@ -64,5 +72,72 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 			assertTrue("a reset must drop the released buffer from the peak",
 					sampler.getPeakTracked() < before + bufferBytes);
 		}
+	}
+
+	/**
+	 * A buffer allocated and released at once, with no explicit sample and well within one tick of
+	 * the sampling thread, still raises the peak by its size, because the sampler reads the tracked
+	 * memory at every allocation. After the sampler stops, allocations are no longer sampled.
+	 */
+	@Test(timeout = 120000)
+	public void briefAllocationIsSampled() {
+		MemoryPeakSampler sampler = new MemoryPeakSampler().start();
+		long bufferBytes;
+		long before;
+
+		try {
+			before = allocatedMemory();
+			sampler.resetPeaks();
+
+			PackedCollection buffer = new PackedCollection(SIZE);
+			bufferBytes = allocatedMemory() - before;
+			buffer.destroy();
+
+			assertTrue("the buffer must be tracked", bufferBytes > 0);
+			assertTrue("the peak must include a buffer released before any sample",
+					sampler.getPeakTracked() >= before + bufferBytes);
+		} finally {
+			sampler.stop();
+		}
+
+		settledAllocatedMemory(before, SETTLE_MILLIS);
+		sampler.resetPeaks();
+		new PackedCollection(SIZE).destroy();
+		assertTrue("a stopped sampler must not sample allocations",
+				sampler.getPeakTracked() < before + bufferBytes);
+	}
+
+	/**
+	 * An allocation listener is told of each allocation of an accounting provider while the
+	 * allocating thread does not hold that provider's monitor, whichever backend the provider is,
+	 * so a listener that reads the memory of several providers cannot complete a lock cycle.
+	 */
+	@Test(timeout = 120000)
+	public void allocationListenerRunsOutsideProviderMonitor() {
+		AtomicInteger calls = new AtomicInteger();
+		AtomicBoolean heldMonitor = new AtomicBoolean();
+		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
+		List<Consumer<RAM>> listeners = new ArrayList<>();
+
+		for (HardwareMemoryProvider<?> provider : providers) {
+			Consumer<RAM> listener = ram -> {
+				calls.incrementAndGet();
+				if (Thread.holdsLock(provider)) heldMonitor.set(true);
+			};
+
+			provider.addAllocationListener(listener);
+			listeners.add(listener);
+		}
+
+		try {
+			new PackedCollection(SIZE).destroy();
+		} finally {
+			for (int i = 0; i < providers.size(); i++) {
+				providers.get(i).removeAllocationListener(listeners.get(i));
+			}
+		}
+
+		assertTrue("an accounting provider must tell its listeners of the allocation", calls.get() > 0);
+		assertFalse("a listener must not run under its provider's monitor", heldMonitor.get());
 	}
 }

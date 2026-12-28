@@ -35,9 +35,11 @@ import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -270,6 +272,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 
 	/** Releases held back while kernels are still using the memory, by address. */
 	private final ConcurrentHashMap<Long, DeferredRelease<T>> deferred = new ConcurrentHashMap<>();
+
+	/** The listeners told of every block this provider registers; see {@link #addAllocationListener}. */
+	private final List<Consumer<? super T>> allocationListeners = new CopyOnWriteArrayList<>();
 	/** Reference queue populated by the GC when tracked {@link RAM} objects become unreachable. */
 	private ReferenceQueue<T> referenceQueue;
 	/** True while this provider is being destroyed; suppresses further allocations and error logging. */
@@ -1225,11 +1230,62 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * removed, so it may reuse the address for this allocation in between, and that stale
 	 * entry is simply replaced.</p>
 	 *
+	 * <p>Once the block is registered, every {@link #addAllocationListener allocation listener}
+	 * is told of it. A caller must not hold this provider's monitor, so that a listener never
+	 * runs under it; a subclass that registers while holding its monitor calls
+	 * {@link #registerAllocation(RAM)} there and {@link #notifyAllocationListeners(RAM)} once it has
+	 * left the monitor.</p>
+	 *
 	 * @param ram The newly allocated memory block to register
 	 * @return The same {@code ram} instance
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
-	protected synchronized T allocated(T ram) {
+	protected T allocated(T ram) {
+		return notifyAllocationListeners(registerAllocation(ram));
+	}
+
+	/**
+	 * Tells every {@link #addAllocationListener allocation listener} of a block that
+	 * {@link #registerAllocation(RAM)} has recorded. The caller must not hold this provider's monitor.
+	 *
+	 * @param ram the registered block
+	 * @return the same {@code ram} instance
+	 */
+	protected T notifyAllocationListeners(T ram) {
+		allocationListeners.forEach(listener -> listener.accept(ram));
+		return ram;
+	}
+
+	/**
+	 * Adds a listener that is told of every block this provider allocates, once the block is
+	 * registered and counted in {@link #getAllocatedMemory()}. A listener runs on the allocating
+	 * thread, so it can observe the memory in use at the moment each allocation completes, which
+	 * periodic sampling can miss.
+	 *
+	 * @param listener the listener to add
+	 */
+	public void addAllocationListener(Consumer<? super T> listener) {
+		allocationListeners.add(listener);
+	}
+
+	/**
+	 * Removes a listener added with {@link #addAllocationListener}.
+	 *
+	 * @param listener the listener to remove
+	 */
+	public void removeAllocationListener(Consumer<? super T> listener) {
+		allocationListeners.remove(listener);
+	}
+
+	/**
+	 * Records the given block in the allocation map, as {@link #allocated(RAM)} describes,
+	 * without telling the allocation listeners of it.
+	 *
+	 * @param ram The newly allocated memory block to register
+	 * @return The same {@code ram} instance
+	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
+	 */
+	protected synchronized T registerAllocation(T ram) {
 		NativeRef<T> ref = nativeRef(ram);
 
 		if (destroying || destroyed) {

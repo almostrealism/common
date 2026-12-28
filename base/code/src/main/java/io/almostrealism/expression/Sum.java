@@ -863,11 +863,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * for the coefficient-extraction simplification pass.
 	 */
 	private static class Term {
-		/** The scalar multiplier for this term. */
-		private double coefficient;
-
-		/** The multiplier of an integer term, since a double is exact only up to 2^53. */
-		private long exactCoefficient;
+		/**
+		 * The scalar multiplier for this term: a {@link Long} while every gathered coefficient is
+		 * an integer, since a double is exact only up to 2^53, and a {@link Double} otherwise.
+		 */
+		private Number coefficient;
 
 		/** The expression that this term represents (stripped of its coefficient). */
 		private Expression<?> expression;
@@ -879,17 +879,26 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 * @param expression   the expression for this term
 		 */
 		public Term(List<Expression<?>> coefficients, Expression<?> expression) {
+			long exact = 0;
+			double approximate = 0;
+			boolean integer = true;
+
 			for (Expression<?> c : coefficients) {
-				double value = c.doubleValue().getAsDouble();
-				this.coefficient += value;
-				this.exactCoefficient += c.longValue().orElse((long) value);
+				approximate += c.doubleValue().getAsDouble();
+				OptionalLong value = c.longValue();
+				if (value.isPresent()) {
+					exact += value.getAsLong();
+				} else {
+					integer = false;
+				}
 			}
 
+			this.coefficient = integer ? (Number) exact : (Number) approximate;
 			this.expression = expression;
 		}
 
 		/** Returns the scalar coefficient for this term. */
-		public double getCoefficient() { return coefficient; }
+		public double getCoefficient() { return coefficient.doubleValue(); }
 
 		/** Returns the expression for this term, stripped of its coefficient. */
 		public Expression<?> getExpression() { return expression; }
@@ -898,14 +907,14 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 * Produces the final expression for this term by multiplying the expression
 		 * by its coefficient, using floating-point or integer multiplication.
 		 *
-		 * @param fp {@code true} to use the double coefficient, {@code false} for the exact long one
+		 * @param fp {@code true} to multiply by the coefficient as a double, {@code false} as a long
 		 * @return the scaled expression
 		 */
 		public Expression<?> result(boolean fp) {
 			if (fp) {
-				return expression.multiply(coefficient);
+				return expression.multiply(coefficient.doubleValue());
 			} else {
-				return expression.multiply(exactCoefficient);
+				return expression.multiply(coefficient.longValue());
 			}
 		}
 	}
