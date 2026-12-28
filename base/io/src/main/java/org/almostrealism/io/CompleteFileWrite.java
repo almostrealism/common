@@ -131,8 +131,9 @@ public final class CompleteFileWrite {
 
 	/**
 	 * Returns a fresh partial file name beside the target: hidden (it starts with a dot),
-	 * unique, and ending in {@code .part}, so it is never mistaken for the file. It does not contain the target's name, so a target whose name is as long
-	 * as the file system allows can still be written.
+	 * unique, and ending in {@code .part}, so it is never mistaken for the file. It does not
+	 * contain the target's name, so a target whose name is as long as the file system allows
+	 * can still be written.
 	 *
 	 * @return the partial file's path
 	 */

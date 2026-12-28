@@ -69,6 +69,9 @@ public class ContentIndex implements ContentGroups {
 	/** The current entries, or {@code null} when unindexed. */
 	private volatile Snapshot snapshot;
 
+	/** Whether the current entries came from a full walk (see {@link #isComplete()}). */
+	private volatile boolean complete;
+
 	/** How many times what a lookup returns has changed. */
 	private final AtomicLong generation = new AtomicLong();
 
@@ -121,6 +124,7 @@ public class ContentIndex implements ContentGroups {
 	 * @param entries where each identifier's content is
 	 */
 	public synchronized void replace(Map<String, File> entries) {
+		complete = false;
 		publish(entries == null ? null : new Snapshot(
 				entries.entrySet().stream().collect(Collectors.toUnmodifiableMap(
 						Map.Entry::getKey, e -> List.of(e.getValue()))), Map.of()), true);
@@ -330,6 +334,15 @@ public class ContentIndex implements ContentGroups {
 	public boolean isPresent() { return snapshot != null; }
 
 	/**
+	 * Returns whether a full walk has been {@link Builder#install() installed}, so that
+	 * content missing from the index was not in the library when it was walked. An index
+	 * holding only files {@link #put} into it one at a time is present but not complete.
+	 *
+	 * @return {@code true} once a full walk is installed, until the index is replaced or cleared
+	 */
+	public boolean isComplete() { return complete; }
+
+	/**
 	 * Returns how many times what a lookup of this index returns has changed:
 	 * by recording, forgetting or replacing entries, and by a recorded file being
 	 * deleted or restored on disk while the index was not told.
@@ -389,6 +402,9 @@ public class ContentIndex implements ContentGroups {
 
 		/** The canonical form of each recorded path that was recorded in another form. */
 		private final Map<File, File> canonical;
+
+		/** What the index held when this builder was created. */
+		private final Snapshot before = ContentIndex.this.snapshot;
 
 		/**
 		 * Creates a builder holding a copy of the given snapshot.
@@ -479,13 +495,33 @@ public class ContentIndex implements ContentGroups {
 
 		/**
 		 * Replaces the index this builder came from with what has been recorded,
-		 * and records that the index moved on.
+		 * and records that the index moved on. A file {@link ContentIndex#put} into the
+		 * index since this builder was created is kept, because the walk may have passed
+		 * its folder before it was written.
 		 *
 		 * @return the number of identifiers indexed
 		 */
 		public int install() {
-			publish(snapshot(), true);
-			return paths.size();
+			synchronized (ContentIndex.this) {
+				keepAddedSince();
+				complete = true;
+				publish(snapshot(), true);
+				return paths.size();
+			}
+		}
+
+		/** Records the files indexed since this builder was created that it has not recorded itself. */
+		private void keepAddedSince() {
+			Snapshot current = ContentIndex.this.snapshot;
+			if (current == null || current == before) return;
+
+			current.paths().forEach((identifier, files) -> {
+				List<File> earlier = before == null ? List.of() : before.paths().getOrDefault(identifier, List.of());
+				files.stream().filter(file -> !earlier.contains(file))
+						.filter(file -> !paths.getOrDefault(identifier, List.of()).contains(file))
+						.filter(file -> indexable(identifier, file))
+						.forEach(file -> place(identifier, file));
+			});
 		}
 
 		/**

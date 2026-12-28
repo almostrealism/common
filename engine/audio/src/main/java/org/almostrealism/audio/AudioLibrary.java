@@ -574,6 +574,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Indexes the tree as {@link #indexFiles()} does, unless a {@link #refresh()} or an
+	 * earlier call has already walked it, so that a lookup answered only from the index
+	 * ({@link #confirmedFileFor(String)}) finds what was in the library when it was opened.
+	 * Files added since are found once they are given to {@link #indexFile(File)}.
+	 */
+	public void ensureIndexed() {
+		files.ensureIndexed();
+	}
+
+	/**
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
 	 * for a large library is many minutes away. An unreadable file indexes nothing.
