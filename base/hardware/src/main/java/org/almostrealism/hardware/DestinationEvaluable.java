@@ -299,11 +299,15 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 	 * </ol>
 	 *
 	 * <p>For element-wise strategy, arguments must be {@link MemoryBank}s with matching counts.
-	 * The operation is called as: {@code result[i] = operation.evaluate(args[0].get(i), args[1].get(i), ...)}.</p>
+	 * The operation is called as: {@code result[i] = operation.evaluate(args[0].get(i), args[1].get(i), ...)}.
+	 * Each result must fill its element exactly, so a destination of the wrong size is refused
+	 * rather than partly written.</p>
 	 *
 	 * @param args The input arguments (typically {@link MemoryBank}s for element-wise evaluation)
 	 * @return The destination bank containing the results
 	 * @throws HardwareException if evaluation fails
+	 * @throws IllegalArgumentException if a result of the element-wise strategy does not have the
+	 *                                  size of an element of the destination
 	 */
 	@Override
 	public T evaluate(Object... args) {
@@ -327,6 +331,11 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 
 					r = operation.evaluate(o);
 					if (r == null) r = replaceNull(o);
+
+					if (r != null && r.getMemLength() != destination.getAtomicMemLength()) {
+						throw new IllegalArgumentException("A result of " + r.getMemLength() + " values does not fill element " +
+								i + " of a destination whose elements hold " + destination.getAtomicMemLength());
+					}
 
 					destination.set(i, r);
 				} catch (UnsupportedOperationException e) {

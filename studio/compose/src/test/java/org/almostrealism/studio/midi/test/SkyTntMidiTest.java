@@ -814,6 +814,23 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * Verifies that a top-k limit and a filter excluding every other track, the most separate
+	 * ranges a filter can exclude, apply together: the limit chooses among the permitted tracks.
+	 */
+	@Test(timeout = 120000)
+	public void generateRespectsAlternatingTracksWithTopK() {
+		SkyTntMidi model = buildSyntheticModel(new Random(67), new Random(71));
+		int[] odd = IntStream.range(0, SkyTntTokenizerV2.TRACK_RANGE)
+				.filter(track -> track % 2 == 1).toArray();
+		int[][] prompt = bosPrompt(model.getConfig());
+		int[][] output = model.generate(prompt, 6, SkyTntMidi.DEFAULT_TEMPERATURE, 1.0,
+				SkyTntMidi.DEFAULT_TOP_K, odd, true);
+
+		Assert.assertTrue("nothing was generated", output.length > prompt.length);
+		assertGeneratedTracksWithin(output, prompt.length, odd);
+	}
+
+	/**
 	 * Verifies that passing {@code null} as the track filter preserves the
 	 * legacy (no-filter) behaviour, producing the same token sequence as the
 	 * legacy overload when called with identical RNG state.

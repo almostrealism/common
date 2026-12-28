@@ -66,31 +66,6 @@ import java.util.function.Supplier;
 public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeatures, ConsoleFeatures {
 
 	/**
-	 * Creates a cellular layer with learnable weights, some of which it owns, and an explicit
-	 * setup operation.
-	 *
-	 * <p>Declared abstractly so that the convolutions below can wire their weights into the layer,
-	 * and the 2-D ones can also give it the filters and biases they allocate. The default
-	 * implementation lives on {@link LayerFeatures}.</p>
-	 *
-	 * @param name         a human-readable label for the layer
-	 * @param inputShape   the expected input shape
-	 * @param outputShape  the shape produced by the operator
-	 * @param operator     the differentiable forward operator
-	 * @param weights      the learnable parameter collections
-	 * @param owned        those of the weights the layer releases when it is destroyed
-	 * @param setup        the setup operation to run before the first forward pass
-	 * @param requirements optional compute requirements
-	 * @return the constructed {@link CellularLayer}
-	 */
-	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-						Factor<PackedCollection> operator,
-						List<PackedCollection> weights,
-						List<PackedCollection> owned,
-						Supplier<Runnable> setup,
-						ComputeRequirement... requirements);
-
-	/**
 	 * Creates a padding block that embeds the input at a given position within a larger shape.
 	 * Declared abstractly so {@link #convolution2d(TraversalPolicy, int, int, int, boolean,
 	 * ComputeRequirement...) convolution2d} can wrap its kernel in a pad block when padding is
@@ -983,9 +958,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		PackedCollection destination = result.reshape(shape(channels, vSize)).traverse(1);
 
 		CollectionProducer v = cp(direction);
-		CollectionProducer norm = sqrt(v.multiply(v).sum());
-
-		return a(cp(destination), v.multiply(cp(magnitude).divide(norm.add(c(1e-12)))));
+		return a(cp(destination), v.multiply(cp(magnitude).divide(v.magnitude().add(c(1e-12)))));
 	}
 
 	/**

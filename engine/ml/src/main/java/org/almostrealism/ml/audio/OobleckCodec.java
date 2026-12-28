@@ -182,6 +182,10 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * ({@code <half>.layers.1} onwards) and the output projection, whose Snake activation and
 	 * convolution are keyed by the two layer indices after the last stage.
 	 *
+	 * <p>The subclasses chain their half while they are constructed, so if a layer cannot be built,
+	 * for example because its weight is missing, no caller holds this block. It is destroyed before
+	 * the failure propagates, which releases the effective weights of the layers already added.</p>
+	 *
 	 * @param half        weight key prefix of the half
 	 * @param width       the input projection's width
 	 * @param stageWidths the width of each stage's output
@@ -192,13 +196,17 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	private void addHalf(String half, int width, int[] stageWidths, int[] strides, StageBuilder stage,
 						 int outputWidth, ProjectionBuilder output) {
-		add(buildInputProjection(getOutputShape(), width, half + ".layers.0"));
-		for (int i = 0; i < strides.length; i++) {
-			add(stage.build(getOutputShape(), stageWidths[i], strides[i], half + ".layers." + (i + 1)));
-		}
+		Destroyable.initialize(this, codec -> {
+			codec.add(buildInputProjection(codec.getOutputShape(), width, half + ".layers.0"));
+			for (int i = 0; i < strides.length; i++) {
+				codec.add(stage.build(codec.getOutputShape(), stageWidths[i], strides[i],
+						half + ".layers." + (i + 1)));
+			}
 
-		int next = strides.length + 1;
-		add(output.build(getOutputShape(), outputWidth, half + ".layers." + next, half + ".layers." + (next + 1)));
+			int next = strides.length + 1;
+			codec.add(output.build(codec.getOutputShape(), outputWidth,
+					half + ".layers." + next, half + ".layers." + (next + 1)));
+		});
 	}
 
 	/**

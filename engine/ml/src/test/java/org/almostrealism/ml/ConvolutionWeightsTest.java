@@ -18,20 +18,24 @@ package org.almostrealism.ml;
 
 import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.ConvolutionWeights;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Tests of {@link ConvolutionWeights} read from a weight group: stored filters, filters computed
  * from a weight-normalised magnitude and direction, the optional bias, and rejection of groups
  * and shapes that do not describe a convolution.
  */
-public class ConvolutionWeightsTest extends TestSuiteBase {
+public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Stored filters are used as they are, and a flat bias is viewed as one value per output channel. */
 	@Test(timeout = 60000)
@@ -113,6 +117,30 @@ public class ConvolutionWeightsTest extends TestSuiteBase {
 		map.put("up.bias", pack(7, 8));
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> ConvolutionWeights.transposed(new StateDictionary(map), "up"));
+	}
+
+	/**
+	 * When weight-normalised parameters do not fit together, because the magnitude does not hold
+	 * one value per channel or the bias does not match, the filters already allocated for them are
+	 * released: nobody holds the object whose construction failed.
+	 */
+	@Test(timeout = 60000)
+	public void rejectedNormalisedGroupsReleaseTheirFilters() {
+		Map<String, PackedCollection> wrongMagnitude = new HashMap<>();
+		wrongMagnitude.put("conv.weight_g", pack(2, 3, 4));
+		wrongMagnitude.put("conv.weight_v", pack(3, 4, 0, 5).reshape(2, 1, 2));
+
+		Map<String, PackedCollection> wrongBias = new HashMap<>();
+		wrongBias.put("conv.weight_g", pack(2, 3).reshape(2, 1, 1));
+		wrongBias.put("conv.weight_v", pack(3, 4, 0, 5).reshape(2, 1, 2));
+		wrongBias.put("conv.bias", pack(1, 2, 3));
+
+		for (Map<String, PackedCollection> map : List.of(wrongMagnitude, wrongBias)) {
+			StateDictionary dict = new StateDictionary(map);
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			Assert.assertThrows(IllegalArgumentException.class, () -> new ConvolutionWeights(dict, "conv"));
+			Assert.assertEquals(map.keySet() + " left memory allocated", 0, allocatedSince(baseline));
+		}
 	}
 
 	/**

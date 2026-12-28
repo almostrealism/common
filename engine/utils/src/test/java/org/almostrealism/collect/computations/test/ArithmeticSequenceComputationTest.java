@@ -617,6 +617,30 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A destination that does not hold exactly one sequence is evaluated element by element: a bank
+	 * whose elements each hold one receives it in every element, and one whose elements are longer
+	 * or shorter is refused rather than partly written.
+	 */
+	@Test(timeout = 30000)
+	public void refusesADestinationWhoseElementsItDoesNotFill() {
+		Evaluable<PackedCollection> sequence = new ArithmeticSequenceComputation(shape(6), true, 3.0, 2.0).get();
+
+		try (PackedCollection bank = new PackedCollection(shape(2, 6).traverse(1));
+			 PackedCollection longer = new PackedCollection(7);
+			 PackedCollection shorter = new PackedCollection(5)) {
+			new DestinationEvaluable<>(sequence, bank).evaluate();
+			for (int i = 0; i < 12; i++) {
+				assertEquals(3.0 + 2.0 * (i % 6), bank.toDouble(i));
+			}
+
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new DestinationEvaluable<>(sequence, longer).evaluate());
+			Assert.assertThrows(IllegalArgumentException.class,
+					() -> new DestinationEvaluable<>(sequence, shorter).evaluate());
+		}
+	}
+
+	/**
 	 * The host evaluable sizes a destination exactly as the computation itself does, for a
 	 * fixed and for a dynamic count, so the two evaluables of one sequence cannot disagree on
 	 * a destination; and it refuses a destination whose length differs from one sequence.

@@ -17,7 +17,6 @@
 package org.almostrealism.studio.midi;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
@@ -211,13 +210,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	private PackedCollection permittedLogits;
 
 	/**
-	 * One flag per vocabulary entry, zero for the tokens the filters of the running generation
-	 * exclude from every event, shape {@code [vocabSize]}.
-	 */
-	@Owned(order = 2)
-	private PackedCollection permittedTokens;
-
-	/**
 	 * Scalar position for the main transformer KV cache, which the {@link EventGenerator}
 	 * advances by one for each event {@code net} processes.
 	 */
@@ -335,7 +327,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.netInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.netTokenInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.permittedLogits = new PackedCollection(config.vocabSize);
-		this.permittedTokens = new PackedCollection(config.vocabSize);
 		this.netKeyCaches = keyValueCaches(config.netLayers);
 		this.netValueCaches = keyValueCaches(config.netLayers);
 		this.netTokenKeyCaches = keyValueCaches(config.netTokenLayers);
@@ -496,19 +487,21 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	/**
 	 * Compiles the operation that copies the most recent {@code net_token} logits into
 	 * {@link #permittedLogits}, suppressing those a step may not sample. It is given the token IDs
-	 * the step permits, of which it reads the first and the last (see {@link #candidates(Producer)}).
+	 * the step permits, of which it reads the first and the last (see {@link #candidates}).
 	 *
-	 * @param topK the top-k limit (0 or negative for none)
+	 * @param topK     the top-k limit (0 or negative for none)
+	 * @param excluded the IDs of the tokens the filters of the generation exclude from every event,
+	 *                 in ascending order, possibly none
 	 * @return the filter, which the caller owns
 	 */
-	private AutoregressiveModel.TokenLoader<int[]> logitsFilter(int topK) {
+	private AutoregressiveModel.TokenLoader<int[]> logitsFilter(int topK, int[] excluded) {
 		boolean limited = topK > 0 && topK < config.vocabSize;
 		return AutoregressiveModel.tokenLoader(permittedLogits, 2,
 				(ids, limits) -> {
 					int first = ids[0], last = ids[ids.length - 1];
 					limits.fill(first, last);
 				},
-				limits -> limited ? largestCandidates(topK, limits) : candidates(limits));
+				limits -> limited ? largestCandidates(topK, limits, excluded) : candidates(limits, excluded));
 	}
 
 	/**
@@ -517,7 +510,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * state by the token transformer ({@code net_token}), one token at a time.
 	 */
 	private final class EventGenerator extends AutoregressiveModel<int[]> {
-		/** The filter of the logits every token is sampled from, compiled for this top-k limit. */
+		/**
+		 * The filter of the logits every token is sampled from, compiled for the top-k limit and
+		 * the token filters of this generation.
+		 */
 		private TokenLoader<int[]> logitsFilter;
 
 		/** The vocabulary positions of the permitted tracks, or {@code null} for every track. */
@@ -544,11 +540,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			super(netPosition, temperature);
 			this.allowedTrackTokens = allowedTrackTokens;
 			this.disablePatchChange = disablePatchChange;
-			Destroyable.initialize(this, generator -> {
-				Destroyable.runOnce(Process.optimized(
-						a("Permitted Tokens", cp(permittedTokens), permitting(excludedTokens()))).get());
-				logitsFilter = logitsFilter(topK);
-			});
+			Destroyable.initialize(this, generator ->
+					generator.logitsFilter = logitsFilter(topK, generator.excludedTokens()));
 		}
 
 		/** Releases the logits filter, then the operations every generator compiles. */
@@ -979,38 +972,42 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * The most recent {@code net_token} logits, with a large negative value in place of every
 	 * logit that is not a candidate at a step. The tokenizer permits one contiguous range of
 	 * token IDs at each step, so a token is a candidate when its ID is in that range and the
-	 * filters of the generation do not exclude it (see {@link #permittedTokens}).
+	 * filters of the generation do not exclude it (see {@link #permitting(int[])}).
 	 *
-	 * @param limits the first and the last token ID of the range
+	 * @param limits   the first and the last token ID of the range
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
 	 * @return the filtered logits, shape {@code [vocabSize]}
 	 */
-	private CollectionProducer candidates(Producer<PackedCollection> limits) {
+	private CollectionProducer candidates(Producer<PackedCollection> limits, int[] excluded) {
 		TraversalPolicy vocabulary = shape(config.vocabSize);
 		CollectionProducer ids = integers(0, config.vocabSize);
 		CollectionProducer logits = cp(netTokenCompiledModel.getOutput()).reshape(vocabulary);
 		CollectionProducer candidate = greaterThanOrEqual(ids, c(limits, 0))
 				.and(lessThanOrEqual(ids, c(limits, 1)))
-				.and(cp(permittedTokens));
-		return greaterThan(candidate, c(0.0), logits, c(-1e9));
+				.and(permitting(excluded));
+		return greaterThan(candidate, c(0.0), logits, c(-MASKED_LOGIT_PENALTY));
 	}
 
 	/**
-	 * The {@link #candidates(Producer)}, with a large negative value in place of every one that is
+	 * The {@link #candidates}, with a large negative value in place of every one that is
 	 * not among the {@code k} largest, which {@link #largestMask(Producer, int)} marks.
 	 *
-	 * @param k      the number of candidates to keep
-	 * @param limits the first and the last token ID of the range
+	 * @param k        the number of candidates to keep
+	 * @param limits   the first and the last token ID of the range
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
 	 * @return the filtered logits, shape {@code [vocabSize]}
 	 */
-	private CollectionProducer largestCandidates(int k, Producer<PackedCollection> limits) {
-		CollectionProducer candidates = candidates(limits);
-		return greaterThan(largestMask(candidates, k), c(0.0), candidates, c(-1e9));
+	private CollectionProducer largestCandidates(int k, Producer<PackedCollection> limits, int[] excluded) {
+		CollectionProducer candidates = candidates(limits, excluded);
+		return greaterThan(largestMask(candidates, k), c(0.0), candidates, c(-MASKED_LOGIT_PENALTY));
 	}
 
 	/**
-	 * The {@link #permittedTokens} flags of a generation: zero for every excluded token and one for
-	 * every other. Consecutive excluded IDs are compared as one range, so the computation has two
-	 * comparisons for each run of them, however many tokens a run holds.
+	 * One flag per vocabulary entry for the filters of a generation: zero for every excluded token
+	 * and one for every other. The flags are part of the graph of the {@link #logitsFilter filter}
+	 * that reads them, so whether they are computed once into a buffer or compared at every step
+	 * is the optimizer's decision. Consecutive excluded IDs are compared as one range, so the
+	 * computation has two comparisons for each run of them, however many tokens a run holds.
 	 *
 	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
 	 * @return the flags, shape {@code [vocabSize]}
@@ -1120,7 +1117,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 * Reports whether {@code token} is one of {@code validIds}.
 	 *
 	 * <p>Used to check every sampled token against the mask that produced it.
-	 * {@link #candidates(Producer)} sets every disallowed position to a large negative
+	 * {@link #candidates} sets every disallowed position to a large negative
 	 * logit before sampling, so a sample is found here unless the logits were invalid
 	 * (not a number, for example), in which case generation fails rather than
 	 * continuing from a token the event cannot hold.</p>

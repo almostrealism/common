@@ -30,7 +30,6 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Factory interface for normalization layers.
@@ -78,31 +77,6 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Factor<PackedCollection> operator,
 						List<PackedCollection> weights,
-						ComputeRequirement... requirements);
-
-	/**
-	 * Creates a cellular layer with learnable weights, some of which it owns, and an explicit
-	 * setup operation.
-	 *
-	 * <p>Declared abstractly so that the normalizations below can wire scale-initialisation
-	 * operations into the layer, and give it the parameters they allocate. The default
-	 * implementation lives on {@link LayerFeatures}.</p>
-	 *
-	 * @param name         a human-readable label for the layer
-	 * @param inputShape   the expected input shape
-	 * @param outputShape  the shape produced by the operator
-	 * @param operator     the differentiable forward operator
-	 * @param weights      the learnable parameter collections
-	 * @param owned        those of the weights the layer releases when it is destroyed
-	 * @param setup        the setup operation to run before the first forward pass
-	 * @param requirements optional compute requirements
-	 * @return the constructed {@link CellularLayer}
-	 */
-	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-						Factor<PackedCollection> operator,
-						List<PackedCollection> weights,
-						List<PackedCollection> owned,
-						Supplier<Runnable> setup,
 						ComputeRequirement... requirements);
 
 	/**

@@ -17,6 +17,8 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
@@ -33,6 +35,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -359,6 +362,36 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		Assert.assertEquals(Set.of(), blocksSince(baseline));
 
 		for (PackedCollection supplied : List.of(g, v, bias)) {
+			Assert.assertFalse(supplied.isDestroyed());
+			supplied.destroy();
+		}
+	}
+
+	/**
+	 * A learnable Snake activation owns the per-element tensors it broadcasts its per-channel
+	 * parameters into: destroying it, whether or not its setup has run, leaves no allocation behind
+	 * and does not touch the parameters it was given.
+	 */
+	@Test(timeout = 60000)
+	public void snakeReleasesItsBroadcastParameters() {
+		PackedCollection alpha = filled(SIZE);
+		PackedCollection beta = filled(SIZE);
+		TraversalPolicy inputShape = shape(1, SIZE, 8);
+		snake(inputShape, alpha, beta).destroy();
+
+		for (boolean initialize : new boolean[] { false, true }) {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			CellularLayer layer = snake(inputShape, alpha, beta);
+			Assert.assertFalse(blocksSince(baseline).isEmpty());
+
+			if (initialize) Destroyable.runOnce(Process.optimized(layer.setup()).get());
+
+			layer.destroy();
+			Assert.assertEquals("initialize=" + initialize, 0, settledAllocatedSince(baseline, 0, 2000));
+			Reference.reachabilityFence(layer);
+		}
+
+		for (PackedCollection supplied : List.of(alpha, beta)) {
 			Assert.assertFalse(supplied.isDestroyed());
 			supplied.destroy();
 		}

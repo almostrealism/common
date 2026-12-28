@@ -409,8 +409,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param outputShape  the shape produced by the operator
 	 * @param operator     the differentiable forward operator
 	 * @param weights      the learnable parameter collections
-	 * @param owned        those of the weights the layer releases when it is destroyed; the
-	 *                     others belong to whoever supplied them, and outlive the layer
+	 * @param owned        the weights, or other state only this layer uses, that the layer releases
+	 *                     when it is destroyed; the other weights belong to whoever supplied
+	 *                     them, and outlive the layer
 	 * @param setup        the setup operation to run before the first forward pass
 	 * @param requirements optional compute requirements
 	 * @return the constructed {@link CellularLayer}
@@ -468,8 +469,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param forward      the forward-pass cell
 	 * @param backward     the backward-pass gradient propagation strategy
 	 * @param weights      the learnable parameter collections
-	 * @param owned        those of the weights the layer releases when it is destroyed; the
-	 *                     others belong to whoever supplied them, and outlive the layer
+	 * @param owned        the weights, or other state only this layer uses, that the layer releases
+	 *                     when it is destroyed; the other weights belong to whoever supplied
+	 *                     them, and outlive the layer
 	 * @param setup        the setup operation to run before the first forward pass
 	 * @param requirements optional compute requirements
 	 * @return the fully initialised {@link CellularLayer}

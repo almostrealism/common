@@ -23,8 +23,11 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.GeometryFeatures;
+import org.almostrealism.hardware.OperationList;
 
+import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Factory interface for creating activation function layers.
@@ -70,6 +73,32 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 */
 	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Factor<PackedCollection> operator, ComputeRequirement... requirements);
+
+	/**
+	 * Creates a cellular layer with learnable weights, that owns the collections which were
+	 * allocated for it, and an explicit setup operation.
+	 *
+	 * <p>Declared abstractly so that the activations below, and the convolutions and normalizations
+	 * of the interfaces that extend this one, can give a layer what they allocate for it and compute
+	 * the values during its setup. The default implementation lives on {@link LayerFeatures}.</p>
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the operator
+	 * @param operator     the differentiable forward operator
+	 * @param weights      the learnable parameter collections
+	 * @param owned        the weights, or other state only this layer uses, that it releases when
+	 *                     it is destroyed
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the constructed {@link CellularLayer}
+	 */
+	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+						Factor<PackedCollection> operator,
+						List<PackedCollection> weights,
+						List<PackedCollection> owned,
+						Supplier<Runnable> setup,
+						ComputeRequirement... requirements);
 
 	/**
 	 * Creates a Softmax activation layer factory.
@@ -530,9 +559,11 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * <p>For input shape (batch, channels, length), alpha and beta should have shape (channels,).
 	 * The activation is applied element-wise with channel-specific parameters.</p>
 	 *
-	 * <p>This implementation precomputes the broadcasted alpha/beta tensors to avoid
+	 * <p>The alpha and beta tensors broadcast to the input shape are precomputed to avoid
 	 * creating large expression trees during compilation, which significantly improves
-	 * compilation performance for long sequences.</p>
+	 * compilation performance for long sequences. The layer owns both: its setup computes them
+	 * from {@code alpha} and {@code beta}, which are borrowed and must still hold their values
+	 * then, and destroying the layer releases them.</p>
 	 *
 	 * @param shape Input shape, typically (batch, channels, length)
 	 * @param alpha Per-channel frequency parameter, shape (channels,)
@@ -546,17 +577,15 @@ public interface ActivationFeatures extends GeometryFeatures {
 		int seqLen = shape.length(2);
 		int batch = shape.length(0);
 
-		// Precompute broadcasted alpha and beta tensors to avoid creating large
-		// expression trees during compilation. This is much faster than using
-		// repeat() chains in the expression graph for long sequences.
 		PackedCollection alphaExpanded = new PackedCollection(shape(batch, channels, seqLen));
 		PackedCollection betaExpanded = new PackedCollection(shape(batch, channels, seqLen));
 
 		CollectionProducer channelIndex = mod(
 				floor(integers(0, batch * channels * seqLen).divide(c((double) seqLen))),
 				c((double) channels));
-		a(cp(alphaExpanded), c(alphaExpanded.getShape(), cp(alpha), channelIndex)).get().run();
-		a(cp(betaExpanded), c(betaExpanded.getShape(), cp(beta), channelIndex)).get().run();
+		OperationList setup = new OperationList("Snake Parameter Expansion");
+		setup.add(a(cp(alphaExpanded), c(alphaExpanded.getShape(), cp(alpha), channelIndex)));
+		setup.add(a(cp(betaExpanded), c(betaExpanded.getShape(), cp(beta), channelIndex)));
 
 		return layer("snakeLearnable", shape, shape, input -> {
 			CollectionProducer x = c(input);
@@ -569,6 +598,6 @@ public interface ActivationFeatures extends GeometryFeatures {
 			CollectionProducer sinPart = sin(x.multiply(alphaBC));
 			CollectionProducer sinSquared = pow(sinPart, c(2.0));
 			return x.add(sinSquared.divide(betaBC)).traverseEach();
-		}, requirements);
+		}, List.of(), List.of(alphaExpanded, betaExpanded), setup, requirements);
 	}
 }

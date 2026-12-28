@@ -54,14 +54,14 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 	private final int outputAxis;
 
 	/** The bias, shaped {@code [outputChannels]}, or null. */
-	private final PackedCollection bias;
+	private PackedCollection bias;
 
 	/** The filters this object created from a weight-normalised form, or null if it created none. */
 	@Owned
 	private PackedCollection resolved;
 
 	/** The operation that computes {@link #resolved} from its weight-normalised form, or null. */
-	private final Supplier<Runnable> normalization;
+	private Supplier<Runnable> normalization;
 
 	/**
 	 * Creates the parameters of one convolution from filters and a bias the caller owns.
@@ -74,7 +74,6 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 	public ConvolutionWeights(PackedCollection weight, PackedCollection bias) {
 		this.weight = weight;
 		this.outputAxis = 0;
-		this.normalization = null;
 		this.bias = matchingBias(bias);
 	}
 
@@ -114,25 +113,20 @@ public class ConvolutionWeights implements Setup, Destroyable, LayerFeatures {
 
 		if (weights.containsKey(prefix + ".weight")) {
 			this.weight = weights.require(prefix + ".weight");
-			this.normalization = null;
-		} else {
-			PackedCollection magnitude = weights.require(prefix + ".weight_g");
-			PackedCollection direction = weights.require(prefix + ".weight_v");
-			this.resolved = new PackedCollection(direction.getShape());
-			resolved.clear();
-			this.weight = resolved;
-			this.normalization = weightNorm(magnitude, direction, resolved);
+			this.bias = matchingBias(weights.get(prefix + ".bias"));
+			return;
 		}
 
-		PackedCollection matched;
-		try {
-			matched = matchingBias(weights.get(prefix + ".bias"));
-		} catch (RuntimeException e) {
-			destroy();
-			throw e;
-		}
+		PackedCollection magnitude = weights.require(prefix + ".weight_g");
+		PackedCollection direction = weights.require(prefix + ".weight_v");
+		this.resolved = new PackedCollection(direction.getShape());
+		this.weight = resolved;
 
-		this.bias = matched;
+		Destroyable.initialize(this, conv -> {
+			conv.resolved.clear();
+			conv.normalization = weightNorm(magnitude, direction, conv.resolved);
+			conv.bias = matchingBias(weights.get(prefix + ".bias"));
+		});
 	}
 
 	/**
