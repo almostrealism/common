@@ -70,21 +70,6 @@ public class TestHidingAuditTest extends TestSuiteBase {
             + "    }\n"
             + "}\n");
 
-    /**
-     * A consumer test with a test depth, an integer dimension and a tolerance,
-     * the three values the audit once extracted with {@code grep -oP}.
-     */
-    private static final String TUNED_TEST_BASE =
-            "public class ExampleTest {\n"
-            + "    @Test\n"
-            + "    @TestDepth(2)\n"
-            + "    public void valuesMatch() {\n"
-            + "        int size = 64;\n"
-            + "        double tolerance = 0.001;\n"
-            + "        assertEquals(2, 1 + 1, tolerance);\n"
-            + "    }\n"
-            + "}\n";
-
     /** Temp directories created during tests; cleaned up by {@link #cleanup}. */
     private final List<Path> tempDirs = new ArrayList<>();
 
@@ -365,6 +350,22 @@ public class TestHidingAuditTest extends TestSuiteBase {
             assertTrue(audit.passes(noopLogger()));
         }
     }
+
+    /**
+     * A consumer test with a test depth, an integer dimension and a tolerance,
+     * the three values the audit once extracted with {@code grep -oP}. It is
+     * declared beside the only test that uses it.
+     */
+    private static final String TUNED_TEST_BASE =
+            "public class ExampleTest {\n"
+            + "    @Test\n"
+            + "    @TestDepth(2)\n"
+            + "    public void valuesMatch() {\n"
+            + "        int size = 64;\n"
+            + "        double tolerance = 0.001;\n"
+            + "        assertEquals(2, 1 + 1, tolerance);\n"
+            + "    }\n"
+            + "}\n";
 
     /**
      * The real audit script detects each of the three patterns it once

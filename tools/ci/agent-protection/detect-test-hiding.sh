@@ -81,6 +81,12 @@ set -eEuo pipefail
 # made. Callers (CI's test-integrity-check and the job harness's
 # TestHidingAudit) treat every exit code other than 0 and 2 as "the audit
 # could not run" and stop the change without blaming its tests.
+#
+# Because errtrace carries the trap into command substitutions, a substitution
+# whose failure the script handles itself (`if ! X=$(cmd)`) writes its command
+# as `$(cmd || exit $?)`: the status still reaches the `if`, but the trap does
+# not fire inside the subshell and print an AUDIT FAILED message for a failure
+# that is expected (no MERGE_HEAD outside a merge) or reported separately.
 AUDIT_FAILED_EXIT_CODE=3
 
 audit_failed() {
@@ -150,7 +156,7 @@ fi
 # later edits to the agent's branch. A merge-base that cannot be
 # computed is treated as "nothing can be checked", the same fail-closed
 # posture the diff-unavailable case below already takes.
-if ! MERGE_BASE=$(git merge-base "$BASE_BRANCH" HEAD 2>&1); then
+if ! MERGE_BASE=$(git merge-base "$BASE_BRANCH" HEAD 2>&1 || exit $?); then
     echo "Cannot compute merge-base of ${BASE_BRANCH} and HEAD — the branch cannot be checked:" >&2
     echo "$MERGE_BASE" >&2
 
@@ -192,7 +198,7 @@ fi
 # escape the audit. When the merge is of anything else, fall back to the
 # merge-base, which attributes every incoming change to the agent (the
 # safe over-reporting direction).
-if MERGE_HEAD_SHA=$(git rev-parse -q --verify "MERGE_HEAD^{commit}" 2>/dev/null) \
+if MERGE_HEAD_SHA=$(git rev-parse -q --verify "MERGE_HEAD^{commit}" 2>/dev/null || exit $?) \
         && git merge-base --is-ancestor "$MERGE_HEAD_SHA" "$BASE_BRANCH" 2>/dev/null; then
     COMPARE_BASE="$MERGE_HEAD_SHA"
     echo "Merge of ${BASE_BRANCH} in progress — auditing the working tree against the merged-in base ${COMPARE_BASE}."
@@ -209,7 +215,7 @@ fi
 # the tree or the lookup itself failed, so the probe cannot tell them apart. A listing failure is treated the
 # same as the diff-unavailable case above: no evidence is a reason to
 # stop, not a reason to report a clean audit.
-if ! COMPARE_BASE_FILE_LIST=$(git ls-tree -r --name-only "$COMPARE_BASE" 2>&1); then
+if ! COMPARE_BASE_FILE_LIST=$(git ls-tree -r --name-only "$COMPARE_BASE" 2>&1 || exit $?); then
     echo "Cannot list files at comparison base ${COMPARE_BASE} — the branch cannot be checked:" >&2
     echo "$COMPARE_BASE_FILE_LIST" >&2
 
