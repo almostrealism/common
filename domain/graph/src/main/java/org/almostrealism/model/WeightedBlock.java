@@ -37,10 +37,10 @@ import java.util.function.Supplier;
  * {@link #setup()}, ahead of the setup of its children, and releases them when it is
  * {@link #destroy() destroyed}.
  *
- * <p>Only what the block creates or is given to own belongs to it. A weight a caller already holds, such as a
- * checkpoint tensor, is passed to the layers directly and stays the caller's, and state that
- * outlives one forward pass, such as an attention cache, is allocated and owned by the caller of
- * the model that reads it.</p>
+ * <p>Only what the block creates or is given to own belongs to it. A weight a caller already
+ * holds, such as a checkpoint tensor, is passed to the layers directly and stays the caller's, and
+ * state that outlives one forward pass, such as an attention cache, is allocated and owned by the
+ * caller of the model that reads it.</p>
  */
 public class WeightedBlock extends SequentialBlock {
 	/** The weights created through {@link #weight} and the parts given to {@link #own}, in order. */

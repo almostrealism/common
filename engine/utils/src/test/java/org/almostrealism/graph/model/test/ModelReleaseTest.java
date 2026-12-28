@@ -219,7 +219,8 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 	/**
 	 * Every use of a destroyed {@link SequentialBlock} fails rather than being taken for the use
 	 * of an empty one: reading, setting or pushing through the receptor of its forward and
-	 * backward cells, and asking for its first or last child.
+	 * backward cells, asking for its children or its output shape, setting it up, and configuring
+	 * its children.
 	 */
 	@Test(timeout = 60000)
 	public void destroyedBlockRejectsUse() {
@@ -233,6 +234,12 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 		Assert.assertThrows(IllegalStateException.class, backward::getReceptor);
 		Assert.assertThrows(IllegalStateException.class, block::firstBlock);
 		Assert.assertThrows(IllegalStateException.class, block::lastBlock);
+		Assert.assertThrows(IllegalStateException.class, block::getBlocks);
+		Assert.assertThrows(IllegalStateException.class, block::getOutputShape);
+		Assert.assertThrows(IllegalStateException.class, block::setup);
+		Assert.assertThrows(IllegalStateException.class, () -> block.setInputTracking(true));
+		Assert.assertThrows(IllegalStateException.class, () -> block.setParameterUpdate(null));
+		Assert.assertThrows(IllegalStateException.class, () -> block.setComputeRequirements(List.of()));
 		Assert.assertThrows(IllegalStateException.class, () -> forward.setReceptor(in -> null));
 		Assert.assertThrows(IllegalStateException.class, () -> forward.push(c(1.0)));
 		Assert.assertThrows(IllegalStateException.class, () -> backward.push(c(1.0)));

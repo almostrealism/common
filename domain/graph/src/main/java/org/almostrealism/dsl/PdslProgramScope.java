@@ -32,7 +32,8 @@ import java.util.Set;
  * {@code config}, {@code data} or {@code state} block), which also holds the state that every
  * layer interpreted during the build shares: the compute requirements the caller asked for, the
  * layers currently under construction, outermost first, the branches already consumed as a
- * {@code scaled_dot_product} operand, and the blocks the caller supplied as arguments. Every other scope of the build reaches it through {@link PdslEnvironment#programScope()}.
+ * {@code scaled_dot_product} operand, and the blocks the caller supplied as arguments. Every
+ * other scope of the build reaches it through {@link PdslEnvironment#programScope()}.
  */
 final class PdslProgramScope extends PdslEnvironment {
 	/** Compute requirements applied to every layer the build constructs; empty for none. */
@@ -47,11 +48,13 @@ final class PdslProgramScope extends PdslEnvironment {
 	 */
 	private final Set<Block> consumedBranchOperands =
 			Collections.newSetFromMap(new IdentityHashMap<>());
+
 	/**
 	 * The blocks the caller of the build supplied as arguments, identified by reference. They
 	 * belong to the caller, so a block that places one as a stage borrows it rather than owning it.
 	 */
 	private final Set<Block> argumentBlocks = Collections.newSetFromMap(new IdentityHashMap<>());
+
 	/** Creates the program scope of an evaluation that builds no block, with no arguments. */
 	PdslProgramScope() {
 		this(Collections.emptyList());

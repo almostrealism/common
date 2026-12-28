@@ -142,7 +142,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
 		this.parameterUpdate = update;
 
-		blocks.forEach(b -> {
+		children().forEach(b -> {
 			if (b instanceof Learning)
 				((Learning) b).setParameterUpdate(update);
 		});
@@ -155,7 +155,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public void setInputTracking(boolean inputTracking) {
-		Tracking.propagate(blocks, inputTracking);
+		Tracking.propagate(children(), inputTracking);
 	}
 
 	/**
@@ -624,7 +624,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return blocks.stream().map(Block::setup).collect(OperationList.collector());
+		return children().stream().map(Block::setup).collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -640,7 +640,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public TraversalPolicy getOutputShape() {
-		return blocks.isEmpty() ? getInputShape() : lastBlock().getOutputShape();
+		return children().isEmpty() ? getInputShape() : lastBlock().getOutputShape();
 	}
 
 	/**
@@ -667,8 +667,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 
 	/**
 	 * Returns the child blocks, failing for a destroyed block, which has none to consult: the
-	 * cells of a destroyed block route through here, so pushing to them, connecting them or
-	 * reading their receptor fails rather than reporting an empty chain.
+	 * cells of a destroyed block and every operation on its children route through here, so using
+	 * it fails with this explanation rather than reporting an empty chain.
 	 *
 	 * @return the child blocks
 	 * @throws IllegalStateException if this block has been destroyed
@@ -687,7 +687,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @return an unmodifiable list of {@link Block} instances
 	 */
 	public List<Block> getBlocks() {
-		return Collections.unmodifiableList(blocks);
+		return Collections.unmodifiableList(children());
 	}
 
 	/**
@@ -698,7 +698,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public void setComputeRequirements(List<ComputeRequirement> requirements) {
-		blocks.forEach(block -> block.setComputeRequirements(requirements));
+		children().forEach(block -> block.setComputeRequirements(requirements));
 	}
 
 	/**

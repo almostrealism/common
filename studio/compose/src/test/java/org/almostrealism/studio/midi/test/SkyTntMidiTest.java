@@ -218,6 +218,52 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	}
 
 	/**
+	 * A transformer is refused when its key or value caches are missing or do not hold one
+	 * {@code [seqLen, hiddenSize]} cache per layer, with a message that names the caches at fault.
+	 */
+	@Test(timeout = 60000)
+	public void transformerBuildRejectsMisshapenCaches() {
+		SkyTntConfig config = syntheticConfig();
+
+		try (StateDictionary weights = createSyntheticWeights(config, new Random(109));
+			 PackedCollection caches = emptyCaches(config, config.netLayers);
+			 PackedCollection extraLayer = emptyCaches(config, config.netLayers + 1);
+			 PackedCollection shortSequence = new PackedCollection(
+					 shape(config.netLayers, SEQ_LEN - 1, config.hiddenSize))) {
+			assertCachesRejected("keyCaches", config, weights, null, caches);
+			assertCachesRejected("keyCaches", config, weights, extraLayer, caches);
+			assertCachesRejected("keyCaches", config, weights, shortSequence, caches);
+			assertCachesRejected("valueCaches", config, weights, caches, null);
+			assertCachesRejected("valueCaches", config, weights, caches, extraLayer);
+			assertCachesRejected("valueCaches", config, weights, caches, shortSequence);
+		}
+	}
+
+	/**
+	 * Asserts that the {@code net} transformer cannot be built over the given caches.
+	 *
+	 * @param name        the parameter the failure must name
+	 * @param config      the configuration of the transformer
+	 * @param weights     the weights of the transformer
+	 * @param keyCaches   the key caches to supply
+	 * @param valueCaches the value caches to supply
+	 */
+	private void assertCachesRejected(String name, SkyTntConfig config, StateDictionary weights,
+									  PackedCollection keyCaches, PackedCollection valueCaches) {
+		PdslNode.Program program = new PdslLoader().parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
+
+		try (PackedCollection position = new PackedCollection(1)) {
+			CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
+					config.ropeTheta, config.netHeadSize, SEQ_LEN);
+			IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class, () ->
+					SkyTntMidi.buildTransformerModel("net", weights, program,
+							config.netLayers, config.netHeads, freqCis, position, keyCaches, valueCaches,
+							false, EPSILON, null));
+			Assert.assertTrue(failure.getMessage(), failure.getMessage().startsWith(name + " must be "));
+		}
+	}
+
+	/**
 	 * A top-k limit of one keeps only the most likely permitted token at every step, which the
 	 * logits filter decides on the device, so sampling at any temperature generates exactly what
 	 * greedy decoding generates.

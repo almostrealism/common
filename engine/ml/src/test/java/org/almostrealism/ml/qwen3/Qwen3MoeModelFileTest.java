@@ -358,7 +358,8 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase implements AllocationTe
 	 * An explicit head size is accepted, and passes {@link Qwen3Config#validate()} on the loading
 	 * path, even when the residual width is not divisible by the head count. This is the case the
 	 * explicit-head-size configuration exists for: a mixture-of-experts decoder whose attention
-	 * width differs from its residual stream.
+	 * width differs from its residual stream. The key and value caches of such a decoder are as wide
+	 * as its attention, not as its residual stream.
 	 */
 	@Test(timeout = 60000)
 	public void explicitHeadSizeAllowsResidualWidthNotDivisibleByHeads() {
@@ -366,6 +367,7 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase implements AllocationTe
 		Assert.assertEquals(8, config.headSize);
 		Assert.assertEquals(18, config.dim);
 		Assert.assertNotEquals(0, config.dim % config.headCount);
+		Assert.assertEquals(shape(1, 32, 4 * 8), config.keyValueCacheShape());
 		config.validate();
 	}
 

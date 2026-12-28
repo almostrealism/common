@@ -839,7 +839,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	}
 
 	/**
-	 * Build and compile a LLaMA-style transformer using PDSL block definitions.
+	 * Build a LLaMA-style transformer, for the caller to compile, using PDSL block definitions.
 	 *
 	 * <p>Each block is assembled via {@link PdslLoader#buildLayer} with layer-specific
 	 * weights from the {@link StateDictionary}.  All neural-network computation
