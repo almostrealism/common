@@ -20,6 +20,7 @@ import io.almostrealism.code.AdaptProducer;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -28,6 +29,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.color.computations.AdaptProducerRGB;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.DelegatedProducer;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
@@ -358,6 +360,41 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		Assert.assertSame(held, Memoizing.release(held));
 		Memoizing.release(held);
 		assertExpectedAndDestroy(held.evaluate());
+	}
+
+	/**
+	 * The runner a non-uniform {@link org.almostrealism.hardware.OperationList} compiles to is
+	 * {@link Memoizing}, and releasing it releases every member that memoizes exactly once, so
+	 * a holder of the runner (such as the evaluable of a cell's resultant) reaches the constants
+	 * each member operation cached.
+	 */
+	@Test(timeout = 10000)
+	public void operationListRunnerForwardsTheRelease() {
+		AtomicInteger runs = new AtomicInteger();
+		AtomicInteger releases = new AtomicInteger();
+
+		/** Counts how often it is run and how often it is released. */
+		class CountingRunnable implements Runnable, Memoizing {
+			@Override
+			public void run() { runs.incrementAndGet(); }
+
+			@Override
+			public void releaseCachedValues() { releases.incrementAndGet(); }
+		}
+
+		Runnable plain = runs::incrementAndGet;
+		OperationListRunner runner = new OperationListRunner(
+				new OperationMetadata("release", "release forwarding"),
+				List.of(new CountingRunnable(), plain, new CountingRunnable()), null, null);
+
+		runner.run();
+		assertEquals(3, runs.get());
+
+		Assert.assertSame(runner, Memoizing.release(runner));
+		assertEquals("each memoizing member must be released once", 2, releases.get());
+
+		runner.run();
+		assertEquals("the runner must remain usable after the release", 6, runs.get());
 	}
 
 	/**
