@@ -112,7 +112,8 @@ Contexts encapsulate optimization state during tree traversal.
 ```
 ProcessContext
 ├── getOptimizationStrategy()   - Returns current strategy
-└── getDepth()                  - Returns nesting level (0 = root)
+├── getDepth()                  - Returns nesting level (0 = root)
+└── getArgumentLimit(process)   - Kernel argument limit of the process's compile target
 
 ParallelProcessContext extends ProcessContext
 ├── parallelism                 - Work items at current level
@@ -135,6 +136,28 @@ ParallelProcessContext ctx = ParallelProcessContext.of(parent, childProcess, agg
 // For single-child: inherits parent unchanged
 // For multi-child: uses max parallelism and aggregation
 ```
+
+### Argument Limits of the Compile Target
+
+`ProcessContext.getArgumentLimit(process)` reports the most arguments a kernel compiled for a
+process may declare, under the compute context that process compiles for (Metal accepts 29).
+Every context of a pass resolves it the way the root context does: `ProcessContext.base(root)`
+uses the default that `DefaultComputer` installs (the limit of the context
+`DefaultComputer.getContext` selects for the process), and `ProcessContext.base(root, limits)`
+optimizes for a target given explicitly, as tests that exercise a limit on every backend do.
+
+A computation whose kernel would read more inputs than the limit reorganizes itself in its
+`optimize(context)`, because the limit is known only once the graph is optimized for a context:
+
+- `CollectionConcatenateComputation` replaces itself by the concatenation of groups of its
+  inputs, each an isolation target computed by a kernel of its own.
+- `CollectionRowGatherComputation` (built by `rows(...)`) gathering from such a concatenation
+  replaces itself by a selection per group, each copying only the rows the gather would read from
+  that group, and a choice among the selections, so the concatenation is never materialized.
+
+Both count the arguments each input takes with `MemoryDataArgumentMap.getArgumentCount`, which
+applies the aggregate folding rule and counts an isolation target as one argument, and test the
+total with `MemoryDataArgumentMap.fitsArgumentLimit`.
 
 ## Optimization Flow
 

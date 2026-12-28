@@ -59,7 +59,11 @@ set -euo pipefail
 #                      ~<user>/ci-runner-NAME, default runner directory
 #                      ~<user>/actions-runner-NAME. A named one needs its
 #                      own RUNNER_NAME in that env file; a numbered one uses
-#                      .env and derives its name.
+#                      .env and derives its name. A role instance,
+#                      deploy-agent-<server>, needs no env file: install
+#                      writes it, asking for the GitHub token (or reading
+#                      GITHUB_PAT from the environment), and skips the
+#                      monitor (see tools/ci/runner-role.sh).
 #   --env FILE         the env file to install (default: .env, or NAME.env
 #                      with --instance, beside this script)
 #   --store-from U@H   where install.sh copies the monitor's store credential
@@ -100,6 +104,7 @@ MONITOR_RENDER="${CHECKOUT}/tools/fleet/launchd/render.sh"
 MONITOR_COLLECTOR_TEMPLATE="${CHECKOUT}/tools/fleet/launchd/com.almostrealism.fleet-collector.plist"
 MONITOR_POLLER_TEMPLATE="${CHECKOUT}/tools/fleet/launchd/com.almostrealism.fleet-poller.plist"
 TEMPLATE="${SCRIPT_DIR}/com.almostrealism.ci-runner.plist"
+ROLE_LIB="${CHECKOUT}/tools/ci/runner-role.sh"
 PLISTBUDDY="/usr/libexec/PlistBuddy"
 DAEMONS_DIR="/Library/LaunchDaemons"
 LABEL_BASE="com.almostrealism.ci-runner"
@@ -522,13 +527,24 @@ runner_dir_problems() {
 # A trusted directory can still hold a writable program, or a link to one
 # somewhere else, so screening the search path alone is not enough. A program
 # whose links cannot be followed (a loop, a dangling link) is reported, never
-# passed. Nothing when the program is safe. PRIV is as for untrusted_path.
+# passed, and so is one whose path, any directory it resolves through or any
+# link target on the way holds a newline: the hops are passed back one per
+# line, so such a name would split into paths that were never the ones
+# screened. Command substitution also drops a target's trailing newline, so
+# each link must resolve to the same file (-ef) as the target the walk read
+# from it. The runner roles in tools/ci/runner-role.sh rely on this screen
+# before a program receives the GitHub token. Nothing when the program is
+# safe. PRIV is as for untrusted_path.
 untrusted_program() {
     local owner="$1" path="$2" priv="${3:-}" hops hop bad
     hops="$(${priv} /bin/sh -c '
-        p=$1 n=0
+        p=$1 n=0 nl="
+"
         while :; do
-            d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P) || exit 1
+            case "$p" in *"$nl"*) exit 1 ;; esac
+            d=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd -P && echo .) || exit 1
+            d=${d%.} && d=${d%"$nl"}
+            case "$d" in *"$nl"*) exit 1 ;; esac
             c="${d%/}/$(basename "$p")"
             echo "$c"
             [ "$c" = "$p" ] || echo "$p"
@@ -541,6 +557,7 @@ untrusted_program() {
                 /*) p=$t ;;
                 *) p="${d%/}/$t" ;;
             esac
+            [ "$c" -ef "$p" ] || exit 1
         done
         [ -e "$p" ] || exit 1' _ "${path}")" || { echo "${path}"; return 0; }
     while IFS= read -r hop; do
@@ -574,7 +591,7 @@ read_env() {
     values="$(env -i HOME="${RUNNER_HOME}" PATH=/usr/bin:/bin /bin/bash -c '
         set -a
         . "$1" >/dev/null
-        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR; do
+        for v in GITHUB_PAT GITHUB_OWNER GITHUB_REPO RUNNER_SCOPE RUNNER_NAME RUNNER_DIR RUNNER_WORKDIR RUNNER_LABELS RUNNER_PATH EXPECTED_JDK_MAJOR JAVA_HOME; do
             eval "x=\${$v-}"
             printf "ENV_%s=%q\n" "$v" "$x"
         done
@@ -649,6 +666,35 @@ cmd_install() {
     admin_user="$(id -un)"
 
     echo "Preflight"
+
+    # A role instance (see runner-role.sh) writes its own env file. The library
+    # is sourced as you, so it is screened like every other file run from here.
+    local role_bad
+    role_bad="$(untrusted_ancestor "${admin_user}" "${ROLE_LIB}")"
+    if [ -n "${role_bad}" ]; then
+        echo "ERROR: ${role_bad}, on the path to ${ROLE_LIB}, is a symlink, is writable by others," >&2
+        echo "  or is owned by neither you (${admin_user}) nor root; it would run as you." >&2
+        exit 1
+    fi
+    # shellcheck source=../runner-role.sh
+    . "${ROLE_LIB}"
+    # The monitor belongs to the host's CI runners, not to a role runner beside
+    # them; it is installed for a role only when asked for with --store-from.
+    if runner_role_instance "${INSTANCE}" && [ -z "${STORE_FROM}" ]; then
+        MONITOR=false
+    fi
+    if [ ! -f "${ENV_FILE}" ] && [ -z "${ENV_FILE_ARG}" ] && runner_role_instance "${INSTANCE}"; then
+        local role_env_bad
+        role_env_bad="$(untrusted_ancestor "${admin_user}" "${ENV_FILE}")"
+        if [ -n "${role_env_bad}" ]; then
+            echo "ERROR: ${role_env_bad}, on the path to ${ENV_FILE}, is a symlink, is writable by others," >&2
+            echo "  or is owned by neither you (${admin_user}) nor root; it is not safe to create the env file there." >&2
+            exit 1
+        fi
+        local role_repository
+        role_repository="$(runner_role_repository "${CHECKOUT}")" || exit 1
+        runner_role_write_env "${ENV_FILE}" "${INSTANCE}" macos "${role_repository}" || exit 1
+    fi
 
     # The env file is the operator's one piece of configuration.
     if [ ! -f "${ENV_FILE}" ]; then
@@ -834,6 +880,17 @@ cmd_install() {
             errors=$((errors + 1))
             ;;
     esac
+    # runner.sh runs the java under a JAVA_HOME the env file sets. It must be a
+    # plain absolute path, so it reaches the program screen below as one line.
+    local java_home_ok=true
+    case "${ENV_JAVA_HOME}" in
+        "") ;;
+        /*[!A-Za-z0-9/._+-]*|[!/]*)
+            echo "  ✗ JAVA_HOME '${ENV_JAVA_HOME}' must be an absolute path of letters, digits and / . _ + -" >&2
+            errors=$((errors + 1))
+            java_home_ok=false
+            ;;
+    esac
 
     # One sudo prompt, up front, rather than partway through.
     sudo -v
@@ -888,6 +945,11 @@ EOF
     local programs program program_bad
     programs="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c '
         for c in "$@"; do command -v "$c" 2>/dev/null || true; done' _ ${REQUIRED_TOOLS} || true)"
+    # runner.sh runs the java under a JAVA_HOME the env file sets, and Maven
+    # builds every job with it, so that java is screened like the rest.
+    [ -z "${ENV_JAVA_HOME}" ] || [ "${java_home_ok}" != true ] || programs="${programs}
+${ENV_JAVA_HOME}/bin/java"
+    local java_home_errors="${errors}"
     while IFS= read -r program; do
         case "${program}" in
             /*) ;;
@@ -903,6 +965,22 @@ EOF
     done <<EOF
 ${programs}
 EOF
+    # runner.sh refuses a JAVA_HOME that is not the expected JDK, so the
+    # preflight does too, rather than install a runner that never registers.
+    # Its java runs only once the screen above passed it.
+    if [ -n "${ENV_JAVA_HOME}" ] && [ "${java_home_ok}" = true ] && [ "${errors}" -eq "${java_home_errors}" ]; then
+        local java_home_version java_home_major
+        java_home_version="$(sudo -u "${RUNNER_USER}" env -i HOME="${RUNNER_HOME}" PATH="${RUNNER_PATH}" /bin/bash -c \
+            '"$1/bin/java" -version 2>&1' _ "${ENV_JAVA_HOME}" 2>/dev/null || true)"
+        # The ` version "..."` line, not the first: a JVM notice such as "Picked up _JAVA_OPTIONS" can precede it.
+        java_home_version="$(printf '%s\n' "${java_home_version}" | sed -n -e '/ version "/{p;q;}' -e '1h' -e '${g;p;}')"
+        java_home_major="$(printf '%s\n' "${java_home_version}" | sed -n 's/.* version "\([0-9][0-9]*\).*/\1/p')"
+        if [ "${java_home_major}" != "${EXPECTED_JDK_MAJOR}" ]; then
+            echo "  ✗ JAVA_HOME ${ENV_JAVA_HOME} must be a JDK ${EXPECTED_JDK_MAJOR}, which runner.sh demands" >&2
+            echo "      (its java -version said: ${java_home_version}); remove JAVA_HOME from ${ENV_FILE} or fix it." >&2
+            errors=$((errors + 1))
+        fi
+    fi
     # Resolved by absolute path, not through the administrator's inherited PATH:
     # this preflight runs as the administrator, so a PATH entry another account
     # can write would let that account run its own xcodebuild as the
@@ -1362,6 +1440,8 @@ EOF
     sudo launchctl enable "system/${LABEL}"
     sudo "${REGISTER_SCRIPT}" "${LABEL}" "${STAGE_DIR}/${LABEL}.plist"
     wait_online
+    runner_role_publish_instance "${INSTANCE}" macos "${ENV_GITHUB_OWNER}/${ENV_GITHUB_REPO}" \
+        "${ENV_GITHUB_PAT}" "${RUNNER_USER}" || exit 1
 
     # ── Monitor ──
     if [ "${MONITOR}" = true ]; then

@@ -1,0 +1,54 @@
+/**
+ * Qwen3 mixture-of-experts decoder: the whole forward pass of one token, from its embedding to
+ * one score per vocabulary entry. This is the text decoder (the "thinker") of the Qwen3-Omni
+ * models, and of the Qwen3 MoE language models.
+ *
+ * The attention is Qwen3's (see qwen3.pdsl): no projection biases, and each query and key head
+ * RMS-normalized before the rotary embedding. Three things differ from the dense model:
+ *
+ *   - Each layer's feed-forward network is a sparse mixture of SwiGLU experts. A router chooses
+ *     settings.experts_per_token of them for each token and their outputs are summed with their
+ *     softmax gates (transformer_qk_norm_mixture in transformer.pdsl).
+ *   - The attention is wider than the residual stream: settings.head_size is given rather than
+ *     derived as dim / heads, and the caches are heads * head_size wide.
+ *   - The output projection is a weight of its own, lm_head, not the embedding table.
+ *
+ * The Omni models rotate with a multimodal rotary embedding, whose three sections take their
+ * angles from a time, a height and a width position. For text and audio all three positions are
+ * the token's index, so the rotation is the ordinary one built here.
+ *
+ * Arguments:
+ *   settings  dim, heads, kv_heads, head_size, seq_len, rope_theta, experts_per_token,
+ *             renormalize and epsilon of the checkpoint
+ *   weights   the checkpoint: model.layers, model.norm and lm_head
+ *   position  the index of the current token in the sequence
+ */
+
+import "/pdsl/transformer.pdsl"
+
+model qwen3_moe(settings: model_settings, weights: checkpoint, position: scalar) {
+    let rope = rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len)
+    let attention_width = settings.heads * settings.head_size
+
+    stack weights.model.layers as block {
+        transformer_qk_norm_mixture(settings.heads, settings.kv_heads, settings.head_size,
+                                    block.input_layernorm.weight,
+                                    block.self_attn.q_proj.weight,
+                                    block.self_attn.k_proj.weight,
+                                    block.self_attn.v_proj.weight,
+                                    block.self_attn.o_proj.weight,
+                                    block.self_attn.q_norm.weight,
+                                    block.self_attn.k_norm.weight,
+                                    rope, position,
+                                    block.post_attention_layernorm.weight,
+                                    block.mlp.gate.weight,
+                                    block.mlp.experts,
+                                    settings.experts_per_token, settings.renormalize,
+                                    settings.epsilon,
+                                    zeros([settings.seq_len, attention_width]),
+                                    zeros([settings.seq_len, attention_width]))
+    }
+
+    rmsnorm(weights.model.norm.weight, settings.epsilon)
+    dense(weights.lm_head.weight)
+}

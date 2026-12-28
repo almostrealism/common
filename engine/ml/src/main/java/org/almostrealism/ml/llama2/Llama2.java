@@ -17,6 +17,7 @@
 package org.almostrealism.ml.llama2;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
@@ -224,7 +225,7 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.releaseAll(List.<Runnable>of(
+		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(model),
 				() -> Destroyable.destroy(compiled),
 				() -> Destroyable.destroy(position)));

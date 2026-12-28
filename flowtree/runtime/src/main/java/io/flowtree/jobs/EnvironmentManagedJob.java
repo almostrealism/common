@@ -49,7 +49,12 @@ import org.almostrealism.util.KeyUtils;
  *
  * <p>The venv python path is exposed via {@link #getPythonCommand()}
  * so that subclasses and MCP tool configuration can use it instead
- * of bare {@code python3}.</p>
+ * of bare {@code python3}. A job without requirements of its own (a job
+ * in a repository that runs MCP servers shipped by a repository it depends
+ * on, whose checkout has no {@code tools/mcp/requirements.txt}) still uses
+ * the venv when it exists: the host installers provision it with every MCP
+ * server's requirements ({@code tools/mcp/host_environment.py}), while the
+ * {@code python3} on a native host's PATH has none of them.</p>
  *
  * <h2>Wire format</h2>
  * <p>Requirements are base64-encoded under the key {@code pyReqs}
@@ -112,8 +117,10 @@ public abstract class EnvironmentManagedJob implements Job, ConsoleFeatures {
     /**
      * Returns the path to the Python command in the managed venv.
      *
-     * <p>If no requirements are set or the environment has not been
-     * prepared, falls back to {@code python3}.</p>
+     * <p>After {@link #prepareEnvironment()}, this is the venv's interpreter
+     * whenever the venv exists, whether or not this job carried requirements.
+     * Falls back to {@code python3} when the environment has not been
+     * prepared or no venv exists.</p>
      *
      * @return absolute path to the venv python, or {@code "python3"}
      */
@@ -191,11 +198,14 @@ public abstract class EnvironmentManagedJob implements Job, ConsoleFeatures {
             }
         }
 
+        venvPath = resolveVenvPath();
         if (pythonRequirements == null || pythonRequirements.isEmpty()) {
+            if (!Files.exists(venvPath.resolve("bin").resolve("python3"))) {
+                log("No managed Python environment at " + venvPath + "; MCP servers start with python3 from PATH");
+            }
             return;
         }
 
-        venvPath = resolveVenvPath();
         Path hashFile = venvPath.resolve(".requirements-hash");
         Path stampFile = venvPath.resolve(PYTHON_STAMP);
         String currentHash = KeyUtils.hash(pythonRequirements);

@@ -149,7 +149,7 @@
                 wq: weight, wk: weight, wv: weight, wo: weight,
                 bq: weight, bk: weight, bv: weight,
                 freq_cis: weight, position: scalar, epsilon: float,
-                key_cache: weight, value_cache: weight) -&gt; [1, heads * head_size] {
+                key_cache: weight, value_cache: weight) {
     rmsnorm(rms_att_weight, epsilon)
 
     branch keys {
@@ -169,11 +169,12 @@
     rotate_heads(heads, head_size, freq_cis, position)
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
-    reshape([1, heads * head_size])
 }</code></pre>
 
-                <p>Here the annotation <code>-&gt; [1, heads * head_size]</code> is again the input shape: the
-                <code>[1, dim]</code> token vector. Reading the body:</p>
+                <p>This layer has no annotation. It reads the <code>[1, dim]</code> token vector, and
+                <code>dim</code> need not equal <code>heads * head_size</code>: some models (a Qwen3
+                mixture-of-experts decoder, for one) have a residual stream narrower or wider than their attention.
+                The caller builds the layer for the stream it has. Reading the body:</p>
                 <ul>
                     <li><strong><code>rmsnorm</code></strong> normalizes the token vector first (pre-norm).</li>
                     <li><strong><code>branch keys { }</code></strong> is a side path. It receives the normalized vector,
@@ -187,8 +188,9 @@
                     <li>A branch runs before the path that follows it, so when the <strong>query path</strong>
                     (<code>dense(wq, bq)</code>, <code>rotate_heads</code>) reaches <code>attend</code>, both caches
                     already hold the current token.</li>
-                    <li><strong><code>dense(wo)</code></strong> is the output projection, and the final
-                    <code>reshape</code> restores the <code>[1, dim]</code> layout.</li>
+                    <li><strong><code>dense(wo)</code></strong> is the output projection; it maps the
+                    <code>heads * head_size</code> attention output back to the stream's <code>[1, dim]</code>
+                    width.</li>
                 </ul>
                 <p><code>bq</code>, <code>bk</code> and <code>bv</code> are optional: a model without projection
                 biases passes <code>null</code> and <code>dense</code> adds nothing.</p>

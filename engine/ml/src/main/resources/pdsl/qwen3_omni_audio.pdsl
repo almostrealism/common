@@ -1,0 +1,145 @@
+/**
+ * Audio encoder of the Qwen3-Omni models (their "audio tower"): log-mel features in, one embedding
+ * per encoded position out, as wide as the text decoder's residual stream, ready to take the place
+ * of the audio placeholder tokens of a prompt.
+ *
+ * The features are cut into chunks of chunk_frames frames. Each chunk is downsampled on its own by
+ * three stride-2 convolutions, so it yields chunk_rows positions (13 for 100 frames), and every
+ * chunk's positions are given the same sinusoidal positions, which restart at each chunk. The
+ * positions of all chunks then form one sequence for a stack of pre-norm transformer layers, whose
+ * attention reaches only within windows of window_chunks consecutive chunks.
+ *
+ * The caller lays the input out so that both cuts are along axes:
+ *
+ *   - the features are zero-padded at the end to a whole number of windows, so they are
+ *     [bands, windows * window_chunks * chunk_frames];
+ *   - key_mask, [windows, window_chunks * chunk_rows], is one for each position the unpadded
+ *     features produce and zero for the rest. Every chunk but the last is full, so those positions
+ *     are a prefix: the first `positions` of the sequence.
+ *
+ * The windows then become the batch axis of the attention, and the masked positions, from padding
+ * frames and padded chunks alike, are never attended to. They are computed alongside the others
+ * and dropped by the final slice, so the result is what the reference implementation computes over
+ * the valid positions alone.
+ *
+ * Data flow (C chunks, W windows, R = chunk_rows, P = positions):
+ *
+ *   [bands, C * chunk_frames] features
+ *     audio_chunks                    one chunk per batch entry   [C, 1, bands, chunk_frames]
+ *     audio_downsample                3 x (conv2d stride 2, gelu) [C, channels, freq, R]
+ *     audio_rows                      flattened, projected, positioned
+ *                                                                 [C, R, width]
+ *     reshape                         one window per batch entry  [W, window_chunks * R, width]
+ *     audio_encoder_layer x layers                                [W, window_chunks * R, width]
+ *     layernorm(ln_post)
+ *     dense(proj1) → gelu_erf → dense(proj2)                     [W, window_chunks * R, output]
+ *     reshape → slice                 the valid positions         [P, output]
+ *
+ * Arguments:
+ *   settings  bands, chunks, chunk_frames, chunk_rows, downsampled_features (the conv output's
+ *             channels times frequencies), width, heads, windows, window_rows (window_chunks *
+ *             chunk_rows), positions and output of the encoder and its input
+ *   weights   the audio tower's checkpoint: conv2d1..3, conv_out, layers, ln_post, proj1, proj2
+ *   key_mask  [windows, window_rows], one for each position of the features
+ */
+
+import "/pdsl/sequence_attention.pdsl"
+
+/**
+ * The features cut into chunks, one per batch entry, each a one-channel image of bands by
+ * chunk_frames: [bands, chunks * chunk_frames] -> [chunks, 1, bands, chunk_frames].
+ */
+layer audio_chunks(bands: int, chunks: int, chunk_frames: int) {
+    reshape([bands, chunks, chunk_frames])
+    permute(1, 0, 2)
+    reshape([chunks, 1, bands, chunk_frames])
+}
+
+/**
+ * Three 3x3 convolutions of stride 2 and padding 1, each followed by the exact GELU, halving both
+ * the frequency and the time axis each time: [chunks, 1, bands, frames] -> [chunks, channels,
+ * bands / 8, frames / 8] (each halving rounding up).
+ */
+layer audio_downsample(w1: weight, b1: weight, w2: weight, b2: weight, w3: weight, b3: weight) {
+    conv2d(w1, b1, 2, 1)
+    gelu_erf()
+    conv2d(w2, b2, 2, 1)
+    gelu_erf()
+    conv2d(w3, b3, 2, 1)
+    gelu_erf()
+}
+
+/**
+ * Each downsampled time step as one position: its channels and frequencies flattened, projected
+ * to the encoder's width, and offset by the sinusoidal position of the step within its chunk:
+ * [chunks, channels, freq, rows] -> [chunks, rows, width].
+ */
+layer audio_rows(chunks: int, rows: int, features: int, width: int, projection: weight) {
+    permute(0, 3, 1, 2)
+    reshape([chunks, rows, features])
+    dense(projection)
+    add(sinusoids(rows, width))
+}
+
+/**
+ * One pre-norm encoder layer over windows of positions: [windows, rows, width] -> same.
+ *
+ *   accum   layernorm → projected_self_attention (within each window, masked)
+ *   accum   layernorm → dense(fc1) → gelu_erf → dense(fc2)
+ */
+layer audio_encoder_layer(windows: int, rows: int, heads: int, head_dim: int,
+                          attention_norm: checkpoint, attention: checkpoint,
+                          feed_forward_norm: checkpoint, fc1: checkpoint, fc2: checkpoint,
+                          key_mask: weight) {
+    accum {
+        layernorm(attention_norm.weight, attention_norm.bias, 1e-5)
+        projected_self_attention(windows, rows, heads, head_dim,
+                                 attention.q_proj.weight, attention.q_proj.bias,
+                                 attention.k_proj.weight, attention.k_proj.bias,
+                                 attention.v_proj.weight, attention.v_proj.bias,
+                                 attention.out_proj.weight, attention.out_proj.bias,
+                                 key_mask)
+    }
+
+    accum {
+        layernorm(feed_forward_norm.weight, feed_forward_norm.bias, 1e-5)
+        dense(fc1.weight, fc1.bias)
+        gelu_erf()
+        dense(fc2.weight, fc2.bias)
+    }
+}
+
+/**
+ * The encoder's head: the final LayerNorm and the two-layer projection into the decoder's width,
+ * keeping the valid positions: [windows, rows, width] -> [positions, output].
+ */
+layer audio_output(windows: int, rows: int, positions: int, output: int,
+                   norm: checkpoint, proj1: checkpoint, proj2: checkpoint) {
+    layernorm(norm.weight, norm.bias, 1e-5)
+    dense(proj1.weight, proj1.bias)
+    gelu_erf()
+    dense(proj2.weight, proj2.bias)
+    reshape([windows * rows, output])
+    slice([positions, output], 0, 0)
+}
+
+model qwen3_omni_audio(settings: model_settings, weights: checkpoint, key_mask: weight) {
+    audio_chunks(settings.bands, settings.chunks, settings.chunk_frames)
+    audio_downsample(weights.conv2d1.weight, weights.conv2d1.bias,
+                     weights.conv2d2.weight, weights.conv2d2.bias,
+                     weights.conv2d3.weight, weights.conv2d3.bias)
+    audio_rows(settings.chunks, settings.chunk_rows, settings.downsampled_features,
+               settings.width, weights.conv_out.weight)
+    reshape([settings.windows, settings.window_rows, settings.width])
+
+    stack weights.layers as block {
+        audio_encoder_layer(settings.windows, settings.window_rows, settings.heads,
+                            settings.width / settings.heads,
+                            block.self_attn_layer_norm, block.self_attn,
+                            block.final_layer_norm, block.fc1, block.fc2,
+                            key_mask)
+    }
+
+    audio_output(settings.windows, settings.window_rows, settings.positions, settings.output,
+                 weights.ln_post, weights.proj1, weights.proj2)
+}

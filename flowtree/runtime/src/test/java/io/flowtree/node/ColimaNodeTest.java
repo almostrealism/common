@@ -16,7 +16,6 @@
 
 package io.flowtree.node;
 
-import io.flowtree.jobs.CodingAgentJobWorker;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -50,7 +49,6 @@ public class ColimaNodeTest extends TestSuiteBase {
 	/** A minimal container request the context tests inspect the resulting invocation of. */
 	private static ContainerRequest contextRequest() {
 		return new ContainerRequest.Builder("flowtree-job-ctx", "flowtree/agent:test")
-				.command(List.of("java", CodingAgentJobWorker.class.getName()))
 				.encodedJob("payload")
 				.build();
 	}
@@ -83,8 +81,10 @@ public class ColimaNodeTest extends TestSuiteBase {
 				request.encodedJob());
 		Assert.assertEquals("the worker image comes from the config", "flowtree/agent:test",
 				request.image());
-		Assert.assertTrue("the container runs the worker main",
-				request.command().contains(CodingAgentJobWorker.class.getName()));
+		List<String> run = new DockerCliContainerLauncher(ColimaNode.DEFAULT_CONTEXT)
+				.runCommand(request);
+		Assert.assertFalse("the container runs the image's own entrypoint, which is the worker",
+				run.contains("--entrypoint"));
 	}
 
 	/**
@@ -151,7 +151,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void defaultsToColimaContext() {
 		Assert.assertEquals("a Colima Node with no configured context targets colima",
-				ColimaNode.DEFAULT_CONTEXT, ColimaNode.context(colimaConfig()));
+				ColimaNode.DEFAULT_CONTEXT, NodeKind.COLIMA.dockerContext(colimaConfig()));
 	}
 
 	/**
@@ -165,7 +165,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 				"flowtree/agent:test", null, null, "");
 
 		Assert.assertEquals("an empty context resolves to colima", ColimaNode.DEFAULT_CONTEXT,
-				ColimaNode.context(config));
+				NodeKind.COLIMA.dockerContext(config));
 	}
 
 	/** A configured context overrides Colima's default, for a non-standard profile name. */
@@ -175,7 +175,7 @@ public class ColimaNodeTest extends TestSuiteBase {
 				"flowtree/agent:test", null, null, "colima-gpu");
 
 		Assert.assertEquals("the configured context is used verbatim", "colima-gpu",
-				ColimaNode.context(config));
+				NodeKind.COLIMA.dockerContext(config));
 	}
 
 	/**
@@ -298,5 +298,27 @@ public class ColimaNodeTest extends TestSuiteBase {
 		Assert.assertEquals("the context flag precedes the subcommand", "--context", run.get(1));
 		Assert.assertEquals("the default colima context reaches the launcher",
 				ColimaNode.DEFAULT_CONTEXT, run.get(2));
+	}
+
+	/**
+	 * A Colima Node's launcher is chosen as every container Node's is, by its configuration's
+	 * {@link ContainerEngine}, which is docker and resolves Colima's context; a Docker Node
+	 * with the same configuration keeps the ambient context.
+	 */
+	@Test(timeout = 10000)
+	public void theEngineBuildsTheColimaLauncher() {
+		NodeConfig colima = colimaConfig();
+		Assert.assertEquals("a Colima Node drives the docker CLI", ContainerEngine.DOCKER, colima.engine());
+
+		List<String> run = ((DockerCliContainerLauncher) colima.containerLauncher())
+				.runCommand(contextRequest());
+		Assert.assertEquals("the engine names Colima's context", List.of("docker", "--context",
+				ColimaNode.DEFAULT_CONTEXT), run.subList(0, 3));
+
+		NodeConfig docker = new NodeConfig(0, NodeKind.DOCKER, Map.of("platform", "linux"),
+				"flowtree/agent:test", null, null, null);
+		List<String> ambient = ((DockerCliContainerLauncher) docker.containerLauncher())
+				.runCommand(contextRequest());
+		Assert.assertFalse("a docker Node keeps the ambient context", ambient.contains("--context"));
 	}
 }

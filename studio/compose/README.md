@@ -42,6 +42,7 @@ ar-compose
 | `RiseManager` | `org.almostrealism.studio.arrange` | Rise/swell effect processing |
 | `SceneSectionManager` | `org.almostrealism.studio.arrange` | Musical section organization |
 | `AudioComposer` | `org.almostrealism.studio.ml` | Latent-space blending of autoencoded audio sources |
+| `SampleCaptions` | `org.almostrealism.studio.ml` | Prose captions of a sample library, written by a Qwen3-Omni captioner |
 | `AudioLibraryPersistence` | `org.almostrealism.studio.persistence` | Save/load library to Protocol Buffer |
 | `PatternElementPersistence` | `org.almostrealism.studio.persistence` | Lossless protobuf codec for `PatternLayer` / `PatternElement` / `PatternNote` |
 | `LibraryDestination` | `org.almostrealism.studio.persistence` | Batched protobuf file management |
@@ -231,6 +232,32 @@ vary continuously with the position. A contribution of zero or below excludes a
 source; if every source is excluded the latent is their plain mean. See
 [Latent Audio Composition](../../docs/internals/latent-audio-composition.md) for a
 worked example of both modes and of decoding the composed latent.
+
+### SampleCaptions
+
+`SampleCaptions` keeps prose descriptions of a sample library in a JSON file that maps each
+sample's path, relative to the library's root, to the caption a `Qwen3OmniCaptioner` (in
+`ar-ml`) wrote for it. `captionLibrary` captions every audio file of a format `WaveData.load` reads (WAV, AIFF,
+FLAC or MP3; see `AudioFileType`) that the file does not yet describe,
+saving after each one, so a long run can be stopped and resumed. Each sample is mixed down to
+mono at 16 kHz with `WaveData.mono(int, int)`, which low-passes before lowering the rate, and only
+its first 30 seconds (by default) are converted and described, however long the file is. It runs from the command line:
+
+```bash
+java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleCaptions \
+    /path/to/Qwen3-Omni-30B-A3B-Captioner ~/Music/Samples captions.json --count 100
+```
+
+### SampleQuestion
+
+`SampleQuestion` asks a `Qwen3OmniCaptioner` a text question about one or two audio files, which
+it hears in order in the same user message, each mixed down and resampled as `SampleCaptions`
+does and limited to its share of the captioner's longest clip:
+
+```bash
+java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleQuestion \
+    /path/to/Qwen3-Omni-30B-A3B-Captioner "Which of the two is brighter?" a.wav b.wav
+```
 
 ## Persistence Package
 

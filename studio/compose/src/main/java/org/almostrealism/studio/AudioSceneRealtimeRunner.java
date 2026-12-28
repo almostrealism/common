@@ -17,6 +17,7 @@
 package org.almostrealism.studio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -29,6 +30,8 @@ import org.almostrealism.heredity.TemporalCellular;
 import org.almostrealism.io.TimingMetric;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.dsl.PdslParseException;
+import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -39,11 +42,16 @@ import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.arrange.MixdownManagerPdslAdapter;
 import org.almostrealism.studio.dsl.audio.AudioDspPrimitives;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
+import org.almostrealism.studio.routing.MixdownRouting;
+import org.almostrealism.studio.routing.MixdownRoutingResolution;
+import org.almostrealism.studio.routing.MixdownRoutingResolver;
+import org.almostrealism.studio.routing.MixdownTrace;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -78,13 +86,28 @@ import java.util.stream.IntStream;
  * keep the scene model focused on state and to give the two runner strategies a single,
  * coherent home.</p>
  *
+ * <p><b>Mixdown routing.</b> The PDSL program the mixdown is built from is not fixed: it is
+ * the scene's {@link MixdownRouting} (the bundled default, or a document carried in the
+ * scene settings), resolved through {@link MixdownRoutingResolver} — validated once, cached,
+ * and replaced by the bundled default on any failure. Every runner this class builds uses
+ * the resolved program, so the real-time playback path and the batched population path
+ * (which builds its runner through {@link AudioScene#runnerRealTime}) render the same
+ * routing. If a routing that passed validation still fails while the runner compiles it,
+ * the runner records a runtime fallback and rebuilds from the bundled default rather than
+ * failing the build.</p>
+ *
  * @see AudioScene#runnerRealTime(MultiChannelAudioOutput, java.util.List, int)
  * @see MixdownManagerPdslAdapter
  */
 public class AudioSceneRealtimeRunner implements CellFeatures {
 
-	/** Classpath resource holding the PDSL program that declares {@code mixdown_master}. */
-	private static final String MIXDOWN_PDSL_RESOURCE = "/pdsl/audio/mixdown_manager.pdsl";
+	/**
+	 * Signal size of the dry-run layer build when a scene validates its routing outside a
+	 * runner build ({@link AudioScene#validateMixdownRouting()}). Outcomes are cached per input
+	 * shape (see {@link MixdownRoutingResolver}), so a runner built at another buffer size
+	 * validates once more at its own size rather than reusing this outcome.
+	 */
+	public static final int ROUTING_VALIDATION_FRAMES = 1024;
 
 	/**
 	 * FIR filter order used when building the PDSL {@code mixdown_master} layer.
@@ -122,8 +145,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * front-loaded real-time rendering, not a compile step: it made "setup" cost several times the
 	 * playback duration and masked the true real-time performance. It also existed to hide a
 	 * mid-stream first-evaluation stall that was later found to be a failed compile-time analysis
-	 * rather than kernel compilation, and was fixed at the source
-	 * ({@code BatchedPatternRenderer.sumNoteAxis}); the remaining mid-stream cost of a
+	 * rather than kernel compilation, and was fixed at the source (the loop-replacement analysis
+	 * substitutes {@code ExplicitExpressionMatrix} entries only on demand); the remaining mid-stream cost of a
 	 * first-encountered shape is ordinary lazy compilation on the render-ahead producer thread,
 	 * off the consumer's clock. If compile stalls ever prove problematic again, the correct
 	 * replacement is a bounded compile-only warm that renders just enough buffers to reach each
@@ -242,16 +265,248 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		List<Integer> resolved = channels != null ? channels :
 				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
 
-		if (MixdownManager.enablePdslMixdown) {
-			if (MixdownManager.supportsPdslMixdown(resolved)) {
-				return createPdsl(output, resolved, bufferSize, options);
-			}
+		String unsupported = MixdownRoutingResolver.capabilityViolation(resolved);
+		if (unsupported == null) {
+			return createPdsl(output, resolved, bufferSize, options);
+		}
 
-			log("channels=" + resolved + " is outside the PDSL mixdown's supported"
-					+ " configurations; using the CellList runner for this build");
+		// The CellList runner ignores routing documents, so record a scene-supplied one as a
+		// capability fallback rather than leave it looking accepted (the default needs no record)
+		if (!scene.getMixdownRouting().getSource().isDefault()) {
+			resolveRouting(resolved, bufferSize);
+		}
+
+		if (MixdownManager.enablePdslMixdown) {
+			log(unsupported + "; using the CellList runner for this build");
 		}
 
 		return createCellList(output, resolved, bufferSize, options);
+	}
+
+	/**
+	 * Returns the PDSL mixdown layer a runner builds under the current
+	 * {@link MixdownManager#enableEfx} setting: {@code mixdown_master_wet} (separately voiced
+	 * wet input) when effects are on, {@code mixdown_master} otherwise.
+	 *
+	 * @return the layer name
+	 */
+	public static String mixdownLayerName() {
+		return mixdownLayerName(MixdownManager.enableEfx);
+	}
+
+	/**
+	 * Returns the PDSL mixdown layer built with the effects on or off.
+	 *
+	 * @param effects whether the effects are on
+	 * @return {@code mixdown_master_wet} with the effects on, {@code mixdown_master} otherwise
+	 */
+	private static String mixdownLayerName(boolean effects) {
+		return effects ? "mixdown_master_wet" : "mixdown_master";
+	}
+
+	/**
+	 * Returns the number of input rows one stereo side's mixdown reads for the given channel
+	 * count: MAIN and WET rows per channel when effects are on, MAIN only when off.
+	 *
+	 * @param channelCount the number of channels rendered
+	 * @param effects      whether the effects are on
+	 * @return the per-side row count
+	 */
+	private static int perSideRows(int channelCount, boolean effects) {
+		return effects ? channelCount * 2 : channelCount;
+	}
+
+	/**
+	 * Returns the adapter configuration for rendering the given channels.
+	 *
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer
+	 * @return the configuration
+	 */
+	private MixdownManagerPdslAdapter.Config pdslConfig(List<Integer> channels, int bufferSize) {
+		int[] channelIndices = channels.stream().mapToInt(Integer::intValue).toArray();
+		return new MixdownManagerPdslAdapter.Config(
+				channelIndices, bufferSize, scene.getSampleRate(),
+				pdslFilterOrder, pdslWetLevel, pdslDelaySamples);
+	}
+
+	/**
+	 * Resolves the scene's {@link MixdownRouting} for rendering {@code channels} and records
+	 * the outcome on the scene, so an application can see a fallback. The dry-run build uses
+	 * the LEFT side's argument map, built exactly as {@link #buildSide} builds it, and is never
+	 * compiled. Validation is cached by {@link MixdownRoutingResolver}, so repeated calls for
+	 * the same routing cost nothing beyond a cache lookup. Never throws.
+	 *
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
+	 * @return the resolution whose program the mixdown should be built from
+	 */
+	public MixdownRoutingResolution resolveRouting(List<Integer> channels, int bufferSize) {
+		MixdownRoutingResolution resolution =
+				resolveRouting(scene.getMixdownRouting().getSource(), channels, bufferSize);
+		scene.getMixdownRouting().record(resolution);
+		return resolution;
+	}
+
+	/**
+	 * Resolves the given {@link MixdownRouting} for rendering {@code channels} through this
+	 * scene's mixdown, exactly as {@link #resolveRouting(List, int)} resolves the scene's own
+	 * routing, but without recording the outcome or changing the scene. This lets a caller
+	 * check a routing before deciding to give it to the scene. Never throws.
+	 *
+	 * @param routing    the routing to resolve; {@code null} means the bundled default
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	public MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
+												   int bufferSize) {
+		return resolveRouting(routing, channels, bufferSize, MixdownManager.enableEfx);
+	}
+
+	/**
+	 * Resolves the given {@link MixdownRouting} as {@link #resolveRouting(MixdownRouting, List, int)}
+	 * does, for the mixdown built with the effects on or off.
+	 *
+	 * @param routing    the routing to resolve; {@code null} means the bundled default
+	 * @param channels   the channel selection
+	 * @param bufferSize frames per buffer (sizes the dry-run on a cache miss)
+	 * @param effects    whether the effects are on
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	private MixdownRoutingResolution resolveRouting(MixdownRouting routing, List<Integer> channels,
+													int bufferSize, boolean effects) {
+		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
+		return MixdownRoutingResolver.resolve(
+				routing, mixdownLayerName(effects),
+				new TraversalPolicy(perSideRows(channels.size(), effects), bufferSize), config, channels,
+				layer -> dryRunAdapter(config, effects).buildArgsMap());
+	}
+
+	/**
+	 * Traces the mixdown this scene uses for rendering {@code channels}: resolves the scene's
+	 * routing (as a runner build would), builds the LEFT stereo side's mixdown layer from it
+	 * as a {@link MixdownRoutingResolver#dryRun dry run}, with the audio primitives and the
+	 * scene's real argument map, and records that build into a {@link PdslTrace}. The layer is
+	 * never compiled or run, and the built block and every argument collection are released
+	 * before this returns.
+	 *
+	 * <p>A trace is not a playback build. It records nothing into the scene's
+	 * {@link org.almostrealism.studio.routing.MixdownRoutingState} (none of its listeners hear
+	 * of it), and a failure to build is recorded in the returned trace rather than reported to
+	 * {@link MixdownRoutingResolver#recordRuntimeFailure}, so a failure of the traced build never
+	 * turns the live routing into a cached fallback. Only an {@link Error} propagates.</p>
+	 *
+	 * <p>Resolving goes through the resolver's shared cache, as any resolution does: a custom
+	 * routing not validated before is validated here, and the outcome (accepted or not) is the
+	 * one a later runner build with the same configuration uses.</p>
+	 *
+	 * <p>Each channel is annotated with its index and name, whether it is sent through the
+	 * effects ({@link MixdownManagerPdslAdapter#isEffectsSend}) and whether it is sent to the
+	 * reverb ({@link MixdownManagerPdslAdapter#isReverbSend}), as {@link #channelAttrs} answers
+	 * for the effects setting the layer was traced with. Whether the traced routing fell back to the
+	 * bundled default is a property of the whole trace, read from its resolution
+	 * ({@link MixdownRoutingResolution#isFallback()}).</p>
+	 *
+	 * @param channels   channel indices to trace, or {@code null} for all channels
+	 * @param bufferSize frames per buffer of the traced build
+	 * @return the trace, or a trace that is not available, carrying the
+	 *         {@link MixdownRoutingResolver#capabilityViolation capability violation}, when the
+	 *         PDSL mixdown is switched off or does not support the channel selection
+	 */
+	public MixdownTrace traceMixdown(List<Integer> channels, int bufferSize) {
+		List<Integer> resolved = channels != null ? channels :
+				IntStream.range(0, scene.getChannelCount()).boxed().collect(Collectors.toList());
+
+		String unsupported = MixdownRoutingResolver.capabilityViolation(resolved);
+		if (unsupported != null) {
+			return MixdownTrace.notAvailable(unsupported);
+		}
+
+		// The effects setting is read once, so the resolution, the traced layer, its input shape,
+		// the channels' sends and the trace's own record of the setting all agree
+		boolean effects = MixdownManager.enableEfx;
+		MixdownRoutingResolution routing =
+				resolveRouting(scene.getMixdownRouting().getSource(), resolved, bufferSize, effects);
+		String layerName = mixdownLayerName(effects);
+		MixdownManagerPdslAdapter adapter = dryRunAdapter(pdslConfig(resolved, bufferSize), effects);
+
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(AudioDspPrimitives::registerWith, trace);
+		String stage = "parse";
+		try {
+			PdslNode.Program program = routing.parseWith(loader);
+			stage = "built";
+			MixdownRoutingResolver.dryRun(loader, program, layerName,
+					new TraversalPolicy(perSideRows(resolved.size(), effects), bufferSize),
+					layer -> adapter.buildArgsMap());
+		} catch (PdslParseException e) {
+			// Separate catch so the PdslParseException overload records the source position
+			trace.recordError(stage, e);
+		} catch (RuntimeException e) {
+			trace.recordError(stage, e);
+		} finally {
+			// The dry run destroyed what it built, so the trace must not hand those blocks out
+			trace.detachBlocks();
+		}
+
+		return MixdownTrace.of(layerName, trace, routing, effects, channelAttrs(resolved, effects));
+	}
+
+	/**
+	 * Returns the adapter that supplies the arguments of a dry-run build of this scene's mixdown
+	 * (a routing's validation, or a {@link #traceMixdown trace}): the LEFT side's, configured as
+	 * {@link #buildSide} configures it for playback.
+	 *
+	 * @param config  the adapter configuration
+	 * @param effects whether the effects are on
+	 * @return a new adapter
+	 */
+	private MixdownManagerPdslAdapter dryRunAdapter(MixdownManagerPdslAdapter.Config config,
+													boolean effects) {
+		return new MixdownManagerPdslAdapter(scene.getMixdownManager(),
+				effects ? scene.getEfxManager() : null,
+				config, ChannelInfo.StereoChannel.LEFT);
+	}
+
+	/**
+	 * Describes channels as this scene's mixdown sees them: each one's index, name and sends, in
+	 * the form {@link MixdownTrace#channelAttrs} makes, as a {@link #traceMixdown trace} carries
+	 * them. The adapter that supplies the mixdown layer's arguments decides the sends, so with the
+	 * effects off no channel is sent anywhere. Nothing is built or evaluated, so a caller that
+	 * needs only the channels needs no trace.
+	 *
+	 * @param channels the channel indices to describe
+	 * @param effects  whether the effects are on
+	 * @return one annotation per channel, in selection order
+	 */
+	public List<Map<String, Object>> channelAttrs(List<Integer> channels, boolean effects) {
+		MixdownManagerPdslAdapter adapter =
+				dryRunAdapter(pdslConfig(channels, ROUTING_VALIDATION_FRAMES), effects);
+		// Copied, as the names may be changed while they are read
+		List<String> names = new ArrayList<>(scene.getChannelNames());
+		List<Map<String, Object>> attrs = new ArrayList<>();
+		for (int channel : channels) {
+			String name = channel < names.size() ? names.get(channel) : null;
+			attrs.add(MixdownTrace.channelAttrs(channel, name,
+					adapter.isEffectsSend(channel), adapter.isReverbSend(channel)));
+		}
+		return attrs;
+	}
+
+	/**
+	 * Resolves the given {@link MixdownRouting} for the scene's full channel set at
+	 * {@link #ROUTING_VALIDATION_FRAMES}: the check {@link AudioScene#validateMixdownRouting()}
+	 * makes of the scene's own routing, without recording the outcome or changing the scene,
+	 * so a caller can check a routing before giving it to the scene (see
+	 * {@link org.almostrealism.studio.routing.MixdownRoutingState#adopt}). Never throws.
+	 *
+	 * @param routing the routing to check; {@code null} means the bundled default
+	 * @return the resolution, which names the failed check when the routing cannot be used
+	 */
+	public MixdownRoutingResolution checkRouting(MixdownRouting routing) {
+		return resolveRouting(routing, IntStream.range(0, scene.getChannelCount()).boxed().toList(),
+				ROUTING_VALIDATION_FRAMES);
 	}
 
 	/**
@@ -393,7 +648,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				OperationList tick = new OperationList("AudioScene RealTime Runner Tick");
 
 				// OUTSIDE LOOP: Reset buffer frame index and prepare pattern data
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				for (PatternAudioBuffer renderCell : scene.getRenderCells()) {
 					tick.add(renderCell.prepareBatch());
@@ -438,12 +693,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			}
 		};
 		} catch (RuntimeException | Error constructionFailure) {
-			Collections.reverse(rollback);
-			try {
-				Destroyable.releaseAll(rollback);
-			} catch (RuntimeException | Error cleanupFailure) {
-				constructionFailure.addSuppressed(cleanupFailure);
-			}
+			releaseRollback(rollback, constructionFailure);
 			throw constructionFailure;
 		}
 	}
@@ -563,16 +813,13 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		boolean wetVoicing = MixdownManager.enableEfx;
 		// Rows one side's forward reads (MAIN+WET when efx is on, MAIN only when off); the
 		// render region holds both sides, so twice that.
-		int perSideRows = wetVoicing ? channelCount * 2 : channelCount;
+		int perSideRows = perSideRows(channelCount, wetVoicing);
 		int fullRegionRows = perSideRows * 2;
-		String layerName = wetVoicing ? "mixdown_master_wet" : "mixdown_master";
+		String layerName = mixdownLayerName(wetVoicing);
 
 		MixdownManager mixdown = scene.getMixdownManager();
 		EfxManager efx = wetVoicing ? scene.getEfxManager() : null;
-		int[] channelIndices = channels.stream().mapToInt(Integer::intValue).toArray();
-		MixdownManagerPdslAdapter.Config config = new MixdownManagerPdslAdapter.Config(
-				channelIndices, bufferSize, scene.getSampleRate(),
-				pdslFilterOrder, pdslWetLevel, pdslDelaySamples);
+		MixdownManagerPdslAdapter.Config config = pdslConfig(channels, bufferSize);
 
 		PackedCollection consolidated = scene.getConsolidatedRenderBuffer();
 		TraversalPolicy perSideShape = new TraversalPolicy(perSideRows, bufferSize);
@@ -586,19 +833,24 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		}
 		Runnable renderOp = buildTime.measure(BUILD_RENDER_OPS, renderOps);
 
-		PdslLoader loader = new PdslLoader(AudioDspPrimitives::registerWith);
-		PdslNode.Program program = buildTime.measure(BUILD_PARSE_PDSL,
-				() -> loader.parseResource(MIXDOWN_PDSL_RESOURCE));
+		PdslLoader loader = MixdownRoutingResolver.newLoader();
+		MixdownRoutingResolution routing = buildTime.measure(BUILD_PARSE_PDSL,
+				() -> resolveRouting(channels, bufferSize));
 
 		// One complete mixdown per stereo side (see buildSide): LEFT reads the region's
 		// first rows, RIGHT the next, each with its own state and pan gain.
-		PdslSide left = buildSide(ChannelInfo.StereoChannel.LEFT, mixdown, efx, config,
-				loader, program, layerName, perSideShape,
-				pdslInput.range(perSideShape, 0), bufferSize, rollback);
-		PdslSide right = buildSide(ChannelInfo.StereoChannel.RIGHT, mixdown, efx, config,
-				loader, program, layerName, perSideShape,
-				pdslInput.range(perSideShape, perSideRows * bufferSize), bufferSize, rollback);
-		PdslSide[] sides = { left, right };
+		PdslSide[] sides = buildSidesWithFallback(routing, layerName, perSideShape, config, rollback,
+				(program, sideRollback) -> new PdslSide[] {
+						buildSide(ChannelInfo.StereoChannel.LEFT, mixdown, efx, config,
+								loader, program, layerName, perSideShape,
+								pdslInput.range(perSideShape, 0), bufferSize, sideRollback),
+						buildSide(ChannelInfo.StereoChannel.RIGHT, mixdown, efx, config,
+								loader, program, layerName, perSideShape,
+								pdslInput.range(perSideShape, perSideRows * bufferSize),
+								bufferSize, sideRollback)
+				});
+		PdslSide left = sides[0];
+		PdslSide right = sides[1];
 
 		// Each stereo channel's frame comes from that side's own forward output, so a
 		// hard-panned channel reaches only the side its gain kept.
@@ -741,7 +993,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			@Override
 			public Supplier<Runnable> tick() {
 				OperationList tick = new OperationList("AudioScene PDSL RealTime Runner Tick");
-				tick.add(() -> () -> bufferFrameIndex.setMem(0, 0));
+				tick.add(a(cp(bufferFrameIndex), c(0.0)));
 				tick.add(clockSync);
 				tick.add(left.automationRefresh());
 				tick.add(right.automationRefresh());
@@ -786,7 +1038,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			 * so it is left untouched here.
 			 *
 			 * <p>These releases are independent, so they are aggregated with
-			 * {@link Destroyable#releaseAll(Iterable)}: a failure in any one of them still
+			 * {@link Try#runAll(Iterable)}: a failure in any one of them still
 			 * runs the rest, so a cleanup-path exception cannot strand the remaining native
 			 * resources. The first failure is rethrown with any later ones suppressed.</p>
 			 */
@@ -797,17 +1049,66 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 				for (PdslSide side : sides) releases.add(side::destroy);
 				releases.add(bufferFrameIndex::destroy);
 				for (PackedCollection fx : fxStemSum) releases.add(fx::destroy);
-				Destroyable.releaseAll(releases);
+				Try.runAll(releases);
 			}
 		};
 		} catch (RuntimeException | Error constructionFailure) {
-			Collections.reverse(rollback);
-			try {
-				Destroyable.releaseAll(rollback);
-			} catch (RuntimeException | Error cleanupFailure) {
-				constructionFailure.addSuppressed(cleanupFailure);
-			}
+			releaseRollback(rollback, constructionFailure);
 			throw constructionFailure;
+		}
+	}
+
+	/**
+	 * Releases a construction rollback list in reverse order through
+	 * {@link Try#runAfterFailure(Throwable, Runnable...)}, which attaches any cleanup failure
+	 * to the construction failure that triggered it without ever replacing it.
+	 *
+	 * @param rollback the releases registered so far
+	 * @param cause    the construction failure being handled
+	 */
+	private static void releaseRollback(List<Runnable> rollback, Throwable cause) {
+		Collections.reverse(rollback);
+		Try.runAfterFailure(cause, rollback.toArray(new Runnable[0]));
+	}
+
+	/**
+	 * Builds both stereo sides from the resolved routing's program. For a scene-supplied
+	 * routing this is the runtime backstop: if compiling or first running it fails, the
+	 * partial build is released, the failure is recorded (so later builds go straight to the
+	 * default, and the scene reports the fallback), and both sides are rebuilt from the
+	 * bundled default. A failure of the default itself propagates as it always has, and an
+	 * {@link Error} is never treated as a routing failure (the partial build is released and
+	 * it propagates).
+	 *
+	 * @param routing      the resolved routing
+	 * @param layerName    the layer being built
+	 * @param inputShape   the per-side input shape being built
+	 * @param config       the adapter configuration the sides are built from
+	 * @param rollback     the runner's construction rollback list; the successful build's
+	 *                     releases are added to it
+	 * @param build        builds both sides from a program, registering releases in the given list
+	 * @return the LEFT and RIGHT sides
+	 */
+	private PdslSide[] buildSidesWithFallback(MixdownRoutingResolution routing, String layerName,
+											  TraversalPolicy inputShape,
+											  MixdownManagerPdslAdapter.Config config,
+											  List<Runnable> rollback,
+											  BiFunction<PdslNode.Program, List<Runnable>, PdslSide[]> build) {
+		if (!routing.isCustom()) return build.apply(routing.getProgram(), rollback);
+
+		List<Runnable> attempt = new ArrayList<>();
+		try {
+			PdslSide[] sides = build.apply(routing.getProgram(), attempt);
+			rollback.addAll(attempt);
+			return sides;
+		} catch (RuntimeException | Error failure) {
+			releaseRollback(attempt, failure);
+			if (failure instanceof Error) throw (Error) failure;
+
+			MixdownRoutingResolution fallback = MixdownRoutingResolver.recordRuntimeFailure(
+					routing.getRequested(), layerName, inputShape, config, failure);
+			scene.getMixdownRouting().record(fallback);
+			return build.apply(fallback.getProgram(), rollback);
 		}
 	}
 
@@ -970,9 +1271,10 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * Builds one stereo side's mixdown: an adapter carrying the side's pan gain, its
 	 * argument map, the compiled model, the automation refresh, and the stable output
 	 * handle captured by a throwaway build-time forward over {@code sideInput}. The
-	 * compiled model is registered in {@code rollback} so a later construction failure
-	 * releases it; the adapter holds no native storage of its own and needs no rollback
-	 * entry.
+	 * argument map's collections are registered in {@code rollback} as soon as the map
+	 * exists, and the compiled model as soon as it is compiled, so a construction failure at
+	 * any later point (including this side's own compile) releases them; the adapter holds
+	 * no native storage of its own and needs no rollback entry.
 	 *
 	 * @param side       the stereo side this mixdown renders
 	 * @param mixdown    the scene mixdown manager
@@ -995,6 +1297,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		MixdownManagerPdslAdapter adapter =
 				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
 		Map<String, Object> args = buildTime.measure(BUILD_ARGS, adapter::buildArgsMap);
+		rollback.add(() -> MixdownRoutingResolver.releaseArguments(args));
 		CompiledModel compiled = compileMixdownModel(loader, program, layerName, shape, args);
 		rollback.add(compiled::destroy);
 		Supplier<Runnable> automationRefresh = adapter.automationRefresh(args);
@@ -1021,14 +1324,26 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * @param inputShape the model input shape
 	 * @param args       the argument map
 	 * @return the compiled model
+	 * @throws RuntimeException if the layer cannot be built or compiled; a block built
+	 *                          before the compile failed is released first
 	 */
 	private CompiledModel compileMixdownModel(PdslLoader loader, PdslNode.Program program,
 											  String layerName, TraversalPolicy inputShape,
 											  Map<String, Object> args) {
 		Block block = buildTime.measure(BUILD_LAYER,
 				() -> loader.buildLayer(program, layerName, inputShape, args));
-		Model model = new Model(inputShape);
-		model.add(block);
-		return buildTime.measure(BUILD_MODEL_COMPILE, () -> model.compile(false));
+		try {
+			Model model = new Model(inputShape);
+			model.add(block);
+			return buildTime.measure(BUILD_MODEL_COMPILE, () -> model.compile(false));
+		} catch (RuntimeException | Error compileFailure) {
+			// Not yet owned by a compiled model, so nothing else will release it
+			try {
+				Destroyable.destroy(block);
+			} catch (RuntimeException | Error cleanupFailure) {
+				compileFailure.addSuppressed(cleanupFailure);
+			}
+			throw compileFailure;
+		}
 	}
 }

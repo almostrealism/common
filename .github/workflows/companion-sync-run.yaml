@@ -1,0 +1,165 @@
+name: "Companion Sync (reusable)"
+
+# For a repository whose workstreams list this repository (or any other) as a
+# dependent repository: restarts the pipeline of the calling repository's pull
+# request when only its companion branch moved. Opt-in — a repository that owns
+# no pull request pairs never calls it, and nothing here changes how this
+# repository's own branches are handled.
+#
+# Why it exists: the agents of a workstream that owns a pair may commit to the
+# companion (dependent) repository's same-named branch alone. The companion's
+# own review submission is skipped by the controller (`matchedAsDependentRepo`),
+# and nothing happens on the owning repository either — no validate run, no
+# review, and so no test run of either pull request — so the pair waited for
+# ever. This finds each owning pull request whose companion branch has a commit
+# newer than the one its last run built against, marks its head commit with the
+# `companion-sync` status (which the labeller's `companion-status` reads, so it
+# cannot keep `ci: ready for review` from older companion code), and re-runs
+# its newest validate run, whose review settles into the test runs of both pull
+# requests. A review thread left on either pull request after the newest run
+# started (and not yet answered by an agent) restarts it the same way, so the
+# restarted review pass addresses it (input `review-threads`). See tools/ci/companion-sync.py for every guard and tools/ci/README.md,
+# "Pull request pairs".
+#
+# The owning pipeline must record which companion commits each run built
+# against: a commit status (`record-status`, default `upstream-commits`) on the
+# head commit whose description lists `owner/name@sha` for every companion it
+# checked out. Without the record a companion commit dated after the newest run
+# started counts as new (restarted once per commit).
+#
+# A caller:
+#
+#   on:
+#     schedule:
+#       - cron: "*/15 * * * *"
+#     workflow_dispatch:
+#   concurrency:
+#     group: companion-sync
+#     cancel-in-progress: false
+#   jobs:
+#     sync:
+#       uses: almostrealism/common/.github/workflows/companion-sync-run.yaml@master
+#       permissions:
+#         actions: write        # re-run the validate run, cancel a stale test run
+#         contents: read
+#         pull-requests: read
+#         statuses: write       # the companion-sync status
+#       with:
+#         companion-repos: "owner/framework"   # the dependent repositories
+#         workflow-file: ci.yml                # the CI workflow to restart
+#       secrets:
+#         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+#         COMPANION_TOKEN: ${{ secrets.SOME_READ_TOKEN }}  # only for private companions
+#
+# Trust: triggered by the caller's schedule or manual dispatch, so it always
+# runs from the default branch and executes no pull request code. The script
+# runs from an explicit checkout of the framework at framework-ref, never the
+# caller's tree, and acts only on same-repository head branches. The controller
+# credential is only checked for presence: with none, the restarted review could
+# not be submitted, so nothing is restarted. Keep this file generic.
+
+on:
+  workflow_call:
+    inputs:
+      framework-repository:
+        description: "The framework repository, owner/name: where the script comes from"
+        required: false
+        default: "almostrealism/common"
+        type: string
+      framework-ref:
+        description: "Framework branch the script is run from"
+        required: false
+        default: "master"
+        type: string
+      companion-repos:
+        description: "Comma-separated owner/name of the dependent (companion) repositories whose same-named branches belong to the caller's pull requests"
+        required: true
+        type: string
+      workflow-file:
+        description: "The caller's CI workflow file whose validate run is re-run"
+        required: true
+        type: string
+      validate-event:
+        description: "The event name of a validate run"
+        required: false
+        default: "pull_request"
+        type: string
+      test-event:
+        description: "The event name of a test run"
+        required: false
+        default: "deployment"
+        type: string
+      record-status:
+        description: "Commit-status context the caller's pipeline sets listing the companion commits a run built against (owner/name@sha ...)"
+        required: false
+        default: "upstream-commits"
+        type: string
+      sync-status:
+        description: "Commit-status context set on a head commit whose pipeline was restarted; pass the same value as the labeller's companion-status"
+        required: false
+        default: "companion-sync"
+        type: string
+      branch:
+        description: "Only consider the pull request of this branch; empty considers every open pull request"
+        required: false
+        default: ""
+        type: string
+      review-threads:
+        description: "Also restart a pull request when it, or one of its companion pull requests, has an unanswered review thread newer than its newest run, so a review pass addresses it. Needs pull-requests read on both repositories"
+        required: false
+        default: true
+        type: boolean
+      dry-run:
+        description: "Report what would be restarted without changing anything"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET:
+        description: "Controller credential; only its presence is checked"
+        required: false
+      COMPANION_TOKEN:
+        description: "A token that can read the companion repositories' branches; the caller's token is used when unset (enough for public companions)"
+        required: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: companion-sync-run-${{ github.repository }}
+      cancel-in-progress: false
+    # No permissions block: the script runs with the caller's grant.
+    steps:
+      - name: Checkout the script
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.framework-repository }}
+          ref: ${{ inputs.framework-ref }}
+          path: .companion-sync-framework
+          sparse-checkout: tools/ci
+          persist-credentials: false
+
+      - name: Restart pull requests whose companion moved
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPANION_TOKEN: ${{ secrets.COMPANION_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMPANION_REPOS: ${{ inputs.companion-repos }}
+          WORKFLOW_FILE: ${{ inputs.workflow-file }}
+          VALIDATE_EVENT: ${{ inputs.validate-event }}
+          TEST_EVENT: ${{ inputs.test-event }}
+          RECORD_STATUS: ${{ inputs.record-status }}
+          SYNC_STATUS: ${{ inputs.sync-status }}
+          REVIEW_THREADS: ${{ inputs.review-threads }}
+          # Temporary switch: exactly "true" lets any reply answer a review
+          # thread (tools/ci/README.md). vars is the caller repository's.
+          REVIEW_THREADS_ACCEPT_ANY_REPLY: ${{ vars.REVIEW_THREADS_ACCEPT_ANY_REPLY }}
+          BRANCH: ${{ inputs.branch }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 .companion-sync-framework/tools/ci/companion-sync.py "${ARGS[@]}"

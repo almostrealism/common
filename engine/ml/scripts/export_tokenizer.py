@@ -4,7 +4,7 @@ Export a HuggingFace BPE tokenizer to the compact binary the Java
 ``SentencePieceBPETokenizer`` reads.
 
 A ``tokenizer.json`` is a large JSON document (tens of megabytes for a 256k
-vocabulary) and ``engine/ml`` has no JSON parser on its classpath, so the
+vocabulary) that would be parsed again on every load, so the
 vocabulary and merge list are converted here, once, into a length-prefixed
 binary that Java can read with ``DataInputStream`` and nothing else. This
 mirrors how model weights are handled: the Python side owns the HuggingFace

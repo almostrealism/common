@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,20 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 
 		Assert.assertEquals(1, values.size());
 		Assert.assertEquals("https://hook.example.com/notify", values.get(0));
+	}
+
+	/**
+	 * An empty string, a missing field and an explicit {@code null} all read as
+	 * absent through {@link JsonFieldExtractor#extractNonEmptyString}, while a
+	 * non-empty value is returned as {@code extractString} reads it.
+	 */
+	@Test(timeout = 10000)
+	public void nonEmptyStringReadsEmptyAsAbsent() {
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"\"}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":null}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"other\":\"x\"}", "repoUrl"));
+		Assert.assertEquals("https://example.com/r.git",
+				JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"https:\\/\\/example.com\\/r.git\"}", "repoUrl"));
 	}
 
 	/**
@@ -571,6 +586,49 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 				JsonFieldExtractor.getNumber("{\"meta\":{\"maxTurns\":5000}}", "maxTurns"));
 	}
 
+	/**
+	 * A field whose value is not a number must read as the documented "not found"
+	 * default, never as a number taken from a later part of the document. The
+	 * numeric extractors start scanning at the field's value; a {@code null},
+	 * boolean, or non-numeric string there has no digits, and the scan must stop
+	 * rather than run on into the next field.
+	 *
+	 * <p>This is the shape of a submit body that sets an optional limit to an
+	 * explicit {@code null}: {@code FlowTreeApiEndpoint} treats the field as present
+	 * and applies {@code extractInt}, so reading on would install the value of
+	 * {@code delaySeconds} as the job's wall-clock hours. The same scan would give a
+	 * mailbox line with {@code "seq":null} the sequence number of whatever digits
+	 * its {@code text} carries.</p>
+	 */
+	@Test(timeout = 10000)
+	public void numericExtractorsDoNotReadPastANonNumericValue() {
+		String submit = "{\"prompt\":\"p\",\"maxWallClockHours\":null,\"delaySeconds\":3600}";
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(submit, "maxWallClockHours"));
+		Assert.assertEquals(3600, JsonFieldExtractor.extractInt(submit, "delaySeconds"));
+
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(
+				"{\"maxReviewPasses\":true,\"maxDeduplicationPasses\":4}", "maxReviewPasses"));
+		Assert.assertEquals(0L, JsonFieldExtractor.extractLong(
+				"{\"seq\":null,\"text\":\"retry 12 times\"}", "seq"));
+		Assert.assertEquals(0.0, JsonFieldExtractor.extractDouble(
+				"{\"costUsd\":\"NaN\",\"numTurns\":12}", "costUsd"), 0.0);
+		Assert.assertEquals(0, JsonFieldExtractor.extractInt(
+				"{\"limit\":\"unlimited\",\"other\":[7]}", "limit"));
+	}
+
+	/**
+	 * A number written as a JSON string is still read, as it was before the scan
+	 * was bounded to the field's own value, and both the plain and quoted forms
+	 * stop at the end of that value.
+	 */
+	@Test(timeout = 10000)
+	public void numericExtractorsReadQuotedAndPlainNumbers() {
+		Assert.assertEquals(4, JsonFieldExtractor.extractInt("{\"hours\":\"4\",\"x\":9}", "hours"));
+		Assert.assertEquals(-7L, JsonFieldExtractor.extractLong("{\"n\": -7 ,\"x\":9}", "n"));
+		Assert.assertEquals(2.5e-3, JsonFieldExtractor.extractDouble("{\"c\":\"2.5e-3\"}", "c"), 1e-12);
+		Assert.assertEquals(12, JsonFieldExtractor.extractInt("{\"n\":12}", "n"));
+	}
+
 	/** Asserts that the strict extractor refuses {@code json}'s {@code roles} field. */
 	private static void assertRejected(String json) {
 		try {
@@ -618,5 +676,34 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		StringBuilder nul = new StringBuilder();
 		JsonFieldExtractor.appendLongMapJson(nul, "busy", null);
 		Assert.assertEquals(",\"busy\":{}", nul.toString());
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} applies a present field, including an explicit
+	 * {@code false}, and never invokes the action for an absent field.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentAppliesOnlyPresentFields() {
+		List<Boolean> applied = new ArrayList<>();
+		String body = "{\"on\":true,\"off\":false}";
+		JsonFieldExtractor.ifBooleanPresent(body, "on", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "off", applied::add);
+		JsonFieldExtractor.ifBooleanPresent(body, "missing", applied::add);
+		Assert.assertEquals(List.of(true, false), applied);
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} takes the value from the top-level field, so a
+	 * same-named key nested earlier in the body cannot override it, and a nested key alone does
+	 * not count as present. A present non-boolean value is applied as {@code false}.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentReadsTopLevelValue() {
+		List<Boolean> applied = new ArrayList<>();
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true},\"x\":false}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":false},\"x\":true}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true}}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"x\":\"true\"}", "x", applied::add);
+		Assert.assertEquals(List.of(false, true, false), applied);
 	}
 }

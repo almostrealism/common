@@ -112,4 +112,28 @@ public class PolynomialTermTest extends TestSuiteBase {
 		Assert.assertEquals(-3, inverseSquare.getDx().getExpOfX());
 		Assert.assertEquals(-2.0 / 8.0, inverseSquare.getDx().evaluate(2, 1, 1), 1e-9);
 	}
+
+	/**
+	 * A derivative requested after a setter changes the term is the derivative of
+	 * the changed term. The derivatives were cached on first request and the
+	 * setters left that cache in place, so {@code 5x^2} changed to {@code 3x^2}
+	 * still reported {@code d/dx = 10x} rather than {@code 6x}.
+	 */
+	@Test(timeout = 10000)
+	public void derivativeFollowsSetters() {
+		PolynomialTerm term = new PolynomialTerm(5, 2, 0, 0);
+		Assert.assertEquals(10.0, term.getDx().getCoefficient(), 1e-9);
+
+		term.setCoefficient(3);
+		Assert.assertEquals(6.0, term.getDx().getCoefficient(), 1e-9);
+
+		term.setExpOfX(3);
+		Assert.assertEquals(2, term.getDx().getExpOfX());
+		Assert.assertEquals(9.0, term.getDx().getCoefficient(), 1e-9);
+
+		term.setExpOfY(2);
+		Assert.assertEquals(6.0, term.getDy().getCoefficient(), 1e-9);
+		term.setExpOfZ(1);
+		Assert.assertEquals(3.0, term.getDz().getCoefficient(), 1e-9);
+	}
 }

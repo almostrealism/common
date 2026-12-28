@@ -16,8 +16,10 @@
 
 package org.almostrealism.studio.arrange;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
@@ -225,17 +227,21 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 	 */
 	public static double masterBusGain = 0.5;
 
-	/** Scale factor collection for per-frame volume adjustment. */
-	private final PackedCollection volumeAdjustmentScale;
+	/** Scale factor collection for per-frame volume adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection volumeAdjustmentScale;
 
-	/** Scale factor collection for the main high-pass filter adjustment. */
-	private final PackedCollection mainFilterUpAdjustmentScale;
+	/** Scale factor collection for the main high-pass filter adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection mainFilterUpAdjustmentScale;
 
-	/** Scale factor collection for the master low-pass filter adjustment. */
-	private final PackedCollection mainFilterDownAdjustmentScale;
+	/** Scale factor collection for the master low-pass filter adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection mainFilterDownAdjustmentScale;
 
-	/** Scale factor collection for the reverb level adjustment. */
-	private final PackedCollection reverbAdjustmentScale;
+	/** Scale factor collection for the reverb level adjustment, created and owned by this manager. */
+	@Owned
+	private PackedCollection reverbAdjustmentScale;
 
 	/** Chromosome providing simple (non-automated) per-channel volume genes. */
 	private final Chromosome<PackedCollection> volumeSimple;
@@ -445,6 +451,21 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 	 */
 	public void setReverbAdjustmentScale(double scale) {
 		reverbAdjustmentScale.set(0, scale);
+	}
+
+	/**
+	 * Sets how far the automated mix may vary: the volume, main high-pass filter,
+	 * master low-pass filter and reverb level adjustment scales all take the same
+	 * factor. A factor of 0 holds every automated level still and 1 (the initial
+	 * value) applies the automation in full.
+	 *
+	 * @param scale the scale factor to apply to every automated adjustment
+	 */
+	public void setAutomationVariationScale(double scale) {
+		setVolumeAdjustmentScale(scale);
+		setMainFilterUpAdjustmentScale(scale);
+		setMainFilterDownAdjustmentScale(scale);
+		setReverbAdjustmentScale(scale);
 	}
 
 	/** Returns the list of channel indices to which reverb is applied. */
@@ -957,11 +978,24 @@ public class MixdownManager implements Setup, Destroyable, CellFeatures, Optimiz
 		return cells(main, efx);
 	}
 
+	/**
+	 * Destroys the assembled cell graphs and the pan collection tracked as dependencies, then
+	 * releases the {@link Owned} adjustment scale collections. The cells read the scales, so
+	 * they are destroyed first. The dependency list is emptied rather than discarded.
+	 *
+	 * <p>Each release is independent, so they are aggregated with
+	 * {@link Try#runAll(Iterable, Runnable...)}: a dependency that fails to destroy does not
+	 * skip the remaining dependencies or the owned scales, and the first failure is rethrown
+	 * once everything has been attempted.</p>
+	 */
 	@Override
 	public void destroy() {
-		Destroyable.super.destroy();
-		Destroyable.destroy(dependencies);
-		dependencies.clear();
+		List<Runnable> releases = new ArrayList<>();
+		for (Destroyable dependency : dependencies) {
+			releases.add(dependency::destroy);
+		}
+
+		Try.runAll(releases, dependencies::clear, Destroyable.super::destroy);
 	}
 
 	/**

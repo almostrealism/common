@@ -17,6 +17,7 @@
 package org.almostrealism.time.test;
 
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.profile.OperationProfile;
@@ -840,7 +841,7 @@ public class SimulationRunnerTest extends TestSuiteBase {
 		assertEquals(local * ((size - 1.0) / size - mean) + global, state.toDouble(size - 1), 1e-3);
 
 		runner.destroy();
-		Destroyable.releaseAll(List.of(matrix::destroy, state::destroy, next::destroy));
+		Try.runAll(List.of(matrix::destroy, state::destroy, next::destroy));
 	}
 
 	/**

@@ -62,6 +62,11 @@ import urllib.request
 WORKFLOW_NAME = "Build and Test"
 WORKFLOW_FILE = "analysis.yaml"
 
+# The page size of every paged GitHub listing: the API's maximum. It never
+# changes between the pages of one listing, because GitHub places a page at
+# offset (page - 1) * per_page and a shrinking size would move that backwards.
+_PAGE_SIZE = 100
+
 # A bound on every GitHub API read, in seconds. Without it a stalled connection
 # leaves ``urlopen`` blocked indefinitely, so the leads step hangs instead of
 # reaching its best-effort fallback; a timed-out request raises a URLError the
@@ -353,15 +358,14 @@ class GitHubClient:
         page = 1
         branch_filter = "&branch=%s" % urllib.parse.quote(branch, safe="") if branch else ""
         while len(runs) < max_runs:
-            per_page = min(100, max_runs - len(runs))
             payload = self._request(
                 "/repos/%s/actions/workflows/%s/runs?per_page=%d&page=%d%s"
-                % (self.repo, workflow_file, per_page, page, branch_filter))
+                % (self.repo, workflow_file, _PAGE_SIZE, page, branch_filter))
             batch = payload.get("workflow_runs", [])
             if not batch:
                 break
             runs.extend(batch)
-            if len(batch) < per_page:
+            if len(batch) < _PAGE_SIZE:
                 break
             page += 1
         return runs[:max_runs]
@@ -372,11 +376,11 @@ class GitHubClient:
         page = 1
         while True:
             payload = self._request(
-                "/repos/%s/actions/runs/%s/attempts/%d/jobs?per_page=100&page=%d"
-                % (self.repo, run_id, attempt, page))
+                "/repos/%s/actions/runs/%s/attempts/%d/jobs?per_page=%d&page=%d"
+                % (self.repo, run_id, attempt, _PAGE_SIZE, page))
             batch = payload.get("jobs", [])
             jobs.extend(batch)
-            if len(batch) < 100:
+            if len(batch) < _PAGE_SIZE:
                 break
             page += 1
         return jobs
@@ -402,10 +406,10 @@ class GitHubClient:
         while True:
             batch = self._request(
                 "/repos/%s/pulls?state=open&base=%s&sort=updated&direction=desc"
-                "&per_page=100&page=%d"
-                % (self.repo, urllib.parse.quote(base, safe=""), page))
+                "&per_page=%d&page=%d"
+                % (self.repo, urllib.parse.quote(base, safe=""), _PAGE_SIZE, page))
             pulls.extend(batch)
-            if len(batch) < 100:
+            if len(batch) < _PAGE_SIZE:
                 break
             page += 1
         return pulls

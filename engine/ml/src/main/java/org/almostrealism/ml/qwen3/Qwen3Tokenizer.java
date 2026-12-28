@@ -1,5 +1,6 @@
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.tokenization.ByteLevelBPETokenizer;
 import org.almostrealism.ml.tokenization.RegexPreTokenizer;
@@ -56,6 +57,9 @@ import java.util.Map;
  * <pre>{@code
  * // Load from tokenizer.bin
  * Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
+ *
+ * // Or load the files a Hugging Face checkpoint publishes beside its weights
+ * Qwen3Tokenizer published = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
  *
  * // Encode text with special tokens
  * int[] tokens = tokenizer.encode("Hello, world!", true, false);  // BOS, no EOS
@@ -143,6 +147,119 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 				loadMergesFromFile(mergesFile);
 			}
 		}
+	}
+
+	/**
+	 * Loads the tokenizer a Hugging Face checkpoint publishes beside its weights: the vocabulary
+	 * of {@code vocab.json}, the merges of {@code merges.txt}, and the added tokens of
+	 * {@code tokenizer_config.json} ({@code added_tokens_decoder}, such as {@code <|im_start|>} and
+	 * {@code <|audio_pad|>}). Each added token is matched as a whole wherever its content appears
+	 * in text being encoded, so a chat template's markers encode to their own ids.
+	 *
+	 * @param directory the checkpoint directory
+	 * @return the tokenizer
+	 * @throws IOException if one of the three files cannot be read
+	 * @throws IllegalArgumentException if {@code vocab.json} is not an object of integer ids, or
+	 *                                  {@code added_tokens_decoder} is not an object of token objects
+	 *                                  keyed by non-negative integer id
+	 */
+	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
+		Path path = Paths.get(directory);
+		JsonNode entries = CheckpointJson.read(path.resolve("vocab.json"));
+		JsonNode added = CheckpointJson.object(
+				CheckpointJson.read(path.resolve("tokenizer_config.json")), "added_tokens_decoder");
+
+		Map<String, Integer> ids = new HashMap<>();
+		entries.properties().forEach(e -> ids.put(e.getKey(), CheckpointJson.integer(entries, e.getKey())));
+		added.properties().forEach(e -> ids.put(content(added, e.getKey()), tokenId(e.getKey())));
+
+		String[] vocab = new String[ids.values().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1];
+		ids.forEach((token, id) -> vocab[id] = token);
+		for (int i = 0; i < vocab.length; i++) {
+			if (vocab[i] == null) {
+				throw new IOException("Token id " + i + " has no entry in " + directory);
+			}
+		}
+
+		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
+		for (String key : added.properties().stream().map(Map.Entry::getKey).toList()) {
+			int id = tokenId(key);
+			(flag(added, key, "normalized") ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
+					.put(content(added, key), id);
+			if (flag(added, key, "special")) tokenizer.specialAddedTokens.add(id);
+		}
+
+		tokenizer.loadMergesFromFile(path.resolve("merges.txt"));
+		return tokenizer;
+	}
+
+	/**
+	 * Returns the one id this tokenizer encodes a marker to, such as a chat template's
+	 * {@code <|im_end|>}, so a caller relies on the id the checkpoint's own vocabulary assigns
+	 * rather than on a fixed one.
+	 *
+	 * @param marker the marker's text
+	 * @return the marker's token id
+	 * @throws IllegalArgumentException if this tokenizer does not encode the marker as one token
+	 */
+	public int singleToken(String marker) {
+		int[] ids = encode(marker, false, false);
+		if (ids.length != 1) {
+			throw new IllegalArgumentException("The tokenizer encodes " + marker + " as " + ids.length
+					+ " tokens rather than one");
+		}
+
+		return ids[0];
+	}
+
+	/**
+	 * Reads the id an entry of {@code added_tokens_decoder} is keyed by.
+	 *
+	 * @param key the entry's key
+	 * @return the token id
+	 * @throws IllegalArgumentException if the key is not an integer, or is negative
+	 */
+	private static int tokenId(String key) {
+		int id;
+		try {
+			id = Integer.parseInt(key);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("Expected an integer token id in added_tokens_decoder but found "
+					+ key, e);
+		}
+
+		if (id < 0) {
+			throw new IllegalArgumentException("Expected a non-negative token id in added_tokens_decoder but found "
+					+ key);
+		}
+
+		return id;
+	}
+
+	/**
+	 * Returns the text of one entry of {@code added_tokens_decoder}.
+	 *
+	 * @param added the {@code added_tokens_decoder} object
+	 * @param id    the entry's key, its token id
+	 * @return its {@code content}
+	 * @throws IllegalArgumentException if the entry is not an object or its content is not a string
+	 */
+	private static String content(JsonNode added, String id) {
+		return CheckpointJson.text(CheckpointJson.object(added, id), "content");
+	}
+
+	/**
+	 * Returns whether one entry of {@code added_tokens_decoder} sets a boolean property, such as
+	 * {@code normalized} or {@code special}; an absent property is false.
+	 *
+	 * @param added    the {@code added_tokens_decoder} object
+	 * @param id       the entry's key, its token id
+	 * @param property the property's name
+	 * @return the property's value, or false when it is absent
+	 * @throws IllegalArgumentException if the entry is not an object or the property is not a boolean
+	 */
+	private static boolean flag(JsonNode added, String id, String property) {
+		return CheckpointJson.optionalBool(CheckpointJson.object(added, id), property);
 	}
 
 	/**

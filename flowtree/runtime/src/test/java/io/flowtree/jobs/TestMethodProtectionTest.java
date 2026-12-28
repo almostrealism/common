@@ -978,16 +978,7 @@ public class TestMethodProtectionTest extends TestSuiteBase {
      */
     private static GitTestRepository frameworkCheckout(String mergeBaseExtractor, String branchExtractor)
             throws IOException, InterruptedException {
-        GitTestRepository framework = GitTestRepository.create("framework-checkout", false);
-        framework.write(AWK_SCRIPT_PATH, mergeBaseExtractor);
-        framework.commitAll("Add the shared method extractor");
-        framework.git("update-ref", "refs/remotes/origin/master", "HEAD");
-        framework.git("checkout", "--quiet", "-b", "agent-branch");
-        if (!branchExtractor.equals(mergeBaseExtractor)) {
-            framework.write(AWK_SCRIPT_PATH, branchExtractor);
-            framework.commitAll("Replace the extractor on the job's branch");
-        }
-        return framework;
+        return GitTestRepository.frameworkCheckout(AWK_SCRIPT_PATH, mergeBaseExtractor, branchExtractor);
     }
 
     /**

@@ -23,7 +23,6 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.lang.ScopeEncoder;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
@@ -137,7 +136,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	/** Runner that serializes Metal command submission and manages pre-allocated argument buffers. */
 	private MetalCommandRunner runner;
 
-	/** Cache of compiled instruction sets, keyed by name and signature, to avoid redundant compilation. */
+	/** Compiled instruction sets, keyed by scope name, so that a context destroy can release them. */
 	private Map<String, MetalOperatorMap> instructionSets;
 
 	/** Guards compilation of the copy kernels, separately from {@link #deliver(Scope)}. */
@@ -206,22 +205,18 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 *
 	 * <p>Generates MSL code with standard Metal includes, encodes the scope using
 	 * {@link MetalPrintWriter}, and creates a {@link MetalOperatorMap} for execution.
-	 * Caches compiled instruction sets by name or signature.</p>
+	 * Caches compiled instruction sets by scope name.</p>
 	 *
 	 * @param scope The computation scope to compile
 	 * @return {@link MetalOperatorMap} containing compiled Metal operators
 	 */
 	@Override
 	public synchronized InstructionSet deliver(Scope scope) {
-		if (instructionSets.containsKey(instructionSetKey(scope.getName(), scope.signature()))) {
-			if (ScopeSettings.enableInstructionSetReuse) {
-				warn("Compiling instruction set " + scope.getName() +
-						" with duplicate signature");
-			} else {
-				warn("Recompiling instruction set " + scope.getName());
-			}
+		String key = scope.getName();
 
-			instructionSets.get(instructionSetKey(scope.getName(), scope.signature())).destroy();
+		if (instructionSets.containsKey(key)) {
+			warn("Recompiling instruction set " + key);
+			instructionSets.get(key).destroy();
 		}
 
 		int lanes = scope.getLaneCount();
@@ -243,7 +238,7 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 
 			MetalOperatorMap instSet = new MetalOperatorMap(this, scope.getMetadata(), scope.getName(),
 					buf.toString(), lanes);
-			instructionSets.put(instructionSetKey(scope.getName(), scope.signature()), instSet);
+			instructionSets.put(key, instSet);
 			return instSet;
 		} finally {
 			recordCompilation(scope, buf::toString, System.nanoTime() - start);
@@ -440,17 +435,19 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	/**
 	 * Removes a destroyed instruction set from the cache.
 	 *
-	 * @param name Scope name
-	 * @param signature Scope signature
-	 * @throws IllegalArgumentException if no instruction set found with that key
+	 * <p>The entry is found by identity rather than by its scope name, so that destroying an
+	 * instruction set that {@link #deliver(Scope)} has already replaced with a recompilation of the
+	 * same scope cannot remove the replacement.</p>
+	 *
+	 * <p>An instruction set that is no longer cached is ignored. A map reports its release only
+	 * after leaving its own monitor, so a concurrent {@link #deliver(Scope)} can find the map
+	 * already released and replace its entry before the report arrives here.</p>
+	 *
+	 * @param instructions the destroyed instruction set
 	 */
-	protected synchronized void destroyed(String name, String signature) {
+	protected synchronized void destroyed(MetalOperatorMap instructions) {
 		if (instructionSets != null) {
-			String key = instructionSetKey(name, signature);
-
-			if (instructionSets.remove(key) == null) {
-				throw new IllegalArgumentException("No instruction set found for " + key);
-			}
+			instructionSets.values().removeIf(cached -> cached == instructions);
 		}
 	}
 
@@ -468,9 +465,14 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * runner drains: shutting the executor down only refuses new tasks, so a task already submitted
 	 * to it that settles the foreign work a bridged command buffer waits for still runs, signals the
 	 * bridge, and lets the drain complete.</p>
+	 *
+	 * <p>Destroying a context that is already destroyed does nothing, so no instruction set, copy
+	 * kernel or command queue is released twice.</p>
 	 */
 	@Override
 	public synchronized void destroy() {
+		if (isDestroyed()) return;
+
 		super.destroy();
 
 		try {
@@ -486,9 +488,8 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 */
 	private void releaseResources() {
 		List<MetalOperatorMap> toDestroy = new ArrayList<>(instructionSets.values());
-		toDestroy.forEach(MetalOperatorMap::destroy);
-
 		this.instructionSets = null;
+		toDestroy.forEach(MetalOperatorMap::destroy);
 
 		if (queue != null) queue.release();
 		if (fastQueue != null) fastQueue.release();

@@ -52,6 +52,17 @@ public class PdslLexer {
 	}
 
 	/**
+	 * Splits PDSL source into lines as this lexer counts them (a line ends at {@code \n} and at
+	 * nothing else), so that line {@code n} of any token or node is element {@code n - 1}.
+	 *
+	 * @param source the PDSL source code
+	 * @return the lines, without their terminating {@code \n}
+	 */
+	public static List<String> lines(String source) {
+		return List.of(source.split("\n", -1));
+	}
+
+	/**
 	 * Tokenize the entire source into a list of tokens,
 	 * ending with an {@link PdslToken.Type#EOF} token.
 	 *

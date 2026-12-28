@@ -92,15 +92,20 @@ class TestCiDocumentationCoverage(unittest.TestCase):
         )
 
     def test_qa_branch_prefixes_are_indexed(self):
-        # The branch prefixes live near char 51 619 of .github/CLAUDE.md.
+        # The .github/CLAUDE.md index table names the prefixes and points at
+        # docs/ci/agent-dispatch.md, which describes them.
         self._assertHasHitIn("qa/coverage-", ".github/")
 
     def test_open_pr_limit_is_indexed_past_the_old_read_cap(self):
-        # MAX_OPEN_PRS sits at ~char 54 092 of .github/CLAUDE.md, past the
-        # original 50 000-char read cap. A hit here proves both that the file is
-        # in the index and that the raised read cap reaches it — lowering the
-        # cap below that offset makes this fail.
+        # The .github/CLAUDE.md index table names MAX_OPEN_PRS; the detail
+        # moved to docs/ci/agent-dispatch.md, checked by the docs/ci tests below.
         self._assertHasHitIn("MAX_OPEN_PRS", ".github/")
+
+    def test_qa_branch_prefixes_are_indexed_in_the_ci_reference(self):
+        self._assertHasHitIn("qa/coverage-", "docs/ci/")
+
+    def test_open_pr_limit_is_indexed_in_the_ci_reference(self):
+        self._assertHasHitIn("MAX_OPEN_PRS", "docs/ci/")
 
     def test_ci_architecture_is_indexed(self):
         self._assertHasHitIn("CI_ARCHITECTURE", ".github/")
@@ -135,6 +140,22 @@ class TestReadCapCoversLongCiDoc(unittest.TestCase):
             _MAX_DOC_CHARS, path.stat().st_size,
             "_MAX_DOC_CHARS must cover .github/CLAUDE.md whole.",
         )
+
+    def test_cap_is_large_enough_for_every_ci_reference_doc(self):
+        ci_dir = self.retriever.common_dir / "docs" / "ci"
+        docs = sorted(ci_dir.glob("*.md"))
+        self.assertTrue(docs, f"{ci_dir} holds no documents")
+        for path in docs:
+            with self.subTest(doc=path.name):
+                self.assertGreaterEqual(
+                    _MAX_DOC_CHARS, path.stat().st_size,
+                    f"_MAX_DOC_CHARS must cover docs/ci/{path.name} whole.",
+                )
+
+    def test_read_cap_reaches_the_open_pr_limit_in_the_dispatch_doc(self):
+        content = _read_file(self.retriever.common_dir / "docs" / "ci" / "agent-dispatch.md")
+        self.assertIn("MAX_OPEN_PRS", content)
+        self.assertIn("qa/coverage-", content)
 
 
 class TestStandaloneRootExpansion(unittest.TestCase):

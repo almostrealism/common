@@ -18,8 +18,10 @@ package org.almostrealism.time;
 
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
@@ -558,7 +560,7 @@ public class SimulationRunner extends TemporalRunner {
 		releases.add(super::destroy);
 		if (ownsStep) releases.add(step::destroy);
 
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 		inputs.clear();
 		recordings.clear();
 		listeners.clear();
@@ -620,10 +622,12 @@ public class SimulationRunner extends TemporalRunner {
 		private final int capacity;
 		/** The number of elements per sample. */
 		private final int width;
-		/** The sample buffer, shape {@code (capacity, width)}. */
-		private final PackedCollection buffer;
-		/** The device-resident index of the next sample. */
-		private final PackedCollection index;
+		/** The sample buffer, shape {@code (capacity, width)}, allocated by this recording. */
+		@Owned
+		private PackedCollection buffer;
+		/** The device-resident index of the next sample, allocated by this recording. */
+		@Owned
+		private PackedCollection index;
 		/** The compiled write of one sample (including the index advance). */
 		private final Runnable write;
 		/** The compiled reset of {@link #index} to zero. */
@@ -746,14 +750,17 @@ public class SimulationRunner extends TemporalRunner {
 			sampleCount = 0;
 		}
 
-		/** Releases the compiled operations and the buffers. */
+		/**
+		 * Releases the compiled operations and then, through the overridden {@code destroy()},
+		 * the {@link Owned} buffer and index they write. Every release is attempted even when an
+		 * earlier one fails.
+		 */
 		@Override
 		public void destroy() {
-			Destroyable.releaseAll(List.of(
+			Try.runAll(List.of(
 					() -> Destroyable.destroy(write),
 					() -> Destroyable.destroy(resetIndex),
-					buffer::destroy,
-					index::destroy));
+					() -> Destroyable.super.destroy()));
 		}
 	}
 }

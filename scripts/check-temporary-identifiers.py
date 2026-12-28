@@ -74,6 +74,38 @@ deliberately narrow:
 Durable anchors — PR numbers, class names, module names — never take these
 shapes, so they stay allowed.
 
+Adopting the check in another repository
+----------------------------------------
+
+Two more choices are this repository's rather than the rule's, and a
+repository that adopts the check can make them differently. Neither changes
+anything for a caller that passes neither option:
+
+- which lines the plan-document rule judges. By default every listed file is
+  read whole, which suits a tree that has carried no plan handle since the
+  rule began. ``--added-only`` (it needs ``--diff``) judges the plan-document
+  identifiers, like the generic shapes, only on the lines the change adds and
+  with the same exemptions (the plan directories, generated and vendored
+  files), so a repository whose base branch already cites plan handles is
+  held to the rule from its next change on;
+- which handles count. By default they are those of the plan documents present
+  in the checkout. ``--plan-family <FAMILY>`` (repeatable) names a document
+  family, an upper-case word such as ``PLAN``, whose dated handles
+  (``<FAMILY>-<YYYYMMDD>[-<slug>]``) and numbered items are flagged whether or
+  not the document is in the checkout: a plan kept in another repository, or
+  one not yet written.
+
+A repository may also load this file as a module (with ``importlib``, since its
+file name is not importable) instead of running it. These names, with their
+parameters in their current order, are what such a caller may rely on:
+``check``, ``plan_directories``, ``parse_file_list``, ``Violation``, and the
+building blocks ``discover_identifiers``, ``Identifier``, ``scan_added``,
+``parse_diff``, ``DiffLine``, ``plan_identifiers``, ``generic_identifiers``,
+``is_plan_path``, ``is_generated``, ``is_placeholder`` and ``read_text``.
+``ModuleContractTests`` in ``tools/tests/test_check_temporary_identifiers.py``
+calls each of them the way such a caller does, so a rename or a reordered
+parameter fails there before it fails another repository's build.
+
 The files to consider are read from standard input as a NUL-separated list,
 the form ``git ls-files -z`` prints, so only tracked files are scanned. The
 plan documents are found in that same list; every other file in it is scanned.
@@ -82,12 +114,14 @@ The script runs no commands of its own: the caller supplies both lists.
 Usage:
     git diff --merge-base origin/master -M > /tmp/change.diff
     git ls-files -z | check-temporary-identifiers.py [--root DIR] [--diff /tmp/change.diff]
-                                                     [--plan-dir DIR ...]
+                                                     [--plan-dir DIR ...] [--added-only]
+                                                     [--plan-family FAMILY ...]
 
 Exit codes:
     0 — no temporary identifier found
     1 — one or more temporary identifiers found
-    2 — the scan could not run (no file list, unreadable ledger or diff)
+    2 — the scan could not run (no file list, unreadable ledger or diff, or a
+        usage error such as ``--added-only`` without ``--diff``)
 """
 
 import argparse
@@ -111,6 +145,9 @@ behaviour unchanged for a caller that configures neither."""
 
 DATED_DOCUMENT = re.compile(r"^(?P<family>[A-Z]+)-(?P<date>\d{8})(?:-[a-z0-9][a-z0-9-]*)?$")
 """The file-name stem of a dated plan document."""
+
+FAMILY_WORD = re.compile(r"[A-Z]+")
+"""A plan-document family: the upper-case word a dated document's name begins with."""
 
 ITEM_SEPARATOR = r"(?:[ \t]*\n[ \t]*(?:#|//|\*|--|\"\"\")?)?[ \t]+"
 """Space between a family word and an item label, which may wrap onto a comment line."""
@@ -258,7 +295,8 @@ def ledger_slugs(text: str) -> list[str]:
 
 
 def discover_identifiers(root: Path, plan_paths: Iterable[str],
-                         read_ledger: Optional[Callable[[str], str]] = None) -> list[Identifier]:
+                         read_ledger: Optional[Callable[[str], str]] = None,
+                         plan_families: Iterable[str] = ()) -> list[Identifier]:
     """Reads the temporary identifiers the given plan documents define.
 
     ``read_ledger`` supplies a ledger's text given its path; when it is None,
@@ -266,9 +304,24 @@ def discover_identifiers(root: Path, plan_paths: Iterable[str],
     snapshot passes the index's copy of the ledger, so that an unstaged edit or
     deletion of a tracked ledger neither changes which identifiers are enforced
     for the commit nor aborts the read.
+
+    ``plan_families`` names document families, upper-case words such as
+    ``PLAN``, whose dated handles and numbered items are identifiers whether or
+    not a document of the family is among ``plan_paths``. A named family's
+    handle pattern already covers the names of its documents that are present,
+    so those are not listed a second time and a citation is reported once.
+
+    Raises:
+        ValueError: when a ledger has no ``proposal_ids`` column, or a named
+            family is not an upper-case word.
     """
+    named = sorted(set(plan_families))
+    for family in named:
+        if FAMILY_WORD.fullmatch(family) is None:
+            raise ValueError(f"plan family {family!r} is not an upper-case word such as PLAN")
+
     identifiers: list[Identifier] = []
-    families: dict[str, str] = {}
+    families: dict[str, Optional[str]] = {}
     seen_slugs: set[str] = set()
 
     for path in sorted(plan_paths):
@@ -276,7 +329,8 @@ def discover_identifiers(root: Path, plan_paths: Iterable[str],
         stem = Path(path).stem
         dated = DATED_DOCUMENT.match(stem)
         if dated is not None and name.endswith(".md"):
-            identifiers.append(Identifier(bounded(stem), f"defined by {path}"))
+            if dated.group("family") not in named:
+                identifiers.append(Identifier(bounded(stem), f"defined by {path}"))
             families.setdefault(dated.group("family"), path)
         elif name == LEDGER_NAME:
             text = read_ledger(path) if read_ledger is not None else (root / path).read_text(encoding="utf-8")
@@ -285,11 +339,19 @@ def discover_identifiers(root: Path, plan_paths: Iterable[str],
                     seen_slugs.add(slug)
                     identifiers.append(Identifier(bounded(slug), f"defined by {path}"))
 
+    for family in named:
+        handle = re.compile(r"(?<![\w-])" + re.escape(family)
+                            + r"-\d{8}(?:-[a-z0-9][a-z0-9-]*)?(?![\w-])")
+        identifiers.append(Identifier(
+            handle, f"names a plan document of the {family} family, whether or not it is in this checkout"))
+        families.setdefault(family, None)
+
     for family, example in sorted(families.items()):
         item = re.compile(r"(?<![\w-])" + re.escape(family) + r"(?:-\d{8})?"
                           + ITEM_SEPARATOR + r"[A-Z]\d+\b")
-        identifiers.append(Identifier(
-            item, f"defined by the {family}-<date> plan documents (e.g. {example})"))
+        source = (f"defined by the {family}-<date> plan documents (e.g. {example})" if example is not None
+                  else f"an item of a plan document of the {family} family")
+        identifiers.append(Identifier(item, source))
     return identifiers
 
 
@@ -317,6 +379,20 @@ def scan(root: Path, paths: Iterable[str], identifiers: list[Identifier]) -> lis
                 found = " ".join(match.group(0).split())
                 violations.append(Violation(path, line, found, identifier.source))
     return sorted(violations)
+
+
+def plan_identifiers(path: str, line: int, text: str,
+                     identifiers: Iterable[Identifier]) -> list[Violation]:
+    """Returns every occurrence of a plan-document identifier on one added line.
+
+    The per-line form of ``scan``, for a caller that judges plan-document
+    identifiers only where a change adds them. The occurrences are listed in
+    the order of ``identifiers``, each identifier's in the order they appear,
+    and, as in ``scan``, no suppression marker applies: a plan handle is never
+    a genuine case.
+    """
+    return [Violation(path, line, match.group(0), identifier.source)
+            for identifier in identifiers for match in identifier.pattern.finditer(text)]
 
 
 def words(text: str) -> set[str]:
@@ -439,12 +515,16 @@ def parse_diff(diff: str) -> dict[str, dict[int, DiffLine]]:
     return files
 
 
-def diff_identifiers(path: str, lines: dict[int, DiffLine]) -> list[Violation]:
-    """Returns the generic temporary identifiers on the added lines of one file's diff.
+def diff_identifiers(path: str, lines: dict[int, DiffLine],
+                     identifiers: Iterable[Identifier] = ()) -> list[Violation]:
+    """Returns the temporary identifiers on the added lines of one file's diff.
 
-    Up to ``CONTEXT_LINES`` neighbours of each added line, added or context,
-    are read from the diff as its context.
+    Every added line is judged for the generic shapes, reading up to
+    ``CONTEXT_LINES`` of its neighbours, added or context, from the diff as its
+    context; and for the plan-document ``identifiers``, when a caller judges
+    those on added lines too (see ``plan_identifiers``).
     """
+    identifiers = tuple(identifiers)
     violations = []
     for number, line in sorted(lines.items()):
         if line.added:
@@ -453,6 +533,7 @@ def diff_identifiers(path: str, lines: dict[int, DiffLine]) -> list[Violation]:
             following = "\n".join(lines[n].text for n in range(number + 1, number + 1 + CONTEXT_LINES)
                                   if n in lines)
             violations.extend(generic_identifiers(path, number, line.text, preceding, following))
+            violations.extend(plan_identifiers(path, number, line.text, identifiers))
     return violations
 
 
@@ -474,38 +555,64 @@ def is_generated(root: Path, path: str,
 
 def scan_added(root: Path, diff: str, files: Iterable[str],
                read_source: Optional[Callable[[str], str]] = None,
-               plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES) -> list[Violation]:
-    """Returns the generic temporary identifiers on the lines ``diff`` adds to long-term files.
+               plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES,
+               identifiers: Iterable[Identifier] = ()) -> list[Violation]:
+    """Returns the temporary identifiers on the lines ``diff`` adds to long-term files.
 
+    The generic shapes are always judged. ``identifiers`` are plan-document
+    identifiers, given by a caller that judges those only on added lines; they
+    are matched on the same lines, so the same files are exempt.
     ``read_source`` is forwarded to ``is_generated`` so that the generated-file
     decision reads the same snapshot the diff describes; see ``is_generated``.
     ``plan_directories`` are the directories whose added lines are exempt.
     """
     directories = tuple(plan_directories)
+    identifiers = tuple(identifiers)
     changed = parse_diff(diff)
     violations = []
     for path in files:
         if (path in changed and not is_plan_path(path, directories)
                 and not is_generated(root, path, read_source)):
-            violations.extend(diff_identifiers(path, changed[path]))
+            violations.extend(diff_identifiers(path, changed[path], identifiers))
     return sorted(violations)
 
 
 def check(root: Path, files: list[str], diff: Optional[str] = None,
-          plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES) -> list[Violation]:
+          plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES,
+          added_only: bool = False, plan_families: Iterable[str] = ()) -> list[Violation]:
     """Discovers the plan identifiers among ``files`` and scans every other one.
 
     With ``diff`` — the change under review, as a unified diff — the lines it
     adds are also checked for the generic identifier shapes. ``plan_directories``
     are the directories whose documents define identifiers and are not scanned.
+
+    ``added_only`` judges the plan identifiers, like the generic shapes, only on
+    the lines ``diff`` adds instead of in every file, for a repository whose
+    base branch already cites plan handles; ``plan_families`` are forwarded to
+    ``discover_identifiers``. Both default to this repository's behaviour.
+
+    Raises:
+        ValueError: when ``added_only`` is given without ``diff``, a ledger has no
+            ``proposal_ids`` column, or a family is not an upper-case word.
     """
+    if added_only and diff is None:
+        raise ValueError("judging only the added lines needs the change's diff")
     directories = tuple(plan_directories)
     plans = [p for p in files if is_plan_path(p, directories)]
-    identifiers = discover_identifiers(root, plans)
+    identifiers = discover_identifiers(root, plans, plan_families=plan_families)
+    if added_only:
+        return scan_added(root, diff, files, plan_directories=directories, identifiers=identifiers)
     violations = scan(root, [p for p in files if not is_plan_path(p, directories)], identifiers)
     if diff is not None:
         violations = sorted(violations + scan_added(root, diff, files, plan_directories=directories))
     return violations
+
+
+def family_word(value: str) -> str:
+    """Returns a ``--plan-family`` value unchanged, or raises the usage error argparse reports."""
+    if FAMILY_WORD.fullmatch(value) is None:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an upper-case word such as PLAN")
+    return value
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -518,7 +625,17 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="a plan directory whose documents define identifiers and are not "
                         "scanned (repeatable); overrides $" + PLAN_DIRECTORIES_VARIABLE
                         + ", which defaults to " + ", ".join(DEFAULT_PLAN_DIRECTORIES))
+    parser.add_argument("--added-only", action="store_true",
+                        help="judge the plan-document identifiers only on the lines --diff adds, "
+                        "not in every listed file, for a repository whose base branch already "
+                        "cites plan handles")
+    parser.add_argument("--plan-family", action="append", metavar="FAMILY", type=family_word,
+                        help="a plan-document family, an upper-case word such as PLAN, whose dated "
+                        "handles and numbered items are flagged whether or not the document is in "
+                        "this checkout (repeatable)")
     args = parser.parse_args(argv)
+    if args.added_only and args.diff is None:
+        parser.error("--added-only judges the lines a change adds, so it needs --diff")
 
     directories = plan_directories(",".join(args.plan_dir) if args.plan_dir else None)
 
@@ -532,12 +649,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         diff = None
         if args.diff is not None:
             diff = Path(args.diff).read_text(encoding="utf-8", errors="replace")
-        violations = check(Path(args.root), files, diff, directories)
+        violations = check(Path(args.root), files, diff, directories,
+                           args.added_only, args.plan_family or ())
     except (OSError, ValueError) as error:
         print(f"check-temporary-identifiers: could not run: {error}", file=sys.stderr)
         return 2
 
     if not violations:
+        if args.added_only:
+            print(f"No temporary identifiers on the lines {args.diff} adds.")
+            return 0
         print("No plan-document identifiers found outside the plan directories.")
         if diff is not None:
             print(f"No generic temporary identifiers on the lines {args.diff} adds.")

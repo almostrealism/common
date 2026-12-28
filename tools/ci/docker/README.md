@@ -63,7 +63,7 @@ architecture, and it is bounded, so sharing the fleet with the test lane costs a
 most a short queue. The runners are ephemeral and re-register on every job, so
 this committed label is the only durable place for it — a label added through the
 GitHub UI would not persist. See "Controller-driven build-runner selection" in
-[`../../../.github/CLAUDE.md`](../../../.github/CLAUDE.md) for how the controller
+[`docs/ci/analysis-jobs.md`](../../../docs/ci/analysis-jobs.md) for how the controller
 chooses the runner.
 
 ## How It Works

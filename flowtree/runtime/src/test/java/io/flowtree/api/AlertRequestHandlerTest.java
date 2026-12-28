@@ -34,6 +34,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -65,7 +66,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 	 */
 	protected AlertRequestHandler handler(String body, RateLimit limit) {
 		AlertRecipients recipients = new AlertRecipients().add("michael", delivered::add);
-		return new AlertRequestHandler(recipients, limit, session -> body);
+		return new AlertRequestHandler(recipients, limit, new FixedBodyReader(body), new BadRequestResponder());
 	}
 
 	/**
@@ -96,6 +97,36 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 		String body = bodyOf(response);
 		assertTrue(body.contains("\"delivered\":[\"michael\"]"));
 		assertTrue(body.contains("\"unknown\":[]"));
+	}
+
+	/**
+	 * Every rejection is built by the injected responder, not by the handler, so
+	 * each of the four request-validation failures reaches it with its own reason.
+	 */
+	@Test(timeout = 10000)
+	public void testRejectionsAreBuiltByInjectedResponder() {
+		List<String> rejected = new ArrayList<>();
+		Response marker = new BadRequestResponder().respond("marker");
+		AlertRecipients recipients = new AlertRecipients().add("michael", delivered::add);
+		RateLimit limit = new RateLimit(10, Duration.ofHours(1));
+		String longText = "x".repeat(1001);
+
+		for (String body : List.of("{\"recipients\":[\"michael\"]}",
+				"{\"text\":\"" + longText + "\",\"recipients\":[\"michael\"]}",
+				"{\"text\":\"Note\"}")) {
+			AlertRequestHandler handler = new AlertRequestHandler(recipients, limit,
+					new FixedBodyReader(body), message -> { rejected.add(message); return marker; });
+			assertSame(marker, handler.handle(null));
+		}
+		AlertRequestHandler empty = new AlertRequestHandler(new AlertRecipients(), limit,
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"),
+				message -> { rejected.add(message); return marker; });
+		assertSame(marker, empty.handle(null));
+
+		assertEquals(List.of("text is required", "text exceeds 1000 characters",
+				"recipients is required and must name at least one recipient",
+				"no alert recipients are configured"), rejected);
+		assertTrue(delivered.isEmpty());
 	}
 
 	/** Severity is honored when recognized. */
@@ -196,7 +227,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 	public void testEmptyDirectoryIsReported() {
 		AlertRequestHandler handler = new AlertRequestHandler(new AlertRecipients(),
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\"]}");
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"), new BadRequestResponder());
 
 		Response response = handler.handle(null);
 		assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
@@ -232,7 +263,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 				.add("mmurray", delivered::add);
 		AlertRequestHandler handler = new AlertRequestHandler(recipients,
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\",\"mmurray\"]}",
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\",\"mmurray\"]}"), new BadRequestResponder(),
 				numbers, registry);
 
 		Response response = handler.handle(null);
@@ -254,7 +285,7 @@ public class AlertRequestHandlerTest extends TestSuiteBase {
 		AlertRecipients recipients = new AlertRecipients().add("michael", delivered::add);
 		AlertRequestHandler handler = new AlertRequestHandler(recipients,
 				new RateLimit(10, Duration.ofHours(1)),
-				session -> "{\"text\":\"Note\",\"recipients\":[\"michael\"]}",
+				new FixedBodyReader("{\"text\":\"Note\",\"recipients\":[\"michael\"]}"), new BadRequestResponder(),
 				numbers, registry);
 
 		Response response = handler.handle(null);

@@ -52,9 +52,15 @@ import java.util.Random;
  * {@link StateDictionary}, and builds those layers in order, one block layer per configured
  * block.</p>
  *
- * <p>The output is two-dimensional, {@code (seqLen, vocabSize)}, so that
+ * <p>The output is two-dimensional, {@code (batchSize * seqLen, vocabSize)}, which is
+ * {@code (seqLen, vocabSize)} at the default batch size of one, so that
  * {@link org.almostrealism.optimize.NegativeLogLikelihood} treats each position as one row and
- * reports the mean next-token loss over the window. All weights live in a {@link StateDictionary}
+ * reports the mean next-token loss over the window. A configuration with a
+ * {@link CausalLanguageModelConfig#batchSize batch size} above one scores that many windows per
+ * forward pass, from {@code (batchSize, seqLen)} token ids to
+ * {@code (batchSize * seqLen, vocabSize)} rows, so a training step averages the loss and the
+ * gradient over every position of every window in the batch; each window attends only within
+ * itself. All weights live in a {@link StateDictionary}
  * under the names given by the {@code *_KEY} constants and the per-layer keys of the
  * {@link CausalLanguageModelConfig configuration}, so a trained model can be saved and rebuilt
  * from the saved weights. Projection weights use the {@code (out, in)} convention.</p>
@@ -192,7 +198,7 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 	}
 
 	/**
-	 * Returns the shape of the model's output, {@code (seqLen, vocabSize)}, as declared by its
+	 * Returns the shape of the model's output, {@code (batchSize * seqLen, vocabSize)}, as declared by its
 	 * configuration. The last layer produces these dimensions, possibly with another traversal
 	 * axis.
 	 *
@@ -213,15 +219,16 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 	}
 
 	/**
-	 * Adds the layers of this model over its weights, from {@code (seqLen)} token ids to
-	 * {@code (seqLen, vocabSize)} log-probabilities: the {@code causal_lm_embedding} layer of
+	 * Adds the layers of this model over its weights, from the token ids of
+	 * {@link CausalLanguageModelConfig#getInputShape() the configured batch of windows} to
+	 * {@code (batchSize * seqLen, vocabSize)} log-probabilities: the {@code causal_lm_embedding} layer of
 	 * {@link #CAUSAL_LM_ASSET}, its {@code causal_lm_block} layer once per block, bound to that block's
 	 * weights, and its {@code causal_lm_window_head} layer. The model attends to every position of its
 	 * window, so each block's padding and key masks are bound as all-ones masks, which leave every value
 	 * and every score unchanged.
 	 */
 	private void addLayers() {
-		TraversalPolicy blockShape = shape(1, config.seqLen, config.dim);
+		TraversalPolicy blockShape = shape(config.batchSize, config.seqLen, config.dim);
 
 		Map<String, Object> embedding = new HashMap<>();
 		embedding.put("token_embedding", weights.get(EMBEDDING_KEY));
@@ -229,8 +236,8 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 
 		for (int i = 0; i < config.layerCount; i++) {
 			Map<String, Object> block = blockArguments(i);
-			block.put("padding_mask", everyPositionValid(1, config.seqLen));
-			block.put("key_mask", everyPositionValid(1, config.seqLen));
+			block.put("padding_mask", everyPositionValid(config.batchSize, config.seqLen));
+			block.put("key_mask", everyPositionValid(config.batchSize, config.seqLen));
 			add(buildLayer("causal_lm_block", blockShape, block));
 		}
 

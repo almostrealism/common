@@ -18,14 +18,14 @@ native kernels on every backend, Metal and OpenCL included; nothing is computed 
 | Peak of any radial spectrum | `spectralPeakBin(spectrum)`, `spectralPeak(spectrum, binWidth)` |
 | Periodic Poisson solve `∇²p = f` | `poissonSolve(f, spacing...)`, `grid.inverseLaplacian()` |
 
-The 1-D `fft(bins, input)` and `ifft(bins, input)` are methods of `TemporalFeatures`, and
+The 1-D `fft(bins, input)` and `ifft(bins, input)` are methods of `SpectrogramFeatures`, and
 `FourierTransform` is the computation behind every transform. Everything else in the table is a
 default method of `SpectralFeatures` (`org.almostrealism.time`), except the grid geometry, which is a
 `SpectralGrid`: its constructor validates the spacing, it derives the radial bin width and
 count on the host from the dimensions and spacing alone, and it builds the per-cell graphs that
 depend on nothing but the grid (`wavenumberSquared`, `wavenumber`, `radialBin`,
-`radialMembership` and `inverseLaplacian`). `TemporalFeatures` extends
-`SpectralFeatures`, so any class that implements `TemporalFeatures` (including every
+`radialMembership` and `inverseLaplacian`). `TemporalFeatures` extends `SpectrogramFeatures`,
+which extends `SpectralFeatures`, so any class that implements `TemporalFeatures` (including every
 `TestSuiteBase` test) has all of them.
 
 ## Conventions

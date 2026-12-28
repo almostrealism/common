@@ -343,13 +343,23 @@ on runs that go on to pass.
 
 ## Server Directory Map
 
+Directories are under `tools/mcp/` unless a full path is given.
+
 | Directory | Server name | Tool registration pattern |
 |-----------|-------------|---------------------------|
-| `manager/` | ar-manager | `@mcp.tool()` decorator on each function |
-| `build-validator/` | ar-build-validator | `@mcp.tool()` decorator on each function |
-| `test-runner/` | ar-test-runner | `@server.list_tools()` handler returning `Tool(name=...)` entries |
+| `manager/` | ar-manager | `@mcp.tool()` decorator on each function, in `server.py` and the `*_tools.py` modules beside it |
+| `build-validator/` | ar-build-validator | `@server.list_tools()` handler returning `Tool(name=...)` entries |
+| `commit/` | ar-commit | `@mcp.tool()` decorator on each function |
 | `jmx/` | ar-jmx | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `memory/` | ar-memory | `@mcp.tool()` decorator on each function |
 | `profile-analyzer/` | ar-profile-analyzer | `@mcp.tool()` decorator on each function |
+| `secrets/` | ar-secrets | `@mcp.tool()` decorator on each function |
+| `test-runner/` | ar-test-runner | `@server.list_tools()` handler returning `Tool(name=...)` entries |
+| `transcript-analyzer/` | ar-transcript-analyzer | `@mcp.tool()` decorator on each function |
+| `docs/mcp/` (repository root) | ar-docs | `@server.list_tools()` handler returning `Tool(name=...)` entries |
 
-`McpToolDiscovery.discoverToolNames()` handles all three patterns automatically.
+Two directories under `tools/mcp/` are not MCP servers. `memory/` is the ar-memory REST
+service: its MCP transport has been removed, and agents reach memory only through ar-manager's
+memory tools. `common/` is a library of modules the servers share.
+
+`McpToolDiscovery.discoverToolNames()` recognises the two patterns above, and also a third,
+dynamic registration through `.tool()(fn)` calls, which no server currently uses.

@@ -114,6 +114,25 @@ Producer<Vector> reflectedDir = brdf.getSample(incomingLight, surfaceNormal);
 - **Glossy:** Distribution concentrated around specular direction
 - **Transmission:** Refraction through transparent materials
 
+### PrincipalComponents
+
+Finds the leading principal components of a set of row vectors (the directions along which
+they vary most) and projects rows onto them, the usual way to place high-dimensional vectors
+in two or three dimensions for display. Every step is a `CollectionProducer` computation;
+each component is found by repeated squaring of the covariance, with a fixed seed so the same
+rows always give the same components.
+
+```java
+// rows: shape (n, d); keep the 3 strongest directions
+PrincipalComponents pca = new PrincipalComponents(rows, 3);
+PackedCollection coordinates = pca.project(cp(rows)).evaluate(); // shape (n, 3)
+pca.destroy();
+```
+
+`getMean()`, `getComponents()` (unit rows, strongest first) and `getVariances()` expose the
+fit. The audio module's `SimilarityLayout` uses it to build a similarity map of a sample
+library.
+
 ### BRDF Interface
 
 Interface for objects that have a Bidirectional Reflectance Distribution Function.

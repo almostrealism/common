@@ -143,6 +143,21 @@ class PrimaryPhaseOutcome {
     }
 
     /**
+     * Builds the completion reason for a signal-killed primary whose job did
+     * not publish what it was submitted to deliver, even though some phase
+     * committed something (a local-only commit, or one made only in a
+     * dependent repository). The deliverable shortfall leads, so the reason
+     * still begins {@code deliverableMissing=}, and the signal cause and
+     * measured duration follow it.
+     *
+     * @param missing the shortfall from {@link JobWorkOutcome#describeMissing(JobDeliverable)}
+     * @return the human-readable failed-completion reason
+     */
+    String describeSignalKillWithMissingDeliverable(String missing) {
+        return missing + "; " + signalKillSummary();
+    }
+
+    /**
      * The shared prefix naming the signal cause and the measured duration of a
      * killed primary, without any claim about what was delivered.
      *

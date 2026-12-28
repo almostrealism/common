@@ -5,8 +5,14 @@ Compute (and optionally apply) QC metadata for the ar-memory corpus.
 This is the transition tool for SCHEMA_EVOLUTION_PROPOSAL.md. It derives
 the values the proposed columns would hold for every existing entry:
 
-    content_hash, origin, embedding_source, verification_status,
+    content_hash, embedding_source, verification_status,
     superseded_by (exact-duplicate collapse)
+
+Each row is also given a ``text_kind`` (``passthrough-fallback``,
+``interactive-remember`` or ``job``) for the report only. It is not a
+column: who wrote a row is recorded by the store's ``origin_kind`` and
+``origin_job_id`` columns, and what the text kind implies is carried by
+``embedding_source`` and ``verification_status``.
 
 It is **dry-run by default**: it fetches the corpus over HTTP, classifies
 every row, and writes a report. It NEVER mutates the store unless run with
@@ -41,6 +47,7 @@ _COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "co
 if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 
+from memory_auth import auth_headers, client_token
 from memory_text import decode_dual_source
 
 
@@ -89,31 +96,38 @@ def classify(entry: dict) -> dict:
     dual = is_dual_wrapper(entry.get("source"))
 
     if garbage:
-        origin = "passthrough-fallback"
+        text_kind = "passthrough-fallback"
         embedding_source = "content"
         verification_status = "refuted"
     elif dual:
-        origin = "interactive-remember"
+        text_kind = "interactive-remember"
         embedding_source = "reformulated"
         verification_status = "unverified"
     else:
-        origin = "job"
+        text_kind = "job"
         embedding_source = "original"
         verification_status = "unverified"
 
     return {
         "id": entry.get("id"),
         "content_hash": content_hash(content),
-        "origin": origin,
+        "text_kind": text_kind,
         "embedding_source": embedding_source,
         "verification_status": verification_status,
     }
 
 
-def fetch_all_http(base_url: str) -> list:
-    """Fetch every entry across every namespace over HTTP (read-only)."""
+def fetch_all_http(base_url: str, token: str = "") -> list:
+    """Fetch every entry across every namespace over HTTP (read-only).
+
+    Args:
+        base_url: ar-memory base URL.
+        token: ar-memory bearer token, required once the service has a
+            token file.
+    """
     def get(url):
-        return json.loads(urllib.request.urlopen(url, timeout=30).read())
+        request = urllib.request.Request(url, headers=auth_headers(token))
+        return json.loads(urllib.request.urlopen(request, timeout=30).read())
 
     counts = get(f"{base_url}/api/health").get("namespace_counts", {})
     entries = []
@@ -172,7 +186,7 @@ def apply_to_sqlite(db_path: str, classified: list, superseded: dict) -> int:
     try:
         cursor = conn.execute("PRAGMA table_info(entries)")
         columns = {row[1] for row in cursor.fetchall()}
-        required = {"content_hash", "origin", "embedding_source",
+        required = {"content_hash", "embedding_source",
                     "verification_status", "superseded_by"}
         missing = required - columns
         if missing:
@@ -182,12 +196,11 @@ def apply_to_sqlite(db_path: str, classified: list, superseded: dict) -> int:
         updated = 0
         for record in classified:
             conn.execute(
-                "UPDATE entries SET content_hash=?, origin=?, "
+                "UPDATE entries SET content_hash=?, "
                 "embedding_source=?, verification_status=?, superseded_by=? "
                 "WHERE id=?",
                 (
                     record["content_hash"],
-                    record["origin"],
                     record["embedding_source"],
                     record["verification_status"],
                     superseded.get(record["id"]),
@@ -210,6 +223,9 @@ def main() -> None:
     parser.add_argument("--apply", action="store_true",
                         help="Write metadata to the --db copy (requires migration)")
     parser.add_argument("--out", help="Write the dry-run report JSON here")
+    parser.add_argument("--token", default="",
+                        help="ar-memory bearer token from its token file "
+                             "(default: $AR_MEMORY_TOKEN, then $AR_MEMORY_AUTH_TOKEN)")
     args = parser.parse_args()
 
     if args.apply and not args.db:
@@ -217,17 +233,17 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(2)
 
-    entries = fetch_all_sqlite(args.db) if args.db else fetch_all_http(args.url)
+    entries = fetch_all_sqlite(args.db) if args.db else fetch_all_http(args.url, client_token(args.token))
     entries_by_id = {e["id"]: e for e in entries}
     classified = [classify(e) for e in entries]
     superseded = compute_supersession(classified, entries_by_id)
 
-    origin_counts = Counter(r["origin"] for r in classified)
+    kind_counts = Counter(r["text_kind"] for r in classified)
     status_counts = Counter(r["verification_status"] for r in classified)
 
     report = {
         "total": len(classified),
-        "origin": dict(origin_counts),
+        "text_kind": dict(kind_counts),
         "verification_status": dict(status_counts),
         "supersession": {
             "duplicate_entries_to_supersede": len(superseded),
@@ -240,7 +256,7 @@ def main() -> None:
     print("QC METADATA BACKFILL — DRY RUN" if not args.apply else "QC BACKFILL — APPLY")
     print("=" * 60)
     print(f"Entries classified: {report['total']}")
-    print(f"Origin:             {report['origin']}")
+    print(f"Text kind:          {report['text_kind']}")
     print(f"Verification:       {report['verification_status']}")
     print(f"Dupes to supersede: {len(superseded)}")
 

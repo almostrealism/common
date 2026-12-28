@@ -17,6 +17,7 @@
 package org.almostrealism.studio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
@@ -265,7 +266,7 @@ class PatternRenderBuffers implements Destroyable {
 	 */
 	void stopStreams() {
 		synchronized (streams) {
-			Destroyable.releaseAll(streams.stream()
+			Try.runAll(streams.stream()
 					.map(stream -> (Runnable) stream::stop)
 					.toList());
 		}

@@ -51,13 +51,22 @@ store = MemoryStore(embedder=embedder, data_dir=MEMORY_DATA_DIR)
 
 def _run_http(port: int = HTTP_PORT):
     """Run the HTTP REST API server."""
+    from access import AccessControl
     from http_api import create_http_app
 
-    app = create_http_app(store, auth_token=AUTH_TOKEN)
+    access = AccessControl.from_environment(legacy_token=AUTH_TOKEN or "")
+    app = create_http_app(store, access=access)
 
     print(f"ar-memory: Starting HTTP server on port {port}", file=sys.stderr)
     print(f"ar-memory: Data directory: {MEMORY_DATA_DIR}", file=sys.stderr)
-    print(f"ar-memory: Auth: {'enabled' if AUTH_TOKEN else 'disabled'}", file=sys.stderr)
+    print(f"ar-memory: Auth: {'enabled' if access.enabled else 'disabled'}", file=sys.stderr)
+    if not access.enabled:
+        print("ar-memory: no token is configured, so every request has an empty "
+              "workspace scope: channel memories and the workspace routes are refused",
+              file=sys.stderr)
+    elif not access.verifies_delegation:
+        print("ar-memory: AR_MEMORY_DELEGATION_SECRET is not set, so every delegated "
+              "workspace claim is refused", file=sys.stderr)
 
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

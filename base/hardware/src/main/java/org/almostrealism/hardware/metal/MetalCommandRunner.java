@@ -18,7 +18,7 @@ package org.almostrealism.hardware.metal;
 
 import io.almostrealism.concurrent.ConfinedExecutor;
 import io.almostrealism.concurrent.HandOffWindow;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.Hardware;
@@ -1276,7 +1276,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * checked that the buffers before {@code through} have completed, and {@code through} itself
 	 * is drained without waiting for its completion (see {@link #awaitSignal}). A buffer another
 	 * waiter already drained is not drained again. Every buffer is drained through
-	 * {@link Destroyable#releaseAll} so a drain that throws (an aggregated callback failure from
+	 * {@link Try#runAll} so a drain that throws (an aggregated callback failure from
 	 * one buffer) does not skip the callbacks and buffer release of the later ones; the first
 	 * failure is rethrown once all have drained, with any later ones attached as suppressed.</p>
 	 *
@@ -1296,7 +1296,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 		}
 
 		try {
-			Destroyable.releaseAll(drains, waiter::withdraw);
+			Try.runAll(drains, waiter::withdraw);
 		} finally {
 			drainFinished();
 		}
@@ -1454,7 +1454,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * with that finding (see {@link #awaitLastCommittedOrDestroy}), does the executor stop
 	 * accepting work; its final task releases the timeline event and has no buffer left to wait
 	 * for. If a drain fails, the executor is destroyed anyway: the final task commits and drains
-	 * whatever remains through {@link Destroyable#releaseAll}, so a drain that throws cannot leak
+	 * whatever remains through {@link Try#runAll}, so a drain that throws cannot leak
 	 * the remaining buffers or the shared event, and the thread is shut down whether or not that
 	 * task succeeds.</p>
 	 *
@@ -1558,7 +1558,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 			for (int i = committed.size(); i > 0; i--) {
 				drains.add(() -> drainOldestCommitted(null, false));
 			}
-			Destroyable.releaseAll(drains, event::release);
+			Try.runAll(drains, event::release);
 		});
 	}
 

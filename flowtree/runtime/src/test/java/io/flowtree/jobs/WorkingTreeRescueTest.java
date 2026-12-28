@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -231,6 +232,53 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
     }
 
     /**
+     * A failed job with only a primary repository is told how to inspect and
+     * accept its rescue branch, and is not told the dependent-repository story:
+     * the next job does not keep the primary checkout's local tip under
+     * {@code refs/flowtree/replaced/}, so no working-branch state or "no next
+     * step needed" sentence may be claimed for it.
+     */
+    @Test(timeout = 120000)
+    public void primaryRescueMessageOmitsDependentBranchState() throws Exception {
+        ScriptedJob job = run("job-primary-only", repo -> {
+            repo.write("work.txt", "finished work\n");
+            throw new IllegalStateException("harness failure after the work was done");
+        });
+
+        String message = job.completion().get("errorMessage").asText();
+        String rescue = WorkingTreeRescue.BRANCH_PREFIX + "job-primary-only";
+        assertTrue(message, message.contains("was pushed to " + rescue));
+        assertTrue(message, message.contains("`git push origin " + rescue + ":" + TARGET + "`"));
+        assertFalse(message, message.contains("Working branch"));
+        assertFalse(message, message.contains("Next step: none is needed"));
+        assertFalse(message, message.contains("refs/flowtree/replaced/"));
+    }
+
+    /**
+     * A repository whose rescue failed is described as keeping its work in its
+     * checkout. Only a dependent repository is told the next job keeps its local
+     * tip under {@code refs/flowtree/replaced/}; the primary one's tip is never
+     * recorded there, so that claim may not be made for it.
+     */
+    @Test(timeout = 30000)
+    public void unrescuedRepositoryClaimsReplacedRefOnlyForDependents() {
+        ScriptedJob job = configure(new ScriptedJob("job-unrescued", work, repo -> { }));
+        WorkingTreeRescue rescue = new WorkingTreeRescue(job);
+        String primary = work.dir().toString();
+        String dependent = work.dir().resolveSibling("dependent-checkout").toString();
+
+        String primaryText = rescue.describeUnrescued(primary, "disk full");
+        assertEquals(primary + ": its work could not be rescued (disk full); it remains in that checkout.",
+                primaryText);
+        assertFalse(primaryText, primaryText.contains("refs/flowtree/replaced/"));
+
+        String dependentText = rescue.describeUnrescued(dependent, "disk full");
+        assertTrue(dependentText, dependentText.startsWith(dependent + ": its work could not be rescued (disk full)"));
+        assertTrue(dependentText, dependentText.endsWith(
+                "until the next job moves its branch, which keeps the local tip under refs/flowtree/replaced/."));
+    }
+
+    /**
      * A job that commits its work locally and then cannot push — the origin is
      * unreachable by the time the push runs — has the lost local commit
      * rescued even though the working tree is clean before and after the job,
@@ -283,7 +331,47 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
             assertTrue("the patch must add the lost commit's file: " + diff, diff.contains("rescued.txt"));
             assertTrue("the patch must carry the lost commit's content: " + diff,
                     diff.contains("committed but never pushed"));
+            assertTrue("the completion event must carry the patch for the controller to keep",
+                    diff.equals(new String(Base64.getDecoder().decode(event.get("rescuePatch").asText()),
+                            StandardCharsets.UTF_8)));
+            assertTrue(message, message.contains(JobCompletionEvent.rescuePatchPath("job-push-failed")));
         }
+    }
+
+    /**
+     * A job whose work change validation refuses fails with the rule and the
+     * refused paths in its failure message and on its completion event, and its
+     * rescue commit's message names them too, so neither the job record nor the
+     * rescue branch depends on the session output to say why.
+     */
+    @Test(timeout = 120000)
+    public void refusedJobRecordsTheRefusalOnItsEventAndRescueCommit() throws Exception {
+        ValidationRefusal refusal = new ValidationRefusal(TestHidingAudit.RULE,
+                List.of("src/test/java/FooTest.java"), "- **src/test/java/FooTest.java**: tolerance weakened");
+        ScriptedJob job = new ScriptedJob("job-refused", work, repo -> {
+            repo.write(CI_FILE, "name: branch\n");
+            repo.git("add", CI_FILE);
+            repo.write("src/test/java/FooTest.java", "class FooTest { }\n");
+        }) {
+            @Override
+            protected boolean validateChanges() {
+                return !workOutcome().refuse(refusal);
+            }
+        };
+        configure(job).run();
+
+        JsonNode event = job.completion();
+        assertEquals("FAILED", event.get("status").asText());
+        String message = event.get("errorMessage").asText();
+        assertTrue(message, message.contains(TestHidingAudit.RULE));
+        assertTrue(message, message.contains("src/test/java/FooTest.java"));
+        assertEquals(refusal, ValidationRefusal.fromJson(event.toString()));
+
+        String rescue = WorkingTreeRescue.BRANCH_PREFIX + "job-refused";
+        String body = origin.git("log", "-1", "--format=%B", rescue);
+        assertTrue(body, body.contains("Change validation refused this work"));
+        assertTrue(body, body.contains(TestHidingAudit.RULE));
+        assertTrue(body, body.contains("src/test/java/FooTest.java"));
     }
 
     /**

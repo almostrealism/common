@@ -163,7 +163,7 @@ without this list is a guess.
   fixture repository/value in the structural test; for a tool, a parameterized unit test.
 - Add or extend **docs** so the next consumer finds the seam: describe the new input/parameter
   and its default, next to where the capability is already documented (for example
-  `tools/ci/README.md`, `.github/CLAUDE.md`, or the tool's own README).
+  `tools/ci/README.md`, `docs/ci/`, or the tool's own README).
 - Do not create a Maven module, modify any `pom.xml`, or add a dependency.
 
 **5. Or write the plan.**

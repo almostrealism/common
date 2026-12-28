@@ -18,8 +18,8 @@ most 10 s, a vocabulary of about 150 tags written as captions, and scores calibr
 
 | Piece | Where | What it does |
 |---|---|---|
-| Log-mel front end | `TemporalFeatures.logMelSpectrogram`, `reflectPad`, `htkMelFilterbank`, `WindowComputation.Type.HANN_PERIODIC` (`compute/time`) | A centered, reflect-padded STFT with a periodic Hann window, an HTK mel filterbank without area normalization, and `10 log10(max(x, 1e-10))`: the front end of most audio-language models, matching `torchaudio`. |
-| STFT framing fix | `TemporalFeatures.stft` | Frames are now one indexed gather rather than a concatenation of per-frame subsets, whose kernel argument count exceeded the limit beyond about 27 frames. |
+| Log-mel front end | `SpectrogramFeatures.logMelSpectrogram`, `reflectPad`, `htkMelFilterbank`, `WindowComputation.Type.HANN_PERIODIC` (`compute/time`) | A centered, reflect-padded STFT with a periodic Hann window, an HTK mel filterbank without area normalization, and `10 log10(max(x, 1e-10))`: the front end of most audio-language models, matching `torchaudio`. |
+| STFT framing fix | `SpectrogramFeatures.stft` | Frames are now one indexed gather rather than a concatenation of per-frame subsets, whose kernel argument count exceeded the limit beyond about 27 frames. |
 | Angle-table rotary embedding | `RotationFeatures.applyRotaryPositionEmbedding(input, angles)`, `rotaryAngles`; `sequence_rope` accepts a `[seq_len, n]` table | Expresses positions that are not the row index: CLAP2's axial (frequency x time) RoPE, and a register token left unrotated by a zero row. The inverse-frequency form now delegates to it. |
 | Attention pooling | `/pdsl/attention_pool.pdsl` | Multi-head attention pooling with a learned latent query (timm `AttentionPoolLatent`), with and without query/key RMS norm. |
 | The two towers | `/pdsl/clap2.pdsl`, `Clap2AudioEncoder`, `Clap2TextEncoder`, `Clap2Config`, `Clap2` | Audio: native front end, patching, NaFlex ViT with axial RoPE, SwiGLU and LayerScale, attention pool, projection head. Text: bidirectional transformer with RoPE and QK-norm, attention pool, projection. `Clap2` computes cosine similarities and logits. |

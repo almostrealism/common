@@ -9,6 +9,19 @@ exactly or by owner), and it must be an allowlisted git remote.
 workflows, and ``gh api`` is limited to read requests; anything that
 uploads a body (``--body-file``, ``-f``, ``-F``) is a block.
 
+Some ``gh`` operations are the project owner's acts. The guard refuses them
+with a message that says so:
+
+- merging a pull request: ``gh pr merge`` in any form, a mutating request
+  to a ``.../merge`` endpoint, or the GraphQL merge mutations;
+- marking a pull request ready with ``gh pr ready``, which can dispatch
+  plan implementation;
+- dispatching a workflow with the ``override_integrity_checks`` input,
+  through ``gh workflow run`` or a ``gh api`` request to
+  ``.../dispatches``, because that input waives the integrity gates;
+- rerunning a run with ``gh run rerun``, which replays the original
+  dispatch's inputs where the guard cannot see them.
+
 This module is the leaf of the bash dispatch tree — no other guard
 module imports from it.
 """
@@ -44,6 +57,21 @@ GH_ALLOWED_SECOND = {
 GH_BODY_FILE_FLAGS = frozenset({"--body-file", "-F"})
 GH_API_BODY_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field", "--input"})
 GH_API_METHOD_FLAGS = frozenset({"-X", "--method"})
+# The one ``gh pr``/``gh workflow``/``gh run`` option that can precede the action word with a value.
+GH_REPO_FLAGS = frozenset({"-R", "--repo"})
+GH_PR_OWNER_ACTS = {
+    "merge": "gh pr merge: merging a pull request is the owner's act",
+    "ready": "gh pr ready: marking a pull request ready can dispatch plan "
+             "implementation; that is the owner's act",
+}
+GH_WORKFLOW_FIELD_FLAGS = frozenset({"-f", "-F", "--field", "--raw-field"})
+# ``--json`` reads workflow inputs from stdin and ``--input`` from a file; neither is visible.
+GH_WORKFLOW_UNSEEN_INPUT_FLAGS = frozenset({"--json", "--input"})
+_OVERRIDE_INPUT = re.compile(r"override_integrity_checks", re.IGNORECASE)
+_GH_API_DISPATCH = re.compile(r"/dispatches/?(\?.*)?$")
+_GH_API_MERGE = re.compile(r"/merge/?(\?.*)?$")
+_GH_GRAPHQL_OWNER_ACTS = re.compile(
+    r"mergePullRequest|enablePullRequestAutoMerge|markPullRequestReadyForReview")
 
 GIT_BLOCKED_SUBCOMMANDS = frozenset({
     "send-email", "svn", "p4", "daemon", "instaweb", "credential",
@@ -320,6 +348,12 @@ def _check_gh(argv, ctx):
         second = next((a for a in rest[1:] if not a.startswith("-")), "")
         if second not in GH_ALLOWED_SECOND[sub]:
             raise _GuardError(f"gh {sub} {second} is not a sanctioned operation")
+    if sub == "pr":
+        _check_gh_pr_action(rest)
+    if sub == "workflow":
+        _check_gh_workflow_run(rest)
+    if sub == "run":
+        _check_gh_run_rerun(rest)
     if sub in ("pr", "issue"):
         for a in rest[1:]:
             flag, _ = _match_flag(a, GH_BODY_FILE_FLAGS)
@@ -327,19 +361,131 @@ def _check_gh(argv, ctx):
                 raise _GuardError(f"gh {sub} with {a}: a body read from a file cannot be reviewed "
                                   f"in the transcript; pass --body with the text inline")
     if sub == "api":
-        for k, a in enumerate(rest[1:], 1):
-            flag, value = _match_flag(a, GH_API_BODY_FLAGS)
-            if flag:
-                raise _GuardError(f"gh api with {flag}: request bodies are denied")
-            flag, value = _match_flag(a, GH_API_METHOD_FLAGS)
-            if flag:
-                if value is None:
-                    value = rest[k + 1] if k + 1 < len(rest) else ""
-                elif value.startswith("="):
-                    value = value[1:]
-                if value.upper() not in ("GET", "HEAD"):
-                    raise _GuardError(f"gh api with method {value}: mutating requests are denied")
+        _check_gh_api_owner_acts(rest)
+        for flag, _value in _gh_flag_values(rest, GH_API_BODY_FLAGS):
+            raise _GuardError(f"gh api with {flag}: request bodies are denied")
+        for value in _gh_api_methods(rest):
+            if value.upper() not in ("GET", "HEAD"):
+                raise _GuardError(f"gh api with method {value}: mutating requests are denied")
     return f"gh:{sub}"
+
+
+def _gh_flag_values(rest, flags):
+    """The ``(flag, value)`` pairs of ``flags`` in a ``gh`` argv tail.
+
+    ``rest`` starts with the ``gh`` subcommand. When a value is given as the
+    next token, it is read from that token, so every pair carries its value
+    whichever of the spellings ``match_flag`` accepts was used."""
+    pairs = []
+    for k, a in enumerate(rest[1:], 1):
+        flag, value = _match_flag(a, flags)
+        if flag:
+            if value is None:
+                value = rest[k + 1] if k + 1 < len(rest) else ""
+            pairs.append((flag, value))
+    return pairs
+
+
+def _gh_api_methods(rest):
+    """The HTTP methods a ``gh api`` argv tail names with ``-X``/``--method``."""
+    return [v[1:] if v.startswith("=") else v
+            for _flag, v in _gh_flag_values(rest, GH_API_METHOD_FLAGS)]
+
+
+def _gh_action(rest):
+    """The action word of a ``gh <sub>`` argv tail: the first positional
+    after the subcommand, skipping the value of a separate ``-R``/``--repo``."""
+    k = 1
+    while k < len(rest):
+        tok = rest[k]
+        if tok in GH_REPO_FLAGS:
+            k += 2
+            continue
+        if not tok.startswith("-"):
+            return tok
+        k += 1
+    return ""
+
+
+def _require_literal_action(sub, action):
+    """Refuse a ``gh`` action word that the shell computes at run time,
+    because the guard cannot tell which operation it names."""
+    if is_shell_expanded(action) or is_glob_or_brace(action):
+        raise _GuardError(f"gh {sub} {action}: the action is computed at run time and the guard "
+                          f"cannot tell which operation it names; write it out literally")
+
+
+def _check_gh_pr_action(rest):
+    """Refuse the ``gh pr`` actions that belong to the owner: merge and ready."""
+    action = _gh_action(rest)
+    _require_literal_action("pr", action)
+    if action in GH_PR_OWNER_ACTS:
+        raise _GuardError(GH_PR_OWNER_ACTS[action])
+
+
+def _check_gh_run_rerun(rest):
+    """Refuse ``gh run rerun``.
+
+    A rerun replays the inputs of the dispatch that started the run, and the
+    guard cannot see them, so rerunning a run that was dispatched with
+    ``override_integrity_checks`` would repeat the owner's act. A new dispatch
+    through ``gh workflow run`` states its inputs inline, where the guard
+    checks them.
+
+    The refusal covers every rerun, flaky-job retries included. The ar-manager
+    ``github_rerun_failed_jobs`` tool is a separate route this shell guard does
+    not see; screening its replayed inputs belongs to that tool and is tracked
+    in the backlog."""
+    action = _gh_action(rest)
+    _require_literal_action("run", action)
+    if action == "rerun":
+        raise _GuardError("gh run rerun: a rerun replays the original dispatch's inputs, which the "
+                          "guard cannot see and which may set override_integrity_checks; dispatch "
+                          "a new run with gh workflow run and inline inputs instead")
+
+
+def _check_gh_workflow_run(rest):
+    """Refuse ``gh workflow run`` when it sets ``override_integrity_checks``,
+    or when it passes inputs the guard cannot read."""
+    action = _gh_action(rest)
+    _require_literal_action("workflow", action)
+    if action != "run":
+        return
+    for a in rest[1:]:
+        flag, _ = _match_flag(a, GH_WORKFLOW_UNSEEN_INPUT_FLAGS)
+        if flag:
+            raise _GuardError(f"gh workflow run with {flag}: the inputs come from stdin or a file "
+                              f"the guard cannot read, so they may set override_integrity_checks; "
+                              f"pass each input inline with -f")
+    for flag, value in _gh_flag_values(rest, GH_WORKFLOW_FIELD_FLAGS):
+        if is_shell_expanded(value):
+            raise _GuardError(f"gh workflow run with {flag} {value!r}: the input is computed at run "
+                              f"time, so the guard cannot tell whether it sets "
+                              f"override_integrity_checks; write it out literally")
+        if _OVERRIDE_INPUT.search(value):
+            raise _GuardError("gh workflow run with override_integrity_checks: waiving the "
+                              "integrity checks is the owner's act")
+
+
+def _check_gh_api_owner_acts(rest):
+    """Refuse ``gh api`` requests that merge a pull request, mark one ready,
+    or dispatch a workflow with ``override_integrity_checks``.
+
+    The generic body and method checks refuse these as well. This check runs
+    first so that the refusal names the owner's act being attempted."""
+    endpoints = [a for a in rest[1:] if not a.startswith("-")]
+    fields = _gh_flag_values(rest, GH_API_BODY_FLAGS)
+    if any(_GH_API_DISPATCH.search(e) for e in endpoints):
+        if any(flag == "--input" or _OVERRIDE_INPUT.search(value) for flag, value in fields):
+            raise _GuardError("gh api dispatch with override_integrity_checks (or a body the guard "
+                              "cannot read): waiving the integrity checks is the owner's act")
+    if any(_GH_API_MERGE.search(e) for e in endpoints):
+        methods = _gh_api_methods(rest)
+        if fields or any(m.upper() not in ("GET", "HEAD") for m in methods):
+            raise _GuardError("gh api request to a merge endpoint: merge is the owner's act")
+    if any(_GH_GRAPHQL_OWNER_ACTS.search(value) for _flag, value in fields):
+        raise _GuardError("gh api with a pull request merge or ready-for-review mutation: "
+                          "merge is the owner's act")
 
 
 # Backward-compatible alias: earlier callers raised ``_GuardError``

@@ -24,6 +24,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * Detects and reverts unauthorized git repository mutations made by a coding
@@ -51,12 +52,7 @@ import java.util.Set;
  * GitTamperingDetector detector = new GitTamperingDetector(job, "feature/my-work");
  * detector.recordPreWorkState();
  * job.doWork();
- * detector.detect();
- * if (detector.isDetected()) {
- *     detector.revert();
- *     // optionally retry ...
- *     detector.reset();
- * }
+ * detector.detectAndRevert(job::onGitTampering);
  * }</pre>
  *
  * @author Michael Murray
@@ -288,6 +284,32 @@ class GitTamperingDetector implements ConsoleFeatures {
 
         String headAfter = job.executeGitWithOutput("rev-parse", "--short", "HEAD").trim();
         log("Tampering reverted: HEAD was " + headBefore + ", now restored to " + headAfter);
+    }
+
+    /**
+     * Runs the whole post-session tampering protocol: {@link #detect()}, and
+     * when the agent tampered, {@link #revert()} and offer {@code restart} one
+     * chance to redo the work. When {@code restart} reports that it ran the
+     * work again, the detection is {@link #reset()} and repeated; tampering
+     * that persists is reverted once more with no further restart, destroying
+     * every change the agent made.
+     *
+     * @param restart re-runs the work after a revert and returns {@code true},
+     *                or returns {@code false} when it did not
+     * @throws IOException if a git command fails to execute
+     * @throws InterruptedException if a git command is interrupted
+     */
+    void detectAndRevert(BooleanSupplier restart) throws IOException, InterruptedException {
+        detect();
+        if (!detected) return;
+        revert();
+        if (!restart.getAsBoolean()) return;
+        reset();
+        detect();
+        if (detected) {
+            revert();
+            warn("Git tampering persisted after restart -- all agent changes destroyed");
+        }
     }
 
     /**

@@ -16,6 +16,8 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.job.JobFactory;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -101,6 +103,9 @@ final class GitManagedJobCodec {
      * @return {@code true} if this codec recognized and consumed the key,
      *         {@code false} so the caller can fall back to environment-property
      *         handling for unknown keys
+     * @throws IllegalArgumentException if a required-label entry would not
+     *                                  encode again as written; see
+     *                                  {@link JobFactory#requireUnencodedEntry(String, String)}
      */
     static boolean applySetting(GitManagedJob job, String key, String value) {
         switch (key) {
@@ -151,6 +156,7 @@ final class GitManagedJobCodec {
                 return true;
             default:
                 if (key.startsWith("req.")) {
+                    JobFactory.requireUnencodedEntry(key, value);
                     job.setRequiredLabel(key.substring(4), value);
                     return true;
                 }

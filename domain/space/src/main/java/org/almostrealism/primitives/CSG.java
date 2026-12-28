@@ -76,6 +76,17 @@ public class CSG extends AbstractSurface {
     public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) { return null; }
 
     /**
+     * Returns the intersection of the ray with this CSG object. A {@link #UNION} is the
+     * {@link ClosestIntersection} of the two operands, composed in the computation graph.
+     *
+     * <p>{@link #DIFFERENCE} and {@link #INTERSECTION} are not implemented. Each needs the
+     * entry and exit distances of both operands, combined by {@link #intervalDifference}
+     * or {@link #intervalIntersection}; when implemented, those intervals must be composed
+     * from the operands' intersection producers rather than evaluated inside this method.
+     *
+     * @param ray  the ray producer to intersect
+     * @return  the intersection, or {@code null} for an unknown operation code
+     * @throws UnsupportedOperationException  for {@link #DIFFERENCE} and {@link #INTERSECTION}
      * @see  org.almostrealism.geometry.Intersectable#intersectAt(Producer)
      */
     @Override
@@ -86,98 +97,8 @@ public class CSG extends AbstractSurface {
 
         if (this.type == CSG.UNION) {
             return new ClosestIntersection(r, Arrays.asList(this.sa, this.sb));
-        } else if (this.type == CSG.DIFFERENCE) {
-			throw new RuntimeException("Not implemented");
-        	/* TODO
-        	return new Producer<ShadableIntersection>() {
-				@Override
-				public ShadableIntersection evaluate(Object[] args) {
-					Ray ray = fr.evaluate(args);
-
-					if (inverted) {
-						double scale[] = sb.getScaleCoefficients();
-						sb.setScaleCoefficients(-1.0 * scale[0], -1.0 * scale[1], -1.0 * scale[2]);
-						inverted = false;
-					}
-
-					ShadableIntersection a = sa.intersectAt(fr).evaluate(args); // TODO  Move intersectAt call outside of inner class
-					if (a == null) return null;
-
-					ShadableIntersection b = sb.intersectAt(fr).evaluate(args); // TODO  Move intersectAt call outside of inner class
-
-					double i[][] = null;
-
-					if (b.length > 0)
-						i = intervalDifference(interval(a), interval(b));
-					else
-						i = new double[][] {interval(a), {0.0, 0.0}};
-
-					AbstractSurface s = null;
-					double intersect[];
-
-					if (i[0][1] - i[0][0] > Intersection.e) {
-						if (i[1][1] - i[1][0] > Intersection.e) {
-							intersect = new double[] {i[0][0], i[0][1], i[1][0], i[1][0]};
-						} else {
-							intersect = i[0];
-						}
-
-						s = this.sa;
-
-						if (this.inverted) {
-							double scale[] = this.sb.getScaleCoefficients();
-							this.sb.setScaleCoefficients(-1.0 * scale[0], -1.0 * scale[1], -1.0 * scale[2]);
-							this.inverted = false;
-						}
-					} else {
-						if (i[1][1] - i[1][0] > Intersection.e) {
-							intersect = i[1];
-						} else {
-							intersect = new double[0];
-						}
-
-						s = this.sb;
-
-						if (!this.inverted) {
-							double scale[] = this.sb.getScaleCoefficients();
-							this.sb.setScaleCoefficients(-1.0 * scale[0], -1.0 * scale[1], -1.0 * scale[2]);
-							this.inverted = true;
-						}
-					}
-
-					return new ShadableIntersection(ray, s, intersect);
-				}
-
-				@Override
-				public void compact() {
-					// TODO
-				}
-			};
-			*/
-        } else if (this.type == CSG.INTERSECTION) {
-        	throw new RuntimeException("Not implemented");
-        	/* TODO
-            double a[] = this.sa.intersectAt((Ray)ray.clone()).getIntersections();
-            if (a.length < 0) return new ShadableIntersection(ray, this, new double[0]);
-            double b[] = this.sb.intersectAt((Ray)ray.clone()).getIntersections();
-            
-            ShadableSurface s;
-            
-            double ia[] = this.interval(a);
-            double ib[] = this.interval(b);
-            
-            if (ia[0] < ib[0])
-                s = this.sa;
-            else
-                s = this.sb;
-            
-            double i[] = this.intervalIntersection(ia, ib);
-            
-            if (i[1] - i[0] > Intersection.e)
-                return new ShadableIntersection(ray, s, i);
-            else
-                return new ShadableIntersection(ray, s, new double[0]);
-            */
+        } else if (this.type == CSG.DIFFERENCE || this.type == CSG.INTERSECTION) {
+            throw new UnsupportedOperationException("CSG type " + this.type + " is not implemented");
         } else {
             return null;
         }

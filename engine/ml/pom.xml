@@ -91,7 +91,7 @@
 					</execution>
 				</executions>
 				<configuration>
-					<protocArtifact>com.google.protobuf:protoc:3.21.7:exe:${os.detected.classifier}</protocArtifact>
+					<protocArtifact>com.google.protobuf:protoc:${protoc.version}:exe:${os.detected.classifier}</protocArtifact>
 					<pluginId>grpc-java</pluginId>
 					<pluginArtifact>io.grpc:protoc-gen-grpc-java:1.83.0:exe:${os.detected.classifier}</pluginArtifact>
 				</configuration>
@@ -134,6 +134,12 @@
 		<dependency>
 			<groupId>com.google.protobuf</groupId>
 			<artifactId>protobuf-java-util</artifactId>
+		</dependency>
+
+		<!-- Reads the JSON files published with checkpoints (safetensors headers, config.json, tokenizer files). -->
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
 		</dependency>
 
 		<dependency>

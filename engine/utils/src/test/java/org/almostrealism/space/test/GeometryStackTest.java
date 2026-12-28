@@ -110,6 +110,32 @@ public class GeometryStackTest extends TestSuiteBase {
 		Assert.assertEquals(2.0, stack.getSize(), 1e-12);
 	}
 
+	/**
+	 * Pushing and popping a geometry with fractional location and scale accumulates and
+	 * reverses them component-wise within FP32 precision.
+	 */
+	@Test(timeout = 10000)
+	public void fractionalLocationAndScale() {
+		BasicGeometry g = new BasicGeometry();
+		g.setLocation(new Vector(0.25, -1.5, 2.75));
+		g.setScaleCoefficients(0.5, 1.25, 4.0);
+
+		GeometryStack stack = new GeometryStack();
+		stack.push(g);
+		stack.push(g);
+
+		assertEquals(new Vector(0.5, -3.0, 5.5), stack.getLocation());
+		assertEquals(0.25, stack.getScaleCoefficients()[0]);
+		assertEquals(1.5625, stack.getScaleCoefficients()[1]);
+		assertEquals(16.0, stack.getScaleCoefficients()[2]);
+
+		stack.pop();
+		assertEquals(new Vector(0.25, -1.5, 2.75), stack.getLocation());
+		assertEquals(0.5, stack.getScaleCoefficients()[0]);
+		assertEquals(1.25, stack.getScaleCoefficients()[1]);
+		assertEquals(4.0, stack.getScaleCoefficients()[2]);
+	}
+
 	/** Popping the base entry is not allowed. */
 	@Test(timeout = 10000, expected = EmptyStackException.class)
 	public void popBaseEntryThrows() {

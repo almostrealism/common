@@ -117,4 +117,33 @@ at the first plausible-looking thing you see: check it before believing it.
 - Report what you ran and what it printed. "Verified locally" is not
   evidence; the actual output is.
 - Keep the change focused on the one defect. If you find several, take the
-  most serious and note the others in your summary.
+  most serious and file the others as described under "Side findings" below.
+
+## Side findings
+
+A defect you verified but did not fix is not finished business for a memory: a
+person triages the tracker, and the memories of a finished round are, in
+practice, never read again. So every side finding you **verified** and did not
+fix — a second defect you reproduced with a failing test or a scratch run, or
+proved by an exact reading of the code from a concrete input to the wrong
+result — becomes a follow-up task, the same way a review pass files a point it
+judges out of scope:
+
+1. **Check for an existing task first.** Search this repository's tracker
+   project with `tracker_search_tasks`, by the class, method, file and test
+   involved, passing the project's `project_id` (resolve it with
+   `tracker_list_projects`; an unscoped search spans every project). When an
+   open task already covers it, do not file another; name that task in your
+   summary instead. Do not refile a finding whose task a person closed or
+   declined.
+2. **File it** with `tracker_create_task` in that project, leaving the stage
+   and release at their defaults so it lands in the backlog. The title states
+   the defect. The description states what is wrong, where (file and line), the
+   evidence you have — the failing test or run and what it printed, or each
+   step of the code reading — and whether it was **demonstrated** by a run or
+   **proved by reading** only.
+3. **List the task ids** in your summary beside the defect you fixed.
+
+A side finding you only suspect and did not verify is not filed: it goes in
+your summary and your memory as a suspicion, with what would settle it. The
+tracker gets only what you can stand behind.

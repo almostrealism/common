@@ -238,7 +238,7 @@ public class PdslHotPathBreakdownTest extends AudioSceneTestBase {
 				long baseDestroyCommits = mtlRunner == null ? 0 : mtlRunner.getDestroyCommitCount();
 				long baseRunnerCommits = mtlRunner == null ? 0 : mtlRunner.getCommitCount();
 				Map<String, Integer> baseRequesters =
-						new HashMap<>(MetalCommandRunner.hostCompleteRequesters.getCounts());
+						new HashMap<>(MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts());
 
 				double totalTickMs = 0;
 				double[] ticks = new double[PROFILE_TICKS];
@@ -302,7 +302,7 @@ public class PdslHotPathBreakdownTest extends AudioSceneTestBase {
 							+ " bridgePerTick=" + fmt(bridgeCommits / (double) PROFILE_TICKS));
 
 					Map<String, Integer> endRequesters =
-							new HashMap<>(MetalCommandRunner.hostCompleteRequesters.getCounts());
+							new HashMap<>(MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts());
 					endRequesters.entrySet().stream()
 							.map(e -> Map.entry(e.getKey(),
 									e.getValue() - baseRequesters.getOrDefault(e.getKey(), 0)))

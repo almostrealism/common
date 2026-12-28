@@ -103,18 +103,10 @@ def github_set_pr_state(
     # org/repo addressing carries no workstream and is scoped only by the org
     # gate above.
     if not direct_addressing:
-        effective_ws = workstream_id or server._get_token_workstream_id() or ""
-        ws = server._find_workstream(effective_ws) if effective_ws else None
-        archived_err = server._archived_workstream_error(
-            "change the state of a pull request", effective_ws, ws=ws)
+        archived_err = server._archived_round_error(
+            "change the state of a pull request", workstream_id, branch)
         if archived_err:
             return archived_err
-        if branch and branch != (ws or {}).get("defaultBranch"):
-            archived_err = server._archived_branch_error(
-                "change the state of a pull request",
-                (ws or {}).get("repoUrl", ""), branch)
-            if archived_err:
-                return archived_err
 
     owner, repo_name, effective_pr, err = _resolve_pr_for_state(
         normalized_state, pr_number, workstream_id, branch, org, repo)
@@ -208,7 +200,7 @@ def _test_run_branch_error(branch: str) -> Optional[str]:
 
     A test-run deployment of a fork-controlled commit would run
     fork-controlled workflow code with the repository's secrets, so
-    .github/CLAUDE.md requires that a test run name a branch and resolve it
+    docs/ci/test-runs.md requires that a test run name a branch and resolve it
     against ``refs/heads`` — never a raw SHA, a pull ref, or a fork head.
 
     Only the forms that can never be a plain branch name are rejected here: a
@@ -252,7 +244,7 @@ def github_start_test_run(
     """Start a CI test run for a branch of the workspace's repository.
 
     A branch's pull request is unmergeable until a test run has passed on its
-    head commit (see .github/CLAUDE.md, "Validate and Test Runs"). A test run is
+    head commit (see docs/ci/test-runs.md, "Validate and Test Runs"). A test run is
     started by creating a ``deployment`` of the branch to the ``test``
     environment. This tool asks the controller to create that deployment through
     its GitHub proxy, which uses the controller's own per-org credential — the

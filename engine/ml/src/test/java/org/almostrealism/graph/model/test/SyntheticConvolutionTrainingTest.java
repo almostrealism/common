@@ -198,8 +198,8 @@ public class SyntheticConvolutionTrainingTest extends TestSuiteBase implements M
 
 		// Split into train/test
 		int trainSize = (int) (data.size() * 0.8);
-		Dataset<PackedCollection> trainData = Dataset.of(data.subList(0, trainSize)).batch(batchSize);
-		Dataset<PackedCollection> testData = Dataset.of(data.subList(trainSize, data.size())).batch(batchSize);
+		Dataset<PackedCollection> trainData = Dataset.of(data.subList(0, trainSize)).batch(batchSize, true);
+		Dataset<PackedCollection> testData = Dataset.of(data.subList(trainSize, data.size())).batch(batchSize, true);
 
 		// Compile and train
 		OperationProfileNode profile = initKernelMetrics(new OperationProfileNode("SimpleConv2d"));
@@ -270,7 +270,7 @@ public class SyntheticConvolutionTrainingTest extends TestSuiteBase implements M
 
 		// Split into train/test
 		int trainSize = (int) (data.size() * 0.8);
-		Dataset<PackedCollection> trainData = Dataset.of(data.subList(0, trainSize)).batch(batchSize);
+		Dataset<PackedCollection> trainData = Dataset.of(data.subList(0, trainSize)).batch(batchSize, true);
 
 		// Compile and train
 		CompiledModel compiled = model.compile();

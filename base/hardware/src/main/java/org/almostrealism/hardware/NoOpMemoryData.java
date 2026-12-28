@@ -185,7 +185,7 @@ public class NoOpMemoryData implements MemoryData {
 	 * @return null
 	 */
 	@Override
-	public TraversalOrdering getDelegateOrdering() { return null; }
+	public TraversalOrdering getMemOrdering() { return null; }
 
 	/**
 	 * No-op destroy (safe to call multiple times).

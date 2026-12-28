@@ -81,6 +81,31 @@ public class AbsorptionPlaneRecordingTest extends TestSuiteBase {
 		assertEquals(2.0, plane.getEnergyMap()[2][2].getRed(), TOLERANCE);
 	}
 
+	/**
+	 * On a plane four cells wide and two tall, a photon at the centre of the slab lands in the
+	 * centre cell: column w / 2 = 2 across the four columns and row h / 2 = 1 across the two rows.
+	 * A photon 1.5 units along the up axis lands in row 1 + 1.5 = 2.5, beyond the two rows, so it is
+	 * rejected; one 1.5 units along the across axis stays inside, in column 2 - 1.5 = 0.5, i.e. 0.
+	 */
+	@Test(timeout = 30000)
+	public void photonOnNonSquareGridIsCentred() {
+		AbsorptionPlane plane = plane();
+		plane.setWidth(4.0);
+		plane.setHeight(2.0);
+
+		assertTrue(plane.absorb(new Vector(0.0, 0.0, 0.0), INCOMING, 2.0));
+
+		RGB[][] image = plane.getImage();
+		assertEquals(4, image.length);
+		assertEquals(2, image[0].length);
+		assertTrue(image[2][1] != null);
+		assertEquals(2.0, plane.getEnergyMap()[2][1].getRed(), TOLERANCE);
+
+		assertFalse(plane.absorb(new Vector(0.0, 1.5, 0.0), INCOMING, 2.0));
+		assertTrue(plane.absorb(new Vector(1.5, 0.0, 0.0), INCOMING, 4.0));
+		assertTrue(plane.getImage()[0][1] != null);
+	}
+
 	/** Two photons in the same cell accumulate their energy there. */
 	@Test(timeout = 30000)
 	public void repeatedAbsorptionAccumulatesEnergy() {

@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.ctx;
 
 import io.almostrealism.concurrent.ConfinedExecutor;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.LatchSemaphore;
 import org.junit.Assert;
 import org.junit.Test;
@@ -671,6 +672,55 @@ public class SubmissionStreamTest {
 		} finally {
 			s.destroy();
 			SubmissionStream.quietCommitMicros = saved;
+		}
+	}
+
+	/**
+	 * An override of the quiet delay applies until its handle is destroyed, nested overrides
+	 * restore in reverse order, and destroying a handle a second time does not undo a later
+	 * override.
+	 */
+	@Test(timeout = 10000)
+	public void quietCommitOverrideRestoresPreviousDelay() {
+		int saved = SubmissionStream.quietCommitMicros;
+
+		try (Destroyable outer = SubmissionStream.overrideQuietCommit(1_000)) {
+			Assert.assertEquals(1_000, SubmissionStream.quietCommitMicros);
+
+			Destroyable inner = SubmissionStream.overrideQuietCommit(2_000);
+			Assert.assertEquals(2_000, SubmissionStream.quietCommitMicros);
+			inner.destroy();
+			Assert.assertEquals(1_000, SubmissionStream.quietCommitMicros);
+
+			SubmissionStream.quietCommitMicros = 3_000;
+			inner.destroy();
+			Assert.assertEquals("A second destroy must not restore again",
+					3_000, SubmissionStream.quietCommitMicros);
+		}
+
+		Assert.assertEquals(saved, SubmissionStream.quietCommitMicros);
+	}
+
+	/**
+	 * A batch whose deadline was scheduled under a short delay is not quiet-committed when an
+	 * override lengthens the delay before the deadline expires, because the deadline re-reads it.
+	 */
+	@Test(timeout = 20000)
+	public void quietCommitOverrideGovernsScheduledDeadline() throws InterruptedException {
+		Destroyable shortDelay = SubmissionStream.overrideQuietCommit(200_000);
+		QuietStream s = new QuietStream();
+
+		try {
+			s.submit(1);
+
+			try (Destroyable longDelay = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60))) {
+				Thread.sleep(600);
+				Assert.assertEquals("A lengthened delay must hold back the scheduled commit",
+						0, s.getQuietCommitCount());
+			}
+		} finally {
+			s.destroy();
+			shortDelay.destroy();
 		}
 	}
 

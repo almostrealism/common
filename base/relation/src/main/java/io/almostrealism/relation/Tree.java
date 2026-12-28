@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
@@ -63,6 +64,17 @@ import java.util.stream.Stream;
  * // Depth considering only certain node types
  * int filteredDepth = tree.treeDepth(node -> node instanceof MyType);
  * }</pre>
+ *
+ * <h2>Implementors</h2>
+ * <p>Any ordered hierarchy of nodes that each own their children is a {@link Tree}: a
+ * {@link io.almostrealism.compute.Process} and its child processes, the expression and scope
+ * trees of code generation, and the abstract syntax tree of the Producer DSL
+ * ({@code org.almostrealism.dsl.PdslNode} in {@code domain/graph}, whose
+ * {@link Parent#getChildren() children} are a node's sub-statements and sub-expressions in
+ * source order), and the record of what a PDSL build produced
+ * ({@code org.almostrealism.dsl.PdslTrace.BlockRecord}, whose children are the block records
+ * built within a statement, such as the body of a called layer). Stating such a hierarchy as a
+ * {@link Tree} lets the traversals above apply to it unchanged.</p>
  *
  * @param <T> the type of tree nodes (must extend Tree itself)
  *
@@ -178,6 +190,33 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 		}
 
 		return distinct.size();
+	}
+
+	/**
+	 * Counts the distinct node objects, by identity, reachable from any of the given roots,
+	 * including the roots themselves. Unlike {@link #countDistinctNodes()}, which counts nodes
+	 * that are {@link Object#equals(Object) equal} once and starts from a single root, this
+	 * counts every node object separately, however many roots or parents share it, so it
+	 * measures how many objects several trees hold together. A {@code null} root or child is
+	 * not counted.
+	 *
+	 * @param roots the roots to count from
+	 * @return the number of distinct node objects reachable from the roots
+	 */
+	static int countDistinctInstances(Collection<? extends Tree<?>> roots) {
+		Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<Tree> pending = new ArrayDeque<>();
+		roots.stream().filter(Objects::nonNull).forEach(pending::push);
+
+		while (!pending.isEmpty()) {
+			Tree node = pending.pop();
+			if (!seen.add(node)) continue;
+
+			Collection<? extends Tree> children = node.getChildren();
+			if (children != null) children.stream().filter(Objects::nonNull).forEach(pending::push);
+		}
+
+		return seen.size();
 	}
 
 	/**

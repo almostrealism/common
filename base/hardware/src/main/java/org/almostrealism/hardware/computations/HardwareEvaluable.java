@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.computations;
 
 import io.almostrealism.concurrent.CompletionConsumer;
+import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.Argument;
@@ -178,7 +179,7 @@ import java.util.function.UnaryOperator;
  * @author Michael Murray
  */
 public class HardwareEvaluable<T> implements
-		Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T> {
+		Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Runnable, ArgumentList<T> {
 	/** Supplier that produces the underlying {@link Evaluable} for this computation. */
 	private Supplier<Evaluable<T>> ev;
 	/** Evaluable used to allocate and provide the output destination buffer. */
@@ -386,6 +387,21 @@ public class HardwareEvaluable<T> implements
 
 	public ContextSpecific<Evaluable<T>> getKernel() { return kernel; }
 
+	/**
+	 * Returns the operation that {@link #withDestination(MemoryBank)} evaluates into the
+	 * destination: the kernel, followed through every nested {@link HardwareEvaluable}, or null
+	 * when a {@link #setShortCircuit(Evaluable) short-circuit} at any level replaces the kernel
+	 * with a host evaluation, which this evaluable would run instead.
+	 *
+	 * @return the innermost kernel, or null when a short-circuit is set
+	 */
+	public Evaluable<?> getDestinationOperation() {
+		if (shortCircuit != null) return null;
+
+		Evaluable<T> ev = getKernel().getValue();
+		return ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<?>) ev).getDestinationOperation() : ev;
+	}
+
 	@Override
 	public Multiple<T> createDestination(int size) {
 		return destination == null ? getKernel().getValue().createDestination(size) : destination.createDestination(size);
@@ -432,6 +448,49 @@ public class HardwareEvaluable<T> implements
 
 	@Override
 	public void run() { evaluate(); }
+
+	/**
+	 * Issues this evaluation, with no arguments, ordered after {@code dependsOn}, and returns its
+	 * completion without waiting for it.
+	 *
+	 * <p>This is what lets a composite chain the evaluation instead of completing it on the host.
+	 * {@link org.almostrealism.hardware.OperationListRunner} issues a {@link Submittable} member
+	 * after the previous member's completion and waits only where the list ends; a member that is
+	 * merely {@link Runnable} costs a wait for everything issued ahead of it and then a wait for its
+	 * own result, and under a batching backend (Metal) each of those waits commits the open command
+	 * buffer and blocks until the GPU has run it. Such members are common: {@link Assignment#get()}
+	 * returns the {@link #withDestination(MemoryBank) destination-bound} form of a value's evaluable
+	 * when the value is evaluated straight into the assignment's destination.</p>
+	 *
+	 * <p>{@link #run()} evaluates the kernel and discards the result, so submitting this evaluation
+	 * is submitting the kernel: a kernel that is itself {@link Submittable} (a
+	 * {@link DestinationEvaluable}, another {@link HardwareEvaluable}, a compiled operation) is
+	 * submitted with {@code dependsOn}, which the provider chains into its dispatch, and its
+	 * completion is returned. The {@link #getResultProcessor() result processor} only re-views the
+	 * result, so it has no part in the submission. A {@link #setShortCircuit(Evaluable) short-circuit},
+	 * or a kernel that cannot be submitted, is a host evaluation with no dispatch to chain into: it
+	 * waits for {@code dependsOn}, evaluates on the calling thread and returns {@code null}, because
+	 * the work has already completed. That wait is not ended by an interrupt (whose status is
+	 * restored afterwards), since evaluating early would read memory {@code dependsOn} has not yet
+	 * produced.</p>
+	 *
+	 * @param dependsOn completion that must fire before the evaluation reads memory, or
+	 *                  {@code null} to begin a chain
+	 * @return the completion of the evaluation, or {@code null} when it was performed on the host
+	 *         and has already completed
+	 */
+	@Override
+	public Semaphore submit(Semaphore dependsOn) {
+		Evaluable<T> operation = shortCircuit == null ? getKernel().getValue() : null;
+		if (operation instanceof Submittable) {
+			return ((Submittable) operation).submit(dependsOn);
+		}
+
+		// Uninterruptible: evaluating before dependsOn has fired would read what it has not produced
+		if (dependsOn != null) dependsOn.waitForUninterruptibly();
+		run();
+		return null;
+	}
 
 	@Override
 	public T evaluate(Object... args) {

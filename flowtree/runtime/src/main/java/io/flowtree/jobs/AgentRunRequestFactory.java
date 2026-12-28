@@ -83,7 +83,13 @@ class AgentRunRequestFactory {
      *
      * <p>Called before every launch rather than once, because a job's working
      * directory and pushed-tools configuration can both change between
-     * phases.</p>
+     * phases. The dependent repositories' checkouts are passed too, so a
+     * server the working directory's {@code .mcp.json} declares in one of
+     * those checkouts is found there (see
+     * {@link McpConfigBuilder#setDependentCheckouts}), and so is the
+     * {@link #sessionEnvironment() environment the session is launched
+     * with}, so a {@code .mcp.json} source is expanded against the same
+     * variables the agent CLI will see.</p>
      */
     void configureMcpBuilder() {
         mcpConfigBuilder.setArManagerUrl(job.getArManagerUrl());
@@ -95,6 +101,27 @@ class AgentRunRequestFactory {
                 ? Path.of(job.getWorkingDirectory())
                 : Path.of(System.getProperty("user.dir"));
         mcpConfigBuilder.setWorkingDirectory(workDir);
+        mcpConfigBuilder.setDependentCheckouts(job.getDependentRepoPaths());
+        mcpConfigBuilder.setSessionEnvironment(sessionEnvironment());
+    }
+
+    /**
+     * Returns the variables the job itself adds to the agent session's
+     * environment, before {@link McpConfigBuilder#applyAgentEnvironment}
+     * layers the harness's own variables over them: the per-workstream
+     * {@link CodingAgentJob#getAgentEnv() agentEnv}, then the job's
+     * {@link CodingAgentJob#applyEnvironmentTo(Map) Maven install space}.
+     *
+     * @return a new mutable map; empty when the job adds nothing
+     */
+    Map<String, String> sessionEnvironment() {
+        Map<String, String> env = new LinkedHashMap<>();
+        Map<String, String> agentEnv = job.getAgentEnv();
+        if (agentEnv != null && !agentEnv.isEmpty()) {
+            env.putAll(agentEnv);
+        }
+        job.applyEnvironmentTo(env);
+        return env;
     }
 
     /**
@@ -134,18 +161,10 @@ class AgentRunRequestFactory {
                                     String mcpConfigJson,
                                     Path outputCapturePath,
                                     int attempt) {
-        Map<String, String> env = new LinkedHashMap<>();
-        // Per-workstream agentEnv first, so framework-critical vars set by
+        // The job's own variables first, so framework-critical vars set by
         // applyAgentEnvironment (ar-manager URL/token, workstream URL) win on
         // any key collision.
-        Map<String, String> agentEnv = job.getAgentEnv();
-        if (agentEnv != null && !agentEnv.isEmpty()) {
-            env.putAll(agentEnv);
-        }
-        // Every Maven run under the agent — its shell, the test-runner and
-        // build-validator MCP servers, a dependent repo it installs — writes
-        // installed artifacts to this job's own space.
-        job.applyEnvironmentTo(env);
+        Map<String, String> env = sessionEnvironment();
         String wsUrl = job.resolveWorkstreamUrl();
         if (wsUrl != null && !wsUrl.isEmpty()) {
             job.log("AR_WORKSTREAM_URL: " + wsUrl);

@@ -79,8 +79,9 @@ message WaveDetailData {
   // Estimated and/or user-corrected tempo. Additive.
   optional TempoEstimate tempo = 26;
 
-  // Where this sample came from, recorded as provided. Additive.
-  optional SampleOrigin origin = 27;
+  // Every place this sample's content was obtained from, in the order they were
+  // recorded, each as provided. Empty when nothing is known.
+  repeated SampleOrigin origins = 27;
 
   // The key estimator version the computed key was produced under (empty when
   // never estimated); lets an improved estimator tell which computed keys are
@@ -91,6 +92,18 @@ message WaveDetailData {
   // The tempo estimator version the computed tempo was produced under. Additive.
   string tempo_estimator_version = 29;
 
+  // Marks the record's history: a record that replaced the stored one wholesale gets a
+  // new value, so an analysis job holding a copy of the replaced record does not compare
+  // the correction revisions it read (KeyEstimate and TempoEstimate correction_revision)
+  // with the replacement's. 0 when never replaced. Additive.
+  int64 history = 30;
+
+  // The version of the similarity rule (WaveDetailsFactory.SIMILARITY_VERSION)
+  // the scores in `similarities` were computed under; 0 when written before the
+  // version was recorded. Scores under any other version than the current one
+  // are discarded on load. Additive.
+  int32 similarity_version = 31;
+
   reserved 1;
 }
 
@@ -98,7 +111,20 @@ message WaveDetailData {
 // any user correction; re-analysis writes only `computed` and never `user`.
 message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
-  optional InstrumentClassification user = 2;
+  // The person's correction, assigned directly: a label, or none (the person
+  // stated the sample has no instrument/type). Unset when there is no
+  // correction. `user` keeps the name and field number of the earlier optional
+  // field, so records written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    InstrumentClassification user = 2;
+    NoValue none = 3;
+  }
+}
+
+// The "none" choice of a value: a person stated an attribute has no value.
+// Carries nothing; its presence in a oneof is the statement.
+message NoValue {
 }
 
 // One instrument/type label. For the computed slot, `confidence` and
@@ -116,7 +142,22 @@ message InstrumentClassification {
 // Musical key: the machine estimate and, independently, any user correction.
 message KeyEstimate {
   optional MusicalKey computed = 1;
-  optional MusicalKey user = 2;
+  // The person's correction, assigned directly: a key, or none (the person
+  // stated the sample has no key). Unset when there is no correction. A
+  // MusicalKey is an identity (system, tonic, scale) that "no key" does not
+  // have, so none is a choice of the slot rather than a kind of key. `user`
+  // keeps the name and field number of the earlier optional field, so records
+  // written before the oneof read unchanged and the generated
+  // hasUser()/getUser()/setUser() accessors are kept.
+  oneof correction {
+    MusicalKey user = 2;
+    NoValue none = 3;
+  }
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 4;
 }
 
 // A musical key: a tonic pitch class within a pitch system, and a scale/mode.
@@ -156,12 +197,26 @@ message ScaleReference {
 // Tempo: the machine estimate and, independently, any user correction.
 message TempoEstimate {
   optional TempoValue computed = 1;
+  // The person's correction: a tempo, or a TempoValue holding `none` when the
+  // person stated the sample has no tempo. Unset when there is no correction.
   optional TempoValue user = 2;
+  // How many times the correction has changed: set, none or removed. An analysis job
+  // compares this between the copy it read and the record stored when it writes, so a
+  // correction set and removed while the job ran still keeps the cleared estimator
+  // version. Comparable only within one WaveDetailData history. Additive.
+  int32 correction_revision = 3;
 }
 
-// Tempo in beats per minute. BPM is a double because estimates are fractional.
+// Tempo in beats per minute, or none: some sounds have no tempo. BPM is a
+// double because estimates are fractional.
 message TempoValue {
-  double bpm = 1;
+  oneof measure {
+    // Moved into the oneof with its field number unchanged, so earlier records
+    // read unchanged (a record with no measure set reads as bpm 0, as before).
+    double bpm = 1;
+    // The sound has no tempo.
+    NoValue none = 3;
+  }
   // Estimator confidence in [0, 1]. Unset for a user correction.
   optional double confidence = 2;
 }
@@ -193,6 +248,21 @@ message FeatureSet {
   int32 feature_frame_count = 5;
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+  // The version of the similarity rule the scores in `similarities` were
+  // computed under; see WaveDetailData.similarity_version. Additive.
+  int32 similarity_version = 8;
+}
+
+// Origins recorded for content that had no record yet, kept beside the records
+// so they can be applied when the record is first created, even after a relaunch.
+message PendingOrigins {
+  repeated PendingOrigin entries = 1;
+}
+
+// One pending origin and the content identifier it belongs to.
+message PendingOrigin {
+  string identifier = 1;
+  SampleOrigin origin = 2;
 }
 
 message PrototypeIndex {
@@ -232,7 +302,10 @@ message SynthesizerModelData {
 
 // AudioLayerGroup is a peer of WaveRecording carrying layer relationships,
 // production lineage, and AU parameter state. Each layer is an AudioLayer
-// whose payload is either a WaveDetailData (audio) or a MidiPattern (MIDI).
+// whose payload is audio (inline, or by content identifier), a MidiPattern
+// (MIDI) or a PatternData (a note pattern). A group is meant to move between
+// machines, so no field of it holds a file path or anything else that only
+// has meaning on one machine.
 message AudioLayerGroup {
   // Stable identifier for this group. Distinct from per-buffer identifiers.
   string key = 1;
@@ -245,14 +318,15 @@ message AudioLayerGroup {
   repeated AudioLayer layers = 4;
 }
 
-// A single layer carries either an audio rendering or a MIDI pattern via
-// the `content` oneof. An unset oneof is permitted for metadata-only
-// placeholders.
+// A single layer carries an audio rendering, a MIDI pattern or a note pattern
+// via the `content` oneof. An unset oneof is permitted for metadata-only
+// placeholders. How the layer was made, and from which layers, is recorded by
+// `transform` and `derived_from`.
 message AudioLayer {
   // Per-layer identifier, unique within the enclosing group.
   string layer_id = 1;
 
-  // Layer payload — either audio or MIDI.
+  // Layer payload — audio, MIDI or a note pattern.
   oneof content {
     // Audio payload. Re-uses the existing per-buffer message; `audio.data`
     // may be omitted, with `audio.identifier` (MD5 of bytes) used by the
@@ -262,12 +336,24 @@ message AudioLayer {
     // MIDI payload. See MidiPattern.
     MidiPattern midi = 3;
 
-    // Library reference. The MD5 identifier (same namespace as
-    // WaveDetailData.identifier) of an audio buffer stored as a first-class
-    // entry in the main library details index. Used by layers in saved
-    // groups: the bulky inline `audio` payload is stripped to this reference
-    // once the buffer is a standalone, similarity-indexed library entry.
+    // Audio by reference: the content identifier, the MD5 of the audio
+    // file's bytes (same namespace as WaveDetailData.identifier). Audio is
+    // always referenced this way, whether or not it is a library entry; the
+    // reader resolves it by finding the file with that identifier wherever it
+    // keeps audio (a library, a folder of rendered audio, ...). Used by layers
+    // in saved groups: the bulky inline `audio` payload is stripped to this
+    // reference once the buffer is a standalone, similarity-indexed library
+    // entry, and audio rendered from a pattern layer is referenced this way.
     string audio_ref = 9;
+
+    // Note pattern payload: the elements of a pattern, in the same form a
+    // PatternLayerData carries them. A layer holding the audio rendered from
+    // this pattern names this layer in its `derived_from` and carries a RENDER
+    // `transform`; a pattern made as a variation of this one is another pattern
+    // layer naming this layer in its `derived_from` with a GENERATE `transform`.
+    // A present pattern with no elements is a pattern that plays nothing, which
+    // is distinct from a layer with no content.
+    PatternData pattern = 11;
   }
 
   // Transform that produced this layer from its parents, when applicable.
@@ -359,9 +445,55 @@ message TransformInfo {
     TIME     = 7;
     FX_BUS   = 8;
     SUM      = 9;
+
+    // The layer's content was produced from parameter values (see
+    // `parameters`), such as a pattern produced from a genome. When
+    // `derived_from` names a layer, the content was made as a variation of
+    // that layer's content; with no `derived_from` it was made from the
+    // parameters alone.
+    GENERATE = 10;
+
+    // Audio rendered from the pattern layer named in `derived_from`, with the
+    // settings in `render`. The rendered audio is the layer's `audio_ref`.
+    RENDER   = 11;
   }
   optional TransformKind transform_kind = 1;
   optional string transform_name = 2;
+
+  // The parameter values the transform was run with, in the transform's own
+  // order; for GENERATE, the values the content was produced from. Empty when
+  // none were recorded.
+  repeated double parameters = 3;
+
+  // Wall-clock milliseconds the transform took to run. Absent when not
+  // recorded.
+  optional int64 elapsed_millis = 4;
+
+  // The settings a RENDER transform was performed with.
+  optional RenderSettings render = 5;
+}
+
+// How a pattern was rendered to audio: the arrangement channels and timing the
+// render used, and the length of the audio it produced. Every field is optional
+// so a render that recorded only some of them stays distinguishable from one
+// that recorded a zero.
+message RenderSettings {
+  // Indices of the arrangement channels whose patterns were rendered (zero-
+  // indexed). Empty when not recorded. Distinct from LayerRef.channels, which
+  // selects audio channels of a referenced layer.
+  repeated int32 channels = 1;
+
+  // Display name of the arrangement channel that was rendered.
+  optional string channel_name = 2;
+
+  // Tempo of the render, in beats per minute.
+  optional double bpm = 3;
+
+  // Length of the rendered pattern, in measures.
+  optional double measures = 4;
+
+  // Length of the rendered audio, in seconds.
+  optional double duration_seconds = 5;
 }
 
 // AU parameter snapshot — the plugin's settings at render time. The MIDI

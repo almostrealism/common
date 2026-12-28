@@ -121,6 +121,83 @@ public class MidiCCSourceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests that the S-curve in bipolar mode keeps the documented anchors and rises
+	 * monotonically from the minimum to the maximum of the configured range.
+	 *
+	 * <p>Bipolar normalization yields values in {@code [-1, 1]}, while the sine S-curve
+	 * {@code 0.5 * (1 + sin(pi * (v - 0.5)))} is shaped for {@code [0, 1]}. Applied to a
+	 * bipolar value directly it sends {@code -1} to {@code 1} and {@code 0} to {@code 0},
+	 * so CC {@code 0} produced the configured maximum and the output fell rather than
+	 * rose across the lower half of the controller's travel.</p>
+	 */
+	@Test(timeout = 5000)
+	public void testBipolarSCurveIsMonotonicBetweenAnchors() {
+		MidiCCSource source = new MidiCCSource(1);
+		source.setBipolar(true);
+		source.setCurve(MidiCCSource.CurveType.S_CURVE);
+		source.setRange(-1.0, 1.0);
+
+		source.setValue(0);
+		assertEquals(-1.0, source.getValue(), 1e-9);
+
+		source.setValue(64);
+		assertEquals(0.0, source.getValue(), 1e-9);
+
+		source.setValue(127);
+		assertEquals(1.0, source.getValue(), 1e-9);
+
+		source.setValue(0);
+		double previous = source.getValue();
+
+		for (int cc = 1; cc <= 127; cc++) {
+			source.setValue(cc);
+			double value = source.getValue();
+			assertTrue("CC " + cc + " produced " + value + ", below CC " + (cc - 1)
+					+ " which produced " + previous, value >= previous);
+			previous = value;
+		}
+	}
+
+	/**
+	 * Tests that the S-curve in unipolar mode is applied to the normalized value
+	 * directly: the endpoints stay fixed, the curve is point-symmetric about the
+	 * center of the controller travel, it rises monotonically, and it follows the
+	 * sine shape {@code 0.5 * (1 + sin(pi * (v - 0.5)))} rather than a straight line.
+	 */
+	@Test(timeout = 5000)
+	public void testUnipolarSCurveShape() {
+		MidiCCSource source = new MidiCCSource(1);
+		source.setCurve(MidiCCSource.CurveType.S_CURVE);
+
+		source.setValue(0);
+		assertEquals(0.0, source.getValue(), 1e-9);
+
+		source.setValue(127);
+		assertEquals(1.0, source.getValue(), 1e-9);
+
+		source.setValue(32);
+		double expected = 0.5 * (1.0 + Math.sin(Math.PI * (32 / 127.0 - 0.5)));
+		double low = source.getValue();
+		assertEquals(expected, low, 1e-9);
+		assertTrue("S-curve should flatten below the linear map near the bottom",
+				low < 32 / 127.0);
+
+		source.setValue(127 - 32);
+		assertEquals(1.0, low + source.getValue(), 1e-9);
+
+		source.setValue(0);
+		double previous = source.getValue();
+
+		for (int cc = 1; cc <= 127; cc++) {
+			source.setValue(cc);
+			double value = source.getValue();
+			assertTrue("CC " + cc + " produced " + value + ", below CC " + (cc - 1)
+					+ " which produced " + previous, value > previous);
+			previous = value;
+		}
+	}
+
+	/**
 	 * Tests that exponential curve mapping produces lower values at low inputs.
 	 */
 	@Test(timeout = 5000)

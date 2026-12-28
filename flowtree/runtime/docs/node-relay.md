@@ -23,6 +23,17 @@ Server
         └── Node 2
 ```
 
+There is one Server per machine. An agent machine runs one **host
+Server**, installed on the host, whose Nodes are configured as a typed
+list (`nodes.<i>.kind`, see `NodeConfig`). A Node's kind decides only how
+its worker thread launches a job (`Node.launch(Job)`): a `native` Node
+runs it in the Server's own process, while a `docker` Node (`DockerNode`)
+or `colima` Node (`ColimaNode`) runs it in a fresh container per job, whose
+worker (`JobWorker`) is not a Server and takes no part in the
+network. Every Node, whatever its kind, has the same queue, worker thread,
+activity thread, peer connections and relay behaviour described here, so a
+container Node is routed to and relays exactly as a native Node does.
+
 ### Server Connections vs. Peer Connections
 
 These are two distinct networking layers and confusing them is a
@@ -96,7 +107,10 @@ the relay loop in the activity thread. There is no contention.
 **On an execution Node**, the worker thread pulls jobs from the
 queue. Before executing, it checks `this.satisfies(job.getRequiredLabels())`:
 
-- **Labels match:** The worker executes the job via `job.run()`.
+- **Labels match:** The worker executes the job via `launch(job)`: a
+  native Node calls `job.run()` in-process; a container Node encodes
+  the job and runs it in a fresh container, and a non-zero container
+  exit is recorded as a failed job.
 - **Labels do not match:** The worker puts the job back at the
   **end** of the queue via `addJob(job)`, yields, and continues to
   the next job. While the worker is busy executing matching jobs,
@@ -170,14 +184,18 @@ relay Node activity thread
 
 ## The Controller's Relay Node
 
-The `FlowTreeController` starts its Server with:
+The `FlowTreeController` starts its Server from the properties built
+by `ControllerServerConfig`:
 
-```java
-flowtreeProps.setProperty("nodes.initial", "1");
-flowtreeProps.setProperty("nodes.labels.role", "relay");
+```properties
+nodes.initial=0
+nodes.jobs.max=100
+nodes.relay.peers.max=100   # from FLOWTREE_RELAY_PEERS_MAX, default 100
+group.thread.sleep=5000     # Node.MIN_SLEEP_MILLIS, the shortest sleep a Node accepts
 ```
 
-This creates a single child Node labeled `role:relay` with a large
+With no worker Nodes, the group's built-in relay Node (labeled
+`role:relay`) is the only Node agents can peer with, with a large
 queue (`nodes.jobs.max=100`) and zero minimum job threshold
 (`nodes.mjp=0.0`). The `Node.satisfies()` method returns `false`
 for any Node with `role:relay`, regardless of the job's
@@ -197,6 +215,61 @@ enter the queue and stay there until the activity thread sends them
 to a peer. This uses exactly the same relay infrastructure that any
 Node uses when its queue exceeds `minJobs`.
 
+### The Controller's Relay Peer Limit
+
+Jobs reach an agent only over a peer connection with the controller's
+relay Node, so the relay's peer limit bounds the whole fleet. Peers are
+counted **per remote Node, not per host**: a host whose Server runs
+several Nodes can take several slots. The controller therefore sets
+`nodes.relay.peers.max` to **100** rather than the general `NodeGroup`
+default of 10.
+
+Change it with the environment variable `FLOWTREE_RELAY_PEERS_MAX`
+(passed to the `flowtree-controller` service in
+`flowtree/runtime/controller/docker-compose.yml`, defaulting to 100); no
+image rebuild is needed, only a container restart. An unset or blank
+value gives 100, as does a value that is not an integer (reported with a
+warning naming the variable and the value). A zero or negative integer is
+not replaced: the `NodeGroup` refuses to start with an error naming
+`nodes.relay.peers.max`, so the controller does not start until the
+value is corrected.
+
+Note that `nodes.peers.max` limits worker Nodes only; it has no effect
+on the relay Node.
+
+### Where an accepted job sits: `JobCustody`
+
+The relay node records every job it hands to a peer in the group's
+`RelayHandOffs` ledger. Each `NodeStatusReport` a worker sends now carries its
+free and total slots (`slots:f/t`) and the ids of every job it holds
+(`jobs:a,b`), and the controller keeps the time of each worker's last report
+(`NodeProxy.getStatusReportedAt`). From those, `JobCustody.of` places an
+accepted job that has not started:
+
+- `CONTROLLER_QUEUE`: a queue on the controller still holds it.
+- `PEER`: a connected worker reports holding it, or it was handed to a
+  connected worker that has not reported since (allowing `REPORT_SETTLE`).
+- `NOWHERE`: no queue holds it. This covers a job handed to a worker that has
+  since disconnected, a job handed to a worker whose later report omits it,
+  and a job that no queue on the controller or any connected worker lists.
+- `UNKNOWN`: a connected worker has not reported its held jobs.
+
+For a held job, the custody also records whether any connected worker able to
+run it (by labels) has a free slot. `LostJobRecovery` escalates using that
+classification, not the job's age alone:
+
+- A job found `NOWHERE` on two consecutive scans is escalated at once,
+  whatever its age.
+- A held job is escalated past the lost threshold only when it is not waiting
+  its turn behind busy eligible workers.
+
+Every escalation includes the custody and the controller's view of each
+connected worker: labels, busy state, slots, held jobs and report age.
+`GET /api/agents` shows the same per-worker fields (`connected`, `reportedAt`,
+`freeSlots`, `slots`, `heldJobs`). A worker sends its status report only
+every `NodeProxy.pingFreq` messages, so shortly after a reconnect a worker may
+not have reported yet; its capacity is then unknown.
+
 ## Label-Based Routing
 
 ### Node Labels
@@ -204,10 +277,13 @@ Node uses when its queue exceeds `minJobs`.
 Each Node has a `Map<String, String>` of labels set via
 `Node.setLabel(key, value)`. Labels are configured through:
 
-- Properties file: `nodes.labels.<key>=<value>`
+- Typed node list: `nodes.<i>.labels.<key>=<value>` labels Node `<i>`
+  alone; such labels are never broadcast to its siblings
+- Properties file: `nodes.labels.<key>=<value>` (group-wide)
 - Environment variable: `FLOWTREE_NODE_LABELS=key1:value1,key2:value2`
 - Auto-detection: `platform` label is set to `macos` or `linux`
 - Auto-detection: `hostname` label identifies the machine (see below)
+- Auto-detection: `gpu` label names the machine's GPU interface (see below)
 - Per-Node properties: `nodes.<i>.labels.<key>=<value>` (typed configuration only)
 
 With the legacy `nodes.initial` count, the group-level labels and the
@@ -215,11 +291,31 @@ automatic labels are broadcast to every child Node. With a typed
 `nodes.<i>.kind` configuration (`NodeConfig`), each Node's labels are
 applied to that Node alone, and `nodes.<i>.labels.*` overrides a
 group-level value for the same key. The group-level and automatic labels
-reach only Nodes whose kind describes the host (`native`); a container
+reach only Nodes whose kind describes the host (`native`, `account`); a container
 Node (`docker`, `colima`) takes neither, because its platform is a
 property of its image and the host's `hostname` would misroute jobs meant
 for the host onto the container. Set such a Node's `platform` with
 `nodes.<i>.labels.platform`.
+
+With a typed node list, the group-wide labels and the automatic labels
+apply only to Nodes that run on the host itself (`native`, and `account`,
+which runs each job as another account of the same host). A container
+Node describes its image, not the host, so it takes `platform` from its
+own `nodes.<i>.labels.platform` and never inherits the host's `platform`
+or `hostname`. There is no default platform label: a container Node with
+no configured `platform` simply has none.
+
+Every Node of a typed configuration, container kinds included, also gets
+`node-kind` set to its `nodes.<i>.kind` value (`native`, `docker`,
+`colima` or `account`; `NodeKind.LABEL`), unless `nodes.<i>.labels.node-kind`
+already sets it. Several runtimes can share a platform, so this is what
+tells them apart: `platform:linux,node-kind:docker` reaches a Linux host's
+Docker containers and not a Mac's Colima ones. A container Node also gets
+`container-engine` set to `docker` or `podman` (`ContainerEngine.LABEL`), from
+its `nodes.<i>.engine`. A host set up with
+`tools/bin/fleet linux host` also labels each Node it configures
+`server=<the host's name>`, so `server:dgx-spark,node-kind:docker` reaches
+the containers of that one host.
 
 Labels that describe the machine rather than the configuration are the
 `AutomaticLabel` constants. Each knows how to `detect()` its own value
@@ -260,6 +356,21 @@ on the network overlay, configure the label explicitly with
 `FLOWTREE_NODE_LABELS=hostname:<name>`. Both are applied before
 auto-detection and are left untouched by it.
 
+### The `gpu` Label
+
+A job that has to run on a particular accelerator requires it, for example
+`gpu:cuda` for a job that builds and tests the CUDA backend, or `gpu:metal`
+for the Metal one. `AutomaticLabel.GPU` detects it: `metal` on every Mac, and
+`cuda` on a Linux machine whose NVIDIA kernel driver is loaded (it publishes
+`/proc/driver/nvidia/version`). A machine with neither has no `gpu` label, and
+its absence is not logged, since most machines have none.
+
+Like every automatic label it reaches only Nodes that run on the host, so a
+job that requires a GPU never lands on a container Node, which cannot reach
+one. A job on a Mac that needs its work checked on CUDA submits a follow-up
+job with `required_labels` `gpu:cuda`, and the controller routes it to a host
+Node of a machine with an NVIDIA GPU.
+
 ### Job Requirements
 
 Each `Job` can declare required labels via `getRequiredLabels()`.
@@ -272,6 +383,12 @@ Each `Job` can declare required labels via `getRequiredLabels()`.
 1. The Node does **not** have `role:relay` (relay nodes never execute).
 2. Every key-value pair in `requirements` exists in the Node's labels.
 3. If `requirements` is empty, any non-relay Node satisfies it.
+
+Nothing stamps a platform requirement onto a job by default, neither at
+submission nor on the Server. A job with no required labels may therefore
+run on any non-relay Node, native or container; a job that must run on a
+particular platform carries that required label itself, and the rules
+above then keep it off every Node of the wrong kind.
 
 ### Important Invariant
 
@@ -343,6 +460,14 @@ server connection. If jobs appear stuck on the controller:
 2. Check that the relay Node established peers (look for "Selected"
    or connection messages).
 3. Verify `nodes.peers.max` is at least 1 (default: 10).
+4. If a host's log shows `Added server` but never `Established
+   connection`, and the controller logs
+   `ConnectionRequest rejected -- node 0 at peer capacity (N/N)`, the
+   controller's relay Node has no free peer slot. Its limit counts
+   remote Nodes, not hosts, and covers the whole fleet. Raise
+   `FLOWTREE_RELAY_PEERS_MAX` in the controller's compose environment
+   (default 100) and restart the controller; see
+   [The Controller's Relay Peer Limit](#the-controllers-relay-peer-limit).
 
 ### Relay Depends on Queue Exceeding minJobs
 
@@ -369,14 +494,18 @@ handle.
 | Property | Default | Description |
 |----------|---------|-------------|
 | `nodes.initial` | `1` | Number of child native Nodes in the NodeGroup; ignored when any `nodes.<i>.kind` is set |
-| `nodes.<i>.kind` | -- | Kind of Node `<i>` (`native`, `docker`, `colima`); indices must be contiguous from 0 |
+| `nodes.<i>.kind` | -- | Kind of Node `<i>` (`native`, `docker`, `colima`, `account`); indices must be contiguous from 0 |
 | `nodes.<i>.labels.<key>` | -- | Label key-value pairs for Node `<i>` only |
 | `nodes.<i>.image` | -- | Worker image for a container Node |
 | `nodes.<i>.cpus` / `nodes.<i>.memory` | unbounded | Resource limits passed to `docker run` for a container Node |
 | `nodes.<i>.context` | ambient (`docker`), `colima` (`colima`) | `docker --context` a container Node targets |
+| `nodes.<i>.engine` | `docker` | Engine of a `docker` Node: `docker` or `podman` |
+| `nodes.<i>.devices` / `nodes.<i>.mounts` | none | Devices, and read-only host directories, a podman Node's jobs may use |
+| `nodes.<i>.limits` | `required` | Whether a podman Node may start without enforced resource limits (`optional`) |
+| `nodes.<i>.account` | -- | Host account an `account` Node runs its jobs as |
 | `nodes.jobs.max` | `4` | Maximum job queue depth per Node |
-| `nodes.peers.max` | `10` | Maximum peer connections per Node |
-| `nodes.relay.peers.max` | `10` | Maximum peer connections for the relay Node |
+| `nodes.peers.max` | `10` | Maximum peer connections per Node; must be positive, or the `NodeGroup` refuses to start |
+| `nodes.relay.peers.max` | `10` (controller: `100`) | Maximum peer connections for the relay Node, counted per remote Node, not per host; must be positive. The controller sets it from `FLOWTREE_RELAY_PEERS_MAX` (default `100`) |
 | `nodes.labels.<key>` | -- | Group-level label key-value pairs (every Node in the legacy path; host-resident Nodes only in the typed path) |
 | `nodes.relay` | `1.0` | Base relay probability (0.0 to 1.0) |
 | `group.thread.sleep` | `10000` | NodeGroup run loop sleep (ms) |

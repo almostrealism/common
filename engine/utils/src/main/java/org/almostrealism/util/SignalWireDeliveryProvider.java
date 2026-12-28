@@ -320,23 +320,38 @@ public class SignalWireDeliveryProvider implements AlertDeliveryProvider, Consol
 		File config = new File(configFile);
 		if (!config.exists()) return;
 
-		Properties properties = new Properties();
-
 		try {
-			properties.load(config.toURI().toURL().openStream());
-
-			defaultProvider = new SignalWireDeliveryProvider(
-					properties.getProperty("sw.space"),
-					properties.getProperty("sw.project"),
-					properties.getProperty("sw.token"),
-					properties.getProperty("sw.from_number"),
-					properties.getProperty("sw.to_number"));
-			configureLimit(properties);
-
+			defaultProvider = fromConfiguration(config.toURI().toURL());
 			Console.root().addAlertDeliveryProvider(defaultProvider);
 		} catch (IOException e) {
 			Console.root().warn("Failed to initialize SignalWire delivery provider: " + e.getMessage(), e);
 		}
+	}
+
+	/**
+	 * Creates a provider from a configuration in properties format and applies its
+	 * rate-limit settings (see {@link #configureLimit(Properties)}). The stream opened to
+	 * read the configuration is closed whether or not the configuration could be parsed.
+	 *
+	 * @param config the location of the configuration
+	 * @return a provider using the credentials and numbers in the configuration
+	 * @throws IOException if the configuration cannot be opened or read
+	 */
+	protected static SignalWireDeliveryProvider fromConfiguration(URL config) throws IOException {
+		Properties properties = new Properties();
+
+		try (InputStream in = config.openStream()) {
+			properties.load(in);
+		}
+
+		SignalWireDeliveryProvider provider = new SignalWireDeliveryProvider(
+				properties.getProperty("sw.space"),
+				properties.getProperty("sw.project"),
+				properties.getProperty("sw.token"),
+				properties.getProperty("sw.from_number"),
+				properties.getProperty("sw.to_number"));
+		configureLimit(properties);
+		return provider;
 	}
 
 	/**

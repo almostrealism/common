@@ -216,3 +216,32 @@ total, per-runner utilization over the range, and hours per workflow step.
 Tests live in `tools/tests/test_fleet_*.py` (not beside these modules) so the
 existing `python-tests` CI step, which already discovers
 `tools/tests/test_*.py`, picks them up with no workflow change.
+
+## Security inventory of a host
+
+`security-inventory.sh` prints, without changing anything, what one host
+exposes: its IPv4 and IPv6 addresses, listening TCP and UDP sockets (with
+owners, through sudo), the ports each Docker context publishes (saying so
+when the contexts cannot be listed) and the network settings of the Docker
+daemon (never the rest of `daemon.json`, which can hold credentials), its
+firewall rules (ufw, firewalld, nftables and the `DOCKER-USER` chain on
+Linux, saying so when none of them is installed), its Tailscale serve and funnel settings, any public tunnel
+configuration (its hostnames and services, with the userinfo, query and fragment
+of every service URL removed, since each can carry a credential), the accounts with root-equivalent access (every uid 0
+account, the `sudo`, `wheel`, `admin` and `docker` groups, and every rule
+sudo reads, with or without a password, following `#include`/`@include`
+and `#includedir`/`@includedir` from `/etc/sudoers` as sudo does, and
+naming any file or directory it could not read, and any account lookup
+that failed rather than found nothing), its SSH
+server settings, and on macOS whether an Apple account is signed in.
+Host configuration files (sudoers, `daemon.json`, tunnel configuration) are
+read through sudo, and a sudo or read failure is reported as settings not
+listed, never taken for an absent file. Run it on each host as an
+administrator:
+
+```bash
+tools/fleet/security-inventory.sh > inventory-$(hostname -s).txt
+```
+
+The output names the host's addresses and accounts, so it belongs to the
+operator and not to a public issue or pull request.

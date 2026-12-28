@@ -641,26 +641,26 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
-	 * A view without an ordering of its own over a sparse matrix inherits the matrix's ordering
-	 * only through its delegate. Its shape is dense, so its transpose must not take the sparse
-	 * path: the ordering of the transpose addresses the matrix's entries, and placing it on the
-	 * shape of the view would apply the matrix's ordering a second time. The transpose of the
-	 * matrix itself, by contrast, carries the ordering of the transpose.
+	 * A view without an ordering of its own over a sparse matrix is laid out as the matrix is, so
+	 * its shape carries the matrix's ordering. Its transpose is therefore the sparse transpose,
+	 * reading the matrix's entries through the ordering of the transpose exactly once, as the
+	 * transpose of the matrix itself does, and it equals the dense transpose.
 	 */
 	@Test(timeout = 60000)
-	public void transposeOfUnorderedViewIsNotSparse() {
+	public void transposeOfViewWithoutOwnOrderingIsSparse() {
 		PackedCollection matrix = sparse();
 		PackedCollection view = matrix.range(shape(24)).reshape(shape(4, 6));
-		assertTrue("the view should not carry an ordering of its own", view.getShape().getOrder() == null);
-		assertTrue("the view should inherit the ordering of the matrix", view.getMemOrdering() != null);
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+		assertTrue("the view should carry the ordering of the matrix", view.getShape().getOrder() == order);
+		assertTrue("the view's memory ordering should be its shape's", view.getMemOrdering() == order);
 
 		TraversalPolicy viewTranspose = shape(cp(view).transpose());
 		assertTrue(Arrays.equals(new long[] { 6, 4 }, viewTranspose.extentLong()));
-		assertTrue("the transpose of the view should be dense", viewTranspose.getOrder() == null);
+		assertTrue("the transpose of the view should be sparse", viewTranspose.getOrder() == order.transpose());
 
-		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
 		assertTrue("the transpose of the matrix should be sparse",
 				shape(cp(matrix).transpose()).getOrder() == order.transpose());
+		assertMatchesDenseTranspose(view, m -> m.multiply(c(2.0)));
 	}
 
 	/**

@@ -1,0 +1,5 @@
+// A layer outside the mixdown contract. Routing tests append it to the bundled
+// document to check that declaring layers the contract does not name falls back.
+layer my_extra_bus(channels: int, signal_size: int) -> [1, signal_size] {
+    sum_channels()
+}

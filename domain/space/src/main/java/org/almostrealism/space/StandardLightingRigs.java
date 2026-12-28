@@ -16,6 +16,7 @@
 package org.almostrealism.space;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.color.PointLight;
 import org.almostrealism.color.RGB;
 import org.almostrealism.primitives.RectangularLight;
@@ -41,13 +42,17 @@ public class StandardLightingRigs {
 	 * @param scene the scene to which the lights are added
 	 */
 	public static void addDefaultLights(Scene<?> scene) {
-		RectangularLight rl = new RectangularLight(2.0, 2.0);
-		rl.setColor(new RGB(1.0, 1.0, 1.0));
-		rl.setLocation(rl.getLocation().add(new Vector(0.0, 6.0, 0.0)));
-		rl.setType(Plane.XZ);
-		rl.setIntensity(0.7);
-		rl.setSampleCount(6);
-		
+		if (enableRectangularLight) {
+			VectorFeatures vf = VectorFeatures.getInstance();
+			RectangularLight rl = new RectangularLight(2.0, 2.0);
+			rl.setColor(new RGB(1.0, 1.0, 1.0));
+			rl.setLocation(new Vector(vf.add(vf.cp(rl.getLocation()), vf.vector(0.0, 6.0, 0.0)).evaluate(), 0));
+			rl.setType(Plane.XZ);
+			rl.setIntensity(0.7);
+			rl.setSampleCount(6);
+			scene.addLight(rl);
+		}
+
 		PointLight pl1 = new PointLight(new Vector(4.0, 4.0, 10.0), defaultBrightness, new RGB(1.0, 1.0, 1.0));
 //		PointLight pl2 = new PointLight(new Vector(-4.0, 4.0, 3.0), defaultBrightness, new RGB(1.0, 1.0, 1.0));
 		
@@ -59,7 +64,6 @@ public class StandardLightingRigs {
 //			}
 //		};
 		
-		if (enableRectangularLight) scene.addLight(rl);
 		scene.addLight(pl1);
 //		scene.addLight(pl2);
 //		scene.addLight(pl3);

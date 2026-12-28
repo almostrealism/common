@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.git.GitOperations;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Predicate;
@@ -35,8 +36,10 @@ import java.util.function.Predicate;
  * suspicious: a question that could not be answered is answered as though work
  * were lost, never as though none existed.</p>
  *
- * <p>Holds no state of its own — it is a view onto its job, reading the
- * job's commit results and working tree through the job's own accessors.</p>
+ * <p>A view onto its job, reading the job's commit results and working tree
+ * through the job's own accessors. The state it holds is what it recorded
+ * itself: the repositories as the work found them, and the capture taken
+ * when the work ended.</p>
  *
  * @author Michael Murray
  */
@@ -50,6 +53,15 @@ class JobWorkOutcome {
 
     /** The outcome recorded by {@link #capture(boolean, Exception)}; {@code null} means nothing was orphaned. */
     private String capturedDescription;
+
+    /** The branch's repositories as recorded by {@link #capture(boolean, Exception)}, or {@code null} before it runs. */
+    private BranchPullRequests capturedPullRequests;
+
+    /** The repositories' state when the work started, or {@code null} before {@link #recordPreWorkState()}. */
+    private WorkingTreeBaseline preWork;
+
+    /** Why change validation refused the work, or {@code null} when it did not. */
+    private ValidationRefusal refusal;
 
     /** Preserves the work of a job that fails after producing it. */
     private final WorkingTreeRescue rescue;
@@ -65,12 +77,81 @@ class JobWorkOutcome {
     }
 
     /**
-     * Records the working tree's state just before the job's work starts, so
-     * a later rescue can tell the work's changes from the harness's own; see
-     * {@link WorkingTreeRescue#recordPreWorkState()}.
+     * Records the state of the primary repository and every dependent
+     * repository just before the job's work starts, so a later question about
+     * what the work changed is answered against the trees the work found, not
+     * against the base branch; see {@link #changedByWork(String)} and
+     * {@link WorkingTreeRescue#recordPreWorkState(WorkingTreeBaseline)}.
      */
     void recordPreWorkState() {
-        rescue.recordPreWorkState();
+        List<String> repositories = new ArrayList<>();
+        repositories.add(job.getWorkingDirectory());
+        repositories.addAll(job.getDependentRepoPaths());
+        preWork = WorkingTreeBaseline.record(job, repositories);
+        rescue.recordPreWorkState(preWork);
+    }
+
+    /**
+     * Returns whether the job's work changed the repository at
+     * {@code repoPath} — a new commit or different uncommitted changes since
+     * {@link #recordPreWorkState()}. Before the work started there is no
+     * baseline, and every repository reads as changed: "unchanged" is the
+     * permission to skip a phase, so it is never granted on a guess.
+     *
+     * @param repoPath the primary working directory or a dependent repository
+     * @return {@code true} unless the repository is provably as the work found it
+     */
+    boolean changedByWork(String repoPath) {
+        return preWork == null || preWork.changed(repoPath);
+    }
+
+    /**
+     * Records why change validation refused the job's work, when it did.
+     *
+     * @param refusal the refusal, or {@code null} when validation passed
+     * @return {@code true} when a refusal was recorded, so the caller's
+     *         validation should fail
+     */
+    boolean refuse(ValidationRefusal refusal) {
+        if (refusal != null) this.refusal = refusal;
+        return refusal != null;
+    }
+
+    /**
+     * Returns why change validation refused the job's work.
+     *
+     * @return the refusal, or {@code null} when none was recorded
+     */
+    ValidationRefusal refusal() {
+        return refusal;
+    }
+
+    /**
+     * Returns the failure message of a job whose work change validation
+     * refused: that nothing was committed, where the changes are, and — when a
+     * rule recorded one — the rule that refused them, the refused paths and the
+     * rule's message, so the job record says why without the session output.
+     *
+     * @return the failure message
+     */
+    String describeValidationFailure() {
+        String text = "Job failed: change validation rejected this job's work, so nothing"
+                + " was committed or pushed. The changes are still in the working tree on the"
+                + " agent host.";
+        return refusal == null
+                ? text + " No rule recorded why; see the validation diagnostics in the session output."
+                : text + " " + refusal.describe();
+    }
+
+    /**
+     * Adds what became of the job's failed work to its completion event: the
+     * rescue location and instructions, and the validation refusal.
+     *
+     * @param event the job's completion event
+     */
+    void describe(JobCompletionEvent event) {
+        rescue.describe(event);
+        event.withValidationRefusal(refusal);
     }
 
     /**
@@ -107,6 +188,74 @@ class JobWorkOutcome {
     }
 
     /**
+     * Returns whether the job committed in the repository at {@code repoPath},
+     * the primary repository or a dependent one. A job whose git operations
+     * never ran committed nowhere.
+     *
+     * @param repoPath a repository working directory
+     * @return {@code true} when a commit was made in that repository
+     */
+    boolean committedIn(String repoPath) {
+        GitCommitHandler handler = job.commitHandler();
+        return handler != null && handler.hasCommittedIn(repoPath);
+    }
+
+    /**
+     * Returns the pull-request view of the job's branch across its primary and
+     * dependent repositories. Once {@link #capture(boolean, Exception)} has
+     * run this is the view it recorded while the workspace lock was held,
+     * because the repositories' {@code origin} remotes are read from working
+     * directories that may belong to another job by the time the completion
+     * event is built. Before that it is read from the job's directories now.
+     *
+     * @return the branch's pull requests; never {@code null}
+     */
+    BranchPullRequests branchPullRequests() {
+        return capturedPullRequests != null ? capturedPullRequests : BranchPullRequests.forJob(job);
+    }
+
+    /**
+     * Returns the review threads that hold back a job asked to act on review
+     * feedback: unresolved, unanswered threads on the branch's open pull
+     * requests (see {@link BranchPullRequests#unansweredThreads}), except those
+     * in a repository the job committed to, since that commit may be the fix
+     * the thread asked for. A job whose prompt does not
+     * ask for review feedback is not held to them, and its pull requests are
+     * not looked up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the threads left unaddressed, empty when there are none
+     */
+    List<BranchPullRequests.UnansweredThread> unaddressedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unansweredThreads().stream()
+                .filter(thread -> !committedIn(thread.pullRequest().repoPath()))
+                .toList();
+    }
+
+    /**
+     * Returns the repositories whose review feedback a job asked to act on it
+     * could not have checked: the open pull request, or its review threads,
+     * could not be read (see {@link BranchPullRequests#unchecked}). As with
+     * {@link #unaddressedReviewFeedback}, a repository the job committed to
+     * is left out, and a job whose prompt does not ask for review feedback is
+     * not held to any and looks nothing up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the repositories left unchecked, empty when there are none
+     */
+    List<BranchPullRequests.UncheckedRepository> uncheckedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unchecked().stream()
+                .filter(repository -> !committedIn(repository.repoPath()))
+                .toList();
+    }
+
+    /**
      * Returns whether a job that publishes its work (it has a target branch,
      * performs git operations, and is not a dry run) ended with nothing
      * committed in any repository.
@@ -120,6 +269,48 @@ class JobWorkOutcome {
      */
     boolean publishedNothing() {
         return publishes() && !job.hasPublishedCommit() && !job.hasAgentCommitted();
+    }
+
+    /**
+     * Returns a description of what the job was submitted to deliver and did
+     * not, or {@code null} when nothing is missing.
+     *
+     * <p>Only work the harness published counts. A file the agent left under
+     * an ignored path, or an answer it gave only in its session, is not a
+     * deliverable: it reaches nobody. A commit made only locally, by a job
+     * configured not to push to {@code origin}, is not published and does not
+     * meet a commit deliverable. Neither does anything a job that does not
+     * publish at all (a dry run, no target branch, no git operations) produces:
+     * a declared commit deliverable is a contract, and a job that cannot meet
+     * it fails rather than being let off the check.</p>
+     *
+     * <p>Only the primary repository's commit counts, because the deliverable
+     * names the target branch there and {@link GitManagedJob#getStagedFiles()}
+     * lists only primary-repository files. A job that committed only to a
+     * dependent repository left the target branch without a commit, so that
+     * commit is read from {@link GitManagedJob#getCommitHash()} rather than
+     * from {@link GitManagedJob#hasPublishedCommit()}, which counts every
+     * repository.</p>
+     *
+     * @param deliverable what the job was submitted to deliver, or {@code null}
+     *                    when its submitter declared nothing
+     * @return a description beginning {@code deliverableMissing=}, or {@code null}
+     */
+    String describeMissing(JobDeliverable deliverable) {
+        if (deliverable == null) return null;
+        boolean publishes = publishes();
+        List<String> committed = publishes ? job.getStagedFiles() : Collections.emptyList();
+        String primaryCommit = job.getCommitHash();
+        boolean pushed = publishes && primaryCommit != null && !primaryCommit.isEmpty() && job.isPushToOrigin();
+        if (deliverable.isMetBy(pushed, committed)) return null;
+        String required = "deliverableMissing=" + deliverable.toWire() + ": the job was submitted to deliver "
+                + deliverable.describe(publishes ? job.getTargetBranch() : "its target branch");
+        if (!publishes) {
+            return required + ", but it does not publish its work (it is a dry run, has no target"
+                    + " branch, or performs no git operations)";
+        }
+        return required + ", and its published commit carried "
+                + (committed.isEmpty() ? "no files" : String.join(", ", committed));
     }
 
     /**
@@ -204,6 +395,7 @@ class JobWorkOutcome {
     void capture(boolean locked, Exception error) {
         capturedDescription = computeUnpublishedWork();
         captured = true;
+        capturedPullRequests = BranchPullRequests.forJob(job);
         if (!locked) {
             job.warn("Workspace lock was not held; the completion snapshot of "
                     + job.getWorkingDirectory() + " may not reflect this job alone, so its work"

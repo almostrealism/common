@@ -221,14 +221,29 @@ public class Orbital implements Comparable<Orbital>, PhysicalConstants {
 	 * Compares this orbital to another based on energy level.
 	 * <p>
 	 * Orbitals are ordered by their energy, calculated for a hydrogen atom (1 proton).
+	 * That energy depends only on the principal quantum number, so orbitals of equal
+	 * energy are further ordered by principal, angular and magnetic quantum number.
+	 * The ordering is therefore total and consistent with {@link #equals(Object)}:
+	 * it returns zero only for orbitals with the same three quantum numbers, which
+	 * keeps every distinct orbital in the sorted {@link #all} registry.
 	 * </p>
 	 *
 	 * @param o the orbital to compare
-	 * @return negative if this orbital has lower energy, positive if higher, zero if equal
+	 * @return negative if this orbital orders first, positive if it orders after
+	 *         {@code o}, zero if the two orbitals are equal
 	 */
 	@Override
 	public int compareTo(Orbital o) {
-		return (int) (10000 * (this.getEnergy(1) - o.getEnergy(1)));
+		int c = Double.compare(getEnergy(1), o.getEnergy(1));
+		if (c != 0) return c;
+
+		c = Integer.compare(principal, o.principal);
+		if (c != 0) return c;
+
+		c = Integer.compare(angular, o.angular);
+		if (c != 0) return c;
+
+		return Integer.compare(magnetic, o.magnetic);
 	}
 
 	// ==================== Factory methods for s orbitals ====================

@@ -16,6 +16,8 @@
 
 /**
  * Tests for the pluggable job-serialization SPI: the {@link io.flowtree.job.WireEnvelope}
- * format-marker grammar and the {@link io.flowtree.job.JobCodecRegistry} codec selection.
+ * format-marker grammar, the {@link io.flowtree.job.JobCodecRegistry} codec selection, and
+ * the entries the string format writes unencoded
+ * ({@link io.flowtree.job.JobFactory#requireUnencodedEntry(String, String)}).
  */
 package io.flowtree.job;

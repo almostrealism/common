@@ -28,7 +28,7 @@
 #
 # Never deploys a fork's commit: a fork pull request is skipped, and every
 # deployment names a branch of this repository, never a SHA or a pull ref
-# (see "Starting a test run" in .github/CLAUDE.md).
+# (see "Starting a test run" in docs/ci/test-runs.md).
 #
 # Usage:
 #   tools/ci/start-pending-test-runs.sh                    # report only

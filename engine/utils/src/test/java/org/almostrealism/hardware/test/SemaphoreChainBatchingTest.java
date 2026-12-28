@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.EvaluableStreamingAdapter;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
@@ -27,17 +28,21 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.StreamingEvaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DestinationEvaluable;
+import org.almostrealism.hardware.DriverSelection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MTLCommandQueue;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalSemaphore;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -66,8 +71,16 @@ import static org.junit.Assert.assertNull;
  *   regression case where a Metal producer's uncommitted work was read by a synchronous
  *   native consumer.</li>
  * </ul>
+ *
+ * <p>Every test that asserts a commit count, like every other test here, runs with the quiet
+ * delay lengthened by {@link QuietCommitPin}, so a scheduler stall between two statements cannot
+ * quiet-commit the open command buffer, which would add a commit or split dispatches a test
+ * expects to share a buffer.</p>
  */
 public class SemaphoreChainBatchingTest extends TestSuiteBase {
+	/** Keeps the open command buffer open until a test closes it (see the class documentation). */
+	@Rule
+	public final QuietCommitPin quietCommit = new QuietCommitPin();
 
 	/**
 	 * Chains three Metal copy kernels via explicit {@link Submittable#submit(Semaphore)} and
@@ -85,6 +98,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -117,6 +131,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseline + 1), (double) runner.getCommitCount());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -136,22 +151,27 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		}
 
 		MetalCommandRunner runner = metal.getCommandRunner();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		// Start from a drained runner, so both dispatches below share one command buffer
-		runner.submit(null, buffer -> { }, null, null).waitFor();
-		long baseline = runner.getCommitCount();
+		try {
+			// Start from a drained runner, so both dispatches below share one command buffer
+			runner.submit(null, buffer -> { }, null, null).waitFor();
+			long baseline = runner.getCommitCount();
 
-		AtomicBoolean firstRan = new AtomicBoolean();
-		Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
-		Semaphore second = runner.submit(null, buffer -> { }, null, null);
+			AtomicBoolean firstRan = new AtomicBoolean();
+			Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
+			Semaphore second = runner.submit(null, buffer -> { }, null, null);
 
-		Semaphore merged = Semaphore.all(List.of(first, second));
-		assertTrue("Completions of one runner must merge into the later one", merged == second);
-		assertEquals("Merging must not force a commit",
-				(double) baseline, (double) runner.getCommitCount());
+			Semaphore merged = Semaphore.all(List.of(first, second));
+			assertTrue("Completions of one runner must merge into the later one", merged == second);
+			assertEquals("Merging must not force a commit",
+					(double) baseline, (double) runner.getCommitCount());
 
-		merged.waitFor();
-		assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+			merged.waitFor();
+			assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+		} finally {
+			quiet.destroy();
+		}
 	}
 
 	/**
@@ -307,6 +327,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -337,6 +358,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			}
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -937,6 +959,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -965,6 +988,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseAttributed + 1), (double) attributedWaits());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -1009,15 +1033,21 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		});
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		streaming.request(new Object[0]);
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			streaming.request(new Object[0]);
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			quiet.destroy();
+		}
 
 		PackedCollection result = (PackedCollection) delivered[0];
 
@@ -1065,18 +1095,24 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		Semaphore[] completion = new Semaphore[1];
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
-			delivered[0] = value;
-			completion[0] = c;
-		});
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
+				delivered[0] = value;
+				completion[0] = c;
+			});
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			quiet.destroy();
+		}
 
 		PackedCollection direct = ev.evaluate(new Object[0]);
 		PackedCollection expected = direct.repeat(2);
@@ -1267,7 +1303,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 	 * {@link MetalCommandRunner#hostCompleteRequesters} across all requesters.
 	 */
 	private static int attributedWaits() {
-		return MetalCommandRunner.hostCompleteRequesters.getCounts()
+		return MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts()
 				.values().stream().mapToInt(Integer::intValue).sum();
 	}
 
@@ -1499,18 +1535,29 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 	/**
 	 * Returns the shared {@link MetalComputeContext}, or null when the current hardware
-	 * configuration exposes no Metal backend (in which case these tests are skipped).
+	 * configuration does not include Metal (in which case these tests are skipped).
+	 *
+	 * <p>Absence is decided by the {@link DriverSelection backends requested}, not by those that
+	 * loaded: {@link Hardware} tolerates the failure of a backend the wildcard offered, so a Mac whose
+	 * Metal context failed to load would otherwise be reported as a host without Metal.</p>
+	 *
+	 * @return the Metal compute context, or null when no Metal backend was requested
+	 * @throws IllegalStateException if Metal was requested but there is no Metal context
 	 */
 	public static MetalComputeContext metalContext() {
-		try {
-			return Hardware.getLocalHardware()
-					.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
-					.filter(MetalComputeContext.class::isInstance)
-					.map(MetalComputeContext.class::cast)
-					.findFirst().orElse(null);
-		} catch (RuntimeException e) {
-			return null;
-		}
+		Hardware hardware = Hardware.getLocalHardware();
+		boolean available = hardware.isAvailable(ComputeRequirement.MTL);
+		boolean requested = DriverSelection.parse(SystemUtils.getProperty("AR_HARDWARE_DRIVER"),
+						SystemUtils.isMacOS(), SystemUtils.isAarch64()).getRequirements().stream()
+				.map(ComputeRequirement::resolve).anyMatch(ComputeRequirement.MTL::equals);
+		if (!available && !requested) return null;
+		if (!available) throw new IllegalStateException("Metal was requested but its context did not load");
+
+		return hardware.getComputeContexts(false, true, ComputeRequirement.MTL).stream()
+				.filter(MetalComputeContext.class::isInstance)
+				.map(MetalComputeContext.class::cast)
+				.findFirst().orElseThrow(() -> new IllegalStateException(
+						"The Metal backend exposes no MetalComputeContext"));
 	}
 
 	/**

@@ -54,6 +54,7 @@ _COMMON_DIR = os.path.join(
 if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 
+from memory_auth import auth_headers, client_token
 from memory_text import is_reformulated
 
 
@@ -64,20 +65,28 @@ DEFAULT_URL = "http://host.docker.internal:8020"
 PAGE_SIZE = 500
 
 
-def _http_get(url: str, timeout: int = 30) -> dict:
-    """GET a JSON document, raising a clear error on failure."""
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+def _http_get(url: str, token: str = "", timeout: int = 30) -> dict:
+    """GET a JSON document, raising a clear error on failure.
+
+    Args:
+        url: The document URL.
+        token: ar-memory bearer token; sent when non-empty.
+        timeout: Request timeout in seconds.
+    """
+    headers = {"Accept": "application/json", **auth_headers(token)}
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_namespace_counts(base_url: str) -> dict:
+def fetch_namespace_counts(base_url: str, token: str = "") -> dict:
     """Return the {namespace: count} map from the health endpoint."""
-    health = _http_get(f"{base_url}/api/health")
+    health = _http_get(f"{base_url}/api/health", token)
     return health.get("namespace_counts", {})
 
 
-def fetch_namespace_entries(base_url: str, namespace: str, count: int) -> list:
+def fetch_namespace_entries(base_url: str, namespace: str, count: int,
+                            token: str = "") -> list:
     """Page through every entry in a namespace via list + offset."""
     entries = []
     offset = 0
@@ -86,7 +95,7 @@ def fetch_namespace_entries(base_url: str, namespace: str, count: int) -> list:
             f"{base_url}/api/memory/list?namespace={namespace}"
             f"&limit={PAGE_SIZE}&offset={offset}"
         )
-        page = _http_get(url).get("entries", [])
+        page = _http_get(url, token).get("entries", [])
         if not page:
             break
         entries.extend(page)
@@ -122,9 +131,18 @@ def percentiles(values: list, points=(50, 90, 95, 99)) -> dict:
     return out
 
 
-def build_census(base_url: str, exclude_namespaces: set, top_largest: int) -> dict:
-    """Fetch the full corpus and compute the census report."""
-    counts = fetch_namespace_counts(base_url)
+def build_census(base_url: str, exclude_namespaces: set, top_largest: int,
+                 token: str = "") -> dict:
+    """Fetch the full corpus and compute the census report.
+
+    Args:
+        base_url: ar-memory base URL.
+        exclude_namespaces: Namespaces counted but not scanned.
+        top_largest: How many largest memories to report.
+        token: ar-memory bearer token, required once the service has a
+            token file.
+    """
+    counts = fetch_namespace_counts(base_url, token)
 
     all_entries = []
     per_namespace = {}
@@ -132,7 +150,7 @@ def build_census(base_url: str, exclude_namespaces: set, top_largest: int) -> di
         if namespace in exclude_namespaces:
             per_namespace[namespace] = {"count": count, "fetched": 0, "excluded": True}
             continue
-        entries = fetch_namespace_entries(base_url, namespace, count)
+        entries = fetch_namespace_entries(base_url, namespace, count, token)
         per_namespace[namespace] = {"count": count, "fetched": len(entries)}
         for entry in entries:
             entry["_namespace"] = namespace
@@ -314,11 +332,15 @@ def main() -> None:
                              "e.g. --exclude-namespace messages)")
     parser.add_argument("--top-largest", type=int, default=25,
                         help="How many largest memories to report")
+    parser.add_argument("--token", default="",
+                        help="ar-memory bearer token from its token file "
+                             "(default: $AR_MEMORY_TOKEN, then $AR_MEMORY_AUTH_TOKEN)")
     args = parser.parse_args()
 
     try:
         report = build_census(
-            args.url, set(args.exclude_namespace), args.top_largest
+            args.url, set(args.exclude_namespace), args.top_largest,
+            client_token(args.token),
         )
     except urllib.error.URLError as exc:
         print(f"ERROR: could not reach ar-memory at {args.url}: {exc}",

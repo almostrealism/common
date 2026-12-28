@@ -99,6 +99,24 @@ claim the note or the documentation excerpt does not make. Return only the \
 rewritten note.
 """
 
+# The fixed question job syndication asks about one finished job. Its version
+# is recorded on every stored summary (tag ``prompt:<version>``) and is half of
+# the one-summary-per-job idempotency key, so change the version whenever the
+# question changes.
+SYNDICATION_PROMPT_VERSION = "1"
+
+# The exact answer that means "this job did nothing worth a summary".
+NOTHING_TO_REPORT = "NOTHING-TO-REPORT"
+
+SYNDICATION_QUESTION = (
+    "In at most six sentences, say what this job set out to do, what it "
+    "actually did (code changed, pull request, decisions recorded), how it "
+    "ended, and what is left open or was learned that other work in this "
+    "workspace should know. Cite evidence items by ID. Do not speculate "
+    "beyond the evidence. If the job did nothing of substance, answer "
+    f"exactly `{NOTHING_TO_REPORT}`."
+)
+
 # Hedging phrases that indicate an answer is guessing rather than grounded in
 # the documentation, which SYSTEM_PROMPT forbids. Lower-case, because
 # has_speculation matches them against the lower-cased answer.

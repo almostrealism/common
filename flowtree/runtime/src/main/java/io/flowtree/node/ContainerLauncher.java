@@ -19,15 +19,17 @@ package io.flowtree.node;
 import java.io.IOException;
 
 /**
- * Starts and cancels the containers a {@link DockerNode} runs its jobs in. This is
- * the seam that lets a {@link DockerNode} be exercised without a real container
- * runtime: production uses {@link DockerCliContainerLauncher} (which shells out to
- * the {@code docker} CLI), while tests substitute a stub that records the requests
- * and returns canned output.
+ * Starts and cancels the isolated worker processes a {@link WorkerProcessNode} runs its
+ * jobs in — a container for a {@link DockerNode}, a process run as another host account
+ * for an {@link AccountNode}. This is the seam that lets those Nodes be exercised without
+ * a real runtime: production uses {@link DockerCliContainerLauncher} (which shells out to
+ * the {@code docker} CLI) or {@link AccountProcessLauncher} (which runs the worker through
+ * {@code sudo}), while tests substitute a stub that records the requests and returns
+ * canned output.
  *
  * <p>The launcher owns only the mechanics of the runtime. What crosses the boundary
  * (the encoded job, the per-job transcript directory, the resource limits) is
- * described by the {@link ContainerRequest} the {@link DockerNode} builds; the
+ * described by the {@link ContainerRequest} the Node builds; the
  * launcher does not interpret it beyond turning it into runtime invocations.</p>
  *
  * @author  Michael Murray

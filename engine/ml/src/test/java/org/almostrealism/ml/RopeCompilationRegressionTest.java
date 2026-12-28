@@ -22,9 +22,12 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
-import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.function.Supplier;
 
 /**
  * Minimal reproduction test for the "Hardware Cannot compile greaterThan/subset" regression.
@@ -45,7 +48,16 @@ import org.junit.Test;
  * @see RotationFeatures#ropeRotation
  * @see RotationFeatures#mraRopeRotation
  */
-public class RopeCompilationRegressionTest extends TestSuiteBase implements AttentionFeatures {
+public class RopeCompilationRegressionTest extends TestSuiteBase
+		implements MoonbeamRopeFeatures, CompilationMeasurementFeatures {
+
+	/**
+	 * Largest generated kernel source, in characters, that the Moonbeam-scale RoPE reproducers may
+	 * compile to under the default optimization cascade. Measured kernels are about 6.5 thousand
+	 * characters; the inlining blow-up these tests guard against produced a single expression of
+	 * tens of megabytes. The bound leaves room for backends whose generated source is more verbose.
+	 */
+	private static final long MAX_KERNEL_SOURCE_CHARS = 32768;
 
 	/**
 	 * Verify that {@link RotationFeatures#ropeRotation} compiles successfully when
@@ -181,13 +193,7 @@ public class RopeCompilationRegressionTest extends TestSuiteBase implements Atte
 		PackedCollection input =
 				new PackedCollection(shape(fixture.totalHeads, fixture.freqDim, 2)).randFill();
 
-		Model model = new Model(shape(fixture.totalHeads, fixture.freqDim, 2));
-		model.sequential().add(
-				mraRopeRotation(fixture.totalHeads, fixture.headDim,
-						fixture.headsPerGroup, fixture.headGroups)
-		);
-
-		CompiledModel compiled = model.compile(false);
+		CompiledModel compiled = mraRopeModel(fixture).compile(false);
 		PackedCollection output = compiled.forward(input);
 		assertNotNull("mraRopeRotation forward pass should produce output", output);
 		assertEquals("Output element count", fixture.totalHeads * fixture.freqDim * 2,
@@ -204,8 +210,8 @@ public class RopeCompilationRegressionTest extends TestSuiteBase implements Atte
 	 * reproducer. The actual transformer wraps RoPE after a matmul whose output
 	 * feeds the rotation layer.
 	 *
-	 * <p>This matters for threshold calibration of any {@code ExpansionWidthTargetOptimization}
-	 * or similar isolation strategy: the ew accumulation along the path from the
+	 * <p>This matters for threshold calibration of any width-triggered isolation
+	 * strategy: the expansion-width accumulation along the path from the
 	 * root of the forward pass down to the pad inside {@code freqCis} passes
 	 * through additional non-trivial producers here (the matmul and its downstream
 	 * reshape) that are absent from the standalone test. A threshold that catches
@@ -214,7 +220,7 @@ public class RopeCompilationRegressionTest extends TestSuiteBase implements Atte
 	@Test(timeout = 60000)
 	public void mraRopeRotationAfterQProjectionAtMoonbeamScale() {
 		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
-		int hiddenSize = fixture.totalHeads * fixture.headDim;
+		int hiddenSize = fixture.hiddenSize();
 
 		// Q-projection weights: (hiddenSize, hiddenSize). Single-position input; the
 		// dense output has the same leading shape and is reshaped into
@@ -222,19 +228,57 @@ public class RopeCompilationRegressionTest extends TestSuiteBase implements Atte
 		PackedCollection wq = new PackedCollection(shape(hiddenSize, hiddenSize)).randFill();
 		PackedCollection input = new PackedCollection(shape(1, hiddenSize)).randFill();
 
-		Model model = new Model(shape(1, hiddenSize));
-		SequentialBlock seq = model.sequential();
-		seq.add(dense(shape(1, hiddenSize), wq, null, false));
-		seq.add(reshape(shape(1, hiddenSize),
-				shape(fixture.totalHeads, fixture.freqDim, 2)));
-		seq.add(mraRopeRotation(fixture.totalHeads, fixture.headDim,
-				fixture.headsPerGroup, fixture.headGroups));
-
-		CompiledModel compiled = model.compile(false);
+		CompiledModel compiled = projectedMraRopeModel(fixture, wq).compile(false);
 		PackedCollection output = compiled.forward(input);
 		assertNotNull("matmul + mraRopeRotation forward pass should produce output", output);
 		assertEquals("Output element count", fixture.totalHeads * fixture.freqDim * 2,
 				output.getShape().getTotalSize());
+	}
+
+	/**
+	 * Bounds the kernels {@link #mraRopeRotationAtMoonbeamScale} compiles: completing within the
+	 * timeout does not by itself show that the lazy {@code freqCis} graph stayed out of the gather,
+	 * since a fast backend can compile a large inlined expression quickly. Every kernel must stay
+	 * below {@link #MAX_KERNEL_SOURCE_CHARS}.
+	 */
+	@Test(timeout = 120000)
+	public void mraRopeRotationKernelSizeIsBounded() {
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
+		PackedCollection input =
+				new PackedCollection(shape(fixture.totalHeads, fixture.freqDim, 2)).randFill();
+		assertKernelsBounded("mraRopeMoonbeam",
+				() -> mraRopeModel(fixture).compile(false).forward(input));
+	}
+
+	/**
+	 * Bounds the kernels {@link #mraRopeRotationAfterQProjectionAtMoonbeamScale} compiles, for the
+	 * same reason as {@link #mraRopeRotationKernelSizeIsBounded}: the Q-projection adds producers
+	 * above the rotation through which an inlined {@code freqCis} would be multiplied further.
+	 */
+	@Test(timeout = 120000)
+	public void mraRopeRotationAfterQProjectionKernelSizeIsBounded() {
+		MoonbeamScaleFixture fixture = moonbeamScaleFixture();
+		int hiddenSize = fixture.hiddenSize();
+		PackedCollection wq = new PackedCollection(shape(hiddenSize, hiddenSize)).randFill();
+		PackedCollection input = new PackedCollection(shape(1, hiddenSize)).randFill();
+		assertKernelsBounded("mraRopeAfterQProjection",
+				() -> projectedMraRopeModel(fixture, wq).compile(false).forward(input));
+	}
+
+	/**
+	 * Compiles and runs a workload with an empty instruction cache and asserts that it compiled
+	 * at least one kernel and that none of its kernels exceeds {@link #MAX_KERNEL_SOURCE_CHARS}.
+	 *
+	 * @param label    name of the workload, for the log and the failure message
+	 * @param workload builds, compiles and runs the workload, returning its output
+	 */
+	private void assertKernelsBounded(String label, Supplier<PackedCollection> workload) {
+		CompilationMeasurement measurement = measureCompilation(label, workload);
+		log(measurement.summary());
+		assertTrue(label + " compiled no kernels", measurement.getKernels() > 0);
+		assertTrue(label + " compiled a kernel of " + measurement.getMaxSourceChars()
+						+ " characters, above the bound of " + MAX_KERNEL_SOURCE_CHARS,
+				measurement.getMaxSourceChars() <= MAX_KERNEL_SOURCE_CHARS);
 	}
 
 	/**
@@ -276,67 +320,5 @@ public class RopeCompilationRegressionTest extends TestSuiteBase implements Atte
 		double diff = compare(outputA, outputB);
 		log("ropeRotation lazy vs evaluated diff: " + diff);
 		assertTrue("Lazy and evaluated freqCis must produce identical results", diff < 1e-5);
-	}
-
-	/**
-	 * Bundle of shape parameters and {@link HeadGroupConfig}s matching
-	 * {@code MoonbeamConfig.testConfig()} &mdash; used by both the standalone
-	 * and Q-projection-composed reproducers so the two tests exercise the exact
-	 * same RoPE shape.
-	 */
-	private static final class MoonbeamScaleFixture {
-
-		/** Dimensionality of each attention head. */
-		final int headDim = 8;
-
-		/** Frequency dimension (half of headDim). */
-		final int freqDim = headDim / 2;
-
-		/** Number of heads per group. */
-		final int[] headsPerGroup = { 1, 1, 1, 1, 1, 1 };
-
-		/** Total number of heads across all groups. */
-		final int totalHeads;
-
-		/** Head group configurations with lazy freqCis. */
-		final HeadGroupConfig[] headGroups;
-
-		/**
-		 * Creates a new fixture with the specified head groups and total head count.
-		 *
-		 * @param headGroups the head group configurations
-		 * @param totalHeads the total number of heads
-		 */
-		MoonbeamScaleFixture(HeadGroupConfig[] headGroups, int totalHeads) {
-			this.totalHeads = totalHeads;
-			this.headGroups = headGroups;
-		}
-	}
-
-	/**
-	 * Build a {@link MoonbeamScaleFixture} with freshly-allocated attribute
-	 * positions and {@link HeadGroupConfig}s. Allocated per-test so the
-	 * underlying {@link PackedCollection}s are isolated between tests.
-	 *
-	 * @return a new fixture configured for Moonbeam-scale testing
-	 */
-	private MoonbeamScaleFixture moonbeamScaleFixture() {
-		int headDim = 8;
-		int maxSeqLen = 16;
-		int[] headsPerGroup = { 1, 1, 1, 1, 1, 1 };
-		double[] thetas = { 199999, 1031, 19, 20, 199999, 131 };
-		int totalHeads = 0;
-		for (int h : headsPerGroup) totalHeads += h;
-
-		PackedCollection attrPositions = new PackedCollection(thetas.length);
-		Producer<PackedCollection>[] positions = new Producer[thetas.length];
-		for (int g = 0; g < thetas.length; g++) {
-			positions[g] = cp(attrPositions).subset(shape(1), g);
-		}
-
-		HeadGroupConfig[] headGroups = HeadGroupConfig.fromParams(
-				thetas, headDim, maxSeqLen, headsPerGroup, positions);
-
-		return new MoonbeamScaleFixture(headGroups, totalHeads);
 	}
 }

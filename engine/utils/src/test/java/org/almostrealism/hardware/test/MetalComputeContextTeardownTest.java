@@ -17,10 +17,12 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.hardware.metal.MetalDataContext;
+import org.almostrealism.hardware.metal.MetalOperatorMap;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -77,6 +79,65 @@ public class MetalComputeContextTeardownTest extends TestSuiteBase {
 			Assert.fail("The runner of a destroyed context must refuse work");
 		} catch (IllegalStateException expected) {
 			assertTrue(expected.getMessage().contains("destroyed"));
+		}
+	}
+
+	/**
+	 * Destroying the context twice is a no-op the second time: it neither throws nor releases its
+	 * instruction sets, copy kernels or command queues again, and the context stays destroyed with
+	 * its runner closed.
+	 */
+	@Test(timeout = 60000)
+	public void destroyTwiceIsNoOp() {
+		MetalComputeContext shared = SemaphoreChainBatchingTest.metalContext();
+		if (shared == null) {
+			log("skipping, no MetalComputeContext available");
+			return;
+		}
+
+		OwnContext context = new OwnContext(shared);
+		MetalCommandRunner runner = context.getCommandRunner();
+
+		context.destroy();
+		assertTrue(context.isDestroyed());
+		assertTrue("The first destroy must destroy the runner", runner.isClosed());
+
+		context.destroy();
+		assertTrue(context.isDestroyed());
+		Assert.assertSame(runner, context.getCommandRunner());
+	}
+
+	/**
+	 * Destroying an instruction set that its context no longer caches neither throws nor touches
+	 * the cache. A map reports its release to the context only after leaving its own monitor, so a
+	 * concurrent recompilation can replace the map's entry before that report arrives; the
+	 * context must then treat the absent map as already removed. A map built directly, never
+	 * delivered through the context, is absent in the same way.
+	 */
+	@Test(timeout = 60000)
+	public void destroyUncachedInstructionSetIsNoOp() {
+		MetalComputeContext shared = SemaphoreChainBatchingTest.metalContext();
+		if (shared == null) {
+			log("skipping, no MetalComputeContext available");
+			return;
+		}
+
+		OwnContext context = new OwnContext(shared);
+
+		try {
+			MetalOperatorMap map = new MetalOperatorMap(context,
+					new OperationMetadata("uncached", "uncached instruction set"), "uncached",
+					"#include <metal_stdlib>\nusing namespace metal;\n" +
+							"kernel void uncached(device float *a [[buffer(0)]]) { }\n", 1);
+			assertFalse(map.isDestroyed());
+
+			map.destroy();
+			assertTrue("The map must be released", map.isDestroyed());
+
+			map.destroy();
+			assertTrue(map.isDestroyed());
+		} finally {
+			context.destroy();
 		}
 	}
 

@@ -380,6 +380,50 @@ class WorkflowScopedListingTests(unittest.TestCase):
         self.assertNotIn("/actions/runs?", captured[0])
 
 
+class _OffsetPagingClient(collect_observed_flakes.GitHubClient):
+    """Pages ids 1..total the way GitHub does: page ``p`` of size ``n`` starts
+    at offset ``(p - 1) * n``, so a page size that changes between requests
+    moves the offset."""
+
+    def __init__(self, total):
+        super().__init__("owner/name", token="")
+        self.total = total
+        self.paths = []
+
+    def _request(self, path, raw=False):
+        self.paths.append(path)
+        query = dict(part.split("=", 1) for part in path.split("?", 1)[1].split("&"))
+        per_page, page = int(query["per_page"]), int(query["page"])
+        start = (page - 1) * per_page
+        items = [{"id": i} for i in range(start + 1, min(start + per_page, self.total) + 1)]
+        if "/pulls?" in path:
+            return items
+        return {"workflow_runs": items, "jobs": items}
+
+
+class FixedPageSizeTests(unittest.TestCase):
+    """Every pager keeps ``per_page`` fixed, so no page is fetched twice and no
+    page is skipped when the cap is not a multiple of the page size."""
+
+    def test_run_listing_fetches_each_run_once(self):
+        client = _OffsetPagingClient(300)
+        runs = client.list_workflow_runs(150)
+        ids = [r["id"] for r in runs]
+        self.assertEqual(150, len(ids))
+        self.assertEqual(150, len(set(ids)))
+        self.assertEqual(150, max(ids))
+
+    def test_every_pager_requests_a_single_page_size(self):
+        client = _OffsetPagingClient(250)
+        client.list_workflow_runs(250)
+        client.list_attempt_jobs(1, 1)
+        client.list_open_pulls("master")
+        sizes = {p.split("per_page=", 1)[1].split("&", 1)[0] for p in client.paths}
+        self.assertEqual({"100"}, sizes)
+        self.assertEqual(list(range(1, 251)),
+                         [j["id"] for j in client.list_attempt_jobs(1, 1)])
+
+
 class RequestTimeoutTests(unittest.TestCase):
     """Every GitHub API read is bounded by a timeout, so a stalled connection
     cannot hang the leads step instead of reaching its best-effort fallback."""

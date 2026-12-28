@@ -18,6 +18,7 @@ package io.flowtree.jobs;
 
 import io.flowtree.PrivateLinkDetector;
 import io.flowtree.PrivateLinkIncident;
+import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.git.GitOperations;
 
 import java.io.IOException;
@@ -49,6 +50,13 @@ import java.util.Set;
  * whole of "an agent that wrote no message still gets its work committed" is
  * one collaborator, replaceable as a unit.</p>
  *
+ * <p>A message is public the moment it is pushed, so it is checked for private
+ * content before it is used: a private Claude session link
+ * ({@link PrivateLinkDetector}) anywhere, and — in a repository that is not
+ * itself private — a link to a private repository or the name of a private
+ * product ({@link PrivateReferenceDetector}). The agent's own message is
+ * refused; the harness's fallback has the content redacted.</p>
+ *
  * <p>The {@code commit_rule_recovered} source tag is reserved for
  * {@link CommitMessageRule}, which may recover an empty {@code commit.txt}
  * via a focused correction session.</p>
@@ -67,8 +75,24 @@ class CommitMessageBuilder {
     /** How the job's commit message was produced: one of the source tags, or {@code null} before it was. */
     private String source;
 
-    /** Creates a builder; each {@link CodingAgentJob} holds its own. */
+    /** The private repositories and products a message must not reference. */
+    private final PrivateReferenceDetector privateReferences;
+
+    /**
+     * Creates a builder checking against the private repositories and products
+     * configured in the environment; each {@link CodingAgentJob} holds its own.
+     */
     CommitMessageBuilder() {
+        this(PrivateReferenceDetector.fromEnvironment());
+    }
+
+    /**
+     * Creates a builder checking against explicit private-repository configuration.
+     *
+     * @param privateReferences the private repositories and products a message must not reference
+     */
+    CommitMessageBuilder(PrivateReferenceDetector privateReferences) {
+        this.privateReferences = privateReferences;
     }
 
     /**
@@ -112,7 +136,7 @@ class CommitMessageBuilder {
      * @param job the orchestrator holding the working directory, prompt, and
      *            session metadata
      * @throws IllegalStateException if {@code commit.txt} carries author
-     *         attribution that cannot be safely removed
+     *         attribution that cannot be safely removed, or private content
      * @return the commit message text; never {@code null}
      */
     String resolve(CodingAgentJob job) {
@@ -152,7 +176,7 @@ class CommitMessageBuilder {
                 String agentMessage = Files.readString(commitFile, StandardCharsets.UTF_8).trim();
                 if (!agentMessage.isEmpty()) {
                     job.log("Using commit message from commit.txt in dependent repo: " + repoRoot);
-                    return sanitizeAttribution(job, agentMessage);
+                    return sanitizeAttribution(job, repoRoot, agentMessage);
                 }
             } catch (IOException e) {
                 job.warn("Failed to read commit.txt in dependent repo " + repoRoot
@@ -161,7 +185,7 @@ class CommitMessageBuilder {
         }
         job.warn("No commit.txt found in dependent repo " + repoRoot
                 + " — falling back to a repository-named message");
-        return redactFallbackPrivateLink(job,
+        return redactFallback(job, repoRoot,
                 AuthorAttribution.stripLines(buildDependentFallbackMessage(repoRoot)));
     }
 
@@ -183,7 +207,7 @@ class CommitMessageBuilder {
                     if (source == null) {
                         source = SOURCE_AGENT;
                     }
-                    return sanitizeAttribution(job, agentMessage);
+                    return sanitizeAttribution(job, job.getWorkingDirectory(), agentMessage);
                 }
             } catch (IOException e) {
                 job.warn("Failed to read commit.txt: " + e.getMessage());
@@ -193,29 +217,74 @@ class CommitMessageBuilder {
         job.warn("No commit.txt found or it was empty — generating a commit message from the"
                 + " files the job changed");
         source = SOURCE_PROMPT_FALLBACK;
-        return redactFallbackPrivateLink(job, AuthorAttribution.stripLines(buildFallbackMessage(job)));
+        return redactFallback(job, job.getWorkingDirectory(),
+                AuthorAttribution.stripLines(buildFallbackMessage(job)));
     }
 
     /**
      * Returns a harness-generated fallback message with any private Claude
-     * session link redacted.
+     * session link, and any private reference the repository at
+     * {@code repoRoot} must not carry, redacted.
      *
      * <p>Unlike {@link #rejectPrivateLink}, which fails the job over the agent's
      * own {@code commit.txt}, the fallback is the harness's own text: a stray
-     * link in it (a session id embedded in a change-named subject, say) is
-     * redacted rather than made fatal, so the harness can still commit the work
-     * while never publishing the link. A clean message is returned unchanged.</p>
+     * link in it (a session id embedded in a change-named subject, or a
+     * dependent repository named after a private product, say) is redacted
+     * rather than made fatal, so the harness can still commit the work while
+     * never publishing it. A clean message is returned unchanged.</p>
      *
-     * @param job     the orchestrator, used for logging
-     * @param message the harness fallback message
-     * @return the message with any private link redacted; never {@code null}
+     * @param job      the orchestrator, used for logging
+     * @param repoRoot the repository the message is committed to
+     * @param message  the harness fallback message
+     * @return the message with private content redacted; never {@code null}
      */
-    private static String redactFallbackPrivateLink(CodingAgentJob job, String message) {
-        if (!PrivateLinkDetector.containsPrivateLink(message)) {
-            return message;
+    private String redactFallback(CodingAgentJob job, String repoRoot, String message) {
+        String result = message;
+        if (PrivateLinkDetector.containsPrivateLink(result)) {
+            job.warn("Redacted a private Claude session link from the harness fallback commit message");
+            result = PrivateLinkDetector.redact(result);
         }
-        job.warn("Redacted a private Claude session link from the harness fallback commit message");
-        return PrivateLinkDetector.redact(message);
+        if (!privateReferencesFor(repoRoot, result).isEmpty()) {
+            job.warn("Redacted a private repository or product reference from the harness"
+                    + " fallback commit message");
+            result = privateReferences.redact(result);
+        }
+        return result;
+    }
+
+    /**
+     * Returns the private references {@code message} carries that the
+     * repository at {@code repoRoot} must not: none when that repository is
+     * itself private (its {@code origin} remote names a private repository).
+     *
+     * @param repoRoot the repository the message is committed to
+     * @param message  the message
+     * @return the matched reference kinds; empty when clean
+     */
+    private List<String> privateReferencesFor(String repoRoot, String message) {
+        if (!privateReferences.isConfigured()) {
+            return new ArrayList<>();
+        }
+        return privateReferences.scanFor(originUrl(repoRoot), message);
+    }
+
+    /**
+     * Returns the URL of the {@code origin} remote of the repository at
+     * {@code repoRoot}.
+     *
+     * @param repoRoot the repository root
+     * @return the origin URL, or {@code null} when there is none or git fails
+     */
+    private static String originUrl(String repoRoot) {
+        GitOperations git = new GitOperations(repoRoot, null);
+        try {
+            return git.hasOriginRemote() ? git.executeWithOutput("remote", "get-url", "origin").trim() : null;
+        } catch (IOException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
     }
 
     /**
@@ -229,13 +298,16 @@ class CommitMessageBuilder {
      * the harness has no way to rewrite it faithfully, and committing it is
      * not an option, so the job fails with the offending lines named.</p>
      *
-     * @param job     the orchestrator, used for logging and to name the failure
-     * @param message the trimmed {@code commit.txt} content
-     * @throws IllegalStateException if the attribution is not safely removable
+     * @param job      the orchestrator, used for logging and to name the failure
+     * @param repoRoot the repository the message is committed to
+     * @param message  the trimmed {@code commit.txt} content
+     * @throws IllegalStateException if the attribution is not safely removable,
+     *         or the message carries private content
      * @return the message with attribution removed; never {@code null}
      */
-    private static String sanitizeAttribution(CodingAgentJob job, String message) {
+    private String sanitizeAttribution(CodingAgentJob job, String repoRoot, String message) {
         rejectPrivateLink(job, message);
+        rejectPrivateReference(job, repoRoot, message);
         String sanitized = AuthorAttribution.sanitize(message);
         if (sanitized == null) {
             throw new IllegalStateException(
@@ -279,6 +351,28 @@ class CommitMessageBuilder {
         job.warn("Refusing commit.txt: it carries a private Claude session link ("
                 + String.join(",", matched) + "); the link was redacted");
         throw new IllegalStateException(PrivateLinkDetector.blockMessage());
+    }
+
+    /**
+     * Refuses an agent-authored commit message that names a private product or
+     * links a private repository, when the repository it is committed to is
+     * not itself private. The incident is recorded and the job fails with the
+     * block message, as for a private session link.
+     *
+     * @param job      the orchestrator, used for logging and to name the failure
+     * @param repoRoot the repository the message is committed to
+     * @param message  the trimmed {@code commit.txt} content
+     * @throws IllegalStateException if the message carries a private reference
+     */
+    private void rejectPrivateReference(CodingAgentJob job, String repoRoot, String message) {
+        List<String> matched = privateReferencesFor(repoRoot, message);
+        if (matched.isEmpty()) {
+            return;
+        }
+        new PrivateLinkIncident("harness_commit_message", "commit.txt", matched).record();
+        job.warn("Refusing commit.txt: it references a private repository or product ("
+                + String.join(",", matched) + ")");
+        throw new IllegalStateException(PrivateReferenceDetector.blockMessage());
     }
 
     /**

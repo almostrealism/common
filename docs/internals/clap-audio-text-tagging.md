@@ -86,7 +86,7 @@ to the clip scores exactly `1.0` and that each score equals the host-computed co
 `Clap2AudioEncoder` turns a mono 32 kHz waveform into one embedding. Its front end is native:
 
 - **Log-mel front end.** `patches(...)` computes the clip's log-mel spectrogram
-  (`TemporalFeatures.logMelSpectrogram`: a centered, reflect-padded STFT with a periodic Hann
+  (`SpectrogramFeatures.logMelSpectrogram`: a centered, reflect-padded STFT with a periodic Hann
   window, a 1024-sample FFT, a 320-sample hop, and 128 mel bands over 50 Hz–16 kHz).
 - **Patch layout.** The spectrogram's frames are completed to a whole number of patches with the
   clip's own quietest value (the reference's `floor` padding), and cut into `16 × 16` patches

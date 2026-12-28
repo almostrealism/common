@@ -51,12 +51,19 @@ import java.util.concurrent.TimeUnit;
  * <p>Candidates come from the same search the hook uses,
  * {@value #SCANNER_PATH}, run as a program. The copy run is the one on the
  * base branch, so the session being audited cannot weaken the search by
- * editing its working-tree copy; only when the base branch resolves and has
- * none (the branch that introduces it) is the working-tree copy used. A
- * repository with neither has no type audit. A search that cannot run (an
- * unresolvable base branch, a missing interpreter, a timeout, malformed output)
- * fails closed: every changed Java file is refused, and {@link #getFailure()}
- * reports why, which the job's completion status makes visible.</p>
+ * editing its working-tree copy. The search is the framework's, and a consumer
+ * repository that builds on the framework does not carry it: when the
+ * repository being changed has no copy, the copy a repository checked out
+ * beside it carries at its merge-base is run instead (see
+ * {@link AgentProtectionTooling}) — the framework clone a reusable QA round
+ * registers as the job's dependent checkout — against this repository's own
+ * types. Only when no checkout carries it either, and the base branch resolves
+ * (the branch that introduces the search), is the working-tree copy used. A
+ * repository with none of these has no type audit. A search that cannot run
+ * (an unresolvable base branch, a missing interpreter, a timeout, malformed
+ * output) fails closed: every changed Java file is refused, and
+ * {@link #getFailure()} reports why, which the job's completion status makes
+ * visible.</p>
  *
  * <p>A refused file never leaves its callers behind: every type the file
  * declares is withheld, and every other changed Java file that refers to a
@@ -142,8 +149,9 @@ class NewTypeAudit {
      * likely equivalents.
      *
      * @return the assessments; empty when nothing resembles an existing type,
-     *         when the repository has no scanner, or when the scan fails (see
-     *         {@link #examine()}, which reports the failure)
+     *         when neither the repository nor a checkout beside it has a
+     *         scanner, or when the scan fails (see {@link #examine()}, which
+     *         reports the failure)
      */
     List<NewTypeAssessment> scan() {
         return examine().assessments();
@@ -157,7 +165,7 @@ class NewTypeAudit {
      * examine, and kept as {@link #getFailure()} for the job's outcome.
      *
      * @return the scan; {@link Scan#none()} when no main-source file changed
-     *         or the repository has no scanner
+     *         or neither the repository nor a checkout beside it has a scanner
      */
     Scan examine() {
         failure = null;
@@ -192,8 +200,9 @@ class NewTypeAudit {
     }
 
     /**
-     * Runs the scanner over {@code files}, using the base branch's copy of the
-     * scanner and passing each file's {@code HEAD} copy when it has one.
+     * Runs the scanner over {@code files}, using the copy
+     * {@link #scannerProgram} selects and passing each file's {@code HEAD}
+     * copy when it has one.
      *
      * @param root  the repository root
      * @param files repository-relative Java files to examine
@@ -240,17 +249,21 @@ class NewTypeAudit {
     }
 
     /**
-     * Returns the scanner program to run: the base branch's copy, or the
-     * working-tree copy only when the base branch resolves and has none (the
-     * branch that introduces the scanner).
+     * Returns the scanner program to run, in order of trust: the base
+     * branch's copy; when the repository carries none, the copy a repository
+     * checked out beside it carries at its merge-base
+     * ({@link #checkoutScannerProgram}); and only when no checkout carries it
+     * either and the base branch resolves (the branch that introduces the
+     * scanner), the working-tree copy.
      *
      * @param git  git access
      * @param root the repository root
-     * @return the program text, or {@code null} when the repository has no
-     *         scanner at all (no type audit)
-     * @throws IOException when the base branch cannot be read, or when listing
-     *                     the scanner in it fails (a lookup error is not the
-     *                     same as a genuinely absent path): running the
+     * @return the program text, or {@code null} when neither the repository
+     *         nor any checkout beside it has a scanner (no type audit)
+     * @throws IOException when the base branch cannot be read while a
+     *                     working-tree copy exists, or when listing the
+     *                     scanner in it fails (a lookup error is not the same
+     *                     as a genuinely absent path): running the
      *                     working-tree copy would let the audited session
      *                     choose its own search
      * @throws InterruptedException when interrupted while waiting
@@ -258,10 +271,11 @@ class NewTypeAudit {
     private String scannerProgram(FileStager.GitOperations git, File root)
             throws IOException, InterruptedException {
         String baseBranch = job.getBaseBranch();
-        String base = "origin/" + (baseBranch == null || baseBranch.isBlank() ? "master" : baseBranch);
+        String branch = baseBranch == null || baseBranch.isBlank() ? "master" : baseBranch;
+        String base = "origin/" + branch;
         File local = new File(root, SCANNER_PATH);
         if (git.execute("rev-parse", "--verify", "--quiet", base + "^{commit}") != 0) {
-            if (!local.isFile()) return null;
+            if (!local.isFile()) return checkoutScannerProgram(branch);
             throw new IOException("base branch " + base + " cannot be resolved, so the scanner"
                     + " cannot be read from it; the working-tree copy is not trusted");
         }
@@ -279,7 +293,27 @@ class NewTypeAudit {
             }
             return program;
         }
+        String checkout = checkoutScannerProgram(branch);
+        if (checkout != null) return checkout;
         return local.isFile() ? Files.readString(local.toPath(), StandardCharsets.UTF_8) : null;
+    }
+
+    /**
+     * Returns the scanner as it stands at the merge-base with the base branch
+     * in the first of the job's dependent checkouts that carries it there: the
+     * copy a consumer repository, which does not carry the framework's search,
+     * is audited with. A checkout sits on the job's own branch, so its working
+     * tree and branch head are never read (see {@link AgentProtectionTooling}).
+     *
+     * @param baseBranch the branch the job's changes are judged against,
+     *                   without the {@code origin/} prefix
+     * @return the program text, or {@code null} when the job has no dependent
+     *         checkout or none carries the scanner at its merge-base
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException when interrupted while waiting for git
+     */
+    private String checkoutScannerProgram(String baseBranch) throws IOException, InterruptedException {
+        return new AgentProtectionTooling(job.getDependentRepoPaths(), baseBranch).readFile(SCANNER_PATH, job);
     }
 
     /**

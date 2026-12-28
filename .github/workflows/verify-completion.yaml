@@ -25,7 +25,7 @@ name: "Verify Completion"
 # this file from the dispatched ref, so a branch that edits it controls what
 # runs with the secret. That exposure is the one analysis.yaml already has for
 # pull_request runs and rests on the same mitigations; see "No job that runs
-# pull request code holds controller credentials" in .github/CLAUDE.md.
+# pull request code holds controller credentials" in docs/ci/remediation-jobs.md.
 
 on:
   workflow_dispatch:

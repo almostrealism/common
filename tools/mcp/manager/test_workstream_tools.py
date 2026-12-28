@@ -20,7 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
-    NEW_PROJECT_JUSTIFICATION,
+    NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -130,6 +130,35 @@ class TestWorkstreamList(unittest.TestCase):
         _grant_scopes("write")
         with self.assertRaises(PermissionError):
             server.workstream_list()
+
+    @patch.object(server, "_controller_get")
+    def test_derived_job_state_carried_through(self, mock_get):
+        """Controller-derived LOST/UNRESPONSIVE labels reach the caller unchanged and are counted."""
+        _grant_all_scopes()
+        mock_get.return_value = [
+            {"workstreamId": "ws-lost", "lastJobStatus": "LOST"},
+            {"workstreamId": "ws-silent", "lastJobStatus": "UNRESPONSIVE"},
+            {"workstreamId": "ws-queued", "lastJobStatus": "SUBMITTED"},
+            {"workstreamId": "ws-running", "lastJobStatus": "STARTED"},
+        ]
+        result = server.workstream_list(include_status=True)
+        mock_get.assert_called_once_with("/api/workstreams?includeStatus=true")
+        statuses = {w["workstreamId"]: w["lastJobStatus"] for w in result["workstreams"]}
+        self.assertEqual(statuses, {
+            "ws-lost": "LOST",
+            "ws-silent": "UNRESPONSIVE",
+            "ws-queued": "SUBMITTED",
+            "ws-running": "STARTED",
+        })
+        self.assertEqual(result["stalled_job_counts"], {"LOST": 1, "UNRESPONSIVE": 1})
+
+    @patch.object(server, "_controller_get")
+    def test_stalled_counts_absent_without_status(self, mock_get):
+        """Without include_status there is no status to count, so no summary is added."""
+        _grant_all_scopes()
+        mock_get.return_value = [{"workstreamId": "ws-1"}]
+        result = server.workstream_list()
+        self.assertNotIn("stalled_job_counts", result)
 
     @patch.object(server, "_controller_get")
     def test_include_archived_flag(self, mock_get):
@@ -403,8 +432,92 @@ class TestWorkstreamGetStatus(unittest.TestCase):
         self.assertIn("active_jobs_warning", result)
         self.assertIn("j-old", result["active_jobs_warning"])
 
+    @patch.object(server, "_controller_get")
+    def test_pending_rescues_are_surfaced(self, mock_get):
+        _grant_all_scopes()
+        rescue = {"jobId": "j-refused", "rescueRef": "rescue/j-refused",
+                  "laterSuccess": False,
+                  "validationRefusal": {"rule": "test-hiding audit",
+                                        "paths": ["src/test/FooTest.java"],
+                                        "message": "tolerance weakened"}}
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return [rescue]
+            if "/jobs/active" in path or "/jobs/pending" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertEqual([rescue], result["pending_rescues"])
+        self.assertIn("rescue/j-refused", result["pending_rescues_warning"])
+        self.assertIn("1 failed job(s) left rescued work that no later job has "
+                      "committed", result["pending_rescues_warning"])
+        self.assertNotIn("may already have", result["pending_rescues_warning"])
+
+    @patch.object(server, "_controller_get")
+    def test_superseded_rescue_is_not_called_uncommitted(self, mock_get):
+        _grant_all_scopes()
+        rescues = [
+            {"jobId": "j-open", "rescueRef": "rescue/j-open", "laterSuccess": False},
+            {"jobId": "j-old", "rescueRef": "rescue/j-old", "laterSuccess": True},
+        ]
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return rescues
+            if "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        warning = server.workstream_get_status(
+            workstream_id="ws-test")["pending_rescues_warning"]
+        self.assertIn("1 failed job(s) left rescued work that no later job has "
+                      "committed: j-open at rescue/j-open.", warning)
+        self.assertIn("1 failed job(s) left rescued work that a later successful "
+                      "job may already have redone or dropped: j-old at "
+                      "rescue/j-old.", warning)
+
+    @patch.object(server, "_controller_get")
+    def test_only_superseded_rescues_omit_the_uncommitted_claim(self, mock_get):
+        _grant_all_scopes()
+        rescue = {"jobId": "j-old", "rescueRef": "rescue/j-old", "laterSuccess": True}
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues"):
+                return [rescue]
+            if "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertEqual([rescue], result["pending_rescues"])
+        self.assertNotIn("no later job has committed", result["pending_rescues_warning"])
+        self.assertIn("j-old at rescue/j-old", result["pending_rescues_warning"])
+
+    @patch.object(server, "_controller_get")
+    def test_no_rescues_omits_the_key(self, mock_get):
+        _grant_all_scopes()
+
+        def side_effect(path, *args, **kwargs):
+            if path.endswith("/rescues") or "/jobs/" in path:
+                return []
+            return {"thisWeek": {}, "lastWeek": {}}
+
+        mock_get.side_effect = side_effect
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertNotIn("pending_rescues", result)
+
 
 class TestWorkstreamRegister(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_register_basic(self, mock_post):
@@ -558,8 +671,9 @@ class TestWorkstreamRegister(unittest.TestCase):
     @patch.object(server, "_controller_post")
     def test_register_accepts_a_legitimate_new_project(self, mock_post):
         """A justification describing a genuinely new, multi-day project
-        reaches the controller. The justification is a client-side gate, not
-        a workstream field, so it is not forwarded in the payload."""
+        reaches the controller, carrying the justification verbatim and the
+        verified caller identity: the controller records both permanently and
+        gates the registration on them."""
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new-project"}
         result = server.workstream_register(
@@ -572,7 +686,8 @@ class TestWorkstreamRegister(unittest.TestCase):
         mock_post.assert_called_once()
         payload = mock_post.call_args[0][1]
         self.assertEqual(payload["defaultBranch"], "feature/new-engine")
-        self.assertNotIn("justification", payload)
+        self.assertEqual(payload["justification"], NEW_PROJECT_JUSTIFICATION)
+        self.assertTrue(payload["registrationCaller"].startswith("ar-manager:"))
 
 class TestWorkstreamUpdateConfig(unittest.TestCase):
 
@@ -1106,6 +1221,10 @@ class TestWorkstreamWriteEnforcement(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The in-scope submit test mocks _controller_get with a blanket
+        # workstream list, which the collision guard would read as active
+        # jobs; the scope behaviour under test precedes the guard.
+        neutralize_submit_collision_guard(self)
         _clear_workspaces()
         _reset_workspace_cache()
 

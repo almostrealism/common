@@ -163,8 +163,6 @@ WRAPPERS = frozenset({
     "chronic", "xargs", "parallel", "watch",
 })
 _WRAPPER_FLAGS_WITH_ARG = {
-    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"},
-    "doas": {"-u", "-C"},
     "nice": {"-n"},
     "ionice": {"-c", "-n", "-p"},
     "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-a", "-E", "-R", "-S"},
@@ -586,7 +584,7 @@ _ENV_LONG_REJECTED = ("--split-string", "--chdir")
 # ``NAME`` is not the command. ``-a``/``--argv0`` set the spoofed ``argv[0]``.
 # The attached (``-uNAME``) and ``=``-joined (``--unset=NAME``) spellings carry
 # their own value and are not followed by a separate one.
-_ENV_SHORT_WITH_ARG = frozenset({"-u", "-a"})
+_ENV_SHORT_WITH_ARG = frozenset("ua")
 _ENV_LONG_WITH_ARG = ("--unset", "--argv0")
 
 
@@ -648,17 +646,37 @@ def _env_option_end(args):
                 continue
             i += 1
             continue
-        if "S" in tok[1:] or "C" in tok[1:]:
+        flags, value, takes_next = short_option_cluster(tok, _ENV_SHORT_WITH_ARG)
+        if "S" in flags or "C" in flags:
             raise GuardError("env -S/-C re-parses or relocates the command, which the guard "
                              "cannot follow; write the command out without it")
-        if "i" in tok[1:]:
+        if "i" in flags:
             override = True
-        if tok == "-u" and i + 1 < len(args) and args[i + 1] in SSH_REFUSED_ENV:
+        if takes_next:
+            value = args[i + 1] if i + 1 < len(args) else None
+        if flags.endswith("u") and value in SSH_REFUSED_ENV:
             override = True
-        elif tok.startswith("-u") and len(tok) > 2 and tok[2:] in SSH_REFUSED_ENV:
-            override = True
-        i += 2 if tok in _ENV_SHORT_WITH_ARG else 1
+        i += 2 if takes_next else 1
     return i, override
+
+
+def short_option_cluster(tok, with_arg):
+    """Split a short-option token (``-abc``) the way ``getopt`` reads it.
+
+    Returns ``(flags, value, takes_next)``: ``flags`` is the option letters in
+    order, ending at the first one listed in ``with_arg`` (the letters of the
+    options that take a value). That option's value is the rest of the token
+    when there is one (``-iuPATH`` unsets ``PATH``, ``-ui`` unsets ``i``) and is
+    returned as ``value``; otherwise it is the next argument and ``takes_next``
+    is ``True``. Reading only whether the whole token is a known option hides
+    that next argument: ``env -iu PATH`` and ``sudo -iu root`` would hand
+    ``PATH``/``root`` back as the program.
+    """
+    for k, letter in enumerate(tok[1:], 1):
+        if letter in with_arg:
+            attached = tok[k + 1:]
+            return tok[1:k + 1], (attached or None), not attached
+    return tok[1:], None, False
 
 
 # A leading env assignment, allowing bash's append form ``NAME+=value``. The
@@ -696,7 +714,60 @@ class WrapperMarkers:
         self.uid_wrapper = uid_wrapper
 
 
-_UID_WRAPPERS = frozenset({"sudo", "doas"})
+# The full option grammar of each uid-changing wrapper, as ``(short letters
+# taking a value, short letters with an optional attached value, short letters
+# taking none, long options taking a value, other long options)``: sudo's
+# ``getopt_long`` string ``+Aa:BbC:c:D:Eeg:Hh::iKklNnPp:R:r:SsT:t:U:u:Vv`` and
+# its long table, and doas's ``a:C:Lnsu:``. Unlike the other wrappers, an
+# option missing here is refused rather than guessed at (see
+# :func:`_uid_wrapper_option_end`), so the table must be complete.
+_UID_WRAPPER_GRAMMAR = {
+    "sudo": (frozenset("aCcDgpRrTtUu"), frozenset("h"), frozenset("ABbEeHiKklNnPSsVv"),
+             ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host",
+              "login-class", "other-user", "prompt", "role", "type", "user"),
+             ("askpass", "background", "bell", "edit", "help", "list", "login",
+              "no-update", "non-interactive", "preserve-env", "preserve-groups", "remove-timestamp",
+              "reset-timestamp", "set-home", "shell", "stdin", "validate", "version")),
+    "doas": (frozenset("aCu"), frozenset(), frozenset("Lns"), (), ()),
+}
+_UID_WRAPPERS = frozenset(_UID_WRAPPER_GRAMMAR)
+
+
+def _uid_wrapper_option_end(prog, args):
+    """The index just past a uid-changing wrapper's own options in ``args``.
+
+    The options are read with the wrapper's full grammar: long options with a
+    separate or ``=``-joined value and ``getopt_long``'s unambiguous prefixes
+    (``sudo --user root``, ``--us root``), and short clusters whose last option
+    takes the next argument (``sudo -iu root``). Skipping only the short options
+    known to take a value handed ``root`` back as the program, which hid the
+    real command and its uid-wrapper marker from every check. An option outside
+    the grammar, or an ambiguous prefix, is refused: the guard cannot tell
+    whether it consumes the next word, so it cannot identify the program.
+    """
+    short_arg, short_optional, short_plain, long_arg, long_plain = _UID_WRAPPER_GRAMMAR[prog]
+    j = 0
+    while j < len(args):
+        tok = args[j]
+        if tok == "--":
+            return j + 1
+        if not tok.startswith("-") or tok == "-":
+            return j
+        if tok.startswith("--"):
+            name, eq, _value = tok[2:].partition("=")
+            options = long_arg + long_plain
+            matches = [o for o in options if o == name] or [o for o in options if o.startswith(name)]
+            if not name or len(matches) != 1:
+                raise GuardError(f"the guard cannot parse {prog} option {tok!r}, so the program it "
+                                 f"runs cannot be identified; denied")
+            j += 2 if matches[0] in long_arg and not eq else 1
+            continue
+        flags, _value, takes_next = short_option_cluster(tok, short_arg | short_optional)
+        if any(letter not in short_arg | short_optional | short_plain for letter in flags):
+            raise GuardError(f"the guard cannot parse {prog} option {tok!r}, so the program it "
+                             f"runs cannot be identified; denied")
+        j += 2 if takes_next and flags[-1] in short_arg else 1
+    return j
 
 
 def unwrap_with_env(argv):
@@ -734,6 +805,8 @@ def unwrap_with_env(argv):
             j, override = _env_option_end(rest)
             if override:
                 markers.env_override = True
+        elif prog in _UID_WRAPPERS:
+            j = _uid_wrapper_option_end(prog, rest)
         else:
             with_arg = _WRAPPER_FLAGS_WITH_ARG.get(prog, set())
             j = 0

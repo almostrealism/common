@@ -19,9 +19,13 @@ package io.flowtree.jobs;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -58,6 +62,8 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         String unmergedOutput = "";
         /** Paths reported by {@code diff --name-only --diff-filter=U}. */
         List<String> conflicted = new ArrayList<>();
+        /** The merged commits handed to the merge committer, in order. */
+        final List<String> committedMerges = new ArrayList<>();
 
         /** Executes a git command described by {@code args} and returns the simulated exit code. */
         int exec(String... args) {
@@ -127,9 +133,24 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         }
     }
 
-    /** Creates a {@link GitPushReconciler} wired to the given stub job and fake git executor. */
+    /**
+     * Creates a {@link GitPushReconciler} wired to the given stub job and fake git
+     * executor, whose {@link GitPushReconciler#commitMerge(String, String)}
+     * records the merged commit and runs a {@code commit} through the fake.
+     */
     private static GitPushReconciler reconciler(StubJob job, FakeGit git) {
-        return new GitPushReconciler(job, "/tmp/repo", git::exec, git::query);
+        return reconciler(job, git, "/tmp/repo");
+    }
+
+    /** As {@link #reconciler(StubJob, FakeGit)}, for the repository at {@code repoPath}. */
+    private static GitPushReconciler reconciler(StubJob job, FakeGit git, String repoPath) {
+        return new GitPushReconciler(job, repoPath, git::exec, git::query, Set.of()) {
+            @Override
+            protected void commitMerge(String targetBranch, String mergedCommit) {
+                git.committedMerges.add(mergedCommit);
+                git.exec("commit", "-m", "merge " + mergedCommit);
+            }
+        };
     }
 
     /** Verifies that a push that succeeds on the first attempt performs no fetch or conflict resolution. */
@@ -180,6 +201,69 @@ public class GitPushReconcilerTest extends TestSuiteBase {
                 git.commands.contains("add scratch/notes.md"));
         assertTrue("merge commit should be made",
                 git.commands.stream().anyMatch(c -> c.contains("commit")));
+    }
+
+    /**
+     * The conflict-resolution session edits the files and leaves git to the
+     * harness, so the index still holds the conflict stages when it returns:
+     * the reconciler marks each marker-free file resolved and hands the merge,
+     * with the remote head it merged, to the guarded merge committer.
+     */
+    @Test(timeout = 30000)
+    public void markerFreeResolutionIsMarkedAndCommittedThroughCommitter() throws Exception {
+        Path repo = Files.createTempDirectory("reconcile-resolved");
+        try {
+            Files.writeString(repo.resolve("Shared.java"), "resolved\n", StandardCharsets.UTF_8);
+            StubJob job = new StubJob();
+            FakeGit git = new FakeGit();
+            git.pushSucceedsOnAttempt = 2;
+            git.mergeExit = 1;
+            git.conflicted = Arrays.asList("Shared.java");
+
+            reconciler(job, git, repo.toString()).push("feature/x");
+
+            assertTrue("the resolved file must be marked resolved",
+                    git.commands.contains("add Shared.java"));
+            assertTrue("the merge must go to the committer with the merged remote head: "
+                    + git.committedMerges, Arrays.asList("abc1234").equals(git.committedMerges));
+            assertEquals(2, git.pushAttempts);
+        } finally {
+            Files.deleteIfExists(repo.resolve("Shared.java"));
+            Files.deleteIfExists(repo);
+        }
+    }
+
+    /**
+     * A file the session left with conflict markers fails the push naming the
+     * file, and nothing is marked resolved or committed.
+     */
+    @Test(timeout = 30000)
+    public void markersLeftBySessionFailNamingTheFile() throws Exception {
+        Path repo = Files.createTempDirectory("reconcile-markers");
+        try {
+            Files.writeString(repo.resolve("Shared.java"),
+                    "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/feature/x\n",
+                    StandardCharsets.UTF_8);
+            StubJob job = new StubJob();
+            FakeGit git = new FakeGit();
+            git.pushSucceedsOnAttempt = 99;
+            git.mergeExit = 1;
+            git.conflicted = Arrays.asList("Shared.java");
+
+            try {
+                reconciler(job, git, repo.toString()).push("feature/x");
+                fail("conflict markers left by the session must fail the push");
+            } catch (RuntimeException e) {
+                assertTrue(e.getMessage(),
+                        e.getMessage().contains("conflict markers are still present in Shared.java"));
+            }
+            assertFalse("a file with markers must not be marked resolved",
+                    git.commands.contains("add Shared.java"));
+            assertTrue("nothing may be committed", git.committedMerges.isEmpty());
+        } finally {
+            Files.deleteIfExists(repo.resolve("Shared.java"));
+            Files.deleteIfExists(repo);
+        }
     }
 
     /** Verifies that a push failure where the remote did not advance throws an exception containing "did not advance". */

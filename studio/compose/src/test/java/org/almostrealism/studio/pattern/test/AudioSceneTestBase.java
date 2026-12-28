@@ -27,7 +27,9 @@ import org.almostrealism.studio.AudioSceneLoader;
 import org.almostrealism.studio.AudioSceneRealtimeRunner;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
+import io.almostrealism.error.Try;
 import org.almostrealism.audio.AudioTestFeatures;
+import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.line.OutputLine;
@@ -945,5 +947,63 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 		log(label + " path: samples=" + samples.length + " peak=" + peak);
 		Assert.assertTrue(label + " output is silent (peak=" + peak + ")",
 				peak > SILENCE_THRESHOLD);
+	}
+
+	/**
+	 * Builds a real-time runner over the scene (respecting {@link MixdownManager#enablePdslMixdown}),
+	 * ticks it for {@code frames} frames, writes the WAV, and reads the samples back.
+	 *
+	 * @param scene      the scene to render
+	 * @param channels   channel indices, or {@code null} for all channels
+	 * @param frames     number of frames to render
+	 * @param bufferSize frames per buffer
+	 * @param outFile    destination WAV file
+	 * @return the rendered samples
+	 * @throws IOException if the WAV cannot be read back
+	 */
+	protected double[] renderAndRead(AudioScene<?> scene, List<Integer> channels, int frames,
+								   int bufferSize, File outFile) throws IOException {
+		renderToWav(scene, channels, frames, bufferSize, outFile);
+		return readWavSamples(outFile);
+	}
+
+	/**
+	 * Builds a real-time runner over the scene (respecting {@link MixdownManager#enablePdslMixdown}),
+	 * ticks it for {@code frames} frames and writes a stereo WAV. The runner and the output are
+	 * destroyed before returning, so every render releases the device memory it allocated rather
+	 * than leaving it to accumulate across the renders of a test class.
+	 *
+	 * @param scene      the scene to render
+	 * @param channels   channel indices, or {@code null} for all channels
+	 * @param frames     number of frames to render
+	 * @param bufferSize frames per buffer
+	 * @param outFile    destination WAV file
+	 */
+	protected void renderToWav(AudioScene<?> scene, List<Integer> channels, int frames,
+							 int bufferSize, File outFile) {
+		WaveOutput out = new WaveOutput(() -> outFile, 24, true);
+		TemporalCellular runner = null;
+		try {
+			MultiChannelAudioOutput output = new MultiChannelAudioOutput(out);
+			runner = scene.runnerRealTime(output, channels, bufferSize);
+
+			int bufferCount = (frames + bufferSize - 1) / bufferSize;
+			Runnable setup = runner.setup().get();
+			Runnable tick = runner.tick().get();
+			setup.run();
+			for (int b = 0; b < bufferCount; b++) {
+				tick.run();
+			}
+			out.write().get().run();
+		} finally {
+			List<Runnable> releases = new ArrayList<>();
+			releases.add(out::reset);
+			if (runner != null) {
+				releases.add(runner::reset);
+				releases.add(runner::destroy);
+			}
+			releases.add(out::destroy);
+			Try.runAll(releases);
+		}
 	}
 }

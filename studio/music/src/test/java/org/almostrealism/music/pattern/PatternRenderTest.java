@@ -430,6 +430,41 @@ public class PatternRenderTest extends TestSuiteBase implements AudioTestFeature
 	}
 
 	/**
+	 * A buffer-by-buffer batched render binds source buffers sized to the notes and the window
+	 * it renders, not to a fixed large shape. Every batched dispatch reads its bound sources in
+	 * full, and where host kernels and the accelerator do not share memory it also copies them
+	 * to the device, so a dispatch of one short note into a fixed 64-row, 16384-frame shape
+	 * cost hundreds of times the copy its work needed. The rounding to shared kernel shapes may
+	 * bind more than is read, but only by a small factor: up to four rows for one note and
+	 * less than twice the frames read.
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void batchedBufferBindsSourcesSizedToTheWindow() {
+		boolean batched = PatternLayerManager.enableBatched;
+		PatternLayerManager.enableBatched = true;
+
+		try (PatternSystemManager psm = system()) {
+			BatchedPatternLayerRenderer.resetCounters();
+			double[] buffered = renderInBuffers(psm);
+			assertHitPlacement(buffered);
+
+			long dispatches = BatchedPatternLayerRenderer.batchedDispatchCount.get();
+			long bound = BatchedPatternLayerRenderer.boundSourceFrames.get();
+			long required = BatchedPatternLayerRenderer.requiredSourceFrames.get();
+			Assert.assertTrue("the buffered render must dispatch the batched renderer", dispatches > 0);
+			Assert.assertTrue("the dispatched notes need source frames", required > 0);
+			Assert.assertTrue("a dispatch binds at least the source frames its notes need",
+					bound >= required);
+			Assert.assertTrue("dispatches bound " + bound + " source frames for " + required
+							+ " needed over " + dispatches + " dispatches",
+					bound <= 16 * required);
+		} finally {
+			PatternLayerManager.enableBatched = batched;
+		}
+	}
+
+	/**
 	 * More coincident notes than the largest batch bucket holds are split across
 	 * several dispatches rather than overrunning the bucket: every note is
 	 * rendered, so the result is the single-hit render scaled by the note count.

@@ -244,6 +244,29 @@ class RegisterWorkstreamTriggerTests(unittest.TestCase):
         self.assertNotIn("settledCiTrigger", stub.seen[0][4])
         self.assertEqual(1, len(stub.seen), "nothing to update")
 
+    def test_a_companion_branch_resolves_to_its_owner_unchanged(self):
+        """A branch another repository's workstream carries as a dependent is
+        that workstream's: its id is the output, and none of this repository's
+        settings are applied to it."""
+        stub = _ControllerStub(registration=(200, {
+            "ok": True, "workstreamId": "ws-owner", "existing": True,
+            "matchedAsDependentRepo": True}))
+        code, outputs, log = self._register(stub, _TRIGGER)
+        self.assertEqual(0, code, log)
+        self.assertEqual("ws-owner", outputs.get("workstream_id"))
+        self.assertEqual(1, len(stub.seen), "the owner must not be updated")
+        self.assertIn("ws-owner of another repository", log)
+
+    def test_an_undeterminable_owner_fails_the_registration(self):
+        """The controller refuses a branch whose owner it cannot determine;
+        nothing is registered and the step fails rather than going on."""
+        stub = _ControllerStub(registration=(400, {
+            "ok": False, "error": "owner cannot be determined"}))
+        code, outputs, log = self._register(stub, _TRIGGER)
+        self.assertEqual(1, code, log)
+        self.assertNotIn("workstream_id", outputs)
+        self.assertEqual(1, len(stub.seen))
+
 
 class SubmitAgentJobTriggerTests(unittest.TestCase):
     """submit-agent-job.sh sends the trigger for a workstream it creates."""
@@ -297,6 +320,52 @@ class AnalysisWiringTests(unittest.TestCase):
     def test_the_early_submissions_set_the_trigger(self):
         self.assertSetsTrigger("auto-review-submit", "Submit agent job")
         self.assertSetsTrigger("auto-resolve-python-submit", "Submit agent job")
+
+    def test_a_passing_review_asks_for_the_test_run_when_no_review_comes(self):
+        """auto-review-submit asks the controller to start the test run should
+        it dispatch no review (automated jobs off, or the pass already ran on
+        the head), from the trusted needs output, never the staged request."""
+        value = self._env("auto-review-submit", "Submit agent job").get(
+            "SETTLE_WITHOUT_REVIEW", "")
+        self.assertIn("needs.auto-review.outputs.gates_passed == 'true'", value)
+        self.assertIn("gates_passed", self.jobs["auto-review"]["outputs"])
+        self.assertIn("steps.gates.outputs.gates_passed",
+                      self.jobs["auto-review"]["outputs"]["gates_passed"])
+        gates = [s for s in self.jobs["auto-review"]["steps"] if s.get("id") == "gates"]
+        self.assertEqual(1, len(gates))
+        self.assertIn("general-review", gates[0]["if"])
+        self.assertIn("docs-review", gates[0]["if"])
+        self.assertNotIn("build-failure", gates[0]["if"])
+        self.assertIn("unattributed", gates[0]["env"]["QUALITY_UNATTRIBUTED"])
+
+    def test_a_failed_gate_outside_auto_review_blocks_the_settlement(self):
+        """A validate-run gate auto-review does not wait for (docker-build
+        among them) is in auto-review-submit's needs, and any failed or
+        cancelled need turns SETTLE_WITHOUT_REVIEW off. The submission itself
+        still runs, guarded by !cancelled() and auto-review's own result."""
+        submit = self.jobs["auto-review-submit"]
+        for gate in ("checkstyle-integrity-check", "vendor-promotion-log",
+                     "agent-volume-isolation", "docker-build"):
+            self.assertIn(gate, submit["needs"])
+            self.assertIn(gate, self.jobs["all-checks"]["needs"])
+            self.assertNotIn(gate, self.jobs["auto-review"]["needs"])
+        self.assertNotIn("deploy-rehearsal", submit["needs"])
+        value = self._env("auto-review-submit", "Submit agent job")["SETTLE_WITHOUT_REVIEW"]
+        self.assertIn("!contains(needs.*.result, 'failure')", value)
+        self.assertIn("!contains(needs.*.result, 'cancelled')", value)
+        self.assertTrue(submit["if"].strip().startswith("!cancelled()"))
+        self.assertIn("needs.auto-review.result == 'success'", submit["if"])
+
+    def test_a_staged_request_cannot_ask_for_the_test_run(self):
+        """The staged request is pull request content; only the trusted caller
+        may set SETTLE_WITHOUT_REVIEW."""
+        with open(os.path.join(_REPO_ROOT, "tools", "ci", "submit-staged-request.sh")) as f:
+            body = f.read()
+        loop = body[body.index('case "$key" in'):]
+        loop = loop[:loop.index("esac")]
+        self.assertNotIn("SETTLE_WITHOUT_REVIEW", loop)
+        for job in ("auto-resolve-python-submit",):
+            self.assertNotIn("SETTLE_WITHOUT_REVIEW", self._env(job, "Submit agent job"))
 
 
 class EveryWorkflowWiringTests(unittest.TestCase):

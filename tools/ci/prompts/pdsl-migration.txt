@@ -97,6 +97,83 @@ The boundary to aim for: after your migration, the Java that remains should not 
 layer constructors for the structure you migrated. Those calls should have moved into the
 interpreter's rendering of your `.pdsl` file.
 
+## A second kind of migration: removing thin PDSL-loading wrappers
+
+As more structure has moved into `.pdsl` assets, a different kind of scaffolding has grown
+around them: classes whose structure already lives in an asset, but which still stand between
+every caller and that asset. Removing one is a valid migration for this round, and a valuable
+one. It is not the alias trap above in reverse: the structure is already in PDSL, and what is
+left in Java is boilerplate that hides the asset from readers and is copied once per model.
+
+**What a thin wrapper does, and nothing else.** A wrapper class:
+
+- names a `.pdsl` resource, or a few of them, usually as a `private static final String`
+  constant, and calls `PdslLoader.parseResource` on it;
+- creates, allocates or fetches weights — `new PackedCollection(...)` buffers that exist only
+  to be handed to the program, or `StateDictionary` lookups by checkpoint key;
+- builds a `Map<String, Object>` of string keys — `args.put("batch", ...)`,
+  `args.put("hidden", ...)`, `args.put("weight_ih", ...)` — that repeats, as Java, the
+  parameter list the asset already declares; and
+- calls `PdslLoader.buildLayer` or `buildModel` with that map, and perhaps `compile()`s the
+  result and forwards one call to it.
+
+**How to find candidates.** Search for them rather than waiting to stumble on one:
+
+- classes whose methods mostly call `PdslLoader`, `parseResource`, `buildLayer` or
+  `buildModel` — `grep -rln "PdslLoader" --include=*.java` outside `src/test`, then read each
+  hit and ask how much of the class is anything else;
+- classes built around string-keyed argument maps, where a run of `put("name", value)` calls
+  feeds a single `buildLayer` call;
+- classes that allocate weights or buffers only to pass them to a PDSL program, or that hold a
+  `StateDictionary` only to look up keys one by one and bind them to parameters of the same
+  meaning;
+- getters and constructor arguments that only re-expose values the asset's `config` or
+  parameter declarations already state (sizes, counts, shapes).
+
+**What makes a wrapper worth keeping.** A class is not a thin wrapper when it carries real
+logic the PDSL cannot express: checkpoint key renaming that is not a uniform prefix mapping,
+weight transformation (weight-norm recombination, transposition, fusing several tensors into
+one), shape adaptation the declarations cannot derive, validation that catches a
+mis-configured checkpoint with a useful message, or the work that happens *between* forward
+passes (a decode loop, sampling, cache management, lifecycle). For such a class, prefer moving
+the general part of that logic into a PDSL-level helper so the class shrinks to what is truly
+its own. If it must remain, leave it and record in your summary what logic keeps it and why the
+PDSL layer cannot yet absorb it.
+
+**Build the helpers that make direct use easy.** The lack of general-purpose helpers in the
+PDSL layer is very likely why earlier migration agents left these wrappers in place: each model
+needed to load an asset, bind weights and supply config, nothing in the PDSL layer did that in
+one step, so each wrote its own class to do it. Deleting a wrapper without fixing that gap only
+moves the same boilerplate into every caller. So you are strongly encouraged to add the missing
+helper in the general PDSL layer (`PdslLoader`, `PdslInterpreter` and the rest of
+`domain/graph/src/main/java/org/almostrealism/dsl/`), where every caller can use it, rather than
+another per-model scaffold. Examples of the helpers that are missing or incomplete:
+
+- loading a PDSL program and building a named layer or model from it in one call, on top of
+  the parse cache `parseResource` already keeps;
+- binding a weights source — a `StateDictionary`, a safetensors or protobuf checkpoint, or
+  freshly initialised weights — to a program's declared parameters by name, so a caller does
+  not repeat each parameter as a string key;
+- supplying config values and default parameter shapes from the PDSL declarations themselves
+  (`config` blocks, typed parameters), so a caller does not restate in Java what the asset
+  already says.
+
+Survey what the PDSL layer already offers before adding anything — `PdslLoader` already builds
+a model whose `checkpoint`-typed parameter is bound from a weight group, evaluates `config` and
+`data` blocks, and caches parsed resources, and a helper that duplicates one of those is a
+defect, not a contribution. Extend what exists; add only what is genuinely missing, with its
+own tests, independent of the wrapper you remove. A helper is placed by the generality ladder in
+the root `CLAUDE.md`: if it is not specific to one domain it belongs in `domain/graph`, not in
+the module where today's wrapper happened to live.
+
+**Doing a wrapper removal.** It is one migration, held to the same safety properties as moving
+structure: pin the wrapper's current behavior before you change anything (step 4 below), add or
+extend the general helper, convert every reference to the wrapper into direct use of the asset
+through that helper, and delete the wrapper. Its existing tests are locked like any other: if an
+existing test constructs the wrapper, the wrapper cannot be deleted this round. Then either pick
+another wrapper, or reduce this one to a delegation to the new helper with every production
+caller converted, and name the remaining tests in your summary.
+
 ## How to go about it
 
 **1. Survey the language before you survey the candidates.**
@@ -129,6 +206,9 @@ Do not read files at random. Look where structure is assembled in Java:
 - Audio signal paths still assembled as `CellList` chains or Java-side `Cell` composition in
   `engine/audio` and `studio/` — `docs/internals/pdsl-audio-dsp.md` describes
   what has moved and what has not.
+- Thin PDSL-loading wrapper classes, found as described in "A second kind of migration" above.
+  A wrapper is a good candidate when the helper its removal needs is general, so the next
+  wrapper can be removed with no new scaffolding at all.
 
 Prefer a candidate that is (a) a composition of several things, so the asset will read as a
 data-flow diagram; (b) covered by tests on ${BASE_BRANCH}, so you have a baseline to pin
@@ -197,7 +277,9 @@ Where the Java entry point is a `Features` method with callers you cannot conver
 (a test on ${BASE_BRANCH} that calls it, for instance), the method survives as a thin loader
 of the asset — it parses the `.pdsl`, binds its arguments, returns the block — so there is
 still exactly one definition of the structure. Say in your summary which callers remain and
-why.
+why. That thin loader is a method kept for callers you could not convert, not a pattern to
+copy: never introduce a new class whose only job is to load an asset and bind its arguments.
+That is the wrapper the section above asks you to remove.
 
 Where the migrated structure had a monolith built-in or primitive standing in for it, and your
 work leaves it with no remaining caller, remove it and its dispatch entry. If callers remain,
@@ -244,7 +326,10 @@ In descending order:
    reads as data flow, the Java assembly is gone, parity is proven by tests, and a defect
    the pinning exposed is fixed and demonstrated.
 2. A clean migration: asset, deleted Java assembly, converted consumers, parity tests, and
-   any new primitive small, general, placed correctly, and tested on its own.
+   any new primitive small, general, placed correctly, and tested on its own. Removing a thin
+   PDSL-loading wrapper counts here too: the wrapper deleted, its references converted to
+   direct use of the asset, behavior pinned by tests, and the general PDSL-layer helper that
+   made direct use easy added with its own tests.
 3. A precise language-gap report: the candidate you chose, the asset as you wanted to write
    it, exactly which construct or primitive the language lacks and why an alias would not do,
    and which other candidates the same gap blocks — plus any smaller migration you completed
@@ -293,6 +378,9 @@ an honest report would.
    loader after, showing the asset body, listing every primitive you added or considered
    adding and the verdict of the four tests for each, listing the tests you ran before and
    after with their output, and reporting the net change in Java line count. Include any
-   language gap you hit, the candidates you rejected, and the reason for each.
+   language gap you hit, the candidates you rejected, and the reason for each. For a wrapper
+   removal, name the wrapper, the helper you added or extended and why it belongs in the
+   general PDSL layer, the callers you converted, and any wrapper you judged worth keeping
+   together with the logic that keeps it.
 
 Your committed changes will be opened as a pull request automatically.

@@ -16,7 +16,10 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.relation.Tree;
+
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -25,8 +28,25 @@ import java.util.Map;
  * Abstract syntax tree (AST) nodes for the Producer DSL.
  * All node types are defined as static inner classes for
  * cohesive grouping.
+ *
+ * <p>A parse node <em>is a</em> {@link Tree} of parse nodes: every node owns an ordered list of
+ * child nodes ({@link #getChildren()}, the {@link io.almostrealism.relation.Parent} contract), so
+ * a parsed {@link Program} is the root of an ordered tree whose leaves are the nodes with no
+ * sub-statements or sub-expressions, such as literals, identifiers, imports and weight
+ * references. Because the AST is stated through the general tree vocabulary of
+ * {@code base/relation}, the tree operations every {@link Tree} has apply to it directly:
+ * {@link Tree#children()} streams the whole subtree in source pre-order, {@link Tree#countNodes()}
+ * counts it, and {@link Tree#treeDepth()} measures its nesting, without each PDSL tool
+ * re-deriving the children of every node type.</p>
+ *
+ * <p>As a {@link io.almostrealism.relation.Graph}, the edges of the tree are directed from a
+ * node to its children, so {@link #neighbors(PdslNode)} of a node is its child list.
+ * {@link io.almostrealism.relation.Parent#generate(List)} keeps the interface default: parse
+ * nodes are built by {@link PdslParser}, never rebuilt from a replacement child list.</p>
+ *
+ * @see Tree
  */
-public abstract class PdslNode {
+public abstract class PdslNode implements Tree<PdslNode> {
 
 	/** Source line number of this node, used for error reporting. */
 	private final int line;
@@ -72,6 +92,32 @@ public abstract class PdslNode {
 	public int getEndColumn() { return endColumn; }
 
 	/**
+	 * Returns whether {@code other} starts within this node's source span: at or after this node's
+	 * start and before its end, which is the position just past its last character. A statement
+	 * written inside a block starts within it; one written directly after the block does not.
+	 *
+	 * @param other the node to place
+	 * @return true when {@code other}'s start lies within this node's span
+	 */
+	public boolean encloses(PdslNode other) {
+		return comparePositions(line, column, other.getLine(), other.getColumn()) <= 0
+				&& comparePositions(other.getLine(), other.getColumn(), endLine, endColumn) < 0;
+	}
+
+	/**
+	 * Compares two one-based source positions.
+	 *
+	 * @param line1   the first position's line
+	 * @param column1 the first position's column
+	 * @param line2   the second position's line
+	 * @param column2 the second position's column
+	 * @return negative, zero or positive as the first position is before, at or after the second
+	 */
+	private static int comparePositions(int line1, int column1, int line2, int column2) {
+		return line1 != line2 ? Integer.compare(line1, line2) : Integer.compare(column1, column2);
+	}
+
+	/**
 	 * Widens this node's span to end at {@code last}, the final token its production consumed. The
 	 * end is the token's own end position, which covers the whole lexeme even when the token's value
 	 * is narrower than its source text (a string literal drops its quotes and may unescape). Called
@@ -91,10 +137,27 @@ public abstract class PdslNode {
 	 * consumer walks to describe a parse tree — the trace's parse stage, and any later PDSL tool that
 	 * needs the tree's shape — without each consumer re-deriving the children of every node type.
 	 *
+	 * <p>This is the {@link io.almostrealism.relation.Parent#getChildren()} member of the
+	 * {@link Tree} contract, narrowed covariantly to an ordered {@link List}.</p>
+	 *
 	 * @return the child nodes in source order, or an empty list for a leaf
 	 */
-	public List<PdslNode> getChildNodes() {
+	@Override
+	public List<PdslNode> getChildren() {
 		return Collections.emptyList();
+	}
+
+	/**
+	 * Returns the nodes {@code node} has an edge to in this parse tree: its children, in source
+	 * order. Tree edges are directed from a node to its children, which is the meaning the
+	 * {@link io.almostrealism.relation.Graph} contract gives a tree's neighbors.
+	 *
+	 * @param node the node whose neighbors to return
+	 * @return the children of {@code node}, or an empty list for a leaf
+	 */
+	@Override
+	public Collection<PdslNode> neighbors(PdslNode node) {
+		return node.getChildren();
 	}
 
 	/**
@@ -110,7 +173,7 @@ public abstract class PdslNode {
 	}
 
 	/**
-	 * Builds a {@link #getChildNodes()} result by concatenating the given groups of children in
+	 * Builds a {@link #getChildren()} result by concatenating the given groups of children in
 	 * order, skipping any group that is {@code null}. Each group is an ordered list of this node's
 	 * children — its statement body, its argument expressions, a single optional expression wrapped
 	 * as a one-element list, and so on — so an override states its children as a single expression
@@ -174,6 +237,28 @@ public abstract class PdslNode {
 
 		/** Returns the ordered, unmodifiable list of top-level definitions. */
 		public List<Definition> getDefinitions() { return definitions; }
+
+		/**
+		 * Returns the layer this program defines under the given name.
+		 *
+		 * @param name the layer name
+		 * @return the first layer with that name, or {@code null} when the program defines none
+		 */
+		public LayerDef getLayer(String name) {
+			return definitions.stream()
+					.filter(LayerDef.class::isInstance).map(LayerDef.class::cast)
+					.filter(layer -> layer.getName().equals(name))
+					.findFirst().orElse(null);
+		}
+
+		/**
+		 * Returns the program's imports followed by its definitions, in source order, so a parsed
+		 * program is the root of the whole parse tree.
+		 */
+		@Override
+		public List<PdslNode> getChildren() {
+			return childNodes(imports, definitions);
+		}
 	}
 
 	/**
@@ -264,7 +349,7 @@ public abstract class PdslNode {
 		public Map<String, Expression> getEntries() { return entries; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(new ArrayList<>(entries.values()));
 		}
 	}
@@ -325,7 +410,7 @@ public abstract class PdslNode {
 		public Map<String, Expression> getDerivations() { return derivations; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(parameters, new ArrayList<>(derivations.values()));
 		}
 
@@ -410,7 +495,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(parameters, only(returnShape), body);
 		}
 
@@ -452,7 +537,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(parameters, body);
 		}
 
@@ -501,7 +586,7 @@ public abstract class PdslNode {
 		public Expression getShape() { return shape; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(shape);
 		}
 
@@ -555,7 +640,7 @@ public abstract class PdslNode {
 		public Expression getValue() { return value; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(value);
 		}
 	}
@@ -581,7 +666,7 @@ public abstract class PdslNode {
 		public Expression getValue() { return value; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(value);
 		}
 	}
@@ -616,7 +701,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(body);
 		}
 	}
@@ -642,7 +727,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(body);
 		}
 	}
@@ -680,7 +765,7 @@ public abstract class PdslNode {
 		public Expression getRight() { return right; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(List.of(left, right));
 		}
 	}
@@ -710,7 +795,7 @@ public abstract class PdslNode {
 		public List<Expression> getBlocks() { return blocks; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(blocks);
 		}
 	}
@@ -740,7 +825,7 @@ public abstract class PdslNode {
 		public List<Expression> getBlocks() { return blocks; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(blocks);
 		}
 	}
@@ -790,8 +875,71 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(only(group), body);
+		}
+	}
+
+	/**
+	 * A sparse mixture: {@code mixture group as name by router { body }}.
+	 *
+	 * <p>The body describes one member of the group, reading that member's weights through
+	 * {@code name}, exactly as the body of a {@code stack} does. Where a {@code stack} applies every
+	 * member in turn, a {@code mixture} applies only the members the router chooses for the input,
+	 * side by side, and sums their outputs weighted by the router's gates. Which members those are
+	 * is decided when the model runs, so the body is written once and never names a member.</p>
+	 */
+	public static class MixtureStatement extends Statement {
+		/** The weight group whose members are the mixture's experts. */
+		private final Expression group;
+
+		/** The name the body reads its member's weights through. */
+		private final String name;
+
+		/** The router that chooses members and weighs their outputs. */
+		private final Expression router;
+
+		/** Statements describing one member. */
+		private final List<Statement> body;
+
+		/**
+		 * Constructs a mixture statement.
+		 *
+		 * @param group  The weight group expression
+		 * @param name   The member name
+		 * @param router The router expression
+		 * @param body   The body describing one member
+		 * @param line   Source line number
+		 * @param column Source column number
+		 */
+		public MixtureStatement(Expression group, String name, Expression router,
+								List<Statement> body, int line, int column) {
+			super(line, column);
+			this.group = group;
+			this.name = name;
+			this.router = router;
+			this.body = body;
+		}
+
+		/** Returns the weight group expression. */
+		public Expression getGroup() { return group; }
+
+		/** Returns the name the body reads its member's weights through. */
+		public String getName() { return name; }
+
+		/** Returns the router expression. */
+		public Expression getRouter() { return router; }
+
+		/** Returns the body describing one member. */
+		public List<Statement> getBody() { return body; }
+
+		/**
+		 * Returns the group expression, the router expression and then the body statements, in
+		 * source order.
+		 */
+		@Override
+		public List<PdslNode> getChildren() {
+			return childNodes(only(group), only(router), body);
 		}
 	}
 
@@ -841,7 +989,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(List.of(start, end), body);
 		}
 	}
@@ -875,7 +1023,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(body);
 		}
 	}
@@ -915,7 +1063,7 @@ public abstract class PdslNode {
 		public Expression getIndex() { return index; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(List.of(object, index));
 		}
 	}
@@ -941,7 +1089,7 @@ public abstract class PdslNode {
 		public Expression getExpression() { return expression; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(expression);
 		}
 
@@ -1089,7 +1237,7 @@ public abstract class PdslNode {
 		public List<Expression> getDimensions() { return dimensions; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(dimensions);
 		}
 	}
@@ -1124,7 +1272,7 @@ public abstract class PdslNode {
 		public List<Expression> getArguments() { return arguments; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(arguments);
 		}
 
@@ -1172,7 +1320,7 @@ public abstract class PdslNode {
 		public Expression getRight() { return right; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(List.of(left, right));
 		}
 
@@ -1211,7 +1359,7 @@ public abstract class PdslNode {
 		public Expression getOperand() { return operand; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(operand);
 		}
 
@@ -1250,7 +1398,7 @@ public abstract class PdslNode {
 		public String getField() { return field; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(object);
 		}
 
@@ -1284,7 +1432,7 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return childNodes(body);
 		}
 	}
@@ -1313,7 +1461,7 @@ public abstract class PdslNode {
 		public Expression getKeyExpression() { return keyExpression; }
 
 		@Override
-		public List<PdslNode> getChildNodes() {
+		public List<PdslNode> getChildren() {
 			return only(keyExpression);
 		}
 

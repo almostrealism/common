@@ -40,6 +40,19 @@ def throughput_window(
     predate it honestly reports ``"none"`` or ``"partial:n/m"`` rather than a
     misleadingly small number.
 
+    Two further sections cover the same window and workstream filter.
+    ``queueWait`` reports how long jobs waited between being accepted and
+    being started: count, ``medianMs``, ``p90Ms`` and ``maxMs`` (nearest rank),
+    how many are still waiting at the window end and how many of those are
+    lost, the longest-waiting job ids, and ``inWindowMs``, the part of every
+    wait inside the window. A job is counted when its wait overlaps the window;
+    one not yet started is measured up to the window end and marked still
+    waiting; a wait that cannot be measured is counted in ``unknown`` and
+    ``coverage``, never as zero. ``syndication`` reports job syndication
+    outcomes and summary cost, in total and per workspace, counted by claim
+    time, with ``costCoverage`` saying how many costs are known; it reads
+    ``available=false`` when the controller has no syndication ledger.
+
     Args:
         preset: One of ``"1h"``, ``"3h"``, ``"6h"``, ``"24h"``, ``"7d"``,
             resolved to a window ending now. Supply this or ``start``/``end``,

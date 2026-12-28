@@ -2,8 +2,8 @@
 # ─── CI/workflow file lock ───────────────────────────────────────────
 #
 # A branch may not change the pipeline unless the pipeline is the declared
-# subject of the branch. Files under .github/workflows/, .github/actions/ and
-# tools/ci/ may be changed only on a branch named ci/..., or by a commit
+# subject of the branch. Files under .github/workflows/, .github/actions/,
+# tools/ci/ and .claude/hooks/ may be changed only on a branch named ci/..., or by a commit
 # carrying a controller-signed Sensitive-File-Bypass trailer. Agents have
 # previously excluded failing tests from CI steps, removed quality gates and
 # rewired job dependencies so that tests never ran; a change to the pipeline
@@ -58,7 +58,11 @@ CI_BRANCH_PATTERN='^ci/'
 # directories match and an unrelated path like vendor/tools/ci/example does
 # not. .github/actions/ is covered as well, because the harness (FileStager)
 # treats it as CI and the two enforcement sides must agree on the same scope.
-LOCKED_PATH_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/)'
+# .claude/hooks/ is covered because the hooks are enforcement too: a branch
+# that could weaken a hook (block-manual-isolation.py, the exfiltration
+# guard's refusals) would change what every later agent session is allowed
+# to do without the pipeline noticing.
+LOCKED_PATH_PATTERN='^(\.github/workflows/|\.github/actions/|tools/ci/|\.claude/hooks/)'
 
 output() {
     if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -155,8 +159,9 @@ fi
 
 echo "::error::CI/workflow files changed on ${CURRENT_BRANCH:-this branch}, which is not a ci/... branch"
 echo ""
-echo "Files under .github/workflows/ and tools/ci/ may change only on a branch named"
-echo "ci/..., chosen before the work starts because the pipeline is its subject."
+echo "Files under .github/workflows/, .github/actions/, tools/ci/ and .claude/hooks/"
+echo "may change only on a branch named ci/..., chosen before the work starts"
+echo "because the pipeline is its subject."
 echo "Move this change to such a branch, or revert it here."
 echo ""
 echo "Changed CI/workflow files:"

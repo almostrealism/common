@@ -432,7 +432,8 @@ pointer to `workspace_id`: a workspace is identified by its own ID, and
 Slack is an optional integration on top of that, not the identity itself.
 
 The tool exposes `default_phase_config`, `phase_configs`, `name`,
-`default_channel`, `new_id`, and `slack_team_id`. **Credential and ACL fields**
+`default_channel`, `new_id`, `slack_team_id`, and the memory-channel
+syndication settings `syndication_daily_limit` and `syndication_enabled`. **Credential and ACL fields**
 (`tokensFile`, `botToken`, `appToken`, `githubOrgs`,
 `channelOwnerUserId`) are deliberately NOT settable here — those must
 be edited in the YAML directly so the change can be code-reviewed
@@ -453,7 +454,11 @@ workspace_update_config(
 
 Every workstream that referenced the old ID is updated atomically. The
 workspace's Slack team binding (`slackTeamId`) survives the rename, so
-channel routing keeps working.
+channel routing keeps working. The workspace's memory channels move to the
+new ID and ar-memory is told of the rename
+(`MemoryIntegration.workspaceChanged`; see
+[Memory Channels](../../runtime/docs/memory-channels.md)); a failure there is
+logged and does not undo the rename.
 
 #### Unbinding a workspace from Slack
 

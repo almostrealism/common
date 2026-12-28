@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from starlette.testclient import TestClient
 
 import migrate
-from store import TrackerStore
+from store import ReadySlotTaken, TrackerStore
 from api import create_http_app
 
 
@@ -954,7 +954,8 @@ class CloseOutTests(_StoreTestBase):
 
     def test_only_claimed_ready_open_tasks_await_close_out(self):
         self._task("claimed", workstream_id="ws-1")
-        self._task("also claimed", workstream_id="ws-1")
+        with self.assertRaises(ReadySlotTaken):
+            self._task("also claimed", workstream_id="ws-1")
         self._task("other branch", workstream_id="ws-2")
         self._task("unclaimed")
         self._task("person's own link", stage="backlog", workstream_id="ws-3")

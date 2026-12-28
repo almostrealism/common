@@ -18,7 +18,7 @@ package org.almostrealism.hardware.cuda;
 
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
@@ -212,7 +212,7 @@ public class CudaOperator extends HardwareOperator {
 				function.launch(stream, (int) grid, block, buffers, offsets, sizes, elementBytes, count, offset);
 			}
 		}), dependsOn, () -> lease.set(memoryGuard.acquireScheduled(data)), () -> {
-			Destroyable.releaseAll(List.of(guard::release, () -> {
+			Try.runAll(List.of(guard::release, () -> {
 				KernelMemoryGuard.Reservation held = lease.getAndSet(null);
 				if (held != null) held.release();
 			}), prog::endLaunch);

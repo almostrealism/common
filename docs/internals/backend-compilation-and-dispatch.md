@@ -436,6 +436,24 @@ arguments' offsets and sizes, bound inline at the next two indices. Metal's buff
 table has 31 entries, so a kernel takes at most 29 arguments; the Metal compiler refuses one
 that declares more.
 
+### Java Backend (JavaComputeContext)
+
+`JavaComputeContext.deliver(Scope)` renders nothing: `JavaScopeCompiler` walks the scope tree
+and its required scopes into closures, and `JavaExpressionCompiler` gives each `Expression` node
+its meaning directly, so the backend needs no native toolchain and shares no rendering code
+with the generating backends. It is a reference implementation for differential testing as well
+as a way to run tests without a toolchain, and it is selected only by name
+(`AR_HARDWARE_DRIVER=java`, or `Hardware.dataContext(exec, ComputeRequirement.JAVA)`).
+
+**Dispatch:** `JavaExecution` and `NativeExecution` both extend `HostKernelExecution`, which
+divides a dispatch across host workers; worker `w` of `p` runs the work items `w, w + p, ...`.
+
+**Argument binding:** Arguments live in `JVMMemoryProvider` heap memory; each is bound as its
+storage, its offset and its size, which are the offset and size the JNI backend passes.
+
+The design, its arithmetic and precision semantics, and what it does not execute are in the
+[Java backend README](../../base/hardware/src/main/java/org/almostrealism/hardware/jvm/README.md).
+
 ## InstructionSet and Execution — The Runtime Interface
 
 ### InstructionSet
@@ -486,8 +504,9 @@ The framework avoids redundant compilation through multiple caching layers:
 2. **ScopeInstructionsManager** — Lazy compilation with thread-safe caching. Once a
    scope is compiled, the `InstructionSet` is reused for all subsequent calls
 
-3. **ScopeSettings.enableInstructionSetReuse** — Global toggle for instruction set
-   reuse across identical operations
+3. **ScopeSettings.enableInstructionSetReuse** — Global setting for instruction set
+   reuse across identical operations, read once from `AR_INSTRUCTION_SET_REUSE` and
+   fixed for the lifetime of the JVM
 
 4. **InstructionSet lifecycle** — Compiled kernels persist until explicitly destroyed
    or the process exits. The `Destroyable` interface ensures cleanup

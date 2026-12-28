@@ -25,27 +25,21 @@ import io.almostrealism.kernel.KernelPreferences;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareOperator;
+import org.almostrealism.hardware.HostKernelExecution;
 import org.almostrealism.hardware.MemoryData;
-import org.almostrealism.hardware.mem.KernelMemoryGuard;
 import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.io.TimingMetric;
 
-import java.lang.ref.Reference;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
  * Execution wrapper for {@link NativeInstructionSet} that manages parallel dispatch and synchronization.
  *
- * <p>{@link NativeExecution} extends {@link HardwareOperator} to provide execution orchestration for
- * compiled native code. It handles:</p>
+ * <p>{@link NativeExecution} extends {@link HostKernelExecution}, which owns the host-thread dispatch
+ * shared with the other CPU backends, to provide execution orchestration for compiled native code.
+ * Together they handle:</p>
  * <ul>
  *   <li><strong>Parallel dispatch:</strong> Splits work across multiple CPU threads</li>
  *   <li><strong>Argument preparation:</strong> Marshals arguments via {@link #prepareArguments}</li>
@@ -105,7 +99,7 @@ import java.util.stream.Collectors;
  * <p>Workers run on a shared pool that keeps {@link KernelPreferences#getCpuParallelism()} warm
  * threads &mdash; the number a single dispatch is split across &mdash; but grows past that when
  * every thread is busy, so an independent dispatch is never queued behind a long-running one (see
- * the {@link #executor} field for why that distinction matters):</p>
+ * {@link HostKernelExecution} for why that distinction matters):</p>
  * <pre>{@code
  * // Resting size = KernelPreferences.getCpuParallelism(), grows on demand
  * ExecutorService executor = newWorkerPool();
@@ -163,7 +157,7 @@ import java.util.stream.Collectors;
  *
  * <h2>Performance Tracking</h2>
  *
- * <p>Execution duration is recorded via {@link #recordDuration(OperationSemaphore, Runnable)}:</p>
+ * <p>Execution duration is recorded via {@link HardwareOperator#recordDuration(OperationSemaphore, Runnable)}:</p>
  * <pre>{@code
  * recordDuration(latch, () -> {
  *     // Submit tasks...
@@ -177,98 +171,17 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li><strong>Work size:</strong> Must be &lt;= Integer.MAX_VALUE</li>
  *   <li><strong>Work offset:</strong> Must be 0 if parallelism > 1</li>
- *   <li><strong>Blocking:</strong> Only when {@link #enableExecutor} is false; otherwise
+ *   <li><strong>Blocking:</strong> Only when {@link HostKernelExecution#enableExecutor} is false; otherwise
  *       {@link #accept(Object[], Semaphore)} returns without waiting for the dispatch</li>
  * </ul>
  *
- * @see HardwareOperator
+ * @see HostKernelExecution
  * @see NativeInstructionSet
  * @see DefaultLatchSemaphore
  */
-public class NativeExecution extends HardwareOperator {
-	/** If true, kernel execution is dispatched to the thread pool; if false, it runs synchronously. */
-	public static boolean enableExecutor = true;
-
+public class NativeExecution extends HostKernelExecution {
 	/** Metric tracking dimension mask computation time for JNI kernel invocations. */
 	public static TimingMetric dimMaskMetric = Hardware.console.timing("dimMask");
-
-	/**
-	 * Shared thread pool for the parallel worker tasks of every dispatch (see {@link #coordinate}).
-	 * <p>
-	 * It keeps {@link KernelPreferences#getCpuParallelism()} warm threads &mdash; the number of
-	 * workers a single dispatch is split across &mdash; so a kernel running on its own occupies
-	 * exactly that many threads and no more, as it did when this was a fixed pool. Unlike a fixed
-	 * pool, it <em>grows</em> a thread whenever every current thread is busy, rather than queuing
-	 * the task behind them.
-	 * <p>
-	 * The growth is what keeps an independent dispatch from being wedged behind a long-running one.
-	 * A dispatch is split into {@code getCpuParallelism()} workers, which is also the pool's resting
-	 * size, so one long dispatch occupies <em>every</em> resting thread for its whole duration. A
-	 * native kernel cannot be preempted once it has started, so with a fixed pool a second,
-	 * data-independent dispatch issued meanwhile (the asynchronous model lets callers issue any
-	 * number ahead of a wait) had its workers queued behind the first and could not run until the
-	 * first finished &mdash; and if the first never finished (a pathological kernel), nor did it,
-	 * nor anything issued after it. On a machine with many cores the resting size is large and such
-	 * a kernel finishes quickly, so the wedge went unseen; on one with few cores the resting size is
-	 * small (two) and a single slow dispatch stalled every later one. Growing the pool instead of
-	 * queuing gives each independent dispatch its own worker threads, so one dispatch can no longer
-	 * starve the rest; threads created past the resting size are reclaimed once idle. This is a bound
-	 * the receiver applies at the resource that runs out, not a cap on how far ahead callers may
-	 * issue work (see {@code docs/internals/asynchronous-submission.md}).
-	 */
-	private static final ThreadPoolExecutor executor = newWorkerPool();
-
-	/**
-	 * Creates the {@link #executor} worker pool: up to {@link KernelPreferences#getCpuParallelism()}
-	 * resting threads created on demand and then never reclaimed, growing without bound when all of
-	 * them are busy and reclaiming the extra threads after they fall idle. The threads are created
-	 * lazily on the first dispatches rather than eagerly, so merely loading this class does not
-	 * start any &mdash; a backend that never dispatches natively (a GPU host, a tool) keeps no idle
-	 * worker alive. The {@link SynchronousQueue} hands each submitted worker to an idle thread or,
-	 * when none is idle, to a newly created one rather than queuing it, which is what lets a dispatch
-	 * run even while another holds every resting thread.
-	 *
-	 * @return the worker pool
-	 */
-	private static ThreadPoolExecutor newWorkerPool() {
-		return new ThreadPoolExecutor(
-				KernelPreferences.getCpuParallelism(), Integer.MAX_VALUE,
-				60L, TimeUnit.SECONDS, new SynchronousQueue<>(),
-				r -> new Thread(r, "NativeExecution worker"));
-	}
-
-	/**
-	 * The number of {@link #executor} worker threads currently running a dispatch's kernel. It is
-	 * zero when no native dispatch is in flight &mdash; including on a GPU host, where dispatches
-	 * run on the device rather than on this pool &mdash; and rises to the worker count of a running
-	 * dispatch while it executes. This lets a caller observe that a dispatch has begun occupying the
-	 * pool rather than infer it from elapsed time.
-	 *
-	 * @return the count of worker threads actively executing a kernel
-	 */
-	public static int getActiveWorkerCount() {
-		return executor.getActiveCount();
-	}
-
-	/**
-	 * Permits for single-worker kernels, which run on their coordinating thread rather than on
-	 * the {@link #executor} (see {@link #coordinate}). Coordinating threads come from unbounded
-	 * pools, so without these permits any number of such kernels could run at once; there are as
-	 * many as the {@link #executor} keeps warm.
-	 */
-	private static final java.util.concurrent.Semaphore inlineWorkers =
-			new java.util.concurrent.Semaphore(KernelPreferences.getCpuParallelism());
-
-	/**
-	 * Executor for dispatch coordination: each {@link #accept(Object[], Semaphore)} without a
-	 * dependency runs its worker submission and completion bookkeeping on one of these threads so
-	 * the submitting thread never blocks (a dispatch with a dependency is coordinated on the
-	 * thread its dependency's settlement starts, see {@link Semaphore#onSettled(Runnable)}). Kept
-	 * separate from the {@link #executor} worker pool because coordinators block on
-	 * their latch &mdash; running them on the worker pool could occupy every thread with waiting
-	 * coordinators and starve the workers they wait for.
-	 */
-	private static ExecutorService dispatchExecutor = Executors.newCachedThreadPool();
 
 	/** The native instruction set providing access to the compiled JNI function. */
 	private NativeInstructionSet inst;
@@ -311,6 +224,16 @@ public class NativeExecution extends HardwareOperator {
 	@Override
 	protected int getArgCount() { return argCount; }
 
+	/** {@inheritDoc} The parallelism the native function was compiled for. */
+	@Override
+	protected int getParallelism() { return inst.getParallelism(); }
+
+	/** {@inheritDoc} Calls the compiled native function once, which loops over its indices. */
+	@Override
+	protected void apply(long globalId, long workSize, MemoryData[] data) {
+		inst.apply(globalId, workSize, data);
+	}
+
 	@Override
 	public List<MemoryProvider<? extends Memory>> getSupportedMemory() {
 		List<MemoryProvider<? extends Memory>> supported = supportedMemory;
@@ -322,193 +245,4 @@ public class NativeExecution extends HardwareOperator {
 		supportedMemory = supported;
 		return supported;
 	}
-
-	/**
-	 * Dispatches the native kernel and returns its completion {@link Semaphore} without
-	 * blocking the submitting thread.
-	 *
-	 * <p>When {@link #enableExecutor} is true, a coordinator task submits the parallel worker
-	 * tasks and releases the dispatch's memory guard once every worker has finished; the
-	 * returned latch fires at that point, so a caller (or a dependent operation receiving it
-	 * as {@code dependsOn}) waits on genuine completion. When {@link #enableExecutor} is
-	 * false, execution is fully synchronous and the returned latch has already fired.</p>
-	 *
-	 * <p>Ordering after {@code dependsOn} is this backend's job, and it must not cost a thread
-	 * per dispatch: a caller may issue any number of dependent dispatches before it waits, and
-	 * a coordinator parked in {@code dependsOn.waitFor()} for each of them would hold one
-	 * thread for every dispatch issued ahead of its dependency. The coordinator is therefore
-	 * started by the dependency's settlement (see {@link Semaphore#onSettled(Runnable)}). A
-	 * completion that is told when its work settles (this backend's own latches, a composite of
-	 * them, work deferred after them) registers it and holds no thread meanwhile; one that only
-	 * completes when it is waited for (a Metal command buffer is committed by its wait) is
-	 * waited for on a callback thread, which is what bridges it to this backend.</p>
-	 *
-	 * @param args      the kernel arguments
-	 * @param dependsOn the completion this dispatch must be ordered after, or {@code null}
-	 * @return the dispatch's completion semaphore
-	 */
-	@Override
-	public Semaphore accept(Object[] args, Semaphore dependsOn) {
-		MemoryData data[] = prepareArguments(argCount, args);
-
-		if (enableVerboseLog) {
-			StringBuilder desc = new StringBuilder();
-			for (MemoryData d : data) {
-				if (desc.length() > 0) desc.append(",");
-				desc.append(d.getMem().getClass().getSimpleName())
-						.append("@").append(System.identityHashCode(d.getMem()))
-						.append("+").append(d.getOffset())
-						.append("x").append(d.getMemLength())
-						.append("=").append(d.toDouble(0));
-			}
-
-			log(getName() + " workSize=" + getGlobalWorkSize() +
-					" dependsOn=" + (dependsOn == null ? "none" : dependsOn.getClass().getSimpleName()) +
-					" args=" + desc);
-		}
-
-		if (getGlobalWorkSize() > Integer.MAX_VALUE ||
-				inst.getParallelism() != 1 && getGlobalWorkOffset() != 0) {
-			throw new UnsupportedOperationException();
-		}
-
-		int p = getGlobalWorkSize() < inst.getParallelism() ? (int) getGlobalWorkSize() : inst.getParallelism();
-
-		KernelMemoryGuard.Reservation guard = Hardware.getLocalHardware().getKernelMemoryGuard().acquire(data);
-
-		DefaultLatchSemaphore latch = new DefaultLatchSemaphore(dependsOn, p);
-
-		if (enableExecutor) {
-			Runnable coordination = () -> coordinate(data, args, dependsOn, guard, latch, p);
-
-			if (dependsOn == null) {
-				dispatchExecutor.submit(coordination);
-			} else {
-				dependsOn.onSettled(coordination);
-			}
-		} else {
-			try {
-				if (dependsOn != null) dependsOn.waitFor();
-
-				recordDuration(latch, () -> {
-					for (int i = 0; i < inst.getParallelism(); i++) {
-						inst.apply(getGlobalWorkOffset() + i, getGlobalWorkSize(), data);
-						latch.countDown();
-					}
-				});
-			} finally {
-				guard.release();
-			}
-
-			Reference.reachabilityFence(data);
-			Reference.reachabilityFence(args);
-		}
-
-		return latch;
-	}
-
-	/**
-	 * Coordinates one dispatch: confirms the dispatch's dependency completed (it has already
-	 * settled, since its settlement started this coordination), submits the parallel worker
-	 * tasks, waits for them all, and releases the memory guard. The latch always reaches zero
-	 * &mdash; workers count down in their own finally blocks, and any workers that could not be
-	 * submitted are counted down here &mdash; so no waiter can hang on a failed dispatch.
-	 *
-	 * <p>A dispatch with a single worker runs it on this thread rather than on the
-	 * {@link #executor}: handing it off would leave this thread nothing to do but wait for it,
-	 * so running it here saves a thread hand-off on every such dispatch (a scalar result, for
-	 * example). Coordinating threads are not bounded, so a worker run here first takes one of
-	 * the {@link #inlineWorkers} permits: at most as many single-worker kernels run at once as
-	 * the {@link #executor} keeps warm, the bound they had when they ran there.</p>
-	 *
-	 * <p>The guard comes off only once the latch has reached zero, on the failure path as
-	 * well as the ordinary one. Releasing it is what allows this dispatch's memory to be
-	 * freed, and a worker still inside the kernel would then be reading a block that has
-	 * gone.</p>
-	 *
-	 * <p>A failure of the dependency, of submitting the workers, or of a worker is recorded on
-	 * the latch with {@link DefaultLatchSemaphore#fail(Throwable)} before the latch reaches zero,
-	 * so the dispatch's {@link DefaultLatchSemaphore#waitFor()} rethrows it, and anything chained
-	 * after the dispatch sees it, rather than the skipped or broken work reporting success. The
-	 * coordinator's own waits use {@link DefaultLatchSemaphore#awaitCountDown()}, which does not
-	 * rethrow, so a recorded failure cannot skip releasing the guard.</p>
-	 *
-	 * @param data      the resolved kernel arguments
-	 * @param args      the original arguments (retained so backing memory stays reachable)
-	 * @param dependsOn the completion this dispatch is ordered after, or {@code null}
-	 * @param guard     the memory guard held for the duration of the dispatch
-	 * @param latch     the dispatch's completion latch
-	 * @param p         the number of parallel worker tasks
-	 */
-	private void coordinate(MemoryData[] data, Object[] args, Semaphore dependsOn,
-							KernelMemoryGuard.Reservation guard, DefaultLatchSemaphore latch, int p) {
-		AtomicInteger submitted = new AtomicInteger();
-
-		try {
-			if (dependsOn != null) dependsOn.waitFor();
-
-			recordDuration(latch, () -> {
-				if (p == 1) {
-					// The only worker would leave this thread nothing to do but wait for it
-					inlineWorkers.acquireUninterruptibly();
-
-					try {
-						submitted.incrementAndGet();
-						work(data, latch, 0).run();
-					} finally {
-						inlineWorkers.release();
-					}
-				} else {
-					for (int i = 0; i < p; i++) {
-						executor.submit(work(data, latch, i));
-						submitted.incrementAndGet();
-					}
-				}
-
-				latch.awaitCountDown();
-			});
-
-			if (enableVerboseLog) {
-				log(getName() + " result0=" + data[0].toDouble(0));
-			}
-		} catch (Exception | Error e) {
-			// Recorded before the count-downs below release the dispatch's waiters
-			latch.fail(e);
-			warn(getName() + " dispatch failed", e);
-		} finally {
-			for (int i = submitted.get(); i < p; i++) {
-				latch.countDown();
-			}
-
-			latch.awaitCountDown();
-			guard.release();
-		}
-
-		Reference.reachabilityFence(data);
-		Reference.reachabilityFence(args);
-	}
-
-	/**
-	 * Returns the worker task that runs one slice of a dispatch and counts its latch down,
-	 * whether the kernel completed or failed, so no waiter can hang on a failed worker.
-	 *
-	 * @param data  the resolved kernel arguments
-	 * @param latch the dispatch's completion latch
-	 * @param id    the index of the worker within the dispatch
-	 * @return the worker task
-	 */
-	private Runnable work(MemoryData[] data, DefaultLatchSemaphore latch, int id) {
-		return () -> {
-			try {
-				inst.apply(getGlobalWorkOffset() + id, getGlobalWorkSize(), data);
-			} catch (Exception | Error e) {
-				latch.fail(e);
-				warn("Operation " + id + " of " +
-						getGlobalWorkSize() + " failed", e);
-			} finally {
-				latch.countDown();
-			}
-		};
-	}
-
 }

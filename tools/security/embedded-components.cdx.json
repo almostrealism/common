@@ -1,0 +1,286 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.5",
+ "version": 1,
+ "metadata": {
+  "component": {
+   "type": "library",
+   "name": "jython-standalone 2.7.5 embedded components"
+  }
+ },
+ "components": [
+  {
+   "type": "library",
+   "group": "org.bouncycastle",
+   "name": "bcprov-jdk18on",
+   "version": "1.85",
+   "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.85",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "org.bouncycastle",
+   "name": "bcpkix-jdk18on",
+   "version": "1.85",
+   "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.85",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "org.apache.commons",
+   "name": "commons-compress",
+   "version": "1.28.0",
+   "purl": "pkg:maven/org.apache.commons/commons-compress@1.28.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.google.guava",
+   "name": "guava",
+   "version": "33.8.0-jre",
+   "purl": "pkg:maven/com.google.guava/guava@33.8.0-jre",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.ibm.icu",
+   "name": "icu4j",
+   "version": "77.1",
+   "purl": "pkg:maven/com.ibm.icu/icu4j@77.1",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "xerces",
+   "name": "xercesImpl",
+   "version": "2.12.2",
+   "purl": "pkg:maven/xerces/xercesImpl@2.12.2",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "jline",
+   "name": "jline",
+   "version": "2.14.6",
+   "purl": "pkg:maven/jline/jline@2.14.6",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "org.antlr",
+   "name": "antlr-runtime",
+   "version": "3.5.3",
+   "purl": "pkg:maven/org.antlr/antlr-runtime@3.5.3",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "commons-io",
+   "name": "commons-io",
+   "version": "2.22.0",
+   "purl": "pkg:maven/commons-io/commons-io@2.22.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.github.jnr",
+   "name": "jffi",
+   "version": "1.4.0",
+   "purl": "pkg:maven/com.github.jnr/jffi@1.4.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.github.jnr",
+   "name": "jnr-ffi",
+   "version": "2.3.0",
+   "purl": "pkg:maven/com.github.jnr/jnr-ffi@2.3.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.github.jnr",
+   "name": "jnr-posix",
+   "version": "3.2.1",
+   "purl": "pkg:maven/com.github.jnr/jnr-posix@3.2.1",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.github.jnr",
+   "name": "jnr-netdb",
+   "version": "1.2.0",
+   "purl": "pkg:maven/com.github.jnr/jnr-netdb@1.2.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.github.jnr",
+   "name": "jnr-constants",
+   "version": "0.11.0",
+   "purl": "pkg:maven/com.github.jnr/jnr-constants@0.11.0",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-buffer",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-buffer@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-codec",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-codec@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-common",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-common@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-handler",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-handler@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-resolver",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-resolver@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "io.netty",
+   "name": "netty-transport",
+   "version": "4.1.140.Final",
+   "purl": "pkg:maven/io.netty/netty-transport@4.1.140.Final",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "group": "com.carrotsearch",
+   "name": "java-sizeof",
+   "version": "0.0.5",
+   "purl": "pkg:maven/com.carrotsearch/java-sizeof@0.0.5",
+   "properties": [
+    {
+     "name": "embedded-in",
+     "value": "org.python:jython-standalone:2.7.5"
+    }
+   ]
+  }
+ ]
+}

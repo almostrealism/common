@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.health;
 
+import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.studio.AudioMeter;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.music.data.ChannelInfo;
@@ -56,7 +57,8 @@ public abstract class HealthComputationAdapter implements AudioHealthComputation
 	/** Number of pattern channels (stems) for this computation. */
 	private final int channels;
 
-	/** Wave output for the master mix. */
+	/** Wave output for the master mix, created by {@link #initOutput(boolean)}. */
+	@Owned
 	private WaveOutput out;
 
 	/** Supplier providing the output file path on demand. */
@@ -77,7 +79,11 @@ public abstract class HealthComputationAdapter implements AudioHealthComputation
 	/** Per-channel audio meters used for silence and clip analysis. */
 	private Map<ChannelInfo, AudioMeter> measures;
 
-	/** Per-stem wave outputs for recording individual instrument stems. */
+	/**
+	 * Per-stem wave outputs for recording individual instrument stems, created by
+	 * {@link #initOutput(boolean)}.
+	 */
+	@Owned
 	private List<WaveOutput> stems;
 
 	/** Aggregated multi-channel output wrapping master, stems, and measures. */
@@ -207,13 +213,6 @@ public abstract class HealthComputationAdapter implements AudioHealthComputation
 		if (stems != null) stems.forEach(WaveOutput::reset);
 		measures.values().forEach(AudioMeter::reset);
 		out.reset();
-	}
-
-	@Override
-	public void destroy() {
-		AudioHealthComputation.super.destroy();
-		if (out != null) out.destroy();
-		if (stems != null) stems.forEach(WaveOutput::destroy);
 	}
 
 	/**

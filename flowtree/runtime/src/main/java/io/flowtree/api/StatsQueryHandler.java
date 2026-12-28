@@ -34,6 +34,7 @@ import io.flowtree.controller.ActiveJob;
 import io.flowtree.controller.DailyAgentTime;
 import io.flowtree.controller.JobInterval;
 import io.flowtree.controller.JobRecord;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.controller.WeeklyStats;
@@ -150,6 +151,18 @@ class StatsQueryHandler {
     }
 
     /**
+     * Records why the controller dispatched a job, for a dispatch the
+     * controller made on its own behalf. No-op when no store is configured.
+     *
+     * @param jobId         the dispatched job
+     * @param triggerReason the reason, as {@link JobStatsStore#setTriggerReason} takes it
+     */
+    void recordTriggerReason(String jobId, String triggerReason) {
+        if (statsStore == null) return;
+        statsStore.setTriggerReason(jobId, triggerReason);
+    }
+
+    /**
      * Returns the store-derived enrichment of a single-job lookup — a job's
      * derived lifecycle state and, for a job that has not finished, the
      * workstream that owns it — resolved from a single read of the job's
@@ -192,6 +205,43 @@ class StatsQueryHandler {
         }
 
         return new DerivedJobView(status.name(), null);
+    }
+
+    /**
+     * Returns the status the workstream listing reports for a job: the derived
+     * {@link PendingJob#LOST} or {@link ActiveJob#UNRESPONSIVE} label when the
+     * job is in flight and past the corresponding threshold, otherwise the
+     * job's persisted status.
+     *
+     * <p>A persisted {@code SUBMITTED} or {@code STARTED} says only that the job
+     * once reached that state; past the lost or silence threshold it describes a
+     * job that is not progressing, and showing it unchanged is what let dropped
+     * jobs read as queued. Only those two warning labels replace the persisted
+     * status: an in-flight job within its threshold keeps {@code SUBMITTED} or
+     * {@code STARTED}, so existing readers of the listing see no change for a
+     * healthy job. The label is derived at read time with
+     * {@link #derivedJob}, the same derivation the pending, active and
+     * single-job views use; nothing is persisted.</p>
+     *
+     * <p>The record is the one the listing already read with
+     * {@link JobStatsStore#getRecentJobRecords}, so deriving the label costs
+     * no further read of the store.</p>
+     *
+     * @param record the snapshot of the job's row, carrying its event and its
+     *               pending or active record
+     * @param now    the reference instant for the thresholds
+     * @return the status to report, or {@code null} when the event has none
+     */
+    String listedStatus(JobRecord record, Instant now) {
+        JobCompletionEvent.Status status = record.event().getStatus();
+        if (status != JobCompletionEvent.Status.SUBMITTED
+                && status != JobCompletionEvent.Status.STARTED) {
+            return status == null ? null : status.name();
+        }
+
+        String derived = derivedJob(record, status, now).state();
+        return PendingJob.LOST.equals(derived) || ActiveJob.UNRESPONSIVE.equals(derived)
+                ? derived : status.name();
     }
 
     /**
@@ -257,17 +307,25 @@ class StatsQueryHandler {
      * @param workstreamId the workstream whose active jobs to list, or
      *                     {@code null} for every workstream
      * @return an HTTP response carrying a JSON array, empty when nothing is
-     *         running or no store is configured
+     *         running or no store is configured; a 503 carrying
+     *         {@code {"ok":false,"error":...}} when the store cannot be read,
+     *         so a failed query is never read as "no jobs"
      */
     Response handleActiveJobs(String workstreamId) {
         if (statsStore == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json", "[]");
         }
+        List<ActiveJob> active;
+        try {
+            active = statsStore.getActiveJobs(workstreamId);
+        } catch (JobStateUnavailableException e) {
+            return e.toResponse();
+        }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
         boolean first = true;
-        for (ActiveJob job : statsStore.getActiveJobs(workstreamId)) {
+        for (ActiveJob job : active) {
             if (!first) json.append(",");
             first = false;
             json.append(job.toJson(now, silentThreshold));
@@ -291,17 +349,24 @@ class StatsQueryHandler {
      * @param workstreamId the workstream whose pending jobs to list, or
      *                     {@code null} for every workstream
      * @return an HTTP response carrying a JSON array, empty when nothing is
-     *         pending or no store is configured
+     *         pending or no store is configured; a 503 carrying
+     *         {@code {"ok":false,"error":...}} when the store cannot be read
      */
     Response handlePendingJobs(String workstreamId) {
         if (statsStore == null) {
             return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
                 "application/json", "[]");
         }
+        List<PendingJob> pending;
+        try {
+            pending = statsStore.getPendingJobs(workstreamId);
+        } catch (JobStateUnavailableException e) {
+            return e.toResponse();
+        }
         Instant now = Instant.now();
         StringBuilder json = new StringBuilder("[");
         boolean first = true;
-        for (PendingJob job : statsStore.getPendingJobs(workstreamId)) {
+        for (PendingJob job : pending) {
             if (!first) json.append(",");
             first = false;
             json.append(job.toJson(now, lostThreshold));
@@ -330,11 +395,19 @@ class StatsQueryHandler {
      * is configured, so a controller without job stats reads as "nothing in
      * flight" rather than failing the drain's probe.</p>
      *
-     * @return an HTTP response carrying the in-flight count object
+     * @return an HTTP response carrying the in-flight count object, or a 503
+     *         when the store cannot be read, so a drain never mistakes a failed
+     *         query for "nothing in flight"
      */
     Response handleInFlight() {
-        int active = statsStore == null ? 0 : statsStore.getActiveJobs(null).size();
-        int pending = statsStore == null ? 0 : statsStore.getPendingJobs(null).size();
+        int active;
+        int pending;
+        try {
+            active = statsStore == null ? 0 : statsStore.getActiveJobs(null).size();
+            pending = statsStore == null ? 0 : statsStore.getPendingJobs(null).size();
+        } catch (JobStateUnavailableException e) {
+            return e.toResponse();
+        }
         String json = "{\"active\":" + active
                 + ",\"pending\":" + pending
                 + ",\"total\":" + (active + pending) + "}";
@@ -371,6 +444,22 @@ class StatsQueryHandler {
         }
         return NanoHTTPD.newFixedLengthResponse(Response.Status.OK,
             "application/json", "{\"ok\":true}");
+    }
+
+    /**
+     * Routes a {@code GET /api/stats...} request to the endpoint its path
+     * names: {@code /api/stats/daily} to {@link #handleDaily}, every other
+     * stats path to {@link #handle}.
+     *
+     * @param session the NanoHTTPD session supplying the URI and query parameters
+     * @param error   callback used to build HTTP 400 error responses
+     * @return the response of the endpoint the path names
+     */
+    Response route(IHTTPSession session, GitHubProxyHandler.ErrorResponder error) {
+        if ("/api/stats/daily".equals(session.getUri())) {
+            return handleDaily(session, error);
+        }
+        return handle(session, error);
     }
 
     /**

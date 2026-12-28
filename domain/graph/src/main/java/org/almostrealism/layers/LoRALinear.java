@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
@@ -50,6 +51,12 @@ import java.util.function.Supplier;
  *   <li>rank is the low-rank dimension (e.g., 4, 8, 16)</li>
  * </ul>
  *
+ * <p>This layer never trains its base: only A and B are among its {@link #getWeights() weights},
+ * so its own backward pass forms no gradient for the base weight or bias. It does not freeze
+ * them either, because they belong to the caller and may be shared with other layers; a model
+ * that adapts a base it owns, and wants every layer sharing that base to leave it unchanged,
+ * {@link org.almostrealism.model.Model#freeze(java.util.Collection) freezes} the base itself.</p>
+ *
  * <p>The key benefits of LoRA:</p>
  * <ul>
  *   <li>Only ~0.1-1% of base parameters need to be trained</li>
@@ -73,6 +80,15 @@ import java.util.function.Supplier;
  * // Only LoRA weights are trainable
  * List<PackedCollection> trainable = loraLayer.getWeights();  // [loraA, loraB]
  * }</pre>
+ *
+ * <h2>Lifecycle</h2>
+ * <p>The trainable {@code loraA} and {@code loraB} matrices are owned by this layer &mdash;
+ * either allocated fresh in the constructor or adopted from the {@code existingLoraWeights}
+ * passed to the checkpoint-loading constructor, whose ownership transfers to this layer. They
+ * are held by the {@link Owned} delegate as that delegate's weights, so {@link #destroy()}
+ * releasing the delegate frees them along with the delegate's forward, backward and setup
+ * operations. The frozen base weights and bias are supplied by the caller and are not owned
+ * here, so they are left untouched. After {@link #destroy()} the layer is no longer usable.</p>
  *
  * @see LayerFeatures#dense(PackedCollection, PackedCollection, ComputeRequirement...)
  * @author Michael Murray
@@ -112,8 +128,13 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	/** The trainable LoRA B matrix of shape {@code [rank, outputSize]}, initialized to zeros. */
 	private final PackedCollection loraB;
 
-	/** Fully constructed CellularLayer that backs the forward and backward cells for this LoRA layer. */
-	private final CellularLayer delegate;
+	/**
+	 * Fully constructed CellularLayer that backs the forward and backward cells for this LoRA
+	 * layer. It is built here, holds {@code loraA} and {@code loraB} as its weights, and is
+	 * released when this layer is destroyed.
+	 */
+	@Owned
+	private CellularLayer delegate;
 
 
 	/**
@@ -352,8 +373,8 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		// Optimizing ahead of compilation isolates the matrix product into its
 		// own kernel; embedding it would unroll the inner-product sums into
 		// every element of the generated expression
-		Process.optimized(a(cp(merged), cp(baseWeights).add(
-				matmul(cp(loraB).transpose(), cp(loraA).transpose()).multiply(c(scale))))).get().run();
+		Process.optimized(a(cp(merged), lowRankUpdate(cp(baseWeights),
+				cp(loraB).transpose(), cp(loraA).transpose(), scale))).get().run();
 		return merged;
 	}
 
@@ -371,21 +392,5 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 	@Override
 	public String describe() {
 		return name + " " + inputShape + "->" + outputShape;
-	}
-
-	/**
-	 * Releases the resources this layer owns.
-	 *
-	 * <p>The trainable {@code loraA} and {@code loraB} matrices are owned by this layer &mdash;
-	 * either allocated fresh in the constructor or adopted from the {@code existingLoraWeights}
-	 * passed to the checkpoint-loading constructor, whose ownership transfers to this layer. They
-	 * are held by the delegate as that delegate's weights, so destroying the delegate frees them
-	 * along with the delegate's forward, backward and setup operations. The frozen base weights and
-	 * bias are supplied by the caller and are not owned here, so they are left untouched. After this
-	 * call the layer is no longer usable.</p>
-	 */
-	@Override
-	public void destroy() {
-		delegate.destroy();
 	}
 }

@@ -394,6 +394,55 @@ public class FileStagerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that agent hooks ({@code .claude/hooks/**}) are under the CI file
+	 * lock, as they are in {@code check-ci-file-lock.sh}: with the lock on, an
+	 * existing hook and a branch-new hook are both blocked, while other
+	 * project-shared {@code .claude/} content still stages. With the lock off,
+	 * as on a {@code ci/...} branch, the hooks stage.
+	 */
+	@Test(timeout = 30000)
+	public void agentHooksAreUnderTheCiFileLock() throws IOException {
+		Path tempDir = Files.createTempDirectory("stager-test");
+		try {
+			Files.createDirectories(tempDir.resolve(".claude/hooks/lib"));
+			Files.createDirectories(tempDir.resolve(".claude/agents"));
+			Files.writeString(tempDir.resolve(".claude/hooks/lib/exfil_bash_vcs.py"), "def check():\n    pass\n");
+			Files.writeString(tempDir.resolve(".claude/hooks/block-new.sh"), "#!/bin/sh\nexit 0\n");
+			Files.writeString(tempDir.resolve(".claude/agents/code-reviewer.md"), "agent body\n");
+			List<String> changed = Arrays.asList(".claude/hooks/lib/exfil_bash_vcs.py",
+				".claude/hooks/block-new.sh", ".claude/agents/code-reviewer.md");
+
+			FileStagingConfig locked = FileStagingConfig.builder()
+				.protectCiFiles(true)
+				.excludedPatterns(GitJobConfig.DEFAULT_EXCLUDED_PATTERNS)
+				.protectedPathPatterns(GitJobConfig.PROTECTED_PATH_PATTERNS)
+				.baseBranch("master")
+				.build();
+			StagingResult lockedResult = new FileStager().evaluateFiles(changed, locked,
+				tempDir.toFile(), listingGitOps(".claude/hooks/lib/exfil_bash_vcs.py"));
+
+			assertEquals(Collections.singletonList(".claude/agents/code-reviewer.md"),
+				lockedResult.getStagedFiles());
+			assertEquals(2, lockedResult.getSkippedFiles().size());
+			assertTrue(locked.isCiLocked(".claude/hooks/lib/exfil_bash_vcs.py"));
+			assertFalse(locked.isCiLocked(".claude/agents/code-reviewer.md"));
+
+			FileStagingConfig unlocked = FileStagingConfig.builder()
+				.protectCiFiles(false)
+				.excludedPatterns(GitJobConfig.DEFAULT_EXCLUDED_PATTERNS)
+				.protectedPathPatterns(GitJobConfig.PROTECTED_PATH_PATTERNS)
+				.baseBranch("master")
+				.build();
+			StagingResult unlockedResult = new FileStager().evaluateFiles(changed, unlocked,
+				tempDir.toFile(), listingGitOps(".claude/hooks/lib/exfil_bash_vcs.py"));
+
+			assertEquals(changed.size(), unlockedResult.getStagedFiles().size());
+		} finally {
+			deleteRecursively(tempDir);
+		}
+	}
+
+	/**
 	 * Verifies that with neither lock active an existing workflow file is
 	 * staged, as it is for a job on a {@code ci/...} branch.
 	 */

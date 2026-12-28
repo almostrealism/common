@@ -217,6 +217,8 @@ their javadoc explains why one does not extend the other.
 | `Path` | `extends Plural<Node>` | `base/relation` (`io.almostrealism.relation`) | an ordered run of nodes |
 | `TreeRef<T extends Tree>` | `class implements Tree<T>` | `base/relation` (`io.almostrealism.relation`) | a reference-backed `Tree` |
 | `Mesh` | `extends SpacePartition<Triangle> implements Graph<Vector>, ConsoleFeatures` | `domain/space` (`org.almostrealism.space`) | a graph whose nodes are vertices |
+| `PdslNode` | `abstract class implements Tree<PdslNode>` | `domain/graph` (`org.almostrealism.dsl`) | the PDSL abstract syntax tree: `getChildren() : List<PdslNode>` (sub-statements and sub-expressions in source order), `neighbors(node)` = `node.getChildren()`; every node type is a nested subclass |
+| `PdslTrace.BlockRecord` | `static final class implements Tree<BlockRecord>` | `domain/graph` (`org.almostrealism.dsl`) | the record of one PDSL build: `getChildren() : List<BlockRecord>` (the records built within a statement, in build order), `neighbors(record)` = `record.getChildren()`; a trace's `getBuilt()` is a forest of these trees |
 
 How the other families root here:
 
@@ -225,6 +227,38 @@ How the other families root here:
   and every `PackedCollection`-backed value are graph nodes, which is why `Mesh` can bind
   `Graph<Vector>`.
 - `DiscreteField extends NodeList` (family 2).
+
+The realignment this family records: the PDSL parse tree *is a* `Tree`. `PdslNode` previously
+extended nothing and declared its own `getChildNodes() : List<PdslNode>`, the same contract
+`Parent.getChildren()` already names, so a reader of the parser was not pointed at the tree
+vocabulary and every PDSL tool walked the AST by hand. `getChildNodes` is now `getChildren`
+(covariantly narrowed to `List`), and a parsed `Program` can be handed to anything written
+against `Tree`/`Graph`: `children()` streams the whole program in source pre-order, `countNodes()`
+counts it, `treeDepth()` measures its nesting. Every member of `Tree` is correct for a parse node:
+`getChildren` is the existing child list; `children`/`all`/`countNodes`/`countDistinctNodes`/
+`countLeaves`/`sumByPosition`/`treeDepth`/`countDepth`/`ref` are defaults over it; `neighbors` is
+overridden to return the node's children (the meaning `Graph`'s javadoc gives a tree's
+neighbors), instead of inheriting `Tree`'s throwing default; `generate(List)` keeps `Parent`'s
+default, which `Parent` documents as optional (`UnsupportedOperationException` when generation is
+not supported) — parse nodes are built by the parser, never rebuilt from a child list. For the
+root to be a tree, `Program` now lists its imports and definitions as its children; it reported
+none before, which no caller observed because the trace walks `getDefinitions()` directly. Dependency
+direction: `ar-graph` reaches `ar-relation` through `ar-geometry → ar-algebra → ar-hardware →
+ar-collect → ar-code → ar-relation`, and `ar-relation` depends only on `ar-meta`, so no new edge is
+involved.
+
+The record of what a PDSL build produced is a `Tree` for the same reason. `PdslTrace.BlockRecord`
+extended nothing although it already declared `getChildren() : List<BlockRecord>` under the
+`Parent` name — the records of the blocks built within a statement, such as the inline branches of
+a `product` or the body of a called layer. It now implements `Tree<BlockRecord>`, so a build can be
+walked, counted and measured (`children()`, `countNodes()`, `treeDepth()`) by anything written
+against `Tree`/`Graph` rather than by a hand-written recursion. Every member of `Tree` holds for a
+build record for the reasons given above for `PdslNode`: `getChildren` is the existing child list,
+the traversal and counting members are defaults over it, `neighbors` is overridden to return the
+record's children, and `generate(List)` keeps `Parent`'s optional default (records are made by the
+trace, never rebuilt from a child list). A trace's built stage is a list of root records, so the
+trace as a whole is a forest of these trees, not one tree. The module and dependency direction are
+those of `PdslNode`.
 
 ### Gaps
 
@@ -248,6 +282,14 @@ How the other families root here:
   in compressed sparse rows — while `CellTypeConnectome` aggregates the same wiring to a dense
   `[T, T]` type-by-type weight matrix. Both are columnar and device-resident, so aligning them
   onto `WeightedGraph`/`IndexedGraph` needs a node abstraction rather than a member rename.
+- **`Tree` overrides `neighbors` with a throwing default although `Graph` documents a tree's
+  neighbors as its children.** `Scope` overrides it to throw as well, so every `Tree` implementor
+  except `PdslNode` is a declared `Graph` whose adjacency operation fails at runtime. Defaulting
+  `Tree.neighbors(node)` to `node.getChildren()` would honour the documented meaning for every tree
+  (and let `PdslNode` drop its override), but it changes the behaviour of an established interface,
+  so it needs approval. Filed as a tracker task (Common project). `PdslTrace.BlockRecord` repeats
+  the same `neighbors` override for the same reason; both overrides would go once the default
+  changes.
 
 ---
 
@@ -277,7 +319,12 @@ family sits across two modules, and the word "field" is **overloaded** between i
   sampled on a grid" that both a grid-calculus field and a `HeightField` implement — the two
   types share the meaning without a common interface naming it. Whether a shared abstraction is worth introducing is
   **unclear** given the different access patterns; it is recorded for a round to judge, not
-  prescribed.
+  prescribed. A third type now carries part of the same idea: `SpectralGrid`
+  (`compute/time`, `org.almostrealism.time`, `implements CollectionFeatures`) describes a regular
+  periodic grid — its dense shape plus a sample spacing per axis — and derives wavenumber
+  quantities from it for `SpectralFeatures`. It is a grid *geometry* with no field values, and no
+  interface names "a grid with spacing" either, so it is recorded here as further evidence for a
+  shared abstraction rather than aligned.
 
 ### Caution: "field" means two different things
 
@@ -410,6 +457,19 @@ Notes on the declarations:
   `EnvelopeProcessor`, whose host-valued `process` is wrong for an envelope factor or a
   synthesis model, so neither type can implement it. Naming the setters on their own needs a new
   interface. Filed as a tracker task (Common project).
+- **`ADSREnvelope` is a `ModulationSource` but does not implement it.** `ModulationSource`
+  (`org.almostrealism.audio.synth`, `extends Temporal`; `getValue()`, `getOutput()`, defaulted
+  `isBipolar()`) is implemented by `LFO` and `MidiCCSource`. Its javadoc `@see`s `ADSREnvelope` and
+  describes "unipolar sources (like envelopes)", and `ModulationRouter`'s javadoc usage example
+  passes an `ADSREnvelope` to `addSource`/`connect` — code that does not compile, because
+  `ADSREnvelope` implements only `TemporalFactor<PackedCollection>, Lifecycle, CodeFeatures`. Every
+  member fits: `getValue()` is its existing `getCurrentLevel()`, `getOutput()` is the level producer
+  `ADSREnvelopeData.getCurrentLevel()` that its `getResultant` already returns, `isBipolar()` keeps
+  the `false` default (the level is in `[0, 1]`), and `tick()` is already declared through
+  `TemporalFactor`; everything is in `engine/audio`, so no dependency is involved. It is open only
+  because the alignment renames `getCurrentLevel()` to `getValue()`, and an existing test method
+  (`AudioSynthesizerFilterModulationTest`) calls `getCurrentLevel()` directly; keeping both names
+  would be a dual member. Filed as a tracker task (Common project).
 
 ---
 
@@ -695,7 +755,7 @@ merely convertible to one.
 |---|---|---|---|
 | `Evaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.relation`) | `evaluate(Object...) : T`, `into(Object) : Evaluable<T>`, `createDestination(int)`, default `async() : StreamingEvaluable<T>` |
 | `StreamingEvaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.streams`) | `request(Object[], Semaphore)`, `setDownstream(Consumer<T>)`; defaulted `request()`, `request(Object[])`, `request(Object[], Semaphore, Consumer<T>)`, `isDispatchBacked() : boolean` |
-| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
+| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
 | `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
 | `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
 | `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory whose `createDestination` hands back provider-supplied destination memory (the `IntFunction<Multiple<T>>` the constructor is given may allocate, reuse or redirect), while `into(...)` returns a `FixedEvaluable` that redirects every evaluation to an existing destination |
@@ -885,6 +945,34 @@ so that a later round does not examine them again without a reason.
 - **`Tempo` (`engine/audio` record, BPM plus confidence)** can be converted to a
   `Frequency` (`compute/time`, `forBPM`/`asBPM`) but is not one: a record cannot extend a
   class, and the confidence has no counterpart in `Frequency`.
+- **`ConditionalIndexExpression` (`base/code`)** carries a source note asking whether it should
+  extend `UniformCollectionExpression`. It should not: `UniformCollectionExpression` applies one
+  operation to the operands' *values* at the same index, while `ConditionalIndexExpression`
+  rewrites the *index* (modulo the collection size) before reading its single operand, so its
+  `getValueAt` and `uniqueNonZeroOffset` cannot be the inherited ones. The similarity is in name
+  only.
+- **`KdTree` (`domain/graph`)** is a spatial index — points bucketed in leaves, nearest-neighbour
+  search — not a hierarchy of nodes a caller walks. Its stem/leaf split is an implementation
+  detail, so it is not a `Tree`.
+- **`Qwen3OmniAudioConfig` (`engine/ml`)** configures a convolutional downsampler followed by a
+  windowed attention encoder, with no vocabulary and no sequence length; like `Clap2Config`
+  (family 9) it is not a single-stack `TransformerConfig`.
+- **`AudioFileDecoder` (`engine/audio`, `org.almostrealism.audio.format`)** and its WAV, AIFF, FLAC
+  and MP3 implementations are a self-contained new family; no existing contract names "decode a
+  file into `WaveData`", so there is nothing to align them onto.
+- **`PrincipalComponents` (`compute/stats`, `org.almostrealism.stats`)** is a fitted linear
+  projection whose `project(Producer) : CollectionProducer` is the contract `Factor<T>`
+  (`base/relation`) names as `getResultant(Producer) : Producer<T>`, a unary producer transform.
+  No module edge blocks it. It is open because aligning means moving `project` onto
+  `getResultant`, and the existing test `PrincipalComponentsTest` calls `project`. It also needs a
+  decision on whether `Factor`'s promise to preserve "the semantic meaning" of a computation
+  covers a projection to fewer dimensions. Filed as a tracker task (Common project).
+- **`SimilarityLayout` (`engine/audio`), `HardwareOperatorMap` (`base/hardware`), `DelegateSpec`
+  (`compute/algebra`), `LibraryOrigins` (`engine/audio`) and `CheckpointJson` (`engine/ml`)**
+  are new types whose only supertypes are mixins or nothing. Each is a new concept with no
+  existing contract to align onto: respectively a fixed low-dimensional layout of embeddings, the
+  per-program operator cache that backends extend, a (memory, offset) value pair, a callback
+  for recording where samples came from, and a package-private file reader.
 
 ---
 
@@ -900,8 +988,10 @@ owner drives (a `tick`/`step`), or an operation that transforms a source buffer 
 destination buffer, or a converter between text and token ids, find the family above and extend the existing interface rather
 than a `*Features` mixin alone — a population whose step takes no argument *is a* `Temporal`
 (family 5), a source-to-destination audio transform *is an* `AudioProcessor` (family 6, in its
-producer-valued form), a text-to-token-id converter *is a* `Tokenizer` (family 7), and a scene
-element placed by a `Vector` location *is* `Locatable` (family 14). A grid of sampled values is the one
+producer-valued form), a text-to-token-id converter *is a* `Tokenizer` (family 7), a scene
+element placed by a `Vector` location *is* `Locatable` (family 14), and a node that owns an
+ordered list of child nodes — a syntax tree, a record of nested builds — *is a* `Tree`, exposing
+them as `getChildren()` (family 3). A grid of sampled values is the one
 case where that advice is reversed: family 4 records that **no interface names "a field
 sampled on a grid"**, and the finite-difference calculus is delivered deliberately through the
 `FieldCalculusFeatures` mixin — so reuse that mixin rather than reimplementing its operators or

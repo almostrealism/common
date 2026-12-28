@@ -15,8 +15,8 @@
 		<jacoco.version>0.8.11</jacoco.version>
 		<kotlin.version>1.8.20</kotlin.version>
 
-		<protobuf.version>3.21.7</protobuf.version>
-		<protoc.version>3.21.7</protoc.version>
+		<protobuf.version>4.37.1</protobuf.version>
+		<protoc.version>4.37.1</protoc.version>
 
 		<!-- TODO - These should not be necessary -->
 		<javafx.version>21.0.13.1</javafx.version>
@@ -126,6 +126,59 @@
 						</path>
 					</annotationProcessorPaths>
 				</configuration>
+			</plugin>
+			<!--
+			The project reads and writes JSON with Jackson only; Gson must not reach
+			any module's compile or test classpath. ban-gson refuses Gson declared
+			directly by any module, in any scope. ban-gson-transitive refuses it
+			arriving through another library. Three modules skip only that execution,
+			because a library they use needs Gson at runtime: flowtree/runtime (the
+			Slack SDK), extern/ml-djl (DJL's api) and studio/experiments (through
+			ar-ml-djl). BannedJsonLibraryDetector, run by the engine/utils build,
+			refuses any use of the library in every module's sources, those included.
+			-->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<version>3.5.0</version>
+				<executions>
+					<execution>
+						<id>ban-gson</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<bannedDependencies>
+									<searchTransitive>false</searchTransitive>
+									<excludes>
+										<exclude>com.google.code.gson</exclude>
+										<exclude>*:gson</exclude>
+									</excludes>
+									<message>Gson must not be a dependency of any module: use Jackson (com.fasterxml.jackson) for JSON.</message>
+								</bannedDependencies>
+							</rules>
+						</configuration>
+					</execution>
+					<execution>
+						<id>ban-gson-transitive</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<bannedDependencies>
+									<searchTransitive>true</searchTransitive>
+									<excludes>
+										<exclude>com.google.code.gson</exclude>
+										<exclude>*:gson</exclude>
+									</excludes>
+									<message>A dependency brings Gson onto this module's classpath: exclude com.google.code.gson:gson from it and use Jackson for JSON.</message>
+								</bannedDependencies>
+							</rules>
+						</configuration>
+					</execution>
+				</executions>
 			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
@@ -250,10 +303,20 @@
 				<version>${protobuf.version}</version>
 			</dependency>
 
+			<!--
+			Gson is only needed by JsonFormat, which no module uses. Excluding it
+			here applies to every module that declares protobuf-java-util.
+			-->
 			<dependency>
 				<groupId>com.google.protobuf</groupId>
 				<artifactId>protobuf-java-util</artifactId>
 				<version>${protobuf.version}</version>
+				<exclusions>
+					<exclusion>
+						<groupId>com.google.code.gson</groupId>
+						<artifactId>gson</artifactId>
+					</exclusion>
+				</exclusions>
 			</dependency>
 
 			<dependency>
@@ -262,10 +325,17 @@
 				<version>1.16.1</version>
 			</dependency>
 
+			<!-- Pure-Java MPEG audio decoder (MIT licence, no transitive dependencies) -->
+			<dependency>
+				<groupId>fr.delthas</groupId>
+				<artifactId>javamp3</artifactId>
+				<version>1.0.1</version>
+			</dependency>
+
 			<dependency>
 				<groupId>com.fasterxml.jackson.core</groupId>
 				<artifactId>jackson-databind</artifactId>
-				<version>2.16.1</version>
+				<version>2.18.13</version>
 			</dependency>
 			<dependency>
 				<groupId>org.netbeans.modules</groupId>
@@ -275,7 +345,7 @@
 			<dependency>
 				<groupId>com.fasterxml.jackson.dataformat</groupId>
 				<artifactId>jackson-dataformat-yaml</artifactId>
-				<version>2.16.1</version>
+				<version>2.18.13</version>
 			</dependency>
 
 			<!-- Communication -->
@@ -300,19 +370,19 @@
 			<dependency>
 				<groupId>org.apache.tomcat.embed</groupId>
 				<artifactId>tomcat-embed-core</artifactId>
-				<version>9.0.4</version>
+				<version>9.0.125</version>
 			</dependency>
 
 			<dependency>
 				<groupId>org.apache.tomcat</groupId>
 				<artifactId>tomcat-catalina</artifactId>
-				<version>9.0.4</version>
+				<version>9.0.125</version>
 			</dependency>
 
 			<dependency>
 				<groupId>org.eclipse.jetty</groupId>
 				<artifactId>jetty-server</artifactId>
-				<version>9.4.6.v20170531</version>
+				<version>9.4.58.v20250814</version>
 			</dependency>
 
 			<!-- ML Libraries -->
@@ -332,7 +402,7 @@
 			<dependency>
 				<groupId>org.python</groupId>
 				<artifactId>jython-standalone</artifactId>
-				<version>2.7.2</version>
+				<version>2.7.5</version>
 			</dependency>
 
 			<!-- Cloud -->
@@ -357,7 +427,7 @@
 			<dependency>
 				<groupId>junit</groupId>
 				<artifactId>junit</artifactId>
-				<version>4.12</version>
+				<version>4.13.2</version>
 				<scope>test</scope>
 			</dependency>
 		</dependencies>

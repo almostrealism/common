@@ -32,10 +32,12 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Runs {@link PdslTraceCommand} on one bundled layer ({@code feed_forward.pdsl}'s
@@ -554,6 +556,205 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 			if (found != null) return found;
 		}
 		return null;
+	}
+
+	/** The binding file content for {@code feed_forward.pdsl}'s {@code swiglu_ffn}. */
+	private static final String SWIGLU_BINDINGS = "{\"norm_weights\": {\"shape\": [4]}, \"w1\": {\"shape\": [8,4]},"
+			+ " \"w2\": {\"shape\": [4,8]}, \"w3\": {\"shape\": [8,4]}, \"epsilon\": 1e-5}";
+
+	/**
+	 * Each of the four required options ({@code --document}, {@code --entry}, {@code --input},
+	 * {@code --bindings}) is mandatory: omitting any one of them is a bad-argument exit {@code 1}
+	 * and no trace file is written.
+	 */
+	@Test(timeout = 60000)
+	public void missingRequiredOptionExitsOneWithoutWriting() throws IOException {
+		Path dir = Files.createTempDirectory("pdsl-trace-usage");
+		Path bindings = write(dir.resolve("bindings.json"), "{}");
+		Path out = dir.resolve("trace.json");
+		try {
+			String[][] invocations = {
+					{ "--entry", "swiglu_ffn", "--input", "1,4", "--bindings", bindings.toString() },
+					{ "--document", "/pdsl/feed_forward.pdsl", "--input", "1,4", "--bindings", bindings.toString() },
+					{ "--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn", "--bindings", bindings.toString() },
+					{ "--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn", "--input", "1,4" }
+			};
+			for (String[] args : invocations) {
+				String[] withOut = append(args, "--out", out.toString());
+				Assert.assertEquals("missing option is a bad argument: " + String.join(" ", args),
+						1, PdslTraceCommand.run(withOut));
+				Assert.assertFalse("nothing written for " + String.join(" ", args), Files.exists(out));
+			}
+		} finally {
+			deleteAll(dir);
+		}
+	}
+
+	/**
+	 * A {@code --kind} other than {@code layer} or {@code model} is rejected: {@link PdslTraceCommand#trace}
+	 * throws an {@link IllegalArgumentException} naming the kind, and {@link PdslTraceCommand#run}
+	 * reports it as a bad argument (exit {@code 1}) without writing a trace.
+	 */
+	@Test(timeout = 60000)
+	public void unknownKindIsRejected() throws IOException {
+		try {
+			PdslTraceCommand.trace("/pdsl/feed_forward.pdsl", "swiglu_ffn", "block",
+					new TraversalPolicy(1, 4), new HashMap<>());
+			Assert.fail("an unknown kind must be rejected");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("'block'"));
+		}
+
+		Path dir = Files.createTempDirectory("pdsl-trace-kind");
+		Path bindings = write(dir.resolve("bindings.json"), SWIGLU_BINDINGS);
+		Path out = dir.resolve("trace.json");
+		try {
+			int code = PdslTraceCommand.run("--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn",
+					"--kind", "block", "--input", "1,4", "--bindings", bindings.toString(), "--out", out.toString());
+			Assert.assertEquals("an unknown kind is a bad argument", 1, code);
+			Assert.assertFalse("no trace written for a bad argument", Files.exists(out));
+		} finally {
+			deleteAll(dir);
+		}
+	}
+
+	/**
+	 * Bad invocations that are not the document's fault all exit {@code 1} without writing: a binding
+	 * file that does not exist, a binding file with a value that is neither an object, a number nor a
+	 * boolean, and a relative document path that names no file.
+	 */
+	@Test(timeout = 60000)
+	public void unreadableInputsExitOne() throws IOException {
+		Path dir = Files.createTempDirectory("pdsl-trace-inputs");
+		Path out = dir.resolve("trace.json");
+		Path stringBinding = write(dir.resolve("string.json"), "{\"epsilon\": \"small\"}");
+		Path emptyBindings = write(dir.resolve("empty.json"), "{}");
+		try {
+			Assert.assertEquals("missing binding file", 1, PdslTraceCommand.run(
+					"--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn", "--input", "1,4",
+					"--bindings", dir.resolve("absent.json").toString(), "--out", out.toString()));
+			Assert.assertEquals("unsupported string binding", 1, PdslTraceCommand.run(
+					"--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn", "--input", "1,4",
+					"--bindings", stringBinding.toString(), "--out", out.toString()));
+			Assert.assertEquals("relative document path naming no file", 1, PdslTraceCommand.run(
+					"--document", "no_such_dir/no_such.pdsl", "--entry", "swiglu_ffn", "--input", "1,4",
+					"--bindings", emptyBindings.toString(), "--out", out.toString()));
+			Assert.assertFalse("no trace written for any of them", Files.exists(out));
+		} finally {
+			deleteAll(dir);
+		}
+	}
+
+	/**
+	 * An output path whose parent is a regular file cannot be written: the trace is built, but the
+	 * write fails, which is an I/O error (exit {@code 1}) rather than a document failure.
+	 */
+	@Test(timeout = 120000)
+	public void unwritableOutputExitsOne() throws IOException {
+		Path dir = Files.createTempDirectory("pdsl-trace-out");
+		Path bindings = write(dir.resolve("bindings.json"), SWIGLU_BINDINGS);
+		Path blocker = write(dir.resolve("blocker"), "not a directory");
+		try {
+			int code = PdslTraceCommand.run("--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn",
+					"--input", "1,4", "--bindings", bindings.toString(),
+					"--out", blocker.resolve("trace.json").toString());
+			Assert.assertEquals("an unwritable output is an I/O error", 1, code);
+			Assert.assertEquals("the blocking file is untouched", "not a directory",
+					new String(Files.readAllBytes(blocker), StandardCharsets.UTF_8));
+		} finally {
+			deleteAll(dir);
+		}
+	}
+
+	/**
+	 * Through the binding file, a JSON object without {@code shape} becomes a config map read by
+	 * field access and a boolean is accepted as a scalar. A positional token that is not an option is
+	 * ignored, the default kind is {@code layer}, the output's missing parent directories are created,
+	 * and {@code --commit} is stamped into {@code generated.commit}.
+	 */
+	@Test(timeout = 120000)
+	public void bindingFileObjectAndBooleanValuesBuild() throws IOException {
+		Path dir = Files.createTempDirectory("pdsl-trace-config");
+		Path bindings = write(dir.resolve("bindings.json"),
+				"{\"settings\": {\"epsilon\": 1e-5, \"enabled\": true}, \"norm\": {\"shape\": [4]}}");
+		Path out = dir.resolve("nested").resolve("deeper").resolve("trace.json");
+		try {
+			int code = PdslTraceCommand.run("stray", "--document", "/pdsl/uses_config.pdsl",
+					"--entry", "uses_config", "--input", "1,4", "--bindings", bindings.toString(),
+					"--commit", "abc123", "--out", out.toString());
+			Assert.assertEquals("config-parameterised layer traced", 0, code);
+
+			JsonNode root = MAPPER.readTree(out.toFile());
+			Assert.assertEquals("pdsl-trace", root.path("kind").asText());
+			Assert.assertFalse("no document error", root.path("payload").has("error"));
+			Assert.assertEquals("commit stamped from --commit", "abc123",
+					root.path("generated").path("commit").asText());
+			Assert.assertFalse("a layer without --compile has no compiled stage",
+					root.path("payload").path("stages").toString().contains("\"id\":\"compiled\""));
+		} finally {
+			deleteAll(dir);
+		}
+	}
+
+	/**
+	 * With a source path, every node that carries a span links back to the document as
+	 * {@code {path, line}}, and a built node's line is the first coordinate of its {@code node} span.
+	 * Without a source path, no node carries a source link and a {@code null} commit is reported as
+	 * {@code unknown}.
+	 */
+	@Test(timeout = 120000)
+	public void sourcePathLinksNodesToDocumentLines() {
+		String sourcePath = "engine/ml/src/main/resources/pdsl/feed_forward.pdsl";
+		JsonNode linked = MAPPER.valueToTree(PdslTraceCommand.trace("/pdsl/feed_forward.pdsl", "swiglu_ffn",
+				"layer", new TraversalPolicy(1, 4), swigluArgs(), false, sourcePath, "abc123"));
+		Assert.assertEquals("abc123", linked.path("generated").path("commit").asText());
+
+		int linkedNodes = 0;
+		int builtNodes = 0;
+		for (JsonNode node : linked.path("nodes")) {
+			JsonNode source = node.path("source");
+			if (source.isNull()) continue;
+			linkedNodes++;
+			Assert.assertEquals(sourcePath, source.path("path").asText());
+			Assert.assertTrue("source line is a real line", source.path("line").asInt() > 0);
+			JsonNode span = node.path("attrs").path("node");
+			if (span.isArray() && !node.path("attrs").has("span")) {
+				builtNodes++;
+				Assert.assertEquals("built node links to its node span's first line",
+						span.get(0).asInt(), source.path("line").asInt());
+			}
+		}
+		Assert.assertTrue("nodes are linked to the document", linkedNodes > 0);
+		Assert.assertTrue("built nodes are linked through their node span", builtNodes > 0);
+
+		JsonNode unlinked = MAPPER.valueToTree(PdslTraceCommand.trace("/pdsl/feed_forward.pdsl", "swiglu_ffn",
+				"layer", new TraversalPolicy(1, 4), swigluArgs(), false, null, null));
+		Assert.assertEquals("unknown", unlinked.path("generated").path("commit").asText());
+		for (JsonNode node : unlinked.path("nodes")) {
+			Assert.assertTrue("no source link without a source path", node.path("source").isNull());
+		}
+	}
+
+	/** Writes {@code content} to {@code path} and returns the path. */
+	private static Path write(Path path, String content) throws IOException {
+		Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+		return path;
+	}
+
+	/** Returns {@code args} followed by {@code extra}. */
+	private static String[] append(String[] args, String... extra) {
+		String[] result = new String[args.length + extra.length];
+		System.arraycopy(args, 0, result, 0, args.length);
+		System.arraycopy(extra, 0, result, args.length, extra.length);
+		return result;
+	}
+
+	/** Deletes {@code dir} and everything beneath it. */
+	private static void deleteAll(Path dir) throws IOException {
+		if (!Files.exists(dir)) return;
+		try (Stream<Path> paths = Files.walk(dir)) {
+			paths.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+		}
 	}
 
 	/** A zero-filled collection of the given shape. */

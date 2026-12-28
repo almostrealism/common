@@ -61,6 +61,10 @@ export FLOWTREE_ROOT_PORT="${FLOWTREE_ROOT_PORT:-7766}"
 export FLOWTREE_WORKING_DIR="${FLOWTREE_WORKING_DIR:-${AGENT_HOME}/workspace}"
 mkdir -p "${FLOWTREE_WORKING_DIR}"
 
+# Account Nodes (nodes.<i>.kind=account) run each job as another account
+# through the worker script install.sh puts beside lib/.
+export FLOWTREE_ACCOUNT_WORKER="${FLOWTREE_ACCOUNT_WORKER:-${AGENT_HOME}/bin/account-worker.sh}"
+
 # ── Auth check ──────────────────────────────────────────────────────
 
 if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then

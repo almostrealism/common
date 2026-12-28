@@ -15,10 +15,11 @@ block-branch-track-master. It is invoked by:
   - .opencode/plugins/block-branch-track-master.ts (opencode, argv)
   - .opencode/plugins/_lib/command_pattern.ts      (helper, argv)
 
-``decide`` answers whether a command matches a policy. Policies in
-``JOB_ONLY_POLICIES`` (block-git-worktree) hold only in a FlowTree job
-session, so both CLI entry points go through ``decide_for_session``,
-which allows them in an interactive one; see agent_session.py.
+``decide`` answers whether a command matches a policy. Both CLI entry
+points go through ``decide_for_session``, which allows a policy in
+``JOB_ONLY_POLICIES`` outside a FlowTree job (see agent_session.py). That set
+is empty: block-git-worktree holds in every session, since a session's hooks
+guard only the working tree it was started in.
 
 The decision logic is the simple pattern match that used to live in
 each of the three .sh scripts, centralized here so all six call sites
@@ -120,6 +121,9 @@ SHELL_INVOKERS = frozenset({"bash", "sh", "zsh", "ksh", "dash", "eval"})
 # legitimate caller writes, and the guard fails closed.
 MAX_NESTING_DEPTH = 3
 
+# Shell options whose value is the next argument, ahead of the command string.
+SHELL_OPTS_WITH_ARG = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+
 
 BLOCK_GIT_COMMIT_REASON = (
     "BLOCKED: git commit is not permitted for agents.\n"
@@ -128,9 +132,10 @@ BLOCK_GIT_COMMIT_REASON = (
 )
 
 BLOCK_GIT_WORKTREE_REASON = (
-    "BLOCKED: 'git worktree add' is not permitted in a FlowTree job.\n"
-    "The harness stages, commits and pushes only the job's own working tree; work done\n"
-    "in another worktree is lost when the job ends. Make every change in this tree.\n"
+    "BLOCKED: 'git worktree add' is not permitted in any session.\n"
+    "A session's hooks are loaded from, and check, only the working tree it was started in,\n"
+    "so work in another worktree escapes them; in a FlowTree job it is also lost when the job\n"
+    "ends. Make every change in this tree, and check another branch out here to work on it.\n"
     "Read-only 'git worktree list' is allowed. See CLAUDE.md.\n"
 )
 
@@ -204,7 +209,7 @@ _PROTECTED_REMOTE_REF = re.compile(
 
 # git global options that consume the following token as their value, so the
 # subcommand scanner can skip them to find the real subcommand.
-_GIT_GLOBAL_OPTS_WITH_ARG = {
+GIT_GLOBAL_OPTS_WITH_ARG = {
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
 }
 
@@ -261,7 +266,7 @@ def _git_calls(segment):
             j = i + 1
             while j < len(tokens):
                 token = tokens[j]
-                if token in _GIT_GLOBAL_OPTS_WITH_ARG:
+                if token in GIT_GLOBAL_OPTS_WITH_ARG:
                     j += 2
                     continue
                 if token.startswith("-"):
@@ -282,18 +287,72 @@ def _nested_invocation_runs(tokens, verb, fallback, follow, depth):
     ``bash -c "<command>"`` hands its argument to a shell, so the argument
     has to be examined as a command in its own right. Without this,
     narrowing the outer match to command position would open an evasion
-    the previous substring match happened to close.
+    the previous substring match happened to close. ``eval`` joins all of
+    its arguments, up to the end of its simple command, into the script it
+    runs, so ``eval git commit -m x`` is read as ``git commit -m x``.
     """
     for i, token in enumerate(tokens):
-        if token.rsplit("/", 1)[-1] not in SHELL_INVOKERS:
+        invoker = token.rsplit("/", 1)[-1]
+        if invoker not in SHELL_INVOKERS:
             continue
-        for arg in tokens[i + 1:]:
-            if arg.startswith("-"):
-                continue
-            # Only the first non-option argument is the command string;
-            # anything after it is that command's own argv.
-            return git_subcommand_invoked(arg, verb, fallback, follow, depth + 1)
+        if invoker == "eval":
+            words = []
+            for word in tokens[i + 1:]:
+                if word in _SHELL_SEPARATOR_TOKENS:
+                    break
+                words.append(word)
+            words = words[1:] if words[:1] == ["--"] else words
+            script = " ".join(words) if words else None
+        else:
+            script = shell_script_argument(tokens[i + 1:])
+        if script is not None and git_subcommand_invoked(script, verb, fallback, follow, depth + 1):
+            return True
     return False
+
+
+def shell_script_argument(args):
+    """The command string a shell invoker given ``args`` runs, or None when it has none.
+
+    That is the first argument that is not an option. Options are skipped
+    together with the value of those that take one (``-o pipefail``,
+    ``+O extglob``, ``--rcfile file``, and a cluster ending in one of them such
+    as ``-euo pipefail``), so the value is never mistaken for the script.
+    ``--`` and a lone ``-`` end the options. Whether that argument is a command
+    string or the name of a script file is :func:`shell_runs_command_string`.
+    """
+    index, _ = _shell_operand(args)
+    return args[index] if index < len(args) else None
+
+
+def shell_runs_command_string(args):
+    """Whether a shell invoker given ``args`` runs its operand as a command string (``-c``).
+
+    Without ``-c`` among its options, the operand :func:`shell_script_argument`
+    returns is the name of a script file the shell reads and runs.
+    """
+    return _shell_operand(args)[1]
+
+
+def _shell_operand(args):
+    """``(index, command_string)``: where the operand of a shell invoker given ``args`` is, and
+    whether ``-c`` was among the options before it.
+
+    ``index`` is ``len(args)`` when there is no operand.
+    """
+    index = 0
+    command_string = False
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--", "-"):
+            return index + 1, command_string
+        if not arg or arg[0] not in "-+":
+            return index, command_string
+        if arg[0] == "-" and not arg.startswith("--") and "c" in arg[1:]:
+            command_string = True
+        if arg in SHELL_OPTS_WITH_ARG or (not arg.startswith("--") and arg[-1] in "oO"):
+            index += 1
+        index += 1
+    return min(index, len(args)), command_string
 
 
 def git_subcommand_invoked(command, verb, fallback, follow=None, depth=0):
@@ -429,7 +488,7 @@ def _tokens_run_git_verb(tokens, verbs, follow):
             j = i + 1
             while j < len(tokens):
                 candidate = tokens[j]
-                if candidate in _GIT_GLOBAL_OPTS_WITH_ARG:
+                if candidate in GIT_GLOBAL_OPTS_WITH_ARG:
                     j += 2
                     continue
                 if candidate.startswith("-"):
@@ -585,9 +644,8 @@ POLICIES = {
 }
 
 # Policies that hold only in a FlowTree job session (see agent_session.py).
-# An interactive session may create worktrees; a job may not, because the
-# harness captures nothing outside the job's own working tree.
-JOB_ONLY_POLICIES = frozenset({"block-git-worktree"})
+# None do: block-git-worktree holds in interactive sessions too.
+JOB_ONLY_POLICIES = frozenset()
 
 _ALLOW = {"action": "allow", "reason": "", "context": "", "stderr": ""}
 

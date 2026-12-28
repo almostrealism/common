@@ -206,13 +206,14 @@ public class CollectionPermute
 
 	/**
 	 * Returns the permutation by the inverse order applied to {@code values}, which
-	 * restores the dimension order of this permutation's input.
+	 * restores the dimension order of this permutation's input: the transpose of a
+	 * permutation is its inverse.
 	 *
 	 * @param values a producer in the shape of this permutation's output
 	 * @return {@code values} in the shape and dimension order of the input
 	 */
 	@Override
-	protected CollectionProducer inverseProjection(Producer<PackedCollection> values) {
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
 		int[] inverse = new int[order.length];
 		for (int i = 0; i < order.length; i++) {
 			inverse[order[i]] = i;

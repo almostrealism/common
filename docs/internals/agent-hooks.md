@@ -116,6 +116,31 @@ has to fix the branch before it can do anything else. A detached HEAD, a branch 
 upstream or a local one, and a directory that is not a repository are allowed; the check
 fails open on anything it cannot read.
 
+## pom.xml structure and the `structure/` branch
+
+`block-pom-write.sh` (Write, Edit, MultiEdit; core `pom_structure_check.py`) refuses a
+`pom.xml` change whose added or removed lines open or close a `<dependency>`,
+`<dependencies>` or `<dependencyManagement>` element or touch a `<module>`, `<modules>` or
+`<parent>` element, unless the repository holding that pom is on a branch whose name starts
+with `structure/`. Versions, properties, group and artifact ids, exclusions and plugin
+configuration pass on every branch. The branch is read from the pom's own repository
+(`git symbolic-ref` from the nearest existing directory), so a job's checkout and a
+dependent repository beside it are each judged by their own branch, and a pom that does not
+exist yet by the repository it is written into. A detached HEAD, a path in no repository or
+a git that cannot run leaves the branch unknown, and the structural edit is refused.
+
+A shell command reaches no edit hook, so `check-source-writes.sh` (PostToolUse, Bash) runs
+the same classifier over every `pom.xml` that differs from HEAD after the command and
+reports a structural change on a non-`structure/` branch. It reports rather than blocks: it
+runs after the fact. CI (`check-pom-structure.sh` in the `changes` job) and the harness's
+`MavenDependencyProtectionRule` are the backstops, with the same `structure/` exemption.
+The opencode adapter has no plugin for this rule.
+
+A `structure/` branch may also carry the code changes its structural change requires; it
+does not unlock CI files (only `ci/` does), and the owner reviews it like any other branch.
+Tests: `.claude/hooks/lib/test_pom_structure_check.py` (hook and shell-write routes) and
+`tools/tests/test_pom_structure_lock.py` (the CI step).
+
 ## The memory reminder
 
 `memory-reminder.sh` / `memory-reminder.ts` (core `memory_reminder_check.py`) nudge an
@@ -241,7 +266,12 @@ enforce this, sharing one implementation of the candidate search,
   every changed file that refers to any type the refused file declares, transitively — and
   refuses every changed Java file when the search could not run, which also makes the job
   `DEGRADED` with the reason. The review prompt asks of every new type whether it should
-  exist before asking whether it is correct.
+  exist before asking whether it is correct. A repository that builds on the framework
+  carries no copy of the search. Its jobs are audited with the copy that the framework
+  checkout beside it (the job's dependent checkout) carries at its merge-base, run against
+  the consumer's own tree, so such a repository gets this audit without copying the
+  library or registering the hook. See `flowtree/runtime/docs/coding-agent.md` ("The
+  New-Type Audit").
 
 `python3 .claude/hooks/lib/type_equivalence.py calibrate --root . [PREFIX...]` treats every
 existing type under the prefixes as if it were new and reports how many would block. The

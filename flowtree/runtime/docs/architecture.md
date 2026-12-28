@@ -119,7 +119,7 @@ Job (interface)
  |               overrides: createEvent() -> returns a populated CodingAgentJobEvent
  |               |
  |               +-- ClaudeCodeJob.Factory (static inner class)
- |                       extends: AbstractJobFactory
+ |                       extends: GitManagedJobFactory
  |                       holds: List<String> prompts
  |                       produces: ClaudeCodeJob instances via nextJob()
  |
@@ -128,7 +128,10 @@ Job (interface)
 
 AbstractJobFactory
  |
- +-- ClaudeCodeJob.Factory
+ +-- GitManagedJobFactory (abstract)
+         |
+         +-- ClaudeCodeJob.Factory
+         +-- ShellCommandJob.Factory
 ```
 
 ### Helper Classes
@@ -424,7 +427,9 @@ build upon:
 
 ### ClaudeCodeJob.Factory
 
-The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
+The `ClaudeCodeJob.Factory` extends `GitManagedJobFactory` (an `AbstractJobFactory` that holds the
+repository, target branch, working directories and workstream URL of any git-managed job, shared
+with the shell-command job's factory) and adds:
 
 - **Prompt list storage** -- Prompts are joined with the `;;PROMPT;;` separator, Base64-encoded,
   and stored under the `"prompts"` property key. On the receiving side, `getPrompts()` decodes
@@ -439,10 +444,10 @@ The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
   parent's property map (via `super.set()`) and populates the factory's typed fields. This
   ensures the value is available both for re-serialization and for typed access.
 
-- **Task ID persistence** -- The factory generates a random task ID in its constructor and
-  stores it under the `"factoryTaskId"` property key. This is necessary because
-  `AbstractJobFactory.encode()` does not serialize the `taskId` field -- it only serializes
-  the properties map. Without this, a deserialized factory would receive a new random ID.
+- **Task ID persistence** -- The factory generates a random task ID in its constructor, and
+  `AbstractJobFactory` keeps it in the properties map under the `"factoryTaskId"` key. The ID
+  is therefore encoded with the other properties, and decoding restores it in place of the ID
+  the receiving instance generated.
 
 ```java
 public Job nextJob() {
@@ -1065,7 +1070,12 @@ consulted to determine which servers are enabled.
 3. Read `.claude/settings.json` to get the `enabledMcpjsonServers` list.
 4. Filter out the `ar-manager` server (it is always handled separately as the centralized HTTP entry).
 5. Filter out any servers already covered by centralized or pushed configs.
-6. Return the remaining servers.
+6. Expand the `${NAME}` and `${NAME:-default}` references in each source path against the
+   environment and the job's dependent checkout variables, so a server that ships in a
+   dependent repository resolves to the job's checkout of it. A server whose source names a
+   variable that is neither set nor given a default is skipped with a warning (see
+   [Servers That Ship in a Dependent Repository](configuration.md#servers-that-ship-in-a-dependent-repository)).
+7. Return the remaining servers.
 
 For each discovered project server, `McpToolDiscovery.discoverToolNames()` parses the
 Python source file to extract the tool function names, so they can be added to the

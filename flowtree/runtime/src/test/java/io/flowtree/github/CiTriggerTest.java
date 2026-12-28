@@ -170,6 +170,24 @@ public class CiTriggerTest extends TestSuiteBase {
         assertEquals(2, github.deployments.size());
     }
 
+    /**
+     * A start for an expected head deploys only while the branch head is still
+     * that commit, compared without regard to case; once a newer commit replaced
+     * it nothing is deployed and the outcome is {@code SUPERSEDED}.
+     */
+    @Test(timeout = 30000)
+    public void anExpectedHeadThatMovedStartsNothing() {
+        CiTrigger trigger = CiTrigger.parse("deployment:test");
+
+        assertEquals(CiTrigger.Outcome.SUPERSEDED,
+                trigger.start(handler, "acme/app", "feature/x", null, "older0", "tok"));
+        assertEquals("nothing is deployed for the newer head", 0, github.deployments.size());
+
+        assertEquals(CiTrigger.Outcome.STARTED,
+                trigger.start(handler, "acme/app", "feature/x", null, "ABC123", "tok"));
+        assertEquals(1, github.deployments.size());
+    }
+
     /** A deployment to another environment does not count as this trigger having started. */
     @Test(timeout = 30000)
     public void deploymentToAnotherEnvironmentDoesNotCount() {
@@ -178,6 +196,30 @@ public class CiTriggerTest extends TestSuiteBase {
         assertEquals(CiTrigger.Outcome.STARTED,
                 CiTrigger.parse("deployment:test").start(handler, "acme/app", "feature/x", "tok"));
         assertEquals(2, github.deployments.size());
+    }
+
+    /**
+     * A deployment tested against companion heads records them as its task and
+     * counts as started only for the same companions: a repeat for the same
+     * pair starts nothing, but when only a companion moves the unchanged head
+     * is deployed again for the new pair.
+     */
+    @Test(timeout = 30000)
+    public void deploymentStartsAgainWhenOnlyACompanionMoves() {
+        CiTrigger trigger = CiTrigger.parse("deployment:test");
+
+        assertEquals(CiTrigger.Outcome.STARTED,
+                trigger.start(handler, "acme/app", "feature/x", "acme/lib@111", "tok"));
+        assertEquals("deploy:acme/lib@111", github.deployments.get(0).path("task").asText());
+        assertEquals(CiTrigger.Outcome.ALREADY_STARTED,
+                trigger.start(handler, "acme/app", "feature/x", "acme/lib@111", "tok"));
+        assertEquals("no second deployment for the same pair", 1, github.deployments.size());
+
+        assertEquals(CiTrigger.Outcome.STARTED,
+                trigger.start(handler, "acme/app", "feature/x", "acme/lib@222", "tok"));
+        assertEquals(2, github.deployments.size());
+        assertEquals("abc123", github.deployments.get(1).path("sha").asText());
+        assertEquals("deploy:acme/lib@222", github.deployments.get(1).path("task").asText());
     }
 
     /** A workflow trigger dispatches on the branch once, and not when the commit already has a run. */
@@ -348,17 +390,24 @@ public class CiTriggerTest extends TestSuiteBase {
             }
         }
 
-        /** Lists the stored deployments matching the {@code sha} and {@code environment} query. */
+        /**
+         * Lists the stored deployments matching the {@code sha} and
+         * {@code environment} query and, when given, the {@code task}; a
+         * deployment created without a task has GitHub's default, {@code deploy}.
+         */
         private String deploymentsMatching(String query) {
             String sha = null;
             String environment = null;
+            String task = null;
             for (String p : query.split("&")) {
                 if (p.startsWith("sha=")) sha = p.substring(4);
                 if (p.startsWith("environment=")) environment = p.substring(12);
+                if (p.startsWith("task=")) task = p.substring(5);
             }
             List<String> matching = new ArrayList<>();
             for (JsonNode d : deployments) {
-                if (d.path("sha").asText().equals(sha) && d.path("environment").asText().equals(environment)) {
+                if (d.path("sha").asText().equals(sha) && d.path("environment").asText().equals(environment)
+                        && (task == null || d.path("task").asText("deploy").equals(task))) {
                     matching.add("{\"sha\":\"" + sha + "\"}");
                 }
             }

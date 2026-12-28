@@ -42,6 +42,8 @@ def workspace_update_config(
     new_id: str = "",
     slack_team_id: str = server._WORKSPACE_UNSET,
     slack_workspace_id: str = "",
+    syndication_daily_limit: int = -1,
+    syndication_enabled: str = "",
     # Removed legacy config parameters — see server._reject_removed_config_params.
     # Untyped so they stay out of the declared tool schema while still being
     # captured here for a clear rejection error.
@@ -128,12 +130,23 @@ def workspace_update_config(
             name is still declared so passing it is answered with that
             correction: an undeclared parameter is dropped silently, which
             would look like a workspace that took effect.
+        syndication_daily_limit: Most job summaries syndicated into the
+            workspace's FlowTree memory channels (not Slack channels) per
+            UTC day; further jobs are skipped and one alert is raised. ``-1``
+            (the default) leaves it unchanged; ``0`` syndicates nothing.
+        syndication_enabled: ``"true"`` or ``"false"``: the workspace-wide
+            switch for job syndication, effective without a restart. Empty
+            leaves it unchanged.
 
     Returns:
         dict with ``ok=True`` and the updated workspace fields, or
         ``ok=False`` with an error.
     """
     server._require_scope("write")
+    server._require_person(
+        "workspace_update_config",
+        "a workspace's configuration applies to every job in it, so the"
+        " operator changes it.")
     # Resolve the workspace identifier, accepting the legacy alias.
     if slack_workspace_id:
         return {
@@ -167,6 +180,9 @@ def workspace_update_config(
     )
     if err:
         return err
+    # A workspace-scoped token may change only its own workspace, as with
+    # workspace_get_config; the check precedes any controller round-trip.
+    server._require_workspace(workspace_id)
     parsed_default_phase_config, default_pc_err = server._parse_default_phase_config_json(default_phase_config)
     if default_pc_err:
         return default_pc_err
@@ -190,6 +206,14 @@ def workspace_update_config(
         payload["defaultPhaseConfig"] = parsed_default_phase_config
     if parsed_phase_configs is not None:
         payload["phaseConfigs"] = parsed_phase_configs
+    if syndication_daily_limit < -1:
+        return {"ok": False, "error": "syndication_daily_limit must be -1 (unchanged) or >= 0"}
+    if syndication_daily_limit >= 0:
+        payload["syndicationDailyLimit"] = syndication_daily_limit
+    if syndication_enabled not in ("", "true", "false"):
+        return {"ok": False, "error": "syndication_enabled must be 'true', 'false' or empty"}
+    if syndication_enabled:
+        payload["syndicationEnabled"] = syndication_enabled == "true"
 
     if not payload:
         return {
@@ -372,9 +396,11 @@ def workspace_secret_render_file(
 
     The file lands on the machine that runs ar-manager — the result names
     it in ``host`` — which is the caller's machine only when they are the
-    same. Coding-agent jobs are not granted this tool for that reason:
-    inside a job, render credentials with the ``ar-secrets`` MCP server's
-    ``secret_render_file``, which writes into the job's own filesystem.
+    same. Coding-agent jobs are not granted this tool for that reason, and a
+    job's token is refused here as well: inside a job, render credentials
+    with the ``ar-secrets`` MCP server's ``secret_render_file``, which writes
+    into the job's own filesystem. Because the call writes a file on the
+    ar-manager host, the token needs the ``write`` scope as well as ``read``.
 
     Args:
         workstream_id: The workstream whose workspace owns the secret.
@@ -388,6 +414,12 @@ def workspace_secret_render_file(
         error. The rendered content is never included in the response.
     """
     server._require_scope("read")
+    server._require_scope("write")
+    server._require_person(
+        "workspace_secret_render_file",
+        "it writes on the ar-manager host; inside a job, use the ar-secrets"
+        " server's secret_render_file, which writes into the job's own"
+        " filesystem.")
     server._require_workstream_in_scope(workstream_id)
     # Deliberately omit template from audit log — it may contain partial secrets
     # or structural hints. Log only identifying metadata.

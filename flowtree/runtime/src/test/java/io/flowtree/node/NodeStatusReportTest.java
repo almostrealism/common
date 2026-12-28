@@ -25,7 +25,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Verifies the wire encoding, decoding, and JSON rendering of {@link NodeStatusReport}: the
@@ -340,5 +342,64 @@ public class NodeStatusReportTest extends TestSuiteBase {
 		Assert.assertFalse("the address is populated", json.get("address").asText().isEmpty());
 		Assert.assertTrue("the reported busy flag is merged in", json.get("busy").asBoolean());
 		Assert.assertEquals("linux", json.get("labels").get("platform").asText());
+	}
+
+	/**
+	 * A worker's free and total slots and the jobs it holds round-trip through the status
+	 * payload, so the controller can tell whether it is busy and what it holds.
+	 */
+	@Test(timeout = 10000)
+	public void slotsAndHeldJobsRoundTrip() {
+		Map<String, String> labels = new LinkedHashMap<>();
+		labels.put("platform", "linux");
+		NodeStatusReport report = new NodeStatusReport(true, labels, 1, 3,
+				List.of("job-a", "job-b"));
+
+		String fields = report.encode();
+		Assert.assertEquals("busy:true;labels:platform=linux;slots:1/3;jobs:job-a,job-b", fields);
+
+		NodeStatusReport parsed = NodeStatusReport.parse("jobtime:0.0;" + fields);
+		Assert.assertEquals(Integer.valueOf(1), parsed.freeSlots());
+		Assert.assertEquals(Integer.valueOf(3), parsed.totalSlots());
+		Assert.assertEquals(Set.of("job-a", "job-b"), parsed.heldJobs());
+		Assert.assertEquals(Boolean.TRUE, parsed.hasFreeSlot());
+		Assert.assertTrue(NodeStatusReport.isReportField("slots:1/3"));
+		Assert.assertTrue(NodeStatusReport.isReportField("jobs:job-a"));
+	}
+
+	/**
+	 * An empty job list is known to be empty, unlike a report without the field; a job id the
+	 * format cannot carry makes the whole list unknown rather than silently short; and a garbled
+	 * slots field is unknown rather than read as zero free slots.
+	 */
+	@Test(timeout = 10000)
+	public void heldJobsAndSlotsDistinguishEmptyFromUnknown() {
+		NodeStatusReport empty = NodeStatusReport.parse("busy:false;jobs:");
+		Assert.assertNotNull(empty.heldJobs());
+		Assert.assertTrue(empty.heldJobs().isEmpty());
+		Assert.assertNull("no jobs field means unknown",
+				NodeStatusReport.parse("busy:false").heldJobs());
+
+		String unencodable = new NodeStatusReport(false, null, 1, 1,
+				List.of("ok", "bad,id")).encode();
+		Assert.assertFalse("an unencodable id withholds the list", unencodable.contains("jobs:"));
+
+		NodeStatusReport garbled = NodeStatusReport.parse("busy:true;slots:x/2");
+		Assert.assertNull(garbled.freeSlots());
+		Assert.assertEquals("without slots, the busy flag decides", Boolean.FALSE, garbled.hasFreeSlot());
+		Assert.assertNull(NodeStatusReport.unknown().hasFreeSlot());
+	}
+
+	/** The JSON rendering carries the slots and held jobs, as null when unknown. */
+	@Test(timeout = 10000)
+	public void toJsonRendersSlotsAndHeldJobs() {
+		ObjectNode known = new NodeStatusReport(false, null, 0, 2, List.of("j1")).toJson();
+		Assert.assertEquals(0, known.get("freeSlots").asInt());
+		Assert.assertEquals(2, known.get("slots").asInt());
+		Assert.assertEquals("j1", known.get("heldJobs").get(0).asText());
+
+		ObjectNode unknown = NodeStatusReport.unknown().toJson();
+		Assert.assertTrue(unknown.get("freeSlots").isNull());
+		Assert.assertTrue(unknown.get("heldJobs").isNull());
 	}
 }

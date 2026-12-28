@@ -29,8 +29,10 @@
  *
  * Each accum adds its stage's output to the residual stream the stage read, so both stages see
  * a normalized copy of the stream (pre-norm) while the stream itself is never normalized in
- * place. The three layers differ only in which attention layer the first stage uses; dim is
- * heads * head_size throughout.
+ * place. The first three layers differ only in which attention layer the first stage uses; dim is
+ * heads * head_size throughout. The fourth, transformer_qk_norm_mixture, replaces the
+ * feed-forward network with a mixture of experts, and allows a stream narrower or wider than its
+ * attention (see the note on width in attention.pdsl).
  */
 
 import "/pdsl/attention.pdsl"
@@ -89,6 +91,46 @@ layer transformer_qk_norm(heads: int, kv_heads: int, head_size: int,
     // Residual feed-forward.
     accum {
         swiglu_ffn(rms_ffn_weight, w1, w2, w3, epsilon)
+    }
+}
+
+/**
+ * Transformer layer with QK-norm attention and a sparse mixture of SwiGLU experts in place of the
+ * feed-forward network (Qwen3 mixture-of-experts): [1, dim] -> [1, dim].
+ *
+ *   accum   attention_qk_norm(...)       no projection biases                         [1, dim]
+ *   accum   rmsnorm(rms_ffn_weight)                                                  [1, dim]
+ *           mixture experts by router    the k highest-scoring experts, each a swiglu
+ *                                        over the normalized stream, summed with their
+ *                                        softmax gates                                [1, dim]
+ *
+ * router is the [experts, dim] router projection and experts the group of experts, each holding
+ * gate_proj.weight, up_proj.weight and down_proj.weight. renormalize chooses whether the gates are
+ * a softmax over the chosen k (Qwen3's norm_topk_prob) or the chosen entries of a softmax over all
+ * experts. There is no annotation: dim need not be heads * head_size, and the layer is built for
+ * the stream it is placed on.
+ */
+layer transformer_qk_norm_mixture(heads: int, kv_heads: int, head_size: int,
+                                  rms_att_weight: weight,
+                                  wq: weight, wk: weight, wv: weight, wo: weight,
+                                  qk_norm_q: weight, qk_norm_k: weight,
+                                  freq_cis: weight, position: scalar,
+                                  rms_ffn_weight: weight, router: weight, experts: checkpoint,
+                                  k: int, renormalize: bool,
+                                  epsilon: float, key_cache: weight, value_cache: weight) {
+    // Residual self-attention with QK-norm.
+    accum {
+        attention_qk_norm(heads, kv_heads, head_size, rms_att_weight, wq, wk, wv, wo,
+                          null, null, null, qk_norm_q, qk_norm_k, freq_cis, position, epsilon,
+                          key_cache, value_cache)
+    }
+
+    // Residual mixture of experts over the normalized stream.
+    accum {
+        rmsnorm(rms_ffn_weight, epsilon)
+        mixture experts as expert by top_k_router(router, k, renormalize) {
+            swiglu(expert.gate_proj.weight, expert.down_proj.weight, expert.up_proj.weight)
+        }
     }
 }
 

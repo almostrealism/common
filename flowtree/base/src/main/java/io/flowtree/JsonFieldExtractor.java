@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -205,6 +206,22 @@ public final class JsonFieldExtractor {
 	}
 
 	/**
+	 * Extracts a string field that names something, where an empty value names
+	 * nothing: an empty string reads as absent, exactly like a missing field or
+	 * an explicit {@code null}, so every consumer of the value sees one form of
+	 * "not given" and applies its default.
+	 *
+	 * @param json  the JSON string
+	 * @param field the field name
+	 * @return the non-empty string value, or {@code null} when the field is
+	 *         absent, {@code null} or empty
+	 */
+	public static String extractNonEmptyString(String json, String field) {
+		String value = extractString(json, field);
+		return value == null || value.isEmpty() ? null : value;
+	}
+
+	/**
 	 * Extracts a string field from a JSON object, rejecting a value that is not
 	 * a JSON string.
 	 *
@@ -249,6 +266,24 @@ public final class JsonFieldExtractor {
 
 		String rest = json.substring(colonPos + 1).trim();
 		return rest.startsWith("true");
+	}
+
+	/**
+	 * Passes a boolean field to {@code action} when the field is present, and does nothing
+	 * otherwise. This is how a request applies an optional override: presence decides, so an
+	 * explicit {@code false} is applied while an absent field leaves the default untouched.
+	 *
+	 * <p>Presence and value are both read from the top-level object, as
+	 * {@link #getBoolean(String, String, boolean)} reads them, so a same-named key nested in
+	 * another field neither marks the override nor supplies its value. A present value that is
+	 * not a JSON boolean is applied as {@code false}.</p>
+	 *
+	 * @param json   the JSON string
+	 * @param field  the field name
+	 * @param action receives the field's value when it is present
+	 */
+	public static void ifBooleanPresent(String json, String field, Consumer<Boolean> action) {
+		if (hasField(json, field)) action.accept(getBoolean(json, field, false));
 	}
 
 	/**
@@ -850,19 +885,27 @@ public final class JsonFieldExtractor {
 	 * short at the {@code E}. Exponent characters are accepted only after the
 	 * number has started.</p>
 	 *
+	 * <p>Only the field's own value is read: the number must start at the
+	 * beginning of {@code rest}, or just inside the opening quote of a numeric
+	 * string, and the scan ends at the first character that cannot continue it.
+	 * A value that is not a number ({@code null}, a boolean, a non-numeric
+	 * string) yields an empty string, so the caller returns its "not found"
+	 * default instead of a number read from a later field.</p>
+	 *
 	 * @param rest         the string to extract from (already trimmed after the colon)
 	 * @param allowDecimal whether to include decimal point and exponent characters
-	 * @return the extracted numeric string
+	 * @return the extracted numeric string, empty when the value is not a number
 	 */
 	private static String extractNumericString(String rest, boolean allowDecimal) {
 		StringBuilder numStr = new StringBuilder();
-		for (int i = 0; i < rest.length(); i++) {
+		int start = rest.startsWith("\"") ? 1 : 0;
+		for (int i = start; i < rest.length(); i++) {
 			char c = rest.charAt(i);
 			boolean exponent = allowDecimal && numStr.length() > 0
 					&& (c == 'e' || c == 'E' || c == '+');
 			if (c == '-' || (c >= '0' && c <= '9') || (allowDecimal && c == '.') || exponent) {
 				numStr.append(c);
-			} else if (numStr.length() > 0) {
+			} else {
 				break;
 			}
 		}

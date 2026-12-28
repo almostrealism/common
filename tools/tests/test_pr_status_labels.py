@@ -832,6 +832,11 @@ class FakeClient:
 
     get_all = labels.StatusClient.get_all
 
+    def graphql(self, query, variables):
+        """No review thread is waiting (test_pr_status_labels_threads.py covers some)."""
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False}, "nodes": []}}}}}
+
     def send(self, method, path, body=None):
         self.sent.append((method, path, body))
 
@@ -1414,8 +1419,9 @@ class GeneralizationTest(unittest.TestCase):
 
     GENERIC = labels.Config(
         workflow_file="", validate_submitters=(), test_submitters=(),
-        staged_request="", cap_status="", conflict_status="", all_checks="",
-        test_checks="", expect_test_run=False, plans_dir="")
+        staged_request="", cap_status="", conflict_status="",
+        dependent_status="", all_checks="", test_checks="",
+        expect_test_run=False, plans_dir="")
 
     def test_empty_submitters_never_report_an_agent_sent(self):
         state = labels.derive(

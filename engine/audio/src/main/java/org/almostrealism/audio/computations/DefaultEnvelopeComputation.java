@@ -21,7 +21,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
@@ -51,7 +50,7 @@ public class DefaultEnvelopeComputation extends CollectionProducerComputationBas
 		Scope<PackedCollection> scope = createScope(Scope::new);
 
 		Expression<Double> position = getArgument(1).valueAt(0);
-		Expression<Double> result = ((ArrayVariable) getOutputVariable()).valueAt(0);
+		Expression<Double> result = getOutputVariable().valueAt(0);
 
 		// result = (position > 1.0) ? 0 : (position < 0.1) ? position / 0.1 : cos(position * PI/2)
 		scope.assign(result,

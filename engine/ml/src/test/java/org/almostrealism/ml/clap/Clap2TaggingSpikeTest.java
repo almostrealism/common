@@ -16,10 +16,8 @@
 
 package org.almostrealism.ml.clap;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.CollectionProducer;
@@ -162,10 +160,10 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 	 * @return the manifest
 	 * @throws IOException if it cannot be read
 	 */
-	private JsonObject manifest() throws IOException {
+	private JsonNode manifest() throws IOException {
 		String text = new String(Files.readAllBytes(new File(REFERENCES, "manifest.json").toPath()),
 				StandardCharsets.UTF_8);
-		return JsonParser.parseString(text).getAsJsonObject();
+		return new ObjectMapper().readTree(text);
 	}
 
 	/**
@@ -174,15 +172,14 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 	 * @param manifest the manifest
 	 * @return the clips
 	 */
-	private List<Clip> clips(JsonObject manifest) {
+	private List<Clip> clips(JsonNode manifest) {
 		List<Clip> clips = new ArrayList<>();
-		for (JsonElement element : manifest.getAsJsonArray("clips")) {
-			JsonObject clip = element.getAsJsonObject();
+		for (JsonNode clip : manifest.required("clips")) {
 			Set<String> tags = new HashSet<>();
-			for (JsonElement tag : clip.getAsJsonArray("tags")) {
-				tags.add(tag.getAsString());
+			for (JsonNode tag : clip.required("tags")) {
+				tags.add(tag.asText());
 			}
-			clips.add(new Clip(clip.get("name").getAsString(), clip.get("kind").getAsString(), tags));
+			clips.add(new Clip(clip.required("name").asText(), clip.required("kind").asText(), tags));
 		}
 		return clips;
 	}
@@ -193,11 +190,10 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 	 * @param manifest the manifest
 	 * @return the labels
 	 */
-	private List<String> labels(JsonObject manifest) {
+	private List<String> labels(JsonNode manifest) {
 		List<String> labels = new ArrayList<>();
-		JsonArray tags = manifest.getAsJsonArray("tags");
-		for (JsonElement tag : tags) {
-			labels.add(tag.getAsJsonObject().get("label").getAsString());
+		for (JsonNode tag : manifest.required("tags")) {
+			labels.add(tag.required("label").asText());
 		}
 		return labels;
 	}
@@ -328,13 +324,13 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 	@Test(timeout = 2400000)
 	public void towersMatchReferenceAndTagTheProbeSet() throws IOException {
 		prepare("tagging_probe");
-		JsonObject manifest = manifest();
+		JsonNode manifest = manifest();
 		List<Clip> clips = clips(manifest);
 		List<String> labels = labels(manifest);
 		try (StateDictionary references = new StateDictionary(REFERENCES);
 			 Clap2 model = new Clap2(WEIGHTS, TEXT_LENGTH)) {
 			int width = model.getConfig().getEmbedDim();
-			log("checkpoint=" + manifest.get("repo").getAsString() + " audioWidth=" + model.getConfig().getAudioWidth()
+			log("checkpoint=" + manifest.required("repo").asText() + " audioWidth=" + model.getConfig().getAudioWidth()
 					+ " textWidth=" + model.getConfig().getTextWidth() + " embedDim=" + width);
 
 			CollectionProducer[] tagRows = new CollectionProducer[labels.size()];
@@ -435,7 +431,7 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 	public void deviceMemoryBesideSameEncoder() throws IOException {
 		prepare("device_memory");
 		requireLocalResource("SAME-S weights", "AR_SAME_WEIGHTS", SAME_WEIGHTS != null && new File(SAME_WEIGHTS).isDirectory());
-		JsonObject manifest = manifest();
+		JsonNode manifest = manifest();
 		StateDictionary references = new StateDictionary(REFERENCES);
 		StateDictionary sameWeights = null;
 		CompiledModel sameEncoder = null;
@@ -470,7 +466,7 @@ public class Clap2TaggingSpikeTest extends TestSuiteBase implements AttentionFea
 			model.similarity(cp(audio), cp(text)).evaluate();
 			long afterScore = allocatedDeviceBytes();
 
-			log("checkpoint=" + manifest.get("repo").getAsString());
+			log("checkpoint=" + manifest.required("repo").asText());
 			log("audioWeightBytes=" + weightBytes(clapWeights, "audio.") + " textWeightBytes=" + weightBytes(clapWeights, "text."));
 			log("baselineBytes=" + baseline + " sameBytes=" + (afterSame - baseline));
 			log("clapTextTowerBytes=" + (afterText - afterSame) + " clapAudioTowerBytes=" + (afterAudio - afterText)

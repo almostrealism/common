@@ -892,12 +892,12 @@ def analyze_command(command, ctx, depth=0):
             for group in subshells[shared:]:
                 open_groups.append((group, cwd))
             _check_redirect_targets(redirects, cwd)
-            if not argv:
-                # A redirection-only command (`> /Volumes/USB/out`): its target
-                # has just been checked and there is no program to dispatch.
-                continue
-            if os.path.basename(argv[0]) in ("cd", "pushd"):
-                cwd = _follow_cd(argv, cwd)
+            if not argv or os.path.basename(argv[0]) in ("cd", "pushd"):
+                # No program to dispatch, but the shell still writes each
+                # redirection target, so a later ssh must see it as a config write.
+                writes.extend((target, cwd) for target in redirects)
+                if argv:
+                    cwd = _follow_cd(argv, cwd)
                 continue
             own_writes = tuple((target, cwd) for target in redirects)
             ssh_ctx = ctx.for_ssh_line(cwd, frozenset(env_names), frozenset(hashed),

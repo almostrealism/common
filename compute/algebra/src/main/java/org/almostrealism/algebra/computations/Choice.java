@@ -110,6 +110,20 @@ public class Choice extends TraversableExpressionComputation {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A choice does not materialise its options: its expression reads the decision value once,
+	 * scales and floors it to a single index, and performs one indexed read into the choices (see
+	 * {@link #getExpression(TraversableExpression...)}). It emits exactly its two operand children
+	 * verbatim &mdash; the decision and the gathered choice &mdash; so the width is {@code 2},
+	 * independent of {@code choiceCount}; the options are selected by index, not enumerated.</p>
+	 */
+	@Override
+	public long getExpansionWidth() {
+		return 2;
+	}
+
+	/**
 	 * Creates a new {@link Choice} over the given children, which the optimizer
 	 * supplies in the same order as this computation's inputs.
 	 *

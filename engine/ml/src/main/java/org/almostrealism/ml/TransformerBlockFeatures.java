@@ -21,9 +21,11 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.WeightGroup;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -76,6 +78,14 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 	 * normalization family and conditioning it is asked for.
 	 */
 	String FEED_FORWARD_SUBLAYER_LAYER = "feed_forward_sublayer";
+
+	/**
+	 * Classpath location of the asset describing decoder layers that process a whole sequence in one
+	 * pass under a causal mask, the full-sequence counterparts of the one-token layers of
+	 * {@link #TRANSFORMER_ASSET}. Its {@code sequence_transformer_qk_norm_mixture} layer is what
+	 * {@link #sequenceMixtureDecoderLayer} builds.
+	 */
+	String SEQUENCE_TRANSFORMER_ASSET = "/pdsl/sequence_transformer.pdsl";
 
 	/**
 	 * Classpath location of the asset describing the pre-norm residual cross-attention sub-layer. Its
@@ -868,5 +878,82 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 
 		return transformerBlockStack(blockShape, selfAttentionSublayer, crossAttentionSublayer,
 				localConditioning, feedForwardSublayer);
+	}
+
+	/**
+	 * Builds one mixture-of-experts decoder layer of a Qwen3-style checkpoint for a whole sequence:
+	 * the {@code sequence_transformer_qk_norm_mixture} layer of {@link #SEQUENCE_TRANSFORMER_ASSET},
+	 * which computes for every position of a {@code [1, seqLen, dim]} sequence at once, under a causal
+	 * mask, what the one-token layer of {@code /pdsl/qwen3_moe.pdsl} computes for one position from
+	 * its caches. This is the form a decoder is trained in.
+	 *
+	 * <p>The query, key, value and output projections are built with {@code projectionFactory} (the
+	 * first three as {@link AdapterConfig.TargetLayer#SELF_ATTENTION_QKV}, the last as
+	 * {@link AdapterConfig.TargetLayer#SELF_ATTENTION_OUT}), so a
+	 * {@link org.almostrealism.layers.LoRAProjectionFactory} wraps them with low-rank adapters. The
+	 * mixture routes every position to its own {@code expertsPerToken} experts and applies the
+	 * experts grouped by expert, each read once and weighed per position by its gate; the gates are
+	 * constants of the backward pass, so the router receives no gradient (see
+	 * {@link org.almostrealism.layers.SequenceTopKRoutingBlock}).</p>
+	 *
+	 * <p>{@code layer} holds one decoder layer of the checkpoint under the names
+	 * {@code /pdsl/qwen3_moe.pdsl} reads: {@code input_layernorm.weight},
+	 * {@code self_attn.q_proj.weight}, {@code self_attn.k_proj.weight}, {@code self_attn.v_proj.weight},
+	 * {@code self_attn.o_proj.weight}, {@code self_attn.q_norm.weight}, {@code self_attn.k_norm.weight},
+	 * {@code post_attention_layernorm.weight}, {@code mlp.gate.weight} and the group
+	 * {@code mlp.experts}, each of whose members holds {@code gate_proj.weight},
+	 * {@code up_proj.weight} and {@code down_proj.weight}.</p>
+	 *
+	 * @param seqLen            the number of positions of the sequence
+	 * @param heads             the number of query heads
+	 * @param kvHeads           the number of key/value heads, dividing {@code heads}
+	 * @param headSize          the width of each head
+	 * @param expertsPerToken   how many experts each position is routed to
+	 * @param renormalize       whether the gates are normalized over each position's chosen experts
+	 * @param epsilon           the epsilon of every RMSNorm of the layer
+	 * @param ropeTheta         the base of the rotary embedding's frequencies
+	 * @param layer             the weights of the decoder layer
+	 * @param projectionFactory the factory of the attention's projection layers
+	 * @return the decoder layer, {@code [1, seqLen, dim] -> [1, seqLen, dim]}
+	 * @throws IllegalArgumentException if a weight the layer needs is missing
+	 */
+	default Block sequenceMixtureDecoderLayer(int seqLen, int heads, int kvHeads, int headSize,
+											  int expertsPerToken, boolean renormalize,
+											  double epsilon, double ropeTheta, WeightGroup layer,
+											  ProjectionFactory projectionFactory) {
+		PackedCollection rmsAttWeight = layer.require("input_layernorm.weight");
+		int dim = rmsAttWeight.getShape().getTotalSize();
+		TraversalPolicy stream = shape(1, seqLen, dim);
+		TraversalPolicy attention = shape(1, seqLen, heads * headSize);
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", 1);
+		args.put("seq_len", seqLen);
+		args.put("heads", heads);
+		args.put("kv_heads", kvHeads);
+		args.put("head_size", headSize);
+		args.put("rms_att_weight", rmsAttWeight);
+		args.put("q_projection", projectionFactory.create(stream,
+				layer.require("self_attn.q_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
+		args.put("k_projection", projectionFactory.create(stream,
+				layer.require("self_attn.k_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
+		args.put("v_projection", projectionFactory.create(stream,
+				layer.require("self_attn.v_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
+		args.put("out_projection", projectionFactory.create(attention,
+				layer.require("self_attn.o_proj.weight"), AdapterConfig.TargetLayer.SELF_ATTENTION_OUT));
+		args.put("qk_norm_q", layer.require("self_attn.q_norm.weight"));
+		args.put("qk_norm_k", layer.require("self_attn.k_norm.weight"));
+		args.put("inv_freq", computeInvFreq(headSize, ropeTheta));
+		args.put("key_mask", everyPositionValid(1, seqLen));
+		args.put("rms_ffn_weight", layer.require("post_attention_layernorm.weight"));
+		args.put("router", layer.require("mlp.gate.weight"));
+		args.put("experts", layer.group("mlp.experts"));
+		args.put("k", expertsPerToken);
+		args.put("renormalize", renormalize);
+		args.put("epsilon", epsilon);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_TRANSFORMER_ASSET),
+				"sequence_transformer_qk_norm_mixture", stream, args);
 	}
 }

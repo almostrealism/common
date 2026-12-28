@@ -18,8 +18,13 @@ package io.flowtree.controller;
 
 import io.flowtree.JsonFieldExtractor;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * A job the controller accepted but which has not yet started on any worker — a
@@ -66,6 +71,24 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
     public static final Duration DEFAULT_LOST_THRESHOLD = Duration.ofHours(3);
 
     /**
+     * Reads a pending job from the current row of a {@code job_timing} result set.
+     *
+     * @param rs the result set, positioned on a row
+     * @return the pending job
+     * @throws SQLException when a column cannot be read
+     */
+    static PendingJob fromRow(ResultSet rs) throws SQLException {
+        Timestamp submitted = rs.getTimestamp("submitted_at");
+        return new PendingJob(
+                rs.getString("job_id"),
+                rs.getString("workstream_id"),
+                submitted == null ? null : submitted.toInstant(),
+                rs.getString("submitted_by"),
+                rs.getString("required_labels"),
+                rs.getString("description"));
+    }
+
+    /**
      * Returns how long the job has waited since it was submitted.
      *
      * @param now the reference instant
@@ -91,6 +114,23 @@ public record PendingJob(String jobId, String workstreamId, Instant submittedAt,
             return false;
         }
         return age(now).compareTo(lostThreshold) > 0;
+    }
+
+    /**
+     * Returns the node-routing labels the job was submitted with, decoded from the
+     * compact {@code key=value;key=value} form the stats store records.
+     *
+     * @return the required labels in submission order; empty when there are none,
+     *         and without any pair that has no {@code =}
+     */
+    public Map<String, String> requiredLabelMap() {
+        Map<String, String> labels = new LinkedHashMap<>();
+        if (requiredLabels == null || requiredLabels.isEmpty()) return labels;
+        for (String pair : requiredLabels.split(";")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) labels.put(pair.substring(0, eq), pair.substring(eq + 1));
+        }
+        return labels;
     }
 
     /**

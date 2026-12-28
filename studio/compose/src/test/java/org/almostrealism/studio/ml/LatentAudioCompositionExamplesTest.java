@@ -48,7 +48,7 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		AudioComposer composer = twoSourceComposer(new GainDecoder());
 
 		PackedCollection latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25)))
-				.evaluateOptimized();
+				.evaluate();
 
 		// 0.5 * (1, 2, 3, 4) + 0.25 * (8, 4, 0, -4)
 		Assert.assertFalse(composer.isNormalizedBlend());
@@ -65,8 +65,8 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		AudioComposer composer = twoSourceComposer(new GainDecoder());
 		composer.setNormalizedBlend(true);
 
-		double[] near = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluateOptimized().toArray();
-		double[] far = composer.getInterpolatedLatent(cp(pack(2.0, 1.0))).evaluateOptimized().toArray();
+		double[] near = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluate().toArray();
+		double[] far = composer.getInterpolatedLatent(cp(pack(2.0, 1.0))).evaluate().toArray();
 
 		// 0.5622 * (1, 2, 3, 4) + 0.4378 * (8, 4, 0, -4)
 		Assert.assertArrayEquals(new double[] { 4.064764, 2.875647, 1.686530, 0.497412 }, near, TOLERANCE);
@@ -83,7 +83,7 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		AudioComposer composer = twoSourceComposer(new GainDecoder());
 		composer.setNormalizedBlend(true);
 
-		double[] latent = composer.getInterpolatedLatent(cp(pack(-1.0, -1.0))).evaluateOptimized().toArray();
+		double[] latent = composer.getInterpolatedLatent(cp(pack(-1.0, -1.0))).evaluate().toArray();
 
 		// ((1, 2, 3, 4) + (8, 4, 0, -4)) / 2
 		Assert.assertArrayEquals(new double[] { 4.5, 3.0, 1.5, 0.0 }, latent, TOLERANCE);
@@ -99,7 +99,7 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		composer.setNormalizedBlend(true);
 		composer.getSource(1).setContribution(-1.0);
 
-		double[] latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluateOptimized().toArray();
+		double[] latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluate().toArray();
 
 		Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0 }, latent, TOLERANCE);
 	}
@@ -115,7 +115,7 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		AudioComposer composer = twoSourceComposer(autoencoder);
 
 		PackedCollection latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25)))
-				.evaluateOptimized();
+				.evaluate();
 		PackedCollection audio = autoencoder.decode(cp(latent)).evaluate();
 
 		// GainDecoder halves the latent (2.5, 2, 1.5, 1)
@@ -135,8 +135,8 @@ public class LatentAudioCompositionExamplesTest extends TestSuiteBase {
 		composer.setNormalizedBlend(true);
 		Producer<PackedCollection> position = cp(pack(0.5, 0.25));
 
-		double[] plain = composer.getInterpolatedLatent(position).evaluate().toArray();
-		double[] optimized = composer.getInterpolatedLatent(position).evaluateOptimized().toArray();
+		double[] plain = composer.getInterpolatedLatent(position).evaluateExplicit().toArray();
+		double[] optimized = composer.getInterpolatedLatent(position).evaluate().toArray();
 
 		Assert.assertArrayEquals(plain, optimized, TOLERANCE);
 	}

@@ -28,6 +28,18 @@ from test_connectome_csr import (  # noqa: E402,F401
     SubsetTest,
     SyntheticConversionTest,
 )
+from test_connectome_shuffle import (  # noqa: E402,F401
+    ConversionTest,
+    DeterminismTest,
+    InvariantsTest,
+    TypeMatrixAgreementTest,
+)
+from test_larva import (  # noqa: E402,F401
+    AnnotationsTest,
+    ConversionTest as LarvaConversionTest,
+    MalformedMatrixTest,
+    MatrixTest,
+)
 from test_male_cns import (  # noqa: E402,F401
     MajorityAnnotationsTest,
     NeuronSideTest,

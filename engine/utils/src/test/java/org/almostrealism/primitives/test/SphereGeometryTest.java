@@ -62,6 +62,31 @@ public class SphereGeometryTest extends TestSuiteBase {
 		assertEquals(4.0, s.estimateDistance(r), TOLERANCE);
 	}
 
+	/**
+	 * For a sphere away from the origin, the distance estimate is the distance from the ray
+	 * origin to the centre less the radius, whatever the ray direction.
+	 */
+	@Test(timeout = 30000)
+	public void distanceEstimateOffCentre() {
+		Sphere s = new Sphere(new Vector(1.0, -2.0, 0.5), 0.75);
+		Ray r = new Ray(new Vector(2.5, 1.0, -1.5), new Vector(1.0, 0.0, 0.0));
+
+		assertEquals(Math.sqrt(15.25) - 0.75, s.estimateDistance(r), TOLERANCE);
+	}
+
+	/**
+	 * Containment for the index of refraction is measured from the centre of a sphere away from
+	 * the origin, on both sides of its surface.
+	 */
+	@Test(timeout = 30000)
+	public void indexOfRefractionOffCentre() {
+		Sphere s = new Sphere(new Vector(1.0, -2.0, 0.5), 0.75);
+		s.setIndexOfRefraction(1.33);
+
+		assertEquals(1.33, s.getIndexOfRefraction(new Vector(1.4, -1.6, 0.8)), TOLERANCE);
+		assertEquals(1.0, s.getIndexOfRefraction(new Vector(1.5, -1.5, 1.0)), TOLERANCE);
+	}
+
 	/** The bounding solid is the axis-aligned cube of half-width equal to the radius about the centre. */
 	@Test(timeout = 30000)
 	public void boundingSolidWrapsSphere() {

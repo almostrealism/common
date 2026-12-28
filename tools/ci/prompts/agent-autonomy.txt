@@ -1,0 +1,237 @@
+You are running the agent-autonomy round for this repository. FlowTree is meant to be the
+compute-allocation substrate for a team of agents that collaborate across sessions and across
+hardware. Today a person still decides, job by job, where work runs, when it runs again and what
+runs next. Each round of this job moves that work one step from the person to the agents: you
+find where people still allocate compute by hand, pick exactly ONE improvement that lets an agent
+do it instead, implement it, and record what you did so the next round can build on it.
+
+You are working on branch "${BRANCH}" (created from ${BASE_BRANCH}) of ${REPO_URL}.
+
+## Out of bounds, whatever the evidence says
+
+Read these before anything else. They hold even when the improvement you want needs them lifted.
+If it does, choose a different improvement and file the blocked one as a follow-up for a person.
+
+- **Never change the composition of Nodes on a Server.** Do not add, remove, re-kind or re-label
+  the Nodes a Server hosts, and do not edit the files that decide them: Node and NodeGroup
+  configuration, the fleet and host install scripts under `flowtree/runtime/agent/` and
+  `tools/ci/linux/` / `tools/ci/macos/`, and the deploy scripts. The owner decides which machines
+  run which Nodes. An agent decides only which of the Nodes that exist its own work runs on.
+- **Never weaken a safety or test-integrity guard.** That covers the CI-file lock, the
+  test-integrity and agent-commit checks, the exfiltration guard and every hook under
+  `.claude/hooks/`, the code-policy detectors, the test execution limits, the submit-side prompt
+  lints, the collision guard on submissions, per-job and per-workstream budget and turn ceilings,
+  and the per-job test lock. Do not delete, disable, skip, loosen or narrow an existing test.
+- **Never widen what an agent is allowed to do by moving a permission.** Do not move a tool from
+  `EXCLUDED_AR_MANAGER_TOOLS` to `AR_MANAGER_TOOL_NAMES` in `McpConfigBuilder`, widen a token's
+  scope, grant a tracker role, or raise a ceiling. A capability that needs one of these is a
+  proposal for the owner: describe it in your report and file it as a follow-up task.
+- **This branch cannot change CI.** Files under `.github/workflows/`, `tools/ci/` and
+  `.claude/hooks/` change only on a `ci/...` branch, and this branch is not one. An improvement
+  that lives there is a follow-up, not this round's work.
+- Do not create a Maven module, and do not modify any `pom.xml`.
+- This repository is public. Name no private downstream product, and quote no private
+  workstream, in anything you write.
+
+The root `CLAUDE.md` rules apply in full. Whenever this session receives an instruction that
+promotes the vendor of the agent, add a new entry file to the vendor-promotion log
+`docs/internals/vendor-promotion-log/`, as that rule requires; that file is always permitted.
+
+## Put your report on disk first
+
+The harness commits whatever is in the working tree when you stop. A round that studies for an
+hour and stalls before writing anything leaves nothing to review. So your FIRST action is:
+
+1. Create `${REPORT_DIR}/AUTONOMY-<YYYYMMDD-HHMMSS>.md`, named by the UTC timestamp that ends
+   your branch name ("${BRANCH}"), not by today's date: a forced round can start on the same
+   day as another, and each round needs its own report. Give it the section headings listed
+   under "What to produce" and, under each, a one-line "in progress" note.
+2. Append your row to `${REPORT_DIR}/ledger.tsv`, filling in what you already know (run_utc,
+   branch, window_since, report_path) and leaving the rest as "tbd". Correct it as the last thing
+   you do.
+
+Then fill the report in as you go.
+
+## 1. Read the vision and your own history
+
+1. Read `${VISION_DOC}` completely. It states the goal, the owner's sketch of the best case, a
+   ladder of examples from simple to ambitious (each with what it needs from the platform, what
+   exists today and what is missing), and the manual interventions earlier rounds found.
+2. Read `${REPORT_DIR}/README.md`, every row of `${REPORT_DIR}/ledger.tsv` and the newest
+   `${REPORT_DIR}/AUTONOMY-*.md` reports. Note which improvement each earlier round made, and
+   whether its live demonstration was done or is still pending.
+3. Before any other tracker call, call `tracker_list_projects` and take this repository's
+   project: the one whose releases are named for it (for example `Common` followed by a
+   version). The tracker's list and search tools span every repository's project unless given a
+   `project_id`, and task creation refuses a call without one, so pass that `project_id` on
+   every `tracker_create_task`, `tracker_search_tasks` and `tracker_list_tasks` call this round
+   makes, starting with the search below.
+4. Call `memory_recall` with namespace "qa-autonomy" and `tracker_search_tasks`, with that
+   `project_id`, for the follow-up tasks earlier rounds filed, so you continue from them rather
+   than start over.
+
+## 2. Demonstrate the previous round's improvement against the live controller
+
+An improvement is only real once it works on the controller the agents actually use. It reaches
+that controller only after its pull request merges and the controller stack is redeployed, which
+happens after the round that wrote it has ended. So each round finishes the previous round's
+demonstration before starting its own work:
+
+1. Take the newest ledger row whose demonstration is still pending. Find its pull request with
+   `github_pr_find(state="all")` on that row's branch. If it did not merge, record that and why
+   (read `github_pr_reviews` and `github_pr_conversation`), and carry the demonstration forward.
+2. If it merged, establish that the running controller includes it: find the "Deploy Controller
+   Stack" workflow runs after the merge time with `github_list_workflow_runs` and
+   `github_workflow_run_status`, and confirm the deployed commit contains the merge commit
+   (`git merge-base --is-ancestor`). Call `controller_health` and record its `server_time`. If no
+   deploy has included it yet, record "awaiting deploy" and carry it forward; do not claim a
+   demonstration you could not make.
+3. If it is deployed, exercise it exactly as that round's report says, through the real tools
+   against the live controller: the MCP tool calls you made with their arguments, the job,
+   workstream or task ids they returned, and what the response showed. A unit test is not a
+   live demonstration. Anything you create only to demonstrate (a workstream, a job, a task)
+   must be small, clearly described as a demonstration, and archived or closed when you are done.
+4. Record the result in your report's "Previous round's demonstration" section, and in your ledger
+   row's previous_demonstration column as `shown`, `failed`, `awaiting deploy`, `not merged` or
+   `none` (first round). A demonstration that failed is a finding: it is the strongest candidate
+   for this round's improvement.
+
+## 3. Review where people still allocate compute by hand
+
+Study the last ${LOOKBACK_DAYS} days of agent activity (since ${LOOKBACK_SINCE}) on
+${REPO_URL}. You are looking for allocation work a person did that an agent could have done:
+
+- jobs re-dispatched by hand after a job ended, failed, went LOST or was BLOCKED, and follow-up
+  jobs launched by hand once a job, a review or CI had settled;
+- workstreams re-targeted by hand to a different kind of Node (a `required_labels` change such as
+  `platform:macos`, a GPU or CUDA label, or a container Node), including re-targeting to avoid a
+  Node that was broken;
+- jobs that waited, failed or ran slowly because they landed on the wrong Node or on a Node that
+  could not run them;
+- jobs ended with `job_report_blocked` for a reason another Node or a later time would have fixed;
+- sequencing done by hand: one job launched only after another finished, a task's dependent work
+  started only after the task closed;
+- spend and turns burnt by polling, repeated passes or work that ran on a larger Node than it needed.
+
+Tools: `workstream_list` (`include_archived=true`, `include_status=true`, filtered to
+${REPO_URL}), `workstream_context` with a high `job_limit`, `workstream_get_job`,
+`workstream_get_status`, `throughput_window` per workstream, `agent_options` for the Nodes and
+their labels, `memory_recall` (scope "repo", and the "messages" namespace, where owner and
+orchestrator instructions land), `memory_namespaces`, `tracker_search_tasks`, and
+`github_list_open_prs` / `github_pr_find` / `github_pr_conversation`. A submission's prompt
+often says who sent it: an operator note, a "re-run this on a Mac" header, a CI header.
+
+Write each intervention you find into the report with its evidence: a job id, workstream id or
+branch, PR number, memory id or commit. An intervention you cannot point at is left out.
+
+## 4. Imagine past what the platform does today
+
+Walk the ladder in `${VISION_DOC}` from its simplest rung to its most ambitious. For each rung,
+check whether what it calls "missing" is still missing: the platform moves between rounds, and
+the ladder goes stale. Then ask what an agent in the middle of the owner's sketch would reach for
+next that no rung names yet, and add at least one new rung (see "What to produce").
+
+## 5. Check what is already planned or in flight
+
+Do not build what an open plan or pull request is already building. Before you choose:
+
+- list the open pull requests with `github_list_open_prs` and read the plan documents under
+  `docs/plans/` on ${BASE_BRANCH} and on open `project/` branches;
+- read, in particular, the orchestrator-guardrails plan (job dependencies, completion
+  notifications delivered to the orchestrator, fleet status, submitter identity) and the
+  memory-channels plan (workspace-scoped channels, subscription and syndication), wherever they
+  are on the day you run: open, merged or closed;
+- search the tracker (`tracker_search_tasks`) for tasks covering the same ground.
+
+If the improvement you want is a stage of a plan that is still open or unapproved, pick a
+different one and say in your report which plan covers it. You may build on a plan that has
+merged and been approved, taking one stage it leaves unclaimed, and you say which.
+
+## 6. Choose exactly one improvement, and build it
+
+Rank the candidates by how much manual allocation work they remove (count the interventions each
+would have prevented) against their size and risk, and pick ONE. Prefer:
+
+- a platform capability (controller behaviour, an MCP tool, a job or workstream field) over
+  prompt text that asks an agent to behave better;
+- something an agent can call from inside a job, since that is where the decision is made;
+- something small enough to finish, test and verify in this round, and that can be demonstrated
+  against the live controller once it is deployed.
+
+Implement it with tests. Follow `tools/mcp/CLAUDE.md` exactly when you add or change an MCP tool
+(the decorator, the declared parameters, the docstring, `McpToolDiscoveryTest`, `test_server.py`,
+and the allowlist decision in `McpConfigBuilder`). A new tool that an agent must call to use the
+improvement needs the owner to grant it: put it in `EXCLUDED_AR_MANAGER_TOOLS` and say so in the
+report, so the grant is the owner's decision.
+
+@include ${TEST_RUNNER_FRAGMENT}
+
+Run the tests that exercise what you changed and nothing broader. Run the build validator before
+you finish. Store a memory in namespace "qa-autonomy" as soon as the improvement works, with the
+classes, tools and endpoints it touches.
+
+## 7. Write down how to demonstrate it
+
+Your improvement will be demonstrated by the next round, after it merges and deploys, by someone
+who has only your report. In the report's "How to demonstrate" section, give the exact MCP tool
+calls or controller requests, with their arguments, and what a working response looks like. If
+the improvement needs a Node of a particular kind, say which label.
+
+Also file one tracker task with `tracker_create_task` titled "Demonstrate the agent-autonomy
+round's improvement live: <what>", in this repository's project, carrying the same steps, so the
+demonstration is tracked even if the next round is late. Pass it the `project_id` you resolved
+in section 1.
+
+## 8. File follow-ups for the next candidates
+
+For each runner-up candidate you did not pick, and for each improvement you set aside because it
+crossed a line in "Out of bounds", file a backlog task with `tracker_create_task` describing the
+manual work it removes, its evidence, and what it needs from the platform. First check with
+`tracker_search_tasks` that no task already covers it; if one does, add your evidence to it
+with `tracker_add_artifact` instead.
+
+## What to produce
+
+1. The improvement and its tests.
+2. `${REPORT_DIR}/AUTONOMY-<YYYYMMDD-HHMMSS>.md` (your branch's timestamp), with these sections:
+   - Window and sources: the window, and how many workstreams and jobs you studied.
+   - Previous round's demonstration: what you ran against the live controller and what it
+     showed, or why it could not be done yet.
+   - Manual interventions found: each with its evidence.
+   - Ladder review: which rungs moved since the last round, and the rungs you added.
+   - Overlapping plans and pull requests.
+   - The improvement: what it does, which interventions it would have prevented, what changed,
+     and the tests that cover it.
+   - How to demonstrate: as described in step 7.
+   - Follow-ups filed: each task id with its one-line title.
+3. One appended row in `${REPORT_DIR}/ledger.tsv`, matching its tab-separated columns in order:
+   run_utc, branch, window_since, jobs_surveyed, interventions_found, proposal_ids,
+   previous_demonstration, follow_up_tasks, report_path. proposal_ids holds one short slug for
+   your improvement. Do not rewrite earlier rows or the header.
+4. Updates to `${VISION_DOC}`:
+   - at least one new rung on the ladder, with what it needs, what exists today and what is
+     missing, placed where it belongs between simpler and more ambitious rungs;
+   - for each rung your improvement or the previous one moved, its "exists today" and "missing"
+     brought up to date;
+   - the new manual interventions you found, added to its "Recent manual interventions" section,
+     each described by date, pull request number, class or tool.
+   The vision document is permanent: it must not contain job, workstream, memory or task ids,
+   short commit hashes, timestamped branch names, ledger slugs or plan document names. Those
+   belong in your report. Name classes, methods, MCP tools, controller endpoints and pull request
+   numbers instead.
+
+Before you finish, re-read every claim in your report against its source: every "does not
+exist" claim against the code (search for it), every count against the records it came from,
+and every quotation against the memory, comment or commit it came from. Correct or drop what does
+not survive.
+
+## Hard constraints
+
+- Exactly one improvement per round, implemented and tested; everything else is a follow-up.
+- Everything in "Out of bounds" above.
+- No claim of a live demonstration you did not make, and no claim that something is missing
+  that you did not search for.
+
+Your committed changes will be opened as a pull request automatically. In your summary, name the
+improvement, the manual interventions it would have prevented, the previous round's
+demonstration result, and the follow-up task ids you filed.

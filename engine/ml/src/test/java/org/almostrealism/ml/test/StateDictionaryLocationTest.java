@@ -19,6 +19,7 @@ package org.almostrealism.ml.test;
 import io.almostrealism.code.Precision;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.Asset;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.protobuf.Collections;
 import org.almostrealism.util.TestSuiteBase;
@@ -28,7 +29,17 @@ import org.junit.Test;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 /**
  * Pins that a weight library is read from where it was written.
@@ -180,5 +191,173 @@ public class StateDictionaryLocationTest extends TestSuiteBase {
 				valuesOf(located, "first"), 0.0);
 		Assert.assertArrayEquals(valuesOf(parsed, "second"),
 				valuesOf(located, "second"), 0.0);
+	}
+
+	/**
+	 * A dictionary loaded from one library knows that file and its SHA-256 digest, which is the
+	 * digest of the file's bytes as {@code sha256sum} prints it; a dictionary built from a map of
+	 * weights was loaded from no file and has no checksum.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsTheDigestOfTheSourceFile() throws IOException, NoSuchAlgorithmException {
+		File dir = library(Precision.FP64);
+		File file = new File(dir, "weights.pb");
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of(file.getAbsoluteFile()),
+				weights.getSourceFiles().stream().map(File::getAbsoluteFile).toList());
+
+		String expected = HexFormat.of().formatHex(
+				MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file.toPath())));
+		Assert.assertEquals(expected, weights.getChecksum());
+
+		StateDictionary inMemory = new StateDictionary(new HashMap<>(Map.of("first", first())));
+		Assert.assertTrue(inMemory.getSourceFiles().isEmpty());
+		try {
+			inMemory.getChecksum();
+			Assert.fail("A dictionary loaded from no file gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			log("rejected=" + expectedFailure.getMessage());
+		}
+	}
+
+	/**
+	 * A dictionary loaded from several libraries lists each library it read, but not a file it
+	 * could not read, and has no single file to give a checksum of.
+	 */
+	@Test(timeout = 60000)
+	public void checksumRequiresExactlyOneSourceFile() throws IOException {
+		File dir = library(Precision.FP64);
+		File extra = new File(dir, "extra.pb");
+		extra.deleteOnExit();
+		try (FileOutputStream out = new FileOutputStream(extra)) {
+			Collections.CollectionLibraryData.newBuilder()
+					.addCollections(entry("third", first(), Precision.FP64))
+					.build().writeTo(out);
+		}
+
+		File broken = new File(dir, "broken.pb");
+		broken.deleteOnExit();
+		Files.write(broken.toPath(), new byte[] { (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF });
+
+		StateDictionary weights = new StateDictionary(dir.getAbsolutePath());
+		Assert.assertEquals(List.of("extra.pb", "weights.pb"),
+				weights.getSourceFiles().stream().map(File::getName).sorted().toList());
+		Assert.assertArrayEquals(valuesOf(first()), valuesOf(weights, "third"), 0.0);
+		try {
+			weights.getChecksum();
+			Assert.fail("A dictionary loaded from two files gave a checksum");
+		} catch (IllegalStateException expectedFailure) {
+			Assert.assertTrue(expectedFailure.getMessage(), expectedFailure.getMessage().endsWith(" 2"));
+		}
+	}
+
+	/**
+	 * The digest is kept once computed, so a dictionary still gives the identity of the file it
+	 * loaded after that file is gone; asked for the first time when the file is gone, it fails
+	 * rather than giving no identity. A {@link StateDictionary#group} view was loaded from no file.
+	 */
+	@Test(timeout = 60000)
+	public void checksumIsKeptAndRequiresAReadableFile() throws IOException {
+		File dir = library(Precision.FP64);
+		StateDictionary asked = new StateDictionary(dir.getAbsolutePath());
+		StateDictionary unasked = new StateDictionary(dir.getAbsolutePath());
+		String checksum = asked.getChecksum();
+		Assert.assertEquals(64, checksum.length());
+		Assert.assertTrue(asked.group("first").getSourceFiles().isEmpty());
+
+		Files.delete(new File(dir, "weights.pb").toPath());
+		Assert.assertEquals(checksum, asked.getChecksum());
+		Assert.assertThrows(UncheckedIOException.class, unasked::getChecksum);
+	}
+
+	/**
+	 * Creates a dictionary whose loading fails with the given {@link Error}, and whose
+	 * {@link StateDictionary#destroy()} counts its calls, releases the dictionary and then runs
+	 * {@code cleanup}, which may itself throw.
+	 *
+	 * @param failure   what locating the weights throws
+	 * @param cleanup   what releasing them does after the release, possibly throwing
+	 * @param destroyed counts the releases
+	 * @return never; the constructor always fails
+	 * @throws IOException never; declared by the constructor
+	 */
+	private StateDictionary failingLoad(Error failure, Runnable cleanup,
+										AtomicInteger destroyed) throws IOException {
+		return new StateDictionary(new ArrayList<Asset>()) {
+			@Override
+			public Stream<File> files() {
+				throw failure;
+			}
+
+			@Override
+			public void destroy() {
+				destroyed.incrementAndGet();
+				super.destroy();
+				cleanup.run();
+			}
+		};
+	}
+
+	/**
+	 * An {@link Error} while loading, such as running out of memory part way through a large
+	 * checkpoint, still releases what was located: the dictionary is never returned, so nothing
+	 * else could. The error itself reaches the caller unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void anErrorWhileLoadingReleasesTheDictionary() throws IOException {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (OutOfMemoryError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
+		}
+
+		Assert.assertEquals(1, destroyed.get());
+	}
+
+	/**
+	 * When releasing a dictionary whose loading failed fails too, the loading failure is still
+	 * what reaches the caller, carrying the release's failure as a suppressed exception.
+	 */
+	@Test(timeout = 60000)
+	public void aFailedReleaseIsSuppressedByTheLoadingError() throws IOException {
+		StackOverflowError failure = new StackOverflowError("simulated");
+		IllegalStateException cleanup = new IllegalStateException("release failed");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { throw cleanup; }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (StackOverflowError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertArrayEquals(new Throwable[] { cleanup }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(1, destroyed.get());
+	}
+
+	/**
+	 * When releasing a dictionary whose loading failed throws that very same error again, as
+	 * the JVM does when it reuses a preallocated {@link OutOfMemoryError}, the error reaches the
+	 * caller unchanged rather than being replaced by a self-suppression failure.
+	 */
+	@Test(timeout = 60000)
+	public void aReleaseFailingWithTheSameErrorRethrowsIt() throws IOException {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		AtomicInteger destroyed = new AtomicInteger();
+
+		try {
+			failingLoad(failure, () -> { throw failure; }, destroyed);
+			Assert.fail("Loading should have failed");
+		} catch (OutOfMemoryError e) {
+			Assert.assertSame(failure, e);
+			Assert.assertEquals(0, e.getSuppressed().length);
+		}
+
+		Assert.assertEquals(1, destroyed.get());
 	}
 }

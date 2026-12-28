@@ -129,11 +129,20 @@ public class GlobalTimeManager implements Setup, Temporal, ConsoleFeatures {
 		return position;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Schedules every registered reset in the clock and disables every slot past
+	 * them. Resets are removed by shrinking {@link #getResets()}, so a slot that held
+	 * a removed reset at the previous setup must be cleared here, or the clock would
+	 * keep resetting at a break that no longer exists.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
 		OperationList setup = new OperationList("GlobalTimeManager Setup");
 		setup.add(() -> () -> {
-			IntStream.range(0, resets.size()).forEach(i -> clock.setReset(i, frameForMeasure.applyAsInt(resets.get(i))));
+			IntStream.range(0, MAX_RESETS).forEach(i -> clock.setReset(i,
+					i < resets.size() ? frameForMeasure.applyAsInt(resets.get(i)) : -1));
 		});
 		setup.add(clock.setup());
 		return setup;

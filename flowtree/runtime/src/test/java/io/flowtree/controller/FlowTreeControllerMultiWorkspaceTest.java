@@ -80,11 +80,11 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         assertTrue("No workspace connections in single-token mode",
                 controller.getWorkspaceConnections().isEmpty());
 
-        FlowTreeController.WorkspaceConnection conn = controller.getDefaultConnection();
+        WorkspaceConnection conn = controller.getDefaultConnection();
         assertNotNull(conn);
-        assertEquals("xoxb-test", conn.botToken);
-        assertEquals("xapp-test", conn.appToken);
-        assertNotNull("Notifier should be created for default connection", conn.notifier);
+        assertEquals("xoxb-test", conn.getBotToken());
+        assertEquals("xapp-test", conn.getAppToken());
+        assertNotNull("Notifier should be created for default connection", conn.getNotifier());
     }
 
     /**
@@ -139,13 +139,13 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         assertEquals("One workspace connection expected", 1,
                 controller.getWorkspaceConnections().size());
 
-        FlowTreeController.WorkspaceConnection conn =
+        WorkspaceConnection conn =
                 controller.getWorkspaceConnections().get("T111");
         assertNotNull("Workspace T111 connection should exist", conn);
-        assertEquals("T111", conn.workspaceId);
-        assertEquals("xoxb-one", conn.botToken);
-        assertEquals("xapp-one", conn.appToken);
-        assertNotNull("Notifier should be created for T111", conn.notifier);
+        assertEquals("T111", conn.getWorkspaceId());
+        assertEquals("xoxb-one", conn.getBotToken());
+        assertEquals("xapp-one", conn.getAppToken());
+        assertNotNull("Notifier should be created for T111", conn.getNotifier());
     }
 
     /**
@@ -166,10 +166,10 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         controller.loadConfig(tmpFile);
 
         // After loading, defaultConnection should point to the first workspace
-        FlowTreeController.WorkspaceConnection defaultConn = controller.getDefaultConnection();
+        WorkspaceConnection defaultConn = controller.getDefaultConnection();
         assertNotNull(defaultConn);
         Assert.assertEquals("Default connection should be the first workspace",
-                "T111", defaultConn.workspaceId);
+                "T111", defaultConn.getWorkspaceId());
 
         // getNotifier() should return the workspace's notifier
         assertNotNull(controller.getNotifier());
@@ -203,15 +203,15 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         assertEquals("Two workspace connections expected", 2,
                 controller.getWorkspaceConnections().size());
 
-        FlowTreeController.WorkspaceConnection alpha =
+        WorkspaceConnection alpha =
                 controller.getWorkspaceConnections().get("T111");
         assertNotNull(alpha);
-        assertEquals("xoxb-alpha", alpha.botToken);
+        assertEquals("xoxb-alpha", alpha.getBotToken());
 
-        FlowTreeController.WorkspaceConnection beta =
+        WorkspaceConnection beta =
                 controller.getWorkspaceConnections().get("T222");
         assertNotNull(beta);
-        assertEquals("xoxb-beta", beta.botToken);
+        assertEquals("xoxb-beta", beta.getBotToken());
     }
 
     /**
@@ -233,15 +233,15 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         FlowTreeController controller = new FlowTreeController(null, null);
         controller.loadConfig(tmpFile);
 
-        FlowTreeController.WorkspaceConnection alpha =
+        WorkspaceConnection alpha =
                 controller.getWorkspaceConnections().get("T111");
-        FlowTreeController.WorkspaceConnection beta =
+        WorkspaceConnection beta =
                 controller.getWorkspaceConnections().get("T222");
 
-        assertNotNull(alpha.notifier);
-        assertNotNull(beta.notifier);
+        assertNotNull(alpha.getNotifier());
+        assertNotNull(beta.getNotifier());
         assertNotSame("Each workspace must have its own notifier instance",
-                alpha.notifier, beta.notifier);
+                alpha.getNotifier(), beta.getNotifier());
     }
 
     /**
@@ -264,10 +264,10 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
                 controller.getWorkspaceConnections().isEmpty());
 
         // Default connection still holds the original tokens
-        FlowTreeController.WorkspaceConnection conn = controller.getDefaultConnection();
+        WorkspaceConnection conn = controller.getDefaultConnection();
         assertNotNull(conn);
-        assertEquals("xoxb-legacy", conn.botToken);
-        assertEquals("xapp-legacy", conn.appToken);
+        assertEquals("xoxb-legacy", conn.getBotToken());
+        assertEquals("xapp-legacy", conn.getAppToken());
 
         // Workstream was registered
         assertEquals(1, controller.getListener().getWorkstreams().size());
@@ -334,7 +334,7 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
     }
 
     /**
-     * Verifies that a loaded {@link FlowTreeController.WorkspaceConnection} stores
+     * Verifies that a loaded {@link WorkspaceConnection} stores
      * the workspace ID exactly as declared in the config file.
      */
     @Test(timeout = 10000)
@@ -349,11 +349,11 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         FlowTreeController controller = new FlowTreeController(null, null);
         controller.loadConfig(tmpFile);
 
-        FlowTreeController.WorkspaceConnection conn =
+        WorkspaceConnection conn =
                 controller.getWorkspaceConnections().get("T_EXPECTED");
         assertNotNull(conn);
         Assert.assertEquals("WorkspaceConnection must store the workspace ID",
-                "T_EXPECTED", conn.workspaceId);
+                "T_EXPECTED", conn.getWorkspaceId());
     }
 
     // -------------------------------------------------------------------------
@@ -378,7 +378,7 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
 
         assertEquals(1, controller.getWorkspaceConnections().size());
         assertEquals("xoxb-v1",
-                controller.getWorkspaceConnections().get("T111").botToken);
+                controller.getWorkspaceConnections().get("T111").getBotToken());
 
         // Update the config file with a new workspace
         String updatedYaml = "slackWorkspaces:\n" +
@@ -410,7 +410,7 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
      * reloaded its config.
      *
      * <p>Root cause: {@link FlowTreeController#buildWorkspaceConnections} was
-     * rebuilding every {@link FlowTreeController.WorkspaceConnection} (and
+     * rebuilding every {@link WorkspaceConnection} (and
      * therefore every {@link SlackNotifier}) on each reload, without
      * propagating the controller-owned {@link JobStatsStore} onto the freshly
      * constructed notifiers. The listener's primary notifier was then a
@@ -538,13 +538,13 @@ public class FlowTreeControllerMultiWorkspaceTest extends TestSuiteBase {
         FlowTreeController controller = new FlowTreeController(null, null);
         controller.loadConfig(tmpFile);
 
-        FlowTreeController.WorkspaceConnection conn =
+        WorkspaceConnection conn =
                 controller.getWorkspaceConnections().get("T111");
         assertNotNull(conn);
 
         // The notifier should have the workspace-specific settings applied
-        assertEquals("C_FALLBACK", conn.notifier.getDefaultChannelId());
-        assertEquals("U_OWNER", conn.notifier.getChannelOwnerUserId());
+        assertEquals("C_FALLBACK", conn.getNotifier().getDefaultChannelId());
+        assertEquals("U_OWNER", conn.getNotifier().getChannelOwnerUserId());
     }
 
     /**

@@ -19,13 +19,14 @@ package io.flowtree.jobs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.RepositoryUrl;
-import io.flowtree.github.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -85,7 +86,7 @@ public class PullRequestDetector implements ConsoleFeatures {
      */
     public Optional<String> detect(String remoteUrl, String targetBranch, String workstreamUrl) {
         try {
-            String ownerRepo = extractOwnerRepo(remoteUrl);
+            String ownerRepo = new RepositoryUrl(remoteUrl).getGitHubSlug();
             if (ownerRepo == null) {
                 log("Could not extract owner/repo from remote URL: " + remoteUrl);
                 return Optional.empty();
@@ -134,7 +135,25 @@ public class PullRequestDetector implements ConsoleFeatures {
         /** No pull request has ever named this branch as its head. */
         NONE,
         /** GitHub could not be queried (no proxy, a transport error, or a non-GitHub remote). */
-        UNKNOWN
+        UNKNOWN;
+
+        /**
+         * Classifies the pull requests whose head is a branch, listed in every
+         * state. An open pull request wins outright; otherwise the newest one
+         * decides between {@link #MERGED} and {@link #CLOSED}. The newest is the
+         * one with the highest number, whichever way the listing is sorted.
+         *
+         * @param pullRequests the branch's pull requests, or {@code null} when
+         *                     they could not be listed
+         * @return the branch's state, never {@code null}
+         */
+        public static BranchPullRequestState of(List<PullRequest> pullRequests) {
+            if (pullRequests == null) return UNKNOWN;
+            if (pullRequests.isEmpty()) return NONE;
+            if (pullRequests.stream().anyMatch(PullRequest::isOpen)) return OPEN;
+            return Collections.max(pullRequests, Comparator.comparingInt(PullRequest::number)).isMerged()
+                    ? MERGED : CLOSED;
+        }
     }
 
     /**
@@ -159,7 +178,7 @@ public class PullRequestDetector implements ConsoleFeatures {
     public BranchPullRequestState detectBranchState(String remoteUrl, String targetBranch,
             String workstreamUrl) {
         try {
-            String ownerRepo = extractOwnerRepo(remoteUrl);
+            String ownerRepo = new RepositoryUrl(remoteUrl).getGitHubSlug();
             if (ownerRepo == null) {
                 log("Could not extract owner/repo from remote URL: " + remoteUrl);
                 return BranchPullRequestState.UNKNOWN;
@@ -187,9 +206,7 @@ public class PullRequestDetector implements ConsoleFeatures {
      * that is not a JSON array, since a proxy or API error object (or a
      * {@code null} literal) is not evidence that the branch has no pull request —
      * treating it as {@code NONE} could discard work on a branch behind its base.
-     * An empty array is a branch with no pull request ({@code NONE}). An open pull
-     * request wins outright; otherwise the newest pull request (GitHub returns the
-     * listing newest-first) decides between {@code MERGED} and {@code CLOSED}.</p>
+     * An array is classified by {@link BranchPullRequestState#of}.</p>
      *
      * @param responseBody the raw JSON array body, or {@code null} on failure
      * @return the classified state, never {@code null}
@@ -203,16 +220,9 @@ public class PullRequestDetector implements ConsoleFeatures {
             if (!root.isArray()) {
                 return BranchPullRequestState.UNKNOWN;
             }
-            if (root.isEmpty()) {
-                return BranchPullRequestState.NONE;
-            }
-            for (JsonNode node : root) {
-                if (new PullRequest(node).isOpen()) {
-                    return BranchPullRequestState.OPEN;
-                }
-            }
-            return new PullRequest(root.get(0)).isMerged()
-                    ? BranchPullRequestState.MERGED : BranchPullRequestState.CLOSED;
+            List<PullRequest> pullRequests = new ArrayList<>();
+            root.forEach(node -> pullRequests.add(new PullRequest(node)));
+            return BranchPullRequestState.of(pullRequests);
         } catch (Exception e) {
             log("Failed to parse branch PR state response: " + e.getMessage());
             return BranchPullRequestState.UNKNOWN;
@@ -245,12 +255,8 @@ public class PullRequestDetector implements ConsoleFeatures {
     }
 
     /**
-     * Queries the GitHub API through the controller's proxy endpoint.
-     *
-     * <p>The controller base URL is derived from the workstream URL by
-     * stripping the {@code /api/workstreams/...} suffix. The proxy
-     * response wraps the GitHub response as
-     * {@code {"status":200,"body":[...]}}.</p>
+     * Queries the GitHub API through the controller's proxy endpoint; see
+     * {@link ControllerGitHubProxy}.
      *
      * @param apiPath       the GitHub API path to proxy
      * @param workstreamUrl the workstream URL used to resolve the
@@ -260,55 +266,8 @@ public class PullRequestDetector implements ConsoleFeatures {
      * @return the unwrapped response body, or {@code null} on failure
      */
     private String queryViaProxy(String apiPath, String workstreamUrl, String org) {
-        try {
-            String resolvedUrl = WorkspaceResolver.resolveWorkstreamUrl(workstreamUrl);
-
-            String controllerBase = WorkspaceResolver.extractControllerBaseUrl(resolvedUrl);
-            if (controllerBase == null) {
-                log("Cannot derive controller base from workstream URL: " + resolvedUrl);
-                return null;
-            }
-
-            String proxyUrl = controllerBase + "/api/github/proxy?url="
-                + URLEncoder.encode(apiPath, StandardCharsets.UTF_8);
-            if (org != null && !org.isEmpty()) {
-                proxyUrl += "&org=" + URLEncoder.encode(org, StandardCharsets.UTF_8);
-            }
-
-            HttpURLConnection conn = (HttpURLConnection) new URL(proxyUrl).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
-
-            int responseCode = conn.getResponseCode();
-            if (responseCode != 200) {
-                String errorBody = "";
-                if (conn.getErrorStream() != null) {
-                    errorBody = new String(conn.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
-                }
-                log("GitHub proxy returned " + responseCode + " for PR query: " + errorBody);
-                return null;
-            }
-
-            String proxyResponse = new String(conn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            JsonNode proxyRoot = objectMapper.readTree(proxyResponse);
-
-            int ghStatus = proxyRoot.has("status") ? proxyRoot.get("status").asInt() : 0;
-            if (ghStatus != 200) {
-                log("GitHub proxy: GitHub returned status " + ghStatus);
-                return null;
-            }
-
-            JsonNode bodyNode = proxyRoot.get("body");
-            if (bodyNode != null) {
-                return bodyNode.toString();
-            }
-
-            return null;
-        } catch (Exception e) {
-            log("GitHub proxy request failed: " + e.getMessage());
-            return null;
-        }
+        JsonNode body = new ControllerGitHubProxy(workstreamUrl).get(org, apiPath);
+        return body == null ? null : body.toString();
     }
 
     /**
@@ -347,21 +306,4 @@ public class PullRequestDetector implements ConsoleFeatures {
         return Optional.empty();
     }
 
-    /**
-     * Extracts the {@code owner/repo} string from a GitHub remote URL.
-     *
-     * <p>Supports both SSH ({@code git@github.com:owner/repo.git}) and
-     * HTTPS ({@code https://github.com/owner/repo.git}) formats; the
-     * parsing is {@link RepositoryUrl#getGitHubSlug()}. URLs whose
-     * host is not exactly {@code github.com} are rejected, since the slug is
-     * used to query the GitHub API — a substring check would let a look-alike
-     * host such as {@code github.com.evil.example} through.</p>
-     *
-     * @param remoteUrl the git remote URL
-     * @return the {@code owner/repo} string, or {@code null} if the
-     *         URL is not a GitHub repository URL
-     */
-    static String extractOwnerRepo(String remoteUrl) {
-        return new RepositoryUrl(remoteUrl).getGitHubSlug();
-    }
 }

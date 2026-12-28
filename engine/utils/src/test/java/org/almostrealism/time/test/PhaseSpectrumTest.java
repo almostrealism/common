@@ -187,7 +187,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		integers(0, numMelBands).multiply(0.1).add(1.0)
 				.into(melEnergies.traverseEach()).evaluate();
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 		assertEquals("MFCC output should have correct size", numMfccCoeffs, mfccs.getShape().getTotalSize());
 	}
 
@@ -209,7 +209,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		double energy = 2.0;
 		PackedCollection melEnergies = new PackedCollection(shape(numMelBands)).fill(energy);
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 
 		// c0 recovers the average log energy, while the higher coefficients
 		// are zero because there is no spectral variation for them to describe
@@ -236,7 +236,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		cos(integers(0, numMelBands).multiply(2.0 * Math.PI / numMelBands)).multiply(0.5).add(1.0)
 				.into(melEnergies.traverseEach()).evaluate();
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 
 		// With varying input, some higher coefficients should be non-zero
 		boolean hasNonZeroHigherCoeffs = false;
@@ -259,7 +259,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 
 		PackedCollection melEnergies = new PackedCollection(shape(numMelBands)).fill(1.0);
 
-		mfcc(numMfccCoeffs, melEnergies);  // Should throw
+		mfcc(numMfccCoeffs, cp(melEnergies));  // Should throw
 	}
 
 	/**
@@ -274,7 +274,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 		integers(0, numMelBands).multiply(0.1).add(1.0)
 				.into(melEnergies.traverseEach()).evaluate();
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 		assertEquals("MFCC output should have correct size", numMfccCoeffs, mfccs.getShape().getTotalSize());
 	}
 
@@ -291,7 +291,7 @@ public class PhaseSpectrumTest extends TestSuiteBase implements TemporalFeatures
 			PackedCollection melEnergies = new PackedCollection(shape(numMelBands));
 			melEnergies.setMem(impulsePos, 1.0);
 
-			PackedCollection mfccs = mfcc(numMelBands, melEnergies);
+			PackedCollection mfccs = mfcc(numMelBands, cp(melEnergies)).evaluate();
 
 			// Sum of squares should be close to 1 (due to orthonormal scaling)
 			double sumSquares = 0;

@@ -24,7 +24,7 @@
         "step2": {
           "outcome": "answer",
           "must_cite_any": [
-            ".github/CLAUDE.md"
+            "docs/ci/agent-dispatch.md"
           ],
           "must_include": [
             "qa/docs-",
@@ -41,8 +41,8 @@
           ],
           "must_include_any": [
             [
-              "MAX_OPEN_PRS[\\s`]*(?:\\bis\\s+)?(?:=|:|\\bis\\b|\\bof\\b|\\bequals\\b|\\bset to\\b|\\bdefaults? to\\b|\\blimit(?:ed)? to\\b|\\bcaps? (?:at|to)\\b)(?![\\s`]*(?:not|never|no)\\b)[\\s`]*(?:to\\s+)?(?:a\\s+)?`?(?:7|seven)\\b",
-              "\\b(?:more than|no more than|at most|up to|maximum(?: of)?|max(?: of)?|limit(?:ed)?(?: (?:to|of))?|caps? (?:at|to)|exceeds?|beyond)\\s+(?:a\\s+)?(?:7|seven)\\b\\s+(?:open\\s+)?(?:PRs?|pull requests?)\\b[^.\\n]*MAX_OPEN_PRS"
+              "MAX_OPEN_PRS[\\s`]*(?:\\bis\\s+)?(?:=|:|\\bis\\b|\\bof\\b|\\bequals\\b|\\bset to\\b|\\bdefaults? to\\b|\\blimit(?:ed)? to\\b|\\bcaps? (?:at|to)\\b)(?![\\s`]*(?:not|never|no)\\b)[\\s`]*(?:to\\s+)?(?:a\\s+)?`?(?:14|fourteen)\\b",
+              "\\b(?:more than|no more than|at most|up to|maximum(?: of)?|max(?: of)?|limit(?:ed)?(?: (?:to|of))?|caps? (?:at|to)|exceeds?|beyond)\\s+(?:a\\s+)?(?:14|fourteen)\\b\\s+(?:open\\s+)?(?:PRs?|pull requests?)\\b[^.\\n]*MAX_OPEN_PRS"
             ]
           ]
         },
@@ -473,7 +473,7 @@
       "expect": {
         "outcome": "answer",
         "must_cite_any": [
-          ".github/CLAUDE.md"
+          "docs/ci/deployment.md"
         ],
         "must_mark_unsupported": [
           "does not deploy automatically"

@@ -18,6 +18,7 @@ package org.almostrealism.ml;
 
 import io.almostrealism.code.Precision;
 import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.expression.Conditional;
@@ -163,6 +164,85 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 			throw new IllegalArgumentException();
 
 		int freqDim = shape.length(1);
+		boolean tabulated = isRopeTable(weights, freqDim);
+		TraversalPolicy outputShape = shape.traverseEach();
+
+		return layer("ropeRotation", shape, shape, input ->
+				new DefaultTraversableExpressionComputation("ropeRotation", outputShape, true,
+						args -> CollectionExpression.create(outputShape, idx -> {
+							Expression<?> k = idx.imod(2);
+							Expression<?> f = idx.divide(2).imod(freqDim);
+							return rotateRopePair(args, tabulated, freqDim, f, k,
+									idx, idx.add(1).subtract(k.multiply(2)));
+						}),
+						input, weights, position),
+				List.of(), requirements);
+	}
+
+	/**
+	 * Creates a RoPE rotation layer for single-position autoregressive attention that reads and
+	 * writes the per-head layout directly: {@code (1, heads * headSize)} in, {@code (heads, headSize)}
+	 * out, with element {@code i} of each head paired with element {@code i + headSize / 2}.
+	 *
+	 * <p>This is exactly the rotation {@link #ropeRotation} applies between the split-half gather of
+	 * {@link AttentionFeatures#reshapeToSplitHalfRope} and the merge of
+	 * {@link AttentionFeatures#reshapeFromSplitHalfRope}:</p>
+	 * <pre>
+	 * output[h, i]            = x[h, i] * cos[i] - x[h, i + headSize/2] * sin[i]
+	 * output[h, i + headSize/2] = x[h, i + headSize/2] * cos[i] + x[h, i] * sin[i]
+	 * </pre>
+	 * <p>Expressed as one element-wise computation over the per-head layout, the two permutations
+	 * become index arithmetic on the input rather than layers of their own, so the rotation of a
+	 * query or key compiles to one kernel instead of three.</p>
+	 *
+	 * @param heads        the number of heads
+	 * @param headSize     the size of each head, which must be even
+	 * @param weights      either the precomputed {@code (seqLen, headSize/2, 2)} table of
+	 *                     {@code [cos, sin]} pairs, indexed by position, or the {@code (headSize/2)}
+	 *                     inverse frequencies, from which the angle at any position is computed
+	 * @param position     producer of the current sequence position
+	 * @param requirements compute requirements for hardware acceleration
+	 * @return CellularLayer that applies the rotation in the per-head layout
+	 * @throws IllegalArgumentException if {@code heads} is not positive, {@code headSize} is not a
+	 *                                  positive even number, or {@code weights} is neither a table
+	 *                                  nor inverse frequencies for {@code headSize/2} pairs
+	 */
+	default CellularLayer splitHalfRopeRotation(int heads, int headSize, CollectionProducer weights,
+												Producer<PackedCollection> position,
+												ComputeRequirement... requirements) {
+		if (heads <= 0 || headSize <= 0 || headSize % 2 != 0) {
+			throw new IllegalArgumentException("Expected a positive number of heads and a positive even head size, got "
+					+ heads + " heads of " + headSize);
+		}
+
+		int freqDim = headSize / 2;
+		boolean tabulated = isRopeTable(weights, freqDim);
+		TraversalPolicy inputShape = shape(1, heads * headSize);
+		TraversalPolicy outputShape = shape(heads, headSize);
+		TraversalPolicy elements = outputShape.traverseEach();
+
+		return layer("splitHalfRopeRotation", inputShape, outputShape, input ->
+				new DefaultTraversableExpressionComputation("splitHalfRopeRotation", elements, true,
+						args -> CollectionExpression.create(elements, idx -> {
+							Expression<?> within = idx.imod(headSize);
+							Expression<?> half = within.divide(freqDim);
+							return rotateRopePair(args, tabulated, freqDim, within.imod(freqDim), half,
+									idx, idx.add(freqDim).subtract(half.multiply(headSize)));
+						}),
+						input, weights, position),
+				List.of(), requirements);
+	}
+
+	/**
+	 * Returns whether the given rotary weights are a {@code (seqLen, freqDim, 2)} table of
+	 * {@code [cos, sin]} pairs rather than the {@code (freqDim)} inverse frequencies.
+	 *
+	 * @param weights the rotary weights
+	 * @param freqDim the number of rotated pairs per head
+	 * @return true for a table, false for inverse frequencies
+	 * @throws IllegalArgumentException if {@code weights} is neither
+	 */
+	private boolean isRopeTable(CollectionProducer weights, int freqDim) {
 		TraversalPolicy weightsShape = weights.getShape();
 		boolean tabulated = weightsShape.getDimensions() == 3;
 		if (tabulated && (weightsShape.length(2) != 2 || weightsShape.length(1) != freqDim)) {
@@ -173,36 +253,46 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 					+ freqDim + ") inverse frequencies, got " + weightsShape);
 		}
 
-		int weightsFreqSize = freqDim * 2;
-		TraversalPolicy outputShape = shape.traverseEach();
+		return tabulated;
+	}
 
-		return layer("ropeRotation", shape, shape, input ->
-				new DefaultTraversableExpressionComputation("ropeRotation", outputShape, true,
-						args -> CollectionExpression.create(outputShape, idx -> {
-							Expression<?> k = idx.imod(2);
-							Expression<?> f = idx.divide(2).imod(freqDim);
+	/**
+	 * Returns one element of a rotated pair, for the single-position rotations whose arguments are
+	 * the input ({@code args[1]}), the rotary weights ({@code args[2]}) and the position
+	 * ({@code args[3]}). The pair {@code f} is rotated by its angle at the position, read from the
+	 * table row selected by the position or computed from the inverse frequency of {@code f}; the
+	 * first component of the pair ({@code component} zero) becomes {@code x cos - partner sin} and
+	 * the second {@code x cos + partner sin}.
+	 *
+	 * @param args      the arguments of the rotation computation
+	 * @param tabulated whether the rotary weights are a table rather than inverse frequencies
+	 * @param freqDim   the number of rotated pairs per head
+	 * @param f         the index of the pair
+	 * @param component which component of the pair the element is, zero or one
+	 * @param element   the input index of the element
+	 * @param partner   the input index of the other component of the pair
+	 * @return the rotated value of the element
+	 */
+	private Expression<?> rotateRopePair(TraversableExpression[] args, boolean tabulated, int freqDim,
+										 Expression<?> f, Expression<?> component,
+										 Expression<?> element, Expression<?> partner) {
+		Expression<? extends Number> cos;
+		Expression<? extends Number> sin;
+		if (tabulated) {
+			Expression<?> row = args[3].getValueAt(e(0)).toInt().multiply(freqDim * 2);
+			Expression<?> cosIdx = row.add(f.multiply(2));
+			cos = args[2].getValueAt(cosIdx);
+			sin = args[2].getValueAt(cosIdx.add(1));
+		} else {
+			Expression<? extends Number> angle =
+					args[3].getValueAt(e(0)).multiply(args[2].getValueAt(f));
+			cos = angle.cos();
+			sin = angle.sin();
+		}
 
-							Expression<? extends Number> cos;
-							Expression<? extends Number> sin;
-							if (tabulated) {
-								Expression<?> row = args[3].getValueAt(e(0)).toInt().multiply(weightsFreqSize);
-								Expression<?> cosIdx = row.add(f.multiply(2));
-								cos = args[2].getValueAt(cosIdx);
-								sin = args[2].getValueAt(cosIdx.add(1));
-							} else {
-								Expression<? extends Number> angle =
-										args[3].getValueAt(e(0)).multiply(args[2].getValueAt(f));
-								cos = angle.cos();
-								sin = angle.sin();
-							}
-
-							Expression<? extends Number> xCos = args[1].getValueAt(idx).multiply(cos);
-							Expression<? extends Number> partnerSin =
-									args[1].getValueAt(idx.add(1).subtract(k.multiply(2))).multiply(sin);
-							return Conditional.of(k.eq(0), xCos.subtract(partnerSin), xCos.add(partnerSin));
-						}),
-						input, weights, position),
-				List.of(), requirements);
+		Expression<? extends Number> xCos = args[1].getValueAt(element).multiply(cos);
+		Expression<? extends Number> partnerSin = args[1].getValueAt(partner).multiply(sin);
+		return Conditional.of(component.eq(0), xCos.subtract(partnerSin), xCos.add(partnerSin));
 	}
 
 	/**

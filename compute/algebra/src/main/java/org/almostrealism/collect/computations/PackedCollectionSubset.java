@@ -178,35 +178,16 @@ public class PackedCollectionSubset
 	 * @throws IllegalArgumentException if collection doesn't implement Shape interface
 	 */
 	public PackedCollectionSubset(TraversalPolicy shape, Producer<?> collection, Expression... pos) {
-		super("subset", subsetShape(Shape.requireShape("Subset", collection), shape), null, collection);
+		super("subset", Shape.requireShape("Subset", collection).batchOf(shape), null, collection);
 
 		this.pos = itemPosition(shape, pos);
 		init();
 	}
 
 	/**
-	 * Returns the shape of the subset taken from every item of a collection. The leading
-	 * dimensions of {@code collection} that {@code item} does not have enumerate the items:
-	 * the collection is traversed at that depth and its item dimensions are replaced by
-	 * {@code item}. The result carries no ordering, since it describes a new collection
-	 * rather than a view of the source collection.
-	 *
-	 * @param collection the shape of the source collection
-	 * @param item the shape of the subset of a single item
-	 * @return the shape of the subset, or {@code item} when the collection has no more
-	 *         dimensions than it
-	 */
-	private static TraversalPolicy subsetShape(TraversalPolicy collection, TraversalPolicy item) {
-		int depth = collection.getDimensions() - item.getDimensions();
-		if (depth <= 0) return item;
-
-		return collection.traverse(depth).replace(item).withOrder(null);
-	}
-
-	/**
 	 * Returns the position of the subset of every item within the collection: the given
 	 * position within one item, preceded by a zero for each leading dimension that
-	 * {@link #subsetShape(TraversalPolicy, TraversalPolicy)} added to the shape of this subset.
+	 * {@link TraversalPolicy#batchOf(TraversalPolicy)} added to the shape of this subset.
 	 * When the subset has as many dimensions as {@code item}, the position is returned as
 	 * given.
 	 *
@@ -380,6 +361,37 @@ public class PackedCollectionSubset
 		}
 
 		return super.deltaDependent(target, axis, weight);
+	}
+
+	/**
+	 * Returns the transpose of this subset applied to {@code values}: the values placed at the
+	 * position of the subset within a collection the shape of the input, with zero everywhere the
+	 * subset does not read. Each input element is read at most once, so this is exactly what the
+	 * output-reduced delta carries back to the input, and it is no larger than the input.
+	 *
+	 * <p>Only a subset at a position known when the graph is built, taken once from an input with
+	 * as many dimensions as the subset, has this form; a subset at a position computed at run time,
+	 * or one that repeats over several blocks, returns {@code null} and contracts the Jacobian.</p>
+	 *
+	 * @param values a producer in the shape of this subset
+	 * @return the values padded with zeros to the shape of the input, or {@code null}
+	 */
+	@Override
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
+		if (pos == null || !isFixedCount()) return null;
+
+		TraversalPolicy inputShape = ((Shape) getInputs().get(1)).getShape();
+		if (inputShape.getDimensions() != getShape().getDimensions() || pos.length != inputShape.getDimensions()) {
+			return null;
+		}
+
+		int[] position = new int[pos.length];
+		for (int i = 0; i < pos.length; i++) {
+			if (pos[i].intValue().isEmpty()) return null;
+			position[i] = pos[i].intValue().getAsInt();
+		}
+
+		return pad(inputShape.traverseEach(), values, position);
 	}
 
 	/**

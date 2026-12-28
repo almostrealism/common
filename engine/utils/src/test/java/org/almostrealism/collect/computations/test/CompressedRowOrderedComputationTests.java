@@ -17,17 +17,22 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.profile.OperationSource;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.stats.DistributionFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Tests that a {@link PackedCollection} read through a {@link CompressedRowTraversalOrdering} is
@@ -473,5 +478,118 @@ public class CompressedRowOrderedComputationTests extends TestSuiteBase implemen
 				}
 			}
 		}
+	}
+
+	/**
+	 * Products of a matrix whose rows hold from none to 69 entries, so that rows are empty,
+	 * shorter than a SIMD group, a whole number of groups long, and longer than one group with
+	 * a remainder, with a vector and with a {@code (cols, 3)} matrix, and the vector product
+	 * consumed by an addition evaluated with and without optimization, are exact on every
+	 * backend. On a backend that distributes the entries of each row across the lanes of a SIMD
+	 * group, every lane reads a different subset of the row and the lanes' partial sums are
+	 * combined, so each case checks that no entry is lost or counted twice.
+	 */
+	@Test(timeout = 120000)
+	public void matmulRowsOfVariedLength() {
+		int rows = 210;
+		int cols = 100;
+		int[] offsets = rowsOfVariedLength(rows);
+		int[] columns = new int[offsets[rows]];
+		for (int i = 0; i < rows; i++) {
+			for (int k = offsets[i]; k < offsets[i + 1]; k++) columns[k] = (i * 13 + (k - offsets[i]) * 7) % cols;
+		}
+
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(cols, offsets, columns);
+		for (ComputeRequirement backend : backends()) {
+			try (PackedCollection values = integers(0, offsets[rows]).mod(5).evaluate();
+				 PackedCollection x = integers(0, cols * 3).mod(7).evaluate()) {
+				PackedCollection matrix = new PackedCollection(shape(rows, cols), 0, values, 0, order);
+				PackedCollection vector = x.range(shape(cols));
+				PackedCollection columnsOfThree = x.reshape(shape(cols, 3));
+
+				double[] product = evaluate(matmul(cp(matrix), cp(vector)), backend).toArray(0, rows);
+				double[] wide = evaluate(matmul(cp(matrix), cp(columnsOfThree)), backend).toArray(0, rows * 3);
+				double[] shifted = evaluate(matmul(cp(matrix), cp(vector)).add(c(1.0)), backend).toArray(0, rows);
+				double[] embedded = evaluateUnoptimized(matmul(cp(matrix), cp(vector)).add(c(1.0)), backend)
+						.toArray(0, rows);
+
+				for (int i = 0; i < rows; i++) {
+					double expected = 0.0;
+					double[] expectedWide = new double[3];
+					for (int k = offsets[i]; k < offsets[i + 1]; k++) {
+						expected += (k % 5) * (columns[k] % 7);
+						for (int w = 0; w < 3; w++) expectedWide[w] += (k % 5) * ((columns[k] * 3 + w) % 7);
+					}
+
+					assertEquals("row " + i + " on " + backend, expected, product[i]);
+					assertEquals("shifted row " + i + " on " + backend, expected + 1.0, shifted[i]);
+					assertEquals("embedded row " + i + " on " + backend, expected + 1.0, embedded[i]);
+					for (int w = 0; w < 3; w++) {
+						assertEquals("row " + i + " column " + w + " on " + backend, expectedWide[w], wide[i * 3 + w]);
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * On Metal, the kernel of a sparse product distributes the entries of each row across the
+	 * lanes of a SIMD group: its generated source sums the lanes' partial sums with
+	 * {@code simd_sum} once, and the product is exact.
+	 */
+	@Test(timeout = 120000)
+	public void metalMatmulSumsRowsAcrossLanes() {
+		if (!Hardware.getLocalHardware().isAvailable(ComputeRequirement.MTL)) {
+			log("skipping, Metal is not available");
+			return;
+		}
+
+		int rows = 140;
+		int cols = 80;
+		int[] offsets = rowsOfVariedLength(rows);
+		int[] columns = new int[offsets[rows]];
+		for (int i = 0; i < rows; i++) {
+			for (int k = offsets[i]; k < offsets[i + 1]; k++) columns[k] = (k - offsets[i]) % cols;
+		}
+
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(cols, offsets, columns);
+		OperationProfileNode profile = new OperationProfileNode("segmented_sum_lanes");
+
+		try (PackedCollection values = integers(0, offsets[rows]).mod(3).evaluate();
+			 PackedCollection x = integers(0, cols).mod(4).evaluate()) {
+			PackedCollection matrix = new PackedCollection(shape(rows, cols), 0, values, 0, order);
+			Hardware.getLocalHardware().assignProfile(profile);
+			double[] product;
+
+			try {
+				product = evaluate(matmul(cp(matrix), cp(x)), ComputeRequirement.MTL).toArray(0, rows);
+			} finally {
+				Hardware.getLocalHardware().clearProfile();
+			}
+
+			for (int i = 0; i < rows; i++) {
+				double expected = 0.0;
+				for (int k = offsets[i]; k < offsets[i + 1]; k++) expected += (k % 3) * (columns[k] % 4);
+				assertEquals("row " + i, expected, product[i]);
+			}
+		}
+
+		List<String> sources = profile.getOperationSources().values().stream()
+				.flatMap(List::stream).map(OperationSource::getSource)
+				.filter(s -> s.contains("simd_sum(")).collect(Collectors.toList());
+		assertEquals("one kernel sums across lanes", 1, sources.size());
+		assertEquals("the lanes sum once", 1, sources.get(0).split("simd_sum\\(", -1).length - 1);
+	}
+
+	/**
+	 * Returns the row offsets of a matrix in which row {@code i} holds {@code i % 70} entries.
+	 *
+	 * @param rows the number of rows
+	 * @return the {@code rows + 1} offsets
+	 */
+	private static int[] rowsOfVariedLength(int rows) {
+		int[] offsets = new int[rows + 1];
+		for (int i = 0; i < rows; i++) offsets[i + 1] = offsets[i] + i % 70;
+		return offsets;
 	}
 }

@@ -138,5 +138,48 @@ class RunStoreCleanupTest(unittest.TestCase):
         self.assertLess(len(self.store.run_ids()), 4)
 
 
+class RunStoreOutputTest(unittest.TestCase):
+    """Reading a run's output with ``tail`` and the default elision."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmp.name)
+        self.store = run_store.RunStore(self.dir)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write_output(self, run_id: str, count: int) -> None:
+        run_dir = self.dir / run_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "output.txt").write_text(
+            "".join(f"line {i}\n" for i in range(1, count + 1)))
+
+    def test_tail_covering_the_whole_output_returns_every_line(self):
+        self._write_output("r", 300)
+        result = self.store.output("r", tail=500)
+        lines = result["output"].splitlines()
+        self.assertEqual([f"line {i}" for i in range(1, 301)], lines)
+        self.assertFalse(result["truncated"])
+
+    def test_tail_shorter_than_the_output_is_truncated(self):
+        self._write_output("r", 300)
+        result = self.store.output("r", tail=10)
+        self.assertEqual([f"line {i}" for i in range(291, 301)],
+                         result["output"].splitlines())
+        self.assertTrue(result["truncated"])
+
+    def test_one_line_past_the_limit_is_reported_truncated(self):
+        self._write_output("r", run_store.DEFAULT_OUTPUT_LINES + 1)
+        result = self.store.output("r")
+        self.assertIn("lines truncated", result["output"])
+        self.assertIs(result["truncated"], True)
+
+    def test_output_within_the_limit_is_not_truncated(self):
+        self._write_output("r", run_store.DEFAULT_OUTPUT_LINES)
+        result = self.store.output("r")
+        self.assertIs(result["truncated"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

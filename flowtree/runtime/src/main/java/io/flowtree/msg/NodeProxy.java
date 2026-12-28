@@ -37,6 +37,7 @@ import java.io.Externalizable;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OptionalDataException;
@@ -51,6 +52,8 @@ import java.security.NoSuchAlgorithmException;
 import java.security.Provider;
 import java.security.Security;
 import java.security.spec.InvalidKeySpecException;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
@@ -65,7 +68,9 @@ import java.util.List;
  *   <li><strong>Framed object I/O</strong> — messages and queries are written to an
  *       {@link ObjectOutputStream} preceded by a UTF header string
  *       ({@link #msgHeader} or {@link #queryHeader}) that allows the reader thread
- *       to construct the correct {@link Externalizable} type.</li>
+ *       to construct the correct {@link Externalizable} type. The peer is read
+ *       through a {@link PeerObjectInputStream}, which refuses any serialized
+ *       class, and a peer that sends one is disconnected.</li>
  *   <li><strong>Optional PBE encryption</strong> — when a password is supplied at
  *       construction time, each payload is encrypted/decrypted with a
  *       {@code PBEWithMD5AndDES} cipher via {@link NodeProxyByteWrapper}
@@ -345,6 +350,9 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 	 */
 	private volatile NodeStatusReport status = NodeStatusReport.unknown();
 
+	/** When {@link #status} was last reported, or {@code null} before the peer has reported. */
+	private volatile Instant statusReportedAt;
+
 	/**
 	 * Constructs a new {@code NodeProxy} for the given socket without encryption.
 	 * Equivalent to {@code NodeProxy(s, null, null, false)}.
@@ -438,7 +446,7 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 		this.println("Done", true, false);
 		
 		this.print("Getting input stream... ", true);
-		this.in = new ObjectInputStream(s.getInputStream());
+		this.in = new PeerObjectInputStream(s.getInputStream());
 		this.println("Done", true, false);
 		
 		if (Message.verbose) {
@@ -959,7 +967,18 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 	 * @param status  the peer's reported labels and busy state; never {@code null}.
 	 * @see NodeStatusReport#parse(String)
 	 */
-	public void setStatus(NodeStatusReport status) { this.status = status; }
+	public void setStatus(NodeStatusReport status) {
+		this.status = status;
+		this.statusReportedAt = Instant.now();
+	}
+
+	/**
+	 * Returns when the peer last reported its status, so a reader can tell whether a report
+	 * describes the peer before or after some event (a job handed to it, for instance).
+	 *
+	 * @return  the time of the latest report, or {@code null} if the peer has not reported.
+	 */
+	public Instant getStatusReportedAt() { return this.statusReportedAt; }
 
 	/**
 	 * Returns the routing status most recently reported by the remote peer.
@@ -970,16 +989,41 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 	public NodeStatusReport getStatus() { return this.status; }
 
 	/**
+	 * Describes this peer's last-reported status in one line for diagnostics: its address, the
+	 * {@link NodeStatusReport#describe() report}, and how long ago it was sent.
+	 *
+	 * @param now  the reference instant for the report's age
+	 * @return  e.g. {@code host:7766 labels={...} busy=true slots=0/1 jobs=[...] reported 40s ago}
+	 */
+	public String describeStatus(Instant now) {
+		Instant reportedAt = getStatusReportedAt();
+		return this + " " + getStatus().describe() + (reportedAt == null
+				? " (never reported)"
+				: " reported " + Duration.between(reportedAt, now).getSeconds() + "s ago");
+	}
+
+	/**
 	 * Renders this peer as the per-node object served by {@code GET /api/agents}: its network
 	 * {@code address} together with the {@code busy} and {@code labels} fields it last reported.
 	 * The node describes itself here — it owns its address and delegates its routing state to the
 	 * {@link #getStatus() status report}, which renders only the fields it owns.
 	 *
-	 * @return  an object with {@code address}, {@code busy}, and {@code labels}.
+	 * <p>{@code reportedAt} says how current that status is: the status is sent only now and then,
+	 * so an old report may no longer describe the peer.</p>
+	 *
+	 * @return  an object with {@code address}, {@code connected}, {@code reportedAt} (or
+	 *          {@code null}), and the fields of {@link NodeStatusReport#toJson()}.
 	 */
 	public ObjectNode toJson() {
 		ObjectNode json = JsonFieldExtractor.MAPPER.createObjectNode();
 		json.put("address", toString());
+		json.put("connected", isConnected());
+		Instant reportedAt = getStatusReportedAt();
+		if (reportedAt == null) {
+			json.putNull("reportedAt");
+		} else {
+			json.put("reportedAt", reportedAt.toString());
+		}
 		json.setAll(getStatus().toJson());
 		return json;
 	}
@@ -1213,7 +1257,7 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 		
 		this.soc = new Socket(this.soc.getInetAddress().getHostAddress(), this.soc.getPort());
 		
-		this.in = new ObjectInputStream(this.soc.getInputStream());
+		this.in = new PeerObjectInputStream(this.soc.getInputStream());
 		this.out = new ObjectOutputStream(this.soc.getOutputStream());
 		
 		resets = 0;
@@ -1360,6 +1404,10 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 					this.println("Error reading message header.");
 				else
 					this.println("Error parsing UTF data.");
+			} catch (InvalidClassException ice) {
+				warn("Disconnecting " + this + ": the peer sent a serialized class, which the protocol does not carry", ice);
+				this.fireDisconnect();
+				break;
 			} catch (IOException ioe) {
 				this.println(ioe.toString());
 			} catch (ClassCastException cce) {

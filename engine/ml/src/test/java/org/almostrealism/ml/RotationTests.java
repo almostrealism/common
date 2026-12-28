@@ -542,6 +542,88 @@ public class RotationTests extends TestSuiteBase implements RotationFeatures {
 	}
 
 	/**
+	 * {@link RotationFeatures#splitHalfRopeRotation} rotates the flat per-head layout directly:
+	 * element {@code i} of each head is rotated with element {@code i + headSize / 2} by the angle
+	 * of pair {@code i} at the position, from either a table or the inverse frequencies, and the
+	 * result is laid out per head, as a split-half gather, {@link RotationFeatures#ropeRotation} and
+	 * a merge would produce. An odd head size is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void splitHalfRopeRotationRotatesPerHeadLayout() {
+		int heads = 3;
+		int headSize = 8;
+		int freqDim = headSize / 2;
+		int seqLen = 6;
+		TraversalPolicy shape = shape(1, heads * headSize);
+
+		PackedCollection invFreq = computeInvFreq(headSize, 10000.0).evaluate();
+		PackedCollection input = new PackedCollection(shape).randFill();
+		PackedCollection position = new PackedCollection(1);
+
+		Model tabulated = new Model(shape);
+		tabulated.add(splitHalfRopeRotation(heads, headSize, computeRopeFreqs(seqLen, invFreq), p(position)));
+		Model computed = new Model(shape);
+		computed.add(splitHalfRopeRotation(heads, headSize, cp(invFreq), p(position)));
+		CompiledModel fromTable = tabulated.compile(false);
+		CompiledModel fromInverse = computed.compile(false);
+
+		try {
+			for (int p : new int[] { 0, 3, seqLen - 1 }) {
+				position.fill((double) p);
+				assertSplitHalfRotation(fromTable.forward(input), input, invFreq, p, heads, headSize);
+				assertSplitHalfRotation(fromInverse.forward(input), input, invFreq, p, heads, headSize);
+			}
+
+			position.fill(300.0);
+			assertSplitHalfRotation(fromInverse.forward(input), input, invFreq, 300, heads, headSize);
+
+			try {
+				splitHalfRopeRotation(heads, freqDim * 2 + 1, cp(invFreq), p(position));
+				Assert.fail("an odd head size must be rejected");
+			} catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage().contains(String.valueOf(freqDim * 2 + 1)));
+			}
+		} finally {
+			fromTable.destroy();
+			fromInverse.destroy();
+			position.destroy();
+			input.destroy();
+			invFreq.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that {@code out}, of shape {@code (heads, headSize)}, is {@code input} rotated in the
+	 * split-half pairing by the angles {@code position * invFreq}.
+	 *
+	 * @param out      the rotated output
+	 * @param input    the flat {@code heads * headSize} input
+	 * @param invFreq  the inverse frequency of each pair
+	 * @param position the position the angles are taken at
+	 * @param heads    the number of heads
+	 * @param headSize the size of each head
+	 */
+	private void assertSplitHalfRotation(PackedCollection out, PackedCollection input, PackedCollection invFreq,
+										 int position, int heads, int headSize) {
+		int freqDim = headSize / 2;
+		Assert.assertEquals(heads * headSize, out.getShape().getTotalSize());
+
+		for (int h = 0; h < heads; h++) {
+			for (int i = 0; i < freqDim; i++) {
+				double angle = position * invFreq.toDouble(i);
+				double first = input.toDouble(h * headSize + i);
+				double second = input.toDouble(h * headSize + freqDim + i);
+				assertEquals("position " + position + " head " + h + " element " + i,
+						first * Math.cos(angle) - second * Math.sin(angle),
+						out.toDouble(h * headSize + i), 1e-4);
+				assertEquals("position " + position + " head " + h + " element " + (freqDim + i),
+						second * Math.cos(angle) + first * Math.sin(angle),
+						out.toDouble(h * headSize + freqDim + i), 1e-4);
+			}
+		}
+	}
+
+	/**
 	 * {@link RotationFeatures#ropeRotation} rejects frequency weights that are neither a
 	 * {@code (seqLen, headSize/2, 2)} table nor {@code (headSize/2)} inverse frequencies: a table
 	 * holding the wrong number of pairs, a table whose last dimension is not a {@code [cos, sin]}

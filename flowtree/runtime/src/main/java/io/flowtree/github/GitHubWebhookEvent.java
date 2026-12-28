@@ -16,6 +16,8 @@
 
 package io.flowtree.github;
 
+import io.flowtree.slack.SlackText;
+import io.flowtree.jobs.PullRequest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -62,9 +64,9 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
     private static final Map<String, Function<GitHubWebhookEvent, String>> NOTIFICATIONS = Map.of(
             "pull_request.closed", GitHubWebhookEvent::closedMessage,
             "pull_request.converted_to_draft",
-                    e -> e.pullRequest().slackLink() + " converted to draft by " + e.senderLogin(),
+                    e -> SlackText.linkTo(e.pullRequest()) + " converted to draft by " + e.senderLogin(),
             "pull_request.ready_for_review",
-                    e -> e.pullRequest().slackLink() + " marked ready for review by " + e.senderLogin());
+                    e -> SlackText.linkTo(e.pullRequest()) + " marked ready for review by " + e.senderLogin());
 
     /**
      * Parses a delivery body.
@@ -126,6 +128,18 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
     }
 
     /**
+     * Returns whether this delivery reports a pull request being merged: a
+     * {@code pull_request.closed} whose pull request is merged.
+     *
+     * @return {@code true} for a merge
+     */
+    public boolean isMerge() {
+        PullRequest pr = pullRequest();
+        return "pull_request".equals(eventType) && "closed".equals(action())
+                && pr != null && pr.isMerged();
+    }
+
+    /**
      * Returns the Slack message announcing this delivery.
      *
      * @return the message text (Slack mrkdwn), or {@code null} when this kind
@@ -146,9 +160,9 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
         PullRequest pr = pullRequest();
         if (pr.isMerged()) {
             String by = pr.mergedBy() != null ? pr.mergedBy() : senderLogin();
-            return pr.slackLink() + " merged into " + pr.baseBranchCode() + " by " + by;
+            return SlackText.linkTo(pr) + " merged into " + pr.baseBranchCode() + " by " + by;
         }
-        return pr.slackLink() + " closed without merging by " + senderLogin();
+        return SlackText.linkTo(pr) + " closed without merging by " + senderLogin();
     }
 
     /**

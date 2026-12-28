@@ -16,9 +16,12 @@
 
 package io.flowtree.ui;
 
+import io.flowtree.msg.Connection;
+import io.flowtree.msg.NodeProxy;
 import io.flowtree.node.Node;
 import io.flowtree.node.NodeGroup;
 import io.flowtree.node.NodeGroupNodeConfig;
+import io.flowtree.test.HeaderOnlySocket;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -191,6 +194,53 @@ public class NetworkTreeNodeTest extends TestSuiteBase {
 		Assert.assertTrue("the parent wrapper is a NetworkTreeNode", parent instanceof NetworkTreeNode);
 		Assert.assertEquals("the parent wrapper exposes the group's member nodes as its children",
 				2, parent.getChildCount());
+	}
+
+	/**
+	 * A node wrapping a worker with peers exposes one child per peer {@link Connection}, through
+	 * {@link NetworkTreeNode#getChildCount()}, {@link NetworkTreeNode#getChildAt(int)} and the
+	 * {@code children()} enumeration. Each peer child is a label-only leaf: it wraps no
+	 * {@link Node}, so it is a leaf that allows no children and has none of its own.
+	 *
+	 * <p>The peers are backed by {@link HeaderOnlySocket} proxies, so no real network is used.</p>
+	 *
+	 * @throws Exception if a proxy cannot be constructed
+	 */
+	@Test(timeout = 20000)
+	public void workerNodeExposesEachPeerAsLabelLeaf() throws Exception {
+		Node worker = new Node(null, 7, 1, 3);
+		NodeProxy first = new NodeProxy(new HeaderOnlySocket());
+		NodeProxy second = new NodeProxy(new HeaderOnlySocket());
+
+		try {
+			Assert.assertTrue("precondition: the first peer is accepted",
+					worker.connect(new Connection(worker, first, 11)));
+			Assert.assertTrue("precondition: the second peer is accepted",
+					worker.connect(new Connection(worker, second, 12)));
+
+			NetworkTreeNode treeNode = new NetworkTreeNode(worker);
+			Assert.assertEquals("child count equals the worker's peer count", 2, treeNode.getChildCount());
+
+			for (int i = 0; i < 2; i++) {
+				TreeNode child = treeNode.getChildAt(i);
+				Assert.assertTrue("a peer child is a NetworkTreeNode", child instanceof NetworkTreeNode);
+				Assert.assertTrue("a peer child wraps only a label and is a leaf", child.isLeaf());
+				Assert.assertFalse("a peer child allows no children", child.getAllowsChildren());
+				Assert.assertEquals("a peer child has no children of its own", 0, child.getChildCount());
+			}
+
+			int counted = 0;
+			Enumeration children = treeNode.children();
+			while (children.hasMoreElements()) {
+				TreeNode child = (TreeNode) children.nextElement();
+				Assert.assertTrue("each enumerated peer child is a leaf", child.isLeaf());
+				counted++;
+			}
+			Assert.assertEquals("the enumeration yields one leaf per peer", 2, counted);
+		} finally {
+			first.close();
+			second.close();
+		}
 	}
 
 	/**

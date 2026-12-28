@@ -24,6 +24,7 @@ import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.protobuf.Collections;
 
 import java.io.File;
+import java.util.Arrays;
 import java.util.stream.IntStream;
 
 /**
@@ -37,6 +38,9 @@ import java.util.stream.IntStream;
  * @see PackedCollection
  */
 public class CollectionEncoder {
+	/** How a corrupt shape is reported when the caller has no name for the tensor it belongs to. */
+	static final String UNNAMED = "Stored collection";
+
 	/**
 	 * Encodes a {@link PackedCollection} to protobuf format at FP64 (double) precision.
 	 *
@@ -150,7 +154,24 @@ public class CollectionEncoder {
 	 *         or {@code null} if the encoded collection has zero total size
 	 */
 	public static PackedCollection decode(Collections.CollectionData data, boolean materialize) {
-		TraversalPolicy shape = decode(data.getTraversalPolicy());
+		return decode(UNNAMED, data, materialize);
+	}
+
+	/**
+	 * Decodes the collection data of the named tensor, as
+	 * {@link #decode(Collections.CollectionData, boolean)} does, naming the tensor if its stored
+	 * shape is corrupt.
+	 *
+	 * @param tensor      the name of the tensor, used to report a corrupt shape
+	 * @param data        the protobuf message to decode
+	 * @param materialize whether to copy the values into freshly allocated memory
+	 * @return a collection with the encoded shape,
+	 *         or {@code null} if the encoded collection has zero total size
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static PackedCollection decode(String tensor, Collections.CollectionData data,
+										  boolean materialize) {
+		TraversalPolicy shape = decode(tensor, data.getTraversalPolicy());
 		if (shape.getTotalSizeLong() == 0) return null;
 
 		CollectionDataMemory mem = (CollectionDataMemory)
@@ -264,13 +285,41 @@ public class CollectionEncoder {
 
 	/**
 	 * Decodes a {@link Collections.TraversalPolicyData} message back into a {@link TraversalPolicy}.
+	 * A shape carrying a negative dimension is rejected as {@link #decode(String,
+	 * Collections.TraversalPolicyData)} describes, the tensor being described only as stored.
 	 *
 	 * @param data The protobuf shape message
 	 * @return The reconstructed {@link TraversalPolicy}
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
 	 */
 	public static TraversalPolicy decode(Collections.TraversalPolicyData data) {
-		return new TraversalPolicy(true,
-				data.getDimsList().stream().mapToInt(i -> i).toArray())
-				.traverse(data.getTraversalAxis());
+		return decode(UNNAMED, data);
+	}
+
+	/**
+	 * Decodes the stored shape of the named tensor back into a {@link TraversalPolicy}.
+	 *
+	 * <p>No valid encoding has a negative dimension, so one is corrupt data and is rejected here,
+	 * before any shape is constructed, with a message naming the tensor and the axis. This
+	 * matters beyond the message: a negative dimension beside a zero-length axis gives a total
+	 * size of zero, which a valid shape uses for an empty collection, so it would otherwise be
+	 * read as an empty tensor rather than reported.</p>
+	 *
+	 * @param tensor the name of the tensor the shape belongs to, used to report a corrupt shape
+	 * @param data   the protobuf shape message
+	 * @return the reconstructed {@link TraversalPolicy}
+	 * @throws IllegalArgumentException if a dimension of the stored shape is negative
+	 */
+	public static TraversalPolicy decode(String tensor, Collections.TraversalPolicyData data) {
+		int[] dims = data.getDimsList().stream().mapToInt(i -> i).toArray();
+
+		for (int axis = 0; axis < dims.length; axis++) {
+			if (dims[axis] < 0) {
+				throw new IllegalArgumentException(tensor + " has a negative length " + dims[axis]
+						+ " at axis " + axis + " of its stored shape " + Arrays.toString(dims));
+			}
+		}
+
+		return new TraversalPolicy(true, dims).traverse(data.getTraversalAxis());
 	}
 }

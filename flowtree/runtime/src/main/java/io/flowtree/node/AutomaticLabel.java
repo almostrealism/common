@@ -20,6 +20,8 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Locale;
 import java.util.function.BiConsumer;
 
@@ -119,7 +121,34 @@ public enum AutomaticLabel implements ConsoleFeatures {
 
 			return label;
 		}
+	},
+
+	/**
+	 * The GPU programming interface the machine offers native code: {@code metal}
+	 * on macOS, and {@code cuda} on a Linux machine whose NVIDIA kernel driver is
+	 * loaded. A job that has to run on a particular accelerator requires it, for
+	 * example {@code gpu:cuda}.
+	 *
+	 * <p>Only a Node that runs its jobs on the host carries it, so a job that
+	 * requires a GPU never lands in a container that cannot reach one. A machine
+	 * with no supported GPU has no value, and its absence is not reported, since
+	 * most machines have none.</p>
+	 */
+	GPU("gpu") {
+		@Override
+		public String detect() {
+			return gpuOf(System.getProperty("os.name", ""), Path.of("/"));
+		}
+
+		@Override
+		boolean reportsAbsence() { return false; }
 	};
+
+	/**
+	 * The file the NVIDIA kernel driver publishes while it is loaded, relative to
+	 * the filesystem root. Its presence means CUDA programs can reach a device.
+	 */
+	static final String NVIDIA_DRIVER_VERSION = "proc/driver/nvidia/version";
 
 	/** The label key this constant assigns. */
 	private final String key;
@@ -185,6 +214,28 @@ public enum AutomaticLabel implements ConsoleFeatures {
 	public String normalize(String value) { return value; }
 
 	/**
+	 * Whether {@link #applyTo(Node, BiConsumer)} logs that no value could be
+	 * determined. A label every machine is expected to have reports its
+	 * absence; one most machines lack does not.
+	 *
+	 * @return  {@code true} unless the label is ordinarily absent.
+	 */
+	boolean reportsAbsence() { return true; }
+
+	/**
+	 * The {@link #GPU} value of a machine running the operating system
+	 * {@code osName} whose filesystem root is {@code root}.
+	 *
+	 * @param osName  The {@code os.name} of the machine.
+	 * @param root    The machine's filesystem root.
+	 * @return  {@code metal}, {@code cuda}, or {@code null} for no supported GPU.
+	 */
+	static String gpuOf(String osName, Path root) {
+		if (osName.toLowerCase(Locale.ROOT).contains("mac")) return "metal";
+		return Files.isReadable(root.resolve(NVIDIA_DRIVER_VERSION)) ? "cuda" : null;
+	}
+
+	/**
 	 * Assigns this label to the given {@link Node} unless it already has a
 	 * value for it, leaving any configured value in place.
 	 *
@@ -216,6 +267,8 @@ public enum AutomaticLabel implements ConsoleFeatures {
 		String value = detect();
 
 		if (value == null) {
+			if (!reportsAbsence()) return;
+
 			log("Unable to determine " + key + " for this machine; "
 					+ "jobs requiring one will not run here");
 			return;

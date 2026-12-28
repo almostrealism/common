@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-16
 tracker: [0fde4aab-9c42-4dfd-abe0-1898a425cd78]
 ---
 

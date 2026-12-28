@@ -16,10 +16,9 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.time.SimulationRunner;
@@ -130,9 +129,9 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	 * @param names the array
 	 * @return the names, in order
 	 */
-	protected static List<String> names(JsonArray names) {
+	protected static List<String> names(JsonNode names) {
 		return StreamSupport.stream(names.spliterator(), false)
-				.map(JsonElement::getAsString).collect(Collectors.toList());
+				.map(JsonNode::asText).collect(Collectors.toList());
 	}
 
 	/**
@@ -188,11 +187,11 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	 * @param connectome the loaded connectome the reference belongs to
 	 * @param driven     the reference's driven type names, keyed by run
 	 */
-	protected void assertDrivenSets(CellTypeConnectome connectome, JsonObject driven) {
-		assertEquals(List.of(), names(driven.getAsJsonArray("baseline")));
-		assertEquals(SUGAR_GRNS, names(driven.getAsJsonArray("grn")));
+	protected void assertDrivenSets(CellTypeConnectome connectome, JsonNode driven) {
+		assertEquals(List.of(), names(driven.get("baseline")));
+		assertEquals(SUGAR_GRNS, names(driven.get("grn")));
 
-		List<String> control = names(driven.getAsJsonArray("control"));
+		List<String> control = names(driven.get("control"));
 		assertEquals("one control type per GRN type", SUGAR_GRNS.size(), control.size());
 		assertEquals("a control type is repeated", control.size(), (int) control.stream().distinct().count());
 		for (int i = 0; i < control.size(); i++) {
@@ -215,13 +214,13 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	 *
 	 * @param constants the reference's constants
 	 */
-	protected void assertConstants(JsonObject constants) {
-		assertEquals(DT, constants.get("dt").getAsDouble(), 0.0);
-		assertEquals(TAU, constants.get("tau").getAsDouble(), 0.0);
-		assertEquals(R_MAX, constants.get("r_max").getAsDouble(), 0.0);
-		assertEquals(GAIN, constants.get("gain").getAsDouble(), 0.0);
-		assertEquals(DRIVE, constants.get("drive").getAsDouble(), 0.0);
-		assertEquals(STEPS, constants.get("steps").getAsDouble(), 0.0);
+	protected void assertConstants(JsonNode constants) {
+		assertEquals(DT, constants.get("dt").asDouble(), 0.0);
+		assertEquals(TAU, constants.get("tau").asDouble(), 0.0);
+		assertEquals(R_MAX, constants.get("r_max").asDouble(), 0.0);
+		assertEquals(GAIN, constants.get("gain").asDouble(), 0.0);
+		assertEquals(DRIVE, constants.get("drive").asDouble(), 0.0);
+		assertEquals(STEPS, constants.get("steps").asDouble(), 0.0);
 	}
 
 	/**
@@ -253,9 +252,11 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	protected double[] responseRates(SimulationRunner runner, RatePopulation population,
 									 int[] driven, int steps) {
 		population.getRates().clear();
-		population.getInput().clear();
-		for (int i : driven) population.getInput().setMem(i, 1.0);
-		a(cp(population.getInput()), cp(population.getInput()).multiply(DRIVE)).get().run();
+
+		int types = population.getInput().getMemLength();
+		CollectionProducer drive = zeros(shape(types));
+		for (int i : IntStream.of(driven).distinct().toArray()) drive = drive.add(oneHot(types, i));
+		a(cp(population.getInput()), drive.multiply(DRIVE)).get().run();
 
 		runner.reset();
 		runner.run(steps);

@@ -19,6 +19,7 @@ package org.almostrealism.space.test;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.BoundingSolid;
+import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.Triangle;
@@ -266,6 +267,25 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertTrue(m.isTreeLoaded());
 	}
 
+	/**
+	 * Once the tree is loaded, intersectAt goes through the {@link org.almostrealism.space.SpacePartition}
+	 * tree, which reaches the mesh's triangles through {@link Mesh#getSurface(int)}; a ray
+	 * straight down onto the triangle must report the hit point on it.
+	 */
+	@Test(timeout = 30000)
+	public void loadedTreeIntersectionFindsTriangle() {
+		Mesh m = singleTriangle();
+		m.loadTree();
+
+		ContinuousField field = m.intersectAt(ray(0.2, 0.3, 5.0, 0.0, 0.0, -1.0));
+		Assert.assertNotNull(field);
+
+		PackedCollection hit = field.get(0).get().evaluate();
+		Assert.assertEquals(0.2, hit.toDouble(0), 1e-5);
+		Assert.assertEquals(0.3, hit.toDouble(1), 1e-5);
+		Assert.assertEquals(0.0, hit.toDouble(2), 1e-5);
+	}
+
 	/** getSurface returns the Triangle at the requested index. */
 	@Test(timeout = 30000)
 	public void getSurfaceReturnsTriangle() {
@@ -301,6 +321,122 @@ public class MeshTest extends TestSuiteBase {
 		// A zero probability never eliminates anything.
 		Mesh m2 = singleTriangle();
 		Assert.assertEquals(0, m2.downsample(1.0e9, 0.0));
+	}
+
+	/**
+	 * downsample compares each triangle's own perimeter with the threshold: with three triangles
+	 * whose perimeters are 3.4142, 6.8284 and 10.2426, a threshold between consecutive perimeters
+	 * eliminates exactly the triangles below it.
+	 */
+	@Test(timeout = 30000)
+	public void downsamplePerimeterThreshold() {
+		double[] thresholds = {3.40, 3.42, 6.82, 6.84, 10.23, 10.25};
+		int[] expected = {0, 1, 1, 2, 2, 3};
+
+		for (int i = 0; i < thresholds.length; i++) {
+			Assert.assertEquals("threshold " + thresholds[i], expected[i],
+					threeRightTriangles().downsample(thresholds[i], 1.0));
+		}
+	}
+
+	/**
+	 * Builds a mesh of three right triangles in different planes, with legs of length 1, 2
+	 * and 3 and therefore perimeters of {@code k * (2 + sqrt(2))} for {@code k = 1, 2, 3}.
+	 *
+	 * @return the populated mesh
+	 */
+	private Mesh threeRightTriangles() {
+		Mesh m = new Mesh();
+		int a = m.addVector(new Vector(0.0, 0.0, 0.0));
+		int b = m.addVector(new Vector(1.0, 0.0, 0.0));
+		int c = m.addVector(new Vector(0.0, 1.0, 0.0));
+		int d = m.addVector(new Vector(5.0, 5.0, 5.0));
+		int e = m.addVector(new Vector(5.0, 5.0, 7.0));
+		int f = m.addVector(new Vector(5.0, 7.0, 5.0));
+		int g = m.addVector(new Vector(-1.0, 2.0, 0.5));
+		int h = m.addVector(new Vector(2.0, 2.0, 0.5));
+		int k = m.addVector(new Vector(-1.0, 2.0, 3.5));
+		m.addTriangle(a, b, c);
+		m.addTriangle(d, e, f);
+		m.addTriangle(g, h, k);
+		return m;
+	}
+
+	/** Extruding a face by an offset adds the three offset vertices and seven new triangles. */
+	@Test(timeout = 30000)
+	public void extrudeFaceByOffset() {
+		Mesh m = singleTriangle();
+		int last = m.extrudeFace(0, new Vector(0.5, -0.25, 2.0));
+
+		Assert.assertEquals(7, last);
+		Assert.assertEquals(6, m.countNodes());
+		Assert.assertArrayEquals(new int[] {3, 4, 5}, m.getTriangleData()[last]);
+
+		Vertex[] v = m.getVectors();
+		assertEquals(new Vector(0.5, -0.25, 2.0), v[3]);
+		assertEquals(new Vector(1.5, -0.25, 2.0), v[4]);
+		assertEquals(new Vector(0.5, 0.75, 2.0), v[5]);
+	}
+
+	/**
+	 * Extruding the face (0, 1, 2) of the unit right triangle by (0, 0, 1) creates the offset
+	 * vertices a = 3, b = 4, c = 5 and closes a triangular prism. Each face edge (pi, pj) and its
+	 * offset copy (ai, aj) bound a side quad, split into (pi, pj, ai) and (pj, aj, ai):
+	 * edge (0, 1) gives (0, 1, 3) and (1, 4, 3); edge (1, 2) gives (1, 2, 4) and (2, 5, 4);
+	 * edge (2, 0) gives (2, 0, 5) and (0, 3, 5). The cap is (3, 4, 5). The closed, triangulated
+	 * prism has twelve edges (three on each end, three vertical, one diagonal per side quad),
+	 * each shared by exactly two triangles.
+	 */
+	@Test(timeout = 30000)
+	public void extrudeFaceClosesPrism() {
+		Mesh m = singleTriangle();
+		m.extrudeFace(0, new Vector(0.0, 0.0, 1.0));
+
+		int[][] expected = {
+				{0, 1, 2},
+				{0, 1, 3}, {1, 4, 3},
+				{1, 2, 4}, {2, 5, 4},
+				{2, 0, 5}, {0, 3, 5},
+				{3, 4, 5}
+		};
+
+		int[][] data = m.getTriangleData();
+		Assert.assertEquals(expected.length, data.length);
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertArrayEquals("triangle " + i, expected[i], data[i]);
+		}
+
+		int[][] edgeUse = new int[6][6];
+		for (int[] t : data) {
+			for (int k = 0; k < 3; k++) {
+				int p = t[k];
+				int q = t[(k + 1) % 3];
+				edgeUse[Math.min(p, q)][Math.max(p, q)]++;
+			}
+		}
+
+		int edges = 0;
+		for (int p = 0; p < 6; p++) {
+			for (int q = p + 1; q < 6; q++) {
+				if (edgeUse[p][q] == 0) continue;
+				edges++;
+				Assert.assertEquals("edge " + p + "-" + q, 2, edgeUse[p][q]);
+			}
+		}
+
+		Assert.assertEquals(12, edges);
+	}
+
+	/** Extruding a face by a length offsets its vertices along the face normal by that length. */
+	@Test(timeout = 30000)
+	public void extrudeFaceAlongNormal() {
+		Mesh m = singleTriangle();
+		m.extrudeFace(0, 1.75);
+
+		Vertex[] v = m.getVectors();
+		assertEquals(new Vector(0.0, 0.0, 1.75), v[3]);
+		assertEquals(new Vector(1.0, 0.0, 1.75), v[4]);
+		assertEquals(new Vector(0.0, 1.0, 1.75), v[5]);
 	}
 
 	/** The Vector[]/int[][] constructor populates points and triangles. */

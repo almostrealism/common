@@ -146,8 +146,6 @@ public class RGBData192 extends PackedCollection implements RGB.Data {
 	 */
 	@Override
 	public double[] toArray() {
-		double d[] = new double[3];
-		getMem(0, d, 0, 3);
-		return d;
+		return toArray(0, 3);
 	}
 }

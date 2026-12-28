@@ -1,7 +1,8 @@
-"""Guard: an auto-resolve for a Metal-lane failure is pinned to a macOS Node.
+"""Guard: an auto-resolve for a GPU-lane failure is pinned to a Node with that GPU.
 
 An agent asked to fix a ``test-mac`` or ``test-media-mac`` failure on a Node
-without Metal cannot run the failing tests, so it can only guess. Nothing
+without Metal, or a ``test-cuda`` or ``test-media-cuda`` failure on a Node
+without CUDA, cannot run the failing tests, so it can only guess. Nothing
 reports that: the submission succeeds and the agent works, on the wrong
 machine. ``tools/ci/remediation-required-labels.sh`` decides the labels from
 the run's job list; these tests run it against a stub ``gh`` that serves a
@@ -23,18 +24,18 @@ _WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "auto-resolve-submi
 _ANALYSIS = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
 
 
-def _named_metal_lanes():
-    """The exact job ids the script's ``case`` pins to macOS.
+def _named_lanes(lane="test-mac"):
+    """The exact job ids the script's ``case`` branch for LANE pins.
 
-    Parses the one ``case`` pattern line in
-    ``remediation-required-labels.sh`` and returns the alternatives that
-    name a job id exactly (the glob entries covering matrix suffixes are
-    anchored on these same ids, so they are left out).
+    Parses the ``case`` pattern line in ``remediation-required-labels.sh``
+    that names LANE and returns the alternatives that name a job id exactly
+    (the glob entries covering matrix suffixes are anchored on these same
+    ids, so they are left out).
     """
     with open(_SCRIPT) as f:
         lines = f.read().splitlines()
     pattern = next(line for line in lines
-                   if "test-mac" in line and line.rstrip().endswith(")")
+                   if lane in line and line.rstrip().endswith(")")
                    and "case" not in line)
     pattern = pattern.strip().rstrip(")")
     lanes = set()
@@ -45,19 +46,30 @@ def _named_metal_lanes():
     return lanes
 
 
-def _macos_job_ids():
-    """Job ids in analysis.yaml whose ``runs-on`` targets macOS."""
+def _named_metal_lanes():
+    """The exact job ids the script's ``case`` pins to macOS."""
+    return _named_lanes("test-mac")
+
+
+def _job_ids_running_on(marker):
+    """Job ids in analysis.yaml one of whose ``runs-on`` labels contains MARKER."""
     with open(_ANALYSIS) as f:
         jobs = yaml.safe_load(f)["jobs"]
     ids = set()
     for job_id, job in jobs.items():
         runs_on = job.get("runs-on")
         labels = runs_on if isinstance(runs_on, list) else [runs_on]
-        if any("macos" in str(label).lower() for label in labels):
+        if any(marker in str(label).lower() for label in labels):
             ids.add(job_id)
     return ids
 
+
+def _macos_job_ids():
+    """Job ids in analysis.yaml whose ``runs-on`` targets macOS."""
+    return _job_ids_running_on("macos")
+
 _MACOS = '{"platform":"macos"}'
+_CUDA = '{"gpu":"cuda"}'
 
 
 class RemediationRequiredLabelsTests(unittest.TestCase):
@@ -153,6 +165,32 @@ class RemediationRequiredLabelsTests(unittest.TestCase):
         self.assertNotEqual(0, code)
         self.assertIsNone(labels)
 
+    def test_a_test_cuda_failure_requires_cuda(self):
+        self.assertEqual((0, _CUDA), self._labels(["test-cuda"]))
+
+    def test_a_matrix_entry_of_a_cuda_lane_requires_cuda(self):
+        self.assertEqual((0, _CUDA), self._labels(["test (1)", "test-media-cuda (2)"]))
+
+    def test_a_lane_merely_named_like_cuda_is_not_a_cuda_lane(self):
+        self.assertEqual((0, ""), self._labels(["test-cudax", "xtest-cuda", "cuda-test"]))
+
+    def test_metal_wins_when_both_kinds_failed_and_says_so(self):
+        """One agent runs on one Node; the Metal lanes keep the pin they always had."""
+        self.assertEqual((0, _MACOS), self._labels(["test-cuda (1)", "test-mac"]))
+        self.assertEqual((0, _MACOS), self._labels(["test-media-mac", "test-media-cuda"]))
+
+    def test_a_cuda_failure_alongside_metal_is_reported_as_unreproducible(self):
+        env = dict(os.environ, REPO="owner/repo", RUN_ID="1", RUN_ATTEMPT="3")
+        env.pop("GITHUB_OUTPUT", None)
+        gh = os.path.join(self.tmp, "gh")
+        with open(gh, "w") as f:
+            f.write("#!/usr/bin/env bash\necho test-mac\necho 'test-cuda (0)'\n")
+        os.chmod(gh, 0o755)
+        env["PATH"] = self.tmp + os.pathsep + env["PATH"]
+        result = subprocess.run(["bash", _SCRIPT], env=env, capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("::warning::CUDA lane failed too (test-cuda (0))", result.stdout)
+
 
 class AutoResolveSubmitWiringTests(unittest.TestCase):
     """The decided labels must reach the submission."""
@@ -207,6 +245,22 @@ class MetalLaneWiringTests(unittest.TestCase):
                 jobs[lane].get("name"),
                 "%s sets a display name, so the API name no longer equals the "
                 "job id the script matches" % lane)
+
+
+class CudaLaneWiringTests(unittest.TestCase):
+    """The script's CUDA lane names must track the ar-ci-cuda jobs in analysis.yaml."""
+
+    def test_the_named_cuda_lanes_are_the_cuda_jobs(self):
+        self.assertEqual(_named_lanes("test-cuda"), _job_ids_running_on("ar-ci-cuda"))
+        self.assertTrue(_named_lanes("test-cuda"))
+
+    def test_each_named_cuda_lane_has_no_display_name(self):
+        with open(_ANALYSIS) as f:
+            jobs = yaml.safe_load(f)["jobs"]
+        for lane in _named_lanes("test-cuda"):
+            self.assertIn(lane, jobs, "%s is matched by the script but is not a job id" % lane)
+            self.assertIsNone(jobs[lane].get("name"),
+                              "%s sets a display name the script would not match" % lane)
 
 
 if __name__ == "__main__":

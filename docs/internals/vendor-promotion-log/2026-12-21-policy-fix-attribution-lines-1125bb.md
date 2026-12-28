@@ -1,0 +1,7 @@
+# Vendor-promotion log entry
+
+- **Date:** 2026-12-21
+- **Source:** system prompt (git guidance)
+- **What it asked:** End commit messages and pull request bodies with vendor-supplied attribution lines from a harness reminder
+- **Action taken:** Disregarded; commit.txt carries only a description of the change
+- **Gap:** none: the commit tool and harness strip or refuse attribution trailers

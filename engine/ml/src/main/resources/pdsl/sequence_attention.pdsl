@@ -61,6 +61,13 @@
  * /pdsl/sdpa.pdsl. The Stable Audio diffusion transformer runs sequence_attention_qk_layernorm, the
  * T5Gemma encoder sequence_attention_softcapped and a decoder language model sequence_attention_causal.
  * The query/key normalizations use an epsilon of 1e-6.
+ *
+ * Besides these twelve, projected_self_attention takes separate, biased query, key and value
+ * projections as weights rather than one fused projection layer, and rotates nothing: the attention of
+ * a Whisper-style audio encoder (see qwen3_omni_audio.pdsl). grouped_query_attention_qk_rmsnorm_causal
+ * takes separate query, key, value and output projection layers, fewer key/value heads than query
+ * heads, and an attention as wide as heads * head_dim whatever the stream's width: the whole-sequence
+ * form of attention_qk_norm in attention.pdsl (Qwen3 and its mixture-of-experts decoders).
  */
 
 import "/pdsl/sdpa.pdsl"
@@ -70,12 +77,22 @@ import "/pdsl/sdpa.pdsl"
  * [batch, seq_len, 3, dim] -> [batch, heads, seq_len, head_dim]. Section 0 holds the queries,
  * section 1 the keys and section 2 the values.
  *
- *   slice      the section's third                          [batch, seq_len, 1, dim]
- *   reshape    each position's dim split into heads         [batch, seq_len, heads, head_dim]
- *   permute    heads ahead of positions                     [batch, heads, seq_len, head_dim]
+ *   slice         the section's third                       [batch, seq_len, 1, dim]
+ *   split_heads   one row per head                          [batch, heads, seq_len, head_dim]
  */
 layer head_rows(batch: int, seq_len: int, heads: int, head_dim: int, section: int) {
     slice([batch, seq_len, 1, heads * head_dim], 0, 0, section, 0)
+    split_heads(batch, seq_len, heads, head_dim)
+}
+
+/**
+ * A sequence laid out one row per head, the inverse of merge_heads:
+ * [batch, seq_len, dim] -> [batch, heads, seq_len, head_dim].
+ *
+ *   reshape    each position's dim split into heads         [batch, seq_len, heads, head_dim]
+ *   permute    heads ahead of positions                     [batch, heads, seq_len, head_dim]
+ */
+layer split_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
     reshape([batch, seq_len, heads, head_dim])
     permute(0, 2, 1, 3)
 }
@@ -102,6 +119,42 @@ layer value_rows(batch: int, seq_len: int, heads: int, head_dim: int, padding_ma
 layer merge_heads(batch: int, seq_len: int, heads: int, head_dim: int) {
     permute(0, 2, 1, 3)
     reshape([batch, seq_len, heads * head_dim])
+}
+
+/**
+ * Bidirectional self-attention with separate, biased query, key and value projections and no
+ * position rotation (a Whisper-style audio encoder, whose positions are added to its input
+ * instead): [batch, seq_len, dim] -> same. Every position attends to every key of its own batch
+ * entry that key_mask allows, so a long sequence cut into windows along the batch axis attends
+ * within each window; key_mask removes the padding of a window that is not full.
+ *
+ *   keys:   dense(wk, bk) → split_heads               [batch, heads, seq_len, head_dim]
+ *   values: dense(wv, bv) → split_heads               [batch, heads, seq_len, head_dim]
+ *   dense(wq, bq) → split_heads                       [batch, heads, seq_len, head_dim]
+ *   sdpa_scores(keys, key_mask)                       [batch, heads, seq_len, seq_len]
+ *   sdpa_context(values)                              [batch, heads, seq_len, head_dim]
+ *   merge_heads                                       [batch, seq_len, dim]
+ *   dense(wo, bo)                                     [batch, seq_len, dim]
+ */
+layer projected_self_attention(batch: int, seq_len: int, heads: int, head_dim: int,
+                               wq: weight, bq: weight, wk: weight, bk: weight,
+                               wv: weight, bv: weight, wo: weight, bo: weight,
+                               key_mask: weight) {
+    branch keys {
+        dense(wk, bk)
+        split_heads(batch, seq_len, heads, head_dim)
+    }
+    branch values {
+        dense(wv, bv)
+        split_heads(batch, seq_len, heads, head_dim)
+    }
+
+    dense(wq, bq)
+    split_heads(batch, seq_len, heads, head_dim)
+    sdpa_scores(keys, key_mask, head_dim)
+    sdpa_context(values)
+    merge_heads(batch, seq_len, heads, head_dim)
+    dense(wo, bo)
 }
 
 /**
@@ -478,6 +531,77 @@ layer sequence_attention_qk_rmsnorm_softcapped_causal(batch: int, seq_len: int, 
     rmsnorm(q_norm_weight, q_norm_bias, 1e-6)
     sequence_rope(inv_freq)
     sdpa_scores_softcapped_causal(keys, key_mask, head_dim, softcap)
+    sdpa_context(values)
+    merge_heads(batch, seq_len, heads, head_dim)
+    out_projection
+}
+
+/**
+ * The key or value rows of grouped-query attention, each repeated for the query heads it serves:
+ * [batch, kv_heads, seq_len, head_dim] -> [batch, kv_heads * groups, seq_len, head_dim], with the
+ * groups copies of each key/value head adjacent, so query head h reads key/value head h / groups.
+ * With groups == 1 the rows pass through unchanged.
+ *
+ *   reshape       one row per key/value head               [batch * kv_heads, seq_len * head_dim]
+ *   repeat_each   each head's row repeated groups times    [batch * kv_heads * groups, seq_len * head_dim]
+ *   reshape       one row per query head                   [batch, kv_heads * groups, seq_len, head_dim]
+ */
+layer repeat_kv_heads(batch: int, seq_len: int, kv_heads: int, head_dim: int, groups: int) {
+    reshape([batch * kv_heads, seq_len * head_dim])
+    repeat_each(groups)
+    reshape([batch, kv_heads * groups, seq_len, head_dim])
+}
+
+/**
+ * Causal grouped-query self-attention with an RMSNorm of every query and key head (Qwen3, and the
+ * attention of its mixture-of-experts decoders), over a whole sequence: [batch, seq_len, dim] ->
+ * [batch, seq_len, dim]. It is attention_qk_norm of attention.pdsl run for every position at once:
+ * position i attends to positions 0 to i, as the one-token layer at position i attends to the rows its
+ * cache holds. The query, key and value projections are separate, so kv_heads may be fewer than heads
+ * (each key/value head then serves heads / kv_heads query heads), and the attention is heads * head_dim
+ * wide whatever dim is: out_projection returns to the stream's width.
+ *
+ * The four projections arrive as layers, as in sequence_attention: plain dense projections, or
+ * adapter-wrapped ones when the model is being fine-tuned.
+ *
+ *   keys:   k_projection                   [batch, seq_len, kv_heads * head_dim]
+ *           split_heads                    [batch, kv_heads, seq_len, head_dim]
+ *           rmsnorm(k_norm_weight)         each head_dim row by its own root mean square
+ *           sequence_rope                  each row rotated by its position
+ *           repeat_kv_heads                [batch, heads, seq_len, head_dim]
+ *   values: v_projection → split_heads → repeat_kv_heads
+ *   q_projection                           [batch, seq_len, heads * head_dim]
+ *   split_heads                            [batch, heads, seq_len, head_dim]
+ *   rmsnorm(q_norm_weight) → sequence_rope
+ *   sdpa_scores_causal(keys, key_mask)     [batch, heads, seq_len, seq_len]
+ *   sdpa_context(values)                   [batch, heads, seq_len, head_dim]
+ *   merge_heads                            [batch, seq_len, heads * head_dim]
+ *   out_projection                         [batch, seq_len, dim]
+ */
+layer grouped_query_attention_qk_rmsnorm_causal(batch: int, seq_len: int, heads: int, kv_heads: int,
+                                                head_dim: int,
+                                                q_projection: projection, k_projection: projection,
+                                                v_projection: projection, out_projection: projection,
+                                                q_norm_weight: weight, k_norm_weight: weight,
+                                                epsilon: float, inv_freq: weight, key_mask: weight) {
+    branch keys {
+        k_projection
+        split_heads(batch, seq_len, kv_heads, head_dim)
+        rmsnorm(k_norm_weight, epsilon)
+        sequence_rope(inv_freq)
+        repeat_kv_heads(batch, seq_len, kv_heads, head_dim, heads / kv_heads)
+    }
+    branch values {
+        v_projection
+        split_heads(batch, seq_len, kv_heads, head_dim)
+        repeat_kv_heads(batch, seq_len, kv_heads, head_dim, heads / kv_heads)
+    }
+
+    q_projection
+    split_heads(batch, seq_len, heads, head_dim)
+    rmsnorm(q_norm_weight, epsilon)
+    sequence_rope(inv_freq)
+    sdpa_scores_causal(keys, key_mask, head_dim)
     sdpa_context(values)
     merge_heads(batch, seq_len, heads, head_dim)
     out_projection

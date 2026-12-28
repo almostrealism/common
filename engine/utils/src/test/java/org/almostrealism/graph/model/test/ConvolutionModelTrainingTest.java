@@ -19,6 +19,7 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.scope.ScopeSettings;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
@@ -79,19 +80,11 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 	 */
 	public List<ValueTarget<PackedCollection>> generateDataset(TraversalPolicy outShape) {
 		List<ValueTarget<PackedCollection>> data = new ArrayList<>();
-
+		PackedCollection scale = pack(cols, rows, rows / 4.0);
 
 		log("Adding circles...");
 		for (int i = 0; i < 500; i++) {
-			PackedCollection input = new PackedCollection(shape(batchSize, rows, cols));
-			double x = Math.random() * cols;
-			double y = Math.random() * rows;
-			double r = Math.random() * (rows / 4.0);
-			input.fill(pos -> {
-				double dx = pos[1] - x;
-				double dy = pos[0] - y;
-				return dx * dx + dy * dy < r * r ? 1.0 : 0.0;
-			});
+			PackedCollection input = syntheticShape(scale, true);
 
 			if (outShape.getTotalSize() == 2) {
 				data.add(ValueTarget.of(input, PackedCollection.of(1.0, 0.0)));
@@ -102,15 +95,7 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 
 		log("Adding squares...");
 		for (int i = 0; i < 500; i++) {
-			PackedCollection input = new PackedCollection(shape(batchSize, rows, cols));
-			double x = Math.random() * cols;
-			double y = Math.random() * rows;
-			double r = Math.random() * (rows / 4.0);
-			input.fill(pos -> {
-				double dx = Math.abs(pos[1] - x);
-				double dy = Math.abs(pos[0] - y);
-				return dx < r && dy < r ? 1.0 : 0.0;
-			});
+			PackedCollection input = syntheticShape(scale, false);
 
 			if (outShape.getTotalSize() == 2) {
 				data.add(ValueTarget.of(input, PackedCollection.of(0.0, 1.0)));
@@ -120,6 +105,32 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 		}
 
 		return data;
+	}
+
+	/**
+	 * Computes one synthetic image of shape {@code (batchSize, rows, cols)} in a single kernel. The
+	 * parameters {@code (x, y, r)} are drawn uniformly and scaled by {@code scale}, and each element
+	 * is one when its offsets {@code dx = row - x} and {@code dy = batch - y} fall inside the shape:
+	 * {@code dx^2 + dy^2 < r^2} for a circle, {@code |dx| < r} and {@code |dy| < r} for a square.
+	 * The offsets are measured along the same axes the position-function fill this replaces used,
+	 * so the generated images are unchanged.
+	 *
+	 * @param scale  the factors {@code (cols, rows, rows / 4)} applied to the uniform draws
+	 * @param circle whether to draw a circle rather than a square
+	 * @return the generated image
+	 */
+	private PackedCollection syntheticShape(PackedCollection scale, boolean circle) {
+		CollectionProducer params = rand(shape(3)).multiply(cp(scale));
+		CollectionProducer index = integers(0, batchSize * rows * cols);
+		CollectionProducer batch = floor(index.divide(rows * cols));
+		CollectionProducer row = floor(index.divide(cols)).mod(rows);
+		CollectionProducer dx = row.subtract(c(params, 0));
+		CollectionProducer dy = batch.subtract(c(params, 1));
+		CollectionProducer r = c(params, 2);
+		CollectionProducer inside = circle
+				? lessThan(dx.multiply(dx).add(dy.multiply(dy)), r.multiply(r))
+				: lessThan(dx.abs(), r).multiply(lessThan(dy.abs(), r));
+		return inside.reshape(shape(batchSize, rows, cols)).evaluate();
 	}
 
 	/**
@@ -194,7 +205,7 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 				if (i > 0) compiled.reset();
 
 				Collections.shuffle(data);
-				Dataset<PackedCollection> all = Dataset.of(data).batch(batchSize);
+				Dataset<PackedCollection> all = Dataset.of(data).batch(batchSize, true);
 				List<Dataset<PackedCollection>> split = all.split(0.8);
 
 				double[] accuracy =

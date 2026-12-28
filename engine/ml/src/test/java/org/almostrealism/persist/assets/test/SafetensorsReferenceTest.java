@@ -5,6 +5,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.FileMapping;
 import org.almostrealism.io.Bits;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.CollectionDataMemoryProvider;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.persist.assets.SafetensorsReference;
 import org.almostrealism.protobuf.Collections;
@@ -40,6 +41,9 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 			+ "\"model.norm.weight\":{\"dtype\":\"F32\",\"shape\":[3],\"data_offsets\":[12,24]},"
 			+ "\"model.scale\":{\"dtype\":\"F32\",\"shape\":[],\"data_offsets\":[24,28]}"
 			+ "}";
+
+	/** Unsigned byte values on both sides of the point where a signed byte would turn negative. */
+	private static final double[] U8_VALUES = { 0, 1, 127, 128, 200, 255 };
 
 	/**
 	 * Writes the test checkpoint into a new directory, together with a {@code config.json} that
@@ -121,13 +125,13 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An element type the reader cannot decode is named in the failure. {@code U8} is one of the
-	 * narrow integer types the reader does not accept; {@code I32} and {@code I64} are now readable,
-	 * so they are not rejected.
+	 * An element type the reader cannot decode is named in the failure. {@code I16} is one of
+	 * the integer types the reader does not accept; {@code U8}, {@code I32} and {@code I64} are
+	 * readable, so they are not rejected.
 	 */
 	@Test(timeout = 60000)
 	public void rejectsUnsupportedElementType() throws IOException {
-		assertRejected("{\"ids\":{\"dtype\":\"U8\",\"shape\":[1],\"data_offsets\":[0,1]}}", 1, "U8");
+		assertRejected("{\"ids\":{\"dtype\":\"I16\",\"shape\":[1],\"data_offsets\":[0,2]}}", 2, "I16");
 	}
 
 	/** A byte range past the end of the file is rejected when the header is read, not when the tensor is. */
@@ -393,6 +397,50 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 				"length 4294967297");
 	}
 
+	/**
+	 * Header integers are read exactly however large they are, rather than through a
+	 * {@code double}: lengths and offsets just past 2<sup>53</sup>, which a {@code double} rounds
+	 * to a neighbour, are reported with their exact values.
+	 */
+	@Test(timeout = 60000)
+	public void readsLargeIntegersExactly() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[9007199254740993],\"data_offsets\":[0,4]}}", 4,
+				"length 9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,9007199254740993]}}", 4,
+				"bytes 0..9007199254740993");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[-9007199254740993,4]}}", 4,
+				"bytes -9007199254740993..4");
+	}
+
+	/**
+	 * A fractional shape or offset is rejected as malformed even when a {@code double} would
+	 * round it to an integer, including literals just above or below an integer and one that
+	 * underflows to zero.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsFractionsThatRoundToIntegers() throws IOException {
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1.0000000000000001],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[0.99999999999999999],\"data_offsets\":[0,4]}}", 4,
+				"malformed shape");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,3.99999999999999999]}}", 4,
+				"malformed data_offsets");
+		assertRejected("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[1e-324,4]}}", 4,
+				"malformed data_offsets");
+	}
+
+	/**
+	 * A number whose exact value is an integer is read as that integer however it is written:
+	 * with a trailing zero fraction, or with a positive or negative exponent.
+	 */
+	@Test(timeout = 60000)
+	public void readsIntegersWrittenAsDecimals() throws IOException {
+		Map<String, SafetensorsReference> tensors = SafetensorsReference.locate(writeFile(
+				"{\"w\":{\"dtype\":\"F32\",\"shape\":[2.0],\"data_offsets\":[0e0,80e-1]}}", 8));
+		Assert.assertEquals(1, tensors.size());
+		Assert.assertEquals(2, tensors.get("w").getShape().getTotalSize());
+	}
+
 	/** A {@code data_offsets} that is a scalar rather than an array is rejected, naming the field. */
 	@Test(timeout = 60000)
 	public void rejectsScalarDataOffsets() throws IOException {
@@ -454,6 +502,60 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 				mapped.getRootDelegate().getMem().getProvider().getName());
 		Assert.assertArrayEquals(new double[] { -7, 0, Integer.MIN_VALUE, Integer.MAX_VALUE },
 				mapped.toArray(), 0.0);
+	}
+
+	/**
+	 * A {@code U8} tensor reads back as the values of its bytes, 0 to 255: the upper half of the
+	 * range is not read as negative numbers. The values are the same whether they are read from the
+	 * file or copied into allocated memory.
+	 */
+	@Test(timeout = 60000)
+	public void readsU8AsUnsigned() throws IOException {
+		File file = writeU8();
+		SafetensorsReference reference = SafetensorsReference.locate(file).get("bytes");
+		Assert.assertEquals(NumberSystem.U8, reference.getEncoding());
+		Assert.assertEquals(6, reference.getCount());
+
+		for (boolean materialize : new boolean[] { false, true }) {
+			PackedCollection bytes = CollectionEncoder.decode(reference, file, materialize);
+			Assert.assertEquals(2, bytes.getShape().length(0));
+			Assert.assertEquals(3, bytes.getShape().length(1));
+			Assert.assertArrayEquals(U8_VALUES, bytes.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * A {@code U8} tensor loaded with a checkpoint and saved in the project's own format is stored
+	 * as integers and reads back unchanged.
+	 */
+	@Test(timeout = 60000)
+	public void u8SurvivesSaving() throws IOException {
+		Path directory = Files.createTempDirectory("safetensors");
+		Files.copy(writeU8().toPath(), directory.resolve("model.safetensors"));
+		StateDictionary weights = new StateDictionary(directory.toString());
+		Assert.assertArrayEquals(U8_VALUES, weights.get("bytes").toArray(), 0.0);
+
+		Path saved = Files.createTempDirectory("protobuf");
+		weights.save(saved.resolve("weights.pb"));
+		Assert.assertArrayEquals(U8_VALUES,
+				new StateDictionary(saved.toString()).get("bytes").toArray(), 0.0);
+	}
+
+	/** A {@code U8} tensor whose range is longer than one byte per value is rejected. */
+	@Test(timeout = 60000)
+	public void rejectsU8RangeNotMatchingShape() throws IOException {
+		assertRejected("{\"b\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8, "occupy 2");
+	}
+
+	/**
+	 * Writes a file holding {@link #U8_VALUES} as a {@code [2, 3]} tensor of unsigned bytes.
+	 *
+	 * @return the file
+	 */
+	private File writeU8() throws IOException {
+		byte[] data = new byte[U8_VALUES.length];
+		for (int i = 0; i < data.length; i++) data[i] = (byte) U8_VALUES[i];
+		return writeFile("{\"bytes\":{\"dtype\":\"U8\",\"shape\":[2,3],\"data_offsets\":[0,6]}}", data);
 	}
 
 	/**
@@ -653,6 +755,42 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		Assert.assertTrue(SafetensorsReference.locate(writeFile("{\"__metadata__\":{}}", 0)).isEmpty());
 	}
 
+	/**
+	 * The metadata of a header is read as strings, in the order the header lists them, and is not
+	 * mistaken for a tensor.
+	 */
+	@Test(timeout = 60000)
+	public void readsMetadataInHeaderOrder() throws IOException {
+		File file = writeFile("{\"__metadata__\":{\"zeta\":\"1\",\"alpha\":\"{\\\"rank\\\": 4}\",\"empty\":\"\"},"
+				+ "\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4);
+
+		Map<String, String> metadata = SafetensorsReference.metadata(file);
+		Assert.assertEquals(List.of("zeta", "alpha", "empty"), List.copyOf(metadata.keySet()));
+		Assert.assertEquals("1", metadata.get("zeta"));
+		Assert.assertEquals("{\"rank\": 4}", metadata.get("alpha"));
+		Assert.assertEquals("", metadata.get("empty"));
+		Assert.assertEquals(List.of("w"), List.copyOf(SafetensorsReference.locate(file).keySet()));
+	}
+
+	/** A header without metadata, or with an empty metadata object, has no metadata entries. */
+	@Test(timeout = 60000)
+	public void readsAbsentMetadataAsEmpty() throws IOException {
+		Assert.assertTrue(SafetensorsReference.metadata(
+				writeFile("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4)).isEmpty());
+		Assert.assertTrue(SafetensorsReference.metadata(writeFile("{\"__metadata__\":{}}", 0)).isEmpty());
+	}
+
+	/** Metadata that is not an object of strings, or a header that is not an object, is rejected. */
+	@Test(timeout = 60000)
+	public void rejectsMalformedMetadata() throws IOException {
+		assertMetadataRejected("{\"__metadata__\":[\"a\"]}", "is not a JSON object");
+		assertMetadataRejected("{\"__metadata__\":\"text\"}", "is not a JSON object");
+		assertMetadataRejected("{\"__metadata__\":{\"rank\":4}}", "The metadata entry rank");
+		assertMetadataRejected("{\"__metadata__\":{\"config\":{\"rank\":\"4\"}}}", "The metadata entry config");
+		assertMetadataRejected("{\"__metadata__\":{\"missing\":null}}", "The metadata entry missing");
+		assertMetadataRejected("[1,2,3]", "not a JSON object");
+	}
+
 	/** The tensors of every shard in a checkpoint directory are read into one dictionary. */
 	@Test(timeout = 60000)
 	public void readsEveryShard() throws IOException {
@@ -724,6 +862,30 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		StateDictionary weights = new StateDictionary(directory.toString());
 		Assert.assertEquals(mapped + 2, FileMapping.getMappedFileCount());
 		weights.destroy();
+		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
+	}
+
+	/**
+	 * Memory over values that lie outside the file they are read from is not created, and the
+	 * reader of the file's mapping obtained for it is released rather than left holding the
+	 * mapping with nothing able to release it. The reference is located in a file holding two
+	 * values and then read against a file holding one, as when a shard is truncated or replaced.
+	 */
+	@Test(timeout = 60000)
+	public void valuesOutsideTheFileReleaseTheMapping() throws IOException {
+		File located = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
+		File shorter = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4);
+		SafetensorsReference reference = SafetensorsReference.locate(located).get("t");
+		Assert.assertTrue(reference.getValueOffset() + reference.getValueLength() > shorter.length());
+
+		int mapped = FileMapping.getMappedFileCount();
+		try {
+			CollectionDataMemoryProvider.getInstance().allocate(reference, shorter);
+			Assert.fail("Values beyond the end of the file should be rejected");
+		} catch (IndexOutOfBoundsException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("is outside"));
+		}
+
 		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
 	}
 
@@ -824,6 +986,23 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		try {
 			SafetensorsReference.locate(file);
 			Assert.fail("The header " + header + " should be rejected");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
+		}
+	}
+
+	/**
+	 * Asserts that reading the metadata of a file with the given header and no tensor data fails,
+	 * and that the failure names the problem.
+	 *
+	 * @param header   the JSON header
+	 * @param expected text the failure message must contain
+	 */
+	private void assertMetadataRejected(String header, String expected) throws IOException {
+		File file = writeFile(header, 0);
+		try {
+			SafetensorsReference.metadata(file);
+			Assert.fail("The metadata of " + header + " should be rejected");
 		} catch (IllegalArgumentException e) {
 			Assert.assertTrue(e.getMessage(), e.getMessage().contains(expected));
 		}

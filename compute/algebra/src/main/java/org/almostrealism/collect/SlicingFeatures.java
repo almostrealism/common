@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.computations.CollectionPermute;
+import org.almostrealism.collect.computations.IndexProjectionProducerComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.collect.computations.PackedCollectionRepeat;
@@ -340,10 +341,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 			}
 		}
 
-		if (batch == null) return item;
-
-		int depth = batch.getDimensions() - item.getDimensions();
-		return batch.traverse(depth).replace(item).withOrder(null);
+		return batch == null ? item : batch.batchOf(item);
 	}
 
 	/**
@@ -357,10 +355,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 */
 	default Producer<PackedCollection> repeatItems(TraversalPolicy shape, Producer<PackedCollection> item) {
 		TraversalPolicy itemShape = shape(item);
-		int depth = shape.getDimensions() - itemShape.getDimensions();
-		if (depth <= 0) return item;
+		if (shape.getDimensions() <= itemShape.getDimensions()) return item;
 
-		TraversalPolicy batch = shape.traverse(depth).replace(itemShape).withOrder(null);
+		TraversalPolicy batch = shape.batchOf(itemShape);
 		return repeat(0, Math.toIntExact(batch.getCountLong()), item).reshape(batch);
 	}
 
@@ -657,6 +654,41 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 		return shape.getOrder().transpose(shape.length(0), shape.length(1))
 				.map(order -> (CollectionProducer) reshape(
 						new TraversalPolicy(order, shape.length(1), shape.length(0)), collection));
+	}
+
+	/**
+	 * Reverses the order of a collection's elements along one axis: output position {@code i}
+	 * of that axis reads input position {@code length - 1 - i}, and every other axis is
+	 * unchanged. The reversal is an index projection, so no data is copied on the host and the
+	 * result composes with other computations (reversing the channel axis is the permutation
+	 * step between the coupling layers of a normalising flow).
+	 *
+	 * <p>The axis is part of the computation's name, because the signature that identifies a
+	 * compiled kernel is built from the name and the inputs, not from the projection itself:
+	 * reversals of different axes of the same input must not share a kernel.</p>
+	 *
+	 * @param axis       the axis to reverse
+	 * @param collection the collection to reverse
+	 * @return a computation producing the reversed collection, with the input's shape
+	 * @throws IllegalArgumentException if {@code axis} is not an axis of the collection
+	 */
+	default CollectionProducer reverse(int axis, Producer<?> collection) {
+		TraversalPolicy shape = shape(collection);
+		if (axis < 0 || axis >= shape.getDimensions()) {
+			throw new IllegalArgumentException("Cannot reverse axis " + axis + " of " + shape);
+		}
+
+		int stride = 1;
+		for (int d = axis + 1; d < shape.getDimensions(); d++) {
+			stride *= shape.length(d);
+		}
+
+		int axisStride = stride;
+		int length = shape.length(axis);
+		return new IndexProjectionProducerComputation("reverseAxis" + axis, shape.traverseEach(),
+				idx -> idx.add(idx.divide(axisStride).imod(length).multiply(-2 * axisStride))
+						.add((length - 1) * axisStride),
+				collection);
 	}
 
 	/**

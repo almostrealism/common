@@ -201,7 +201,10 @@ by environment.
 of these on the agent allowlist's exclusion set
 (`EXCLUDED_AR_MANAGER_TOOLS`), so a `ClaudeCodeJob` agent that calls them
 will see a tool-denied error.  If you see that error, the agent has the
-wrong tool name — switch to the `ar-secrets` pair above.
+wrong tool name — switch to the `ar-secrets` pair above.  ar-manager does not
+rely on the allowlist alone: `workspace_secret_render_file` refuses a job's
+token itself, and requires the `write` scope as well as `read`, because it
+writes a file on the ar-manager host.
 
 #### `workspace_secret_list_names`
 
@@ -309,8 +312,10 @@ admin tooling that runs on the controller; they are excluded from the
   the write lands on the controller's host.
 - **Audit log**: every retrieve call logs `secret_access` with the secret name,
   workstream ID, job ID, and workspace ID — but never the payload values.
-- **Scope enforcement**: agents must hold a `read`-or-higher scope token and the
+- **Scope enforcement**: the caller must hold a `read`-or-higher scope token and the
   workstream must be in their token's scope before any secret operation is allowed.
+  Rendering on the ar-manager host (`workspace_secret_render_file`) also needs the
+  `write` scope and a token that is not bound to a job.
 - **Workspace isolation**: a workstream in workspace A cannot access secrets
   declared under workspace B.
 - **File permissions**: the controller enforces `0600` on write and warns at

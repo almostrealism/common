@@ -436,7 +436,7 @@ The URL initially uses `0.0.0.0` as the host, which is a placeholder. When the j
 
 ### Receiving Side (FlowTreeApiEndpoint)
 
-`FlowTreeApiEndpoint.handleStatusEvent()` handles POST requests to `/api/workstreams/{id}` and `/api/workstreams/{id}/jobs/{jobId}`. It:
+`StatusEventHandler.handle()` (called by `FlowTreeApiEndpoint`) handles POST requests to `/api/workstreams/{id}` and `/api/workstreams/{id}/jobs/{jobId}`. It:
 
 1. Reads the POST body as a string.
 2. Extracts the `status` field and validates it against the `Status` enum.
@@ -519,7 +519,7 @@ Because these are virtual method calls, Java dispatches to the correct implement
 
 ### How Deserialization Uses It
 
-On the receiving side (`FlowTreeApiEndpoint.handleStatusEvent()`), the reverse happens. The deserializer checks for the presence of `prompt` or `sessionId` fields to decide which class to instantiate:
+On the receiving side (`StatusEventHandler.handle()` (called by `FlowTreeApiEndpoint`)), the reverse happens. The deserializer checks for the presence of `prompt` or `sessionId` fields to decide which class to instantiate:
 
 ```java
 boolean isClaudeCodeEvent = prompt != null || sessionId != null;

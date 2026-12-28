@@ -29,6 +29,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -252,6 +253,53 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 					store.searchNeighbors(details.meanPooledEmbedding(), 1);
 			Assert.assertEquals("the inserted vector is searchable", 1, neighbors.size());
 			Assert.assertEquals("a", neighbors.get(0).identifier());
+		} finally {
+			store.close();
+		}
+	}
+
+	/**
+	 * {@link WaveDetailsStore#putWithEmbedding(String, WaveDetails, String)} releases
+	 * the embedding it pooled once the store has indexed it, and the index keeps its
+	 * own copy: the record stays searchable after the temporary is gone. A record
+	 * without features for the model is stored without an embedding, so nothing is
+	 * pooled, indexed or released.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void putWithEmbeddingReleasesThePooledEmbedding() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-pooled");
+		List<PackedCollection> handed = new ArrayList<>();
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile()) {
+			@Override
+			public void put(String identifier, WaveDetails details, PackedCollection embeddingVector) {
+				Assert.assertFalse("the embedding is live while the store indexes it",
+						embeddingVector.isDestroyed());
+				handed.add(embeddingVector);
+				super.put(identifier, details, embeddingVector);
+			}
+		};
+
+		try {
+			WaveDetails details = detailsFor("a", "m1", 1.0);
+			store.putWithEmbedding("a", details, "m1");
+
+			Assert.assertEquals("one embedding handed to the store", 1, handed.size());
+			Assert.assertTrue("the pooled embedding is released after the write",
+					handed.get(0).isDestroyed());
+			Assert.assertTrue("the record is indexed", store.hasEmbedding("a"));
+
+			List<WaveDetailsStore.NeighborResult> neighbors =
+					store.searchNeighbors(details.meanPooledEmbedding(), 1);
+			Assert.assertEquals("the index kept its own copy of the vector", 1, neighbors.size());
+			Assert.assertEquals("a", neighbors.get(0).identifier());
+
+			store.putWithEmbedding("b", detailsFor("b", "m1", 2.0), "m2");
+			Assert.assertEquals("a record without the model's features is not given an embedding",
+					1, handed.size());
+			Assert.assertTrue("the record is still stored", store.containsKey("b"));
+			Assert.assertFalse("and is not indexed", store.hasEmbedding("b"));
 		} finally {
 			store.close();
 		}

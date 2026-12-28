@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -105,6 +106,17 @@ public interface PitchSystem<T extends KeyPosition<T>> {
 	 * @return the default {@link KeyNaming}
 	 */
 	KeyNaming defaultNaming();
+
+	/**
+	 * Returns the scale shapes a chooser should offer for keys of this system,
+	 * most common first. Empty by default, meaning the system names no common
+	 * modes and a chooser offers only "mode unknown".
+	 *
+	 * @return the offered scale shapes, never {@code null}
+	 */
+	default List<ScaleShape> scaleShapes() {
+		return List.of();
+	}
 
 	/**
 	 * Returns the position at the given absolute, zero-based coordinate within

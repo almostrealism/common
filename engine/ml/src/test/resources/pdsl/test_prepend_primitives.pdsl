@@ -1,0 +1,26 @@
+/**
+ * Fixtures for the prepend built-in, each applying one stage so the built-in can be pinned against a
+ * host reference independently of the diffusion transformer asset that uses it. The operand is bound
+ * as a tensor by the test, which parses these together with the blend and concat_input fixtures of
+ * test_blend_concat_primitives.pdsl.
+ */
+
+/** prepend(other, 1): place the bound tensor ahead of the input along axis 1. */
+layer prepend_axis1(other: weight) {
+    prepend(other, 1)
+}
+
+/** prepend(other, 0): place the bound tensor ahead of the input along axis 0. */
+layer prepend_axis0(other: weight) {
+    prepend(other, 0)
+}
+
+/** prepend(other, 1, other): the prepended tensor is also listed as a weight, so it trains. */
+layer prepend_trained(other: weight) {
+    prepend(other, 1, other)
+}
+
+/** prepend(other, 3): an axis past the rank of the input, so the stage rejects the request. */
+layer prepend_axis_out_of_range(other: weight) {
+    prepend(other, 3)
+}

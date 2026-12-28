@@ -1,7 +1,7 @@
 """Guard: "Build and Test" splits into validate runs and deployment-started test runs.
 
 ``analysis.yaml`` runs in one of two modes, decided by the triggering event
-(see "Validate and Test Runs" in ``.github/CLAUDE.md``):
+(see "Validate and Test Runs" in ``docs/ci/test-runs.md``):
 
 * a VALIDATE run (``pull_request``) runs the static and integrity checks and
   reports its gate as ``All Checks``;
@@ -33,7 +33,7 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 _WORKFLOWS = os.path.join(_REPO_ROOT, ".github", "workflows")
 _ANALYSIS = os.path.join(_WORKFLOWS, "analysis.yaml")
 _START_TESTS = os.path.join(_WORKFLOWS, "start-tests.yaml")
-_CI_GUIDE = os.path.join(_REPO_ROOT, ".github", "CLAUDE.md")
+_CI_GUIDE = os.path.join(_REPO_ROOT, "docs", "ci", "test-runs.md")
 
 # Every job that a validate run must not start: the long-running lanes on the
 # self-hosted fleet, and the remediation job that reads their results.

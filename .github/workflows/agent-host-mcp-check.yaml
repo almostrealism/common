@@ -1,0 +1,89 @@
+name: "Agent Host MCP Check"
+
+# Reports, for every agent host, whether each MCP server an agent session
+# starts (the stdio servers of .mcp.json: ar-test-runner, ar-build-validator,
+# ar-commit, ar-docs, ar-jmx, ar-profile-analyzer) does start there, for the
+# host Server's account and every account Node. One run reads the state of the
+# whole fleet: the job summary of each host's leg is a per-server table, and a
+# leg fails, naming the host, account and server, when one does not start.
+#
+# Why it exists: a native host whose ~/.flowtree/venv lacked the MCP servers'
+# requirements started every server with a python3 that could not import
+# them, so sessions there ran without the test runner and build validator
+# while the same jobs worked on other hosts. The host installers now
+# provision the venvs (provision_mcp_environments in
+# flowtree/runtime/agent/host/install-lib.sh) and the deploy re-checks each
+# host it installs; this workflow is the same check, on demand, without a
+# deploy.
+#
+# It runs flowtree/runtime/agent/host/check-mcp.sh on each host's deploy-agent
+# runner, the hosts gathered by tools/ci/agent_hosts.py exactly as the deploy
+# gathers them. It installs nothing into a venv and restarts nothing, so it
+# neither closes job intake nor needs the deploy's approval; it stages the MCP
+# sources and the account worker under the install directory, as install.sh
+# does, so a host installed before provisioning existed can be checked too.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: agent-host-mcp-check
+  cancel-in-progress: false
+
+jobs:
+  hosts:
+    # Any agent host's runner will do; the hosts come from repository variables.
+    runs-on: [self-hosted, ar-deploy-agent]
+    permissions:
+      contents: read
+    outputs:
+      agent_hosts: ${{ steps.hosts.outputs.hosts }}
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Collect the agent hosts
+        id: hosts
+        env:
+          REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
+        run: |
+          status=0
+          python3 tools/ci/agent_hosts.py 2>/dev/null || status=$?
+          if [ "${status}" -eq 2 ]; then
+            echo "::error::The old FLOWTREE_AGENT_HOSTS variable still exists; finish its migration (docs/ci/deployment.md) so every host has its own FLOWTREE_AGENT_HOST_<SERVER> variable." >&2
+            exit 1
+          elif [ "${status}" -ne 0 ]; then
+            echo "::error::No agent host is listed, or a FLOWTREE_AGENT_HOST_<SERVER> variable is malformed (see tools/ci/agent_hosts.py)." >&2
+            exit 1
+          fi
+
+  check:
+    needs: hosts
+    name: check (${{ matrix.host.server }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host: ${{ fromJSON(needs.hosts.outputs.agent_hosts || '[]') }}
+    runs-on: [self-hosted, ar-deploy-agent, "ar-deploy-agent-${{ matrix.host.server }}"]
+    permissions:
+      contents: read
+    env:
+      FLOWTREE_AGENT_HOME: ${{ matrix.host.os == 'macos' && vars.FLOWTREE_MACOS_AGENT_HOME || '' }}
+      # The venv checked is the runner account's, so it must be the agent's account.
+      EXPECTED_AGENT_ACCOUNT: ${{ matrix.host.account }}
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Verify every MCP server starts on this host
+        run: |
+          if [ "$(id -un)" != "${EXPECTED_AGENT_ACCOUNT}" ]; then
+            echo "::error::This runner runs as '$(id -un)', not '${EXPECTED_AGENT_ACCOUNT}', the agent account this host's FLOWTREE_AGENT_HOST_<SERVER> variable records; its result would describe the wrong account." >&2
+            exit 1
+          fi
+          [ -n "${FLOWTREE_AGENT_HOME}" ] || unset FLOWTREE_AGENT_HOME
+          ./flowtree/runtime/agent/host/check-mcp.sh

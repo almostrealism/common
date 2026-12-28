@@ -19,15 +19,16 @@ package io.flowtree.jobs;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.Job;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.agent.AgentRunnerRegistry;
 import io.flowtree.jobs.agent.Phase;
 import io.flowtree.jobs.agent.PhaseConfig;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
-import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -49,7 +50,7 @@ import java.util.Map;
  * @author Michael Murray
  * @see CodingAgentJob
  */
-public class CodingAgentJobFactory extends AbstractJobFactory implements ConsoleFeatures {
+public class CodingAgentJobFactory extends GitManagedJobFactory implements ConsoleFeatures {
 
     /** Cached decoded list of prompts; populated lazily from the serialized properties. */
     private List<String> prompts;
@@ -121,16 +122,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     private boolean enforceOrganizationalPlacement = false;
 
     /**
-     * When {@code true} (the default), jobs created by this factory activate the
-     * {@link ObjectOrientedDesignRule} (only while review is also enabled). The
-     * risk gate keeps the review cheap by spending a session only on changed
-     * classes whose design the gate flags. Switch it off per job via
-     * {@code objectOrientedReviewEnabled=false} on the submit request, or by
-     * calling {@link #setObjectOrientedReviewEnabled(boolean)} directly.
-     */
-    private boolean objectOrientedReviewEnabled = true;
-
-    /**
      * When {@code true}, jobs created by this factory launch the agent
      * subprocess inside a tmux session (a real controlling tty) instead of a
      * direct child process. Defaults to {@code false}; the runner additionally
@@ -138,12 +129,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * source enabling tmux is sufficient.
      */
     private boolean useTmux = false;
-
-    /**
-     * When {@code true} (the default), jobs created by this factory activate the
-     * {@link ReviewRule} (second-pass sanity check by a separate runner).
-     */
-    private boolean reviewEnabled = true;
 
     /**
      * When {@code true}, jobs created by this factory activate the retrospective
@@ -179,10 +164,13 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     private final OperatorGrants operatorGrants = new OperatorGrants(this::set);
 
     /**
-     * Per-job cap on review passes propagated to jobs created by this factory.
-     * Defaults to {@link CodingAgentJob#DEFAULT_MAX_REVIEW_PASSES}.
+     * Review phase propagated to jobs created by this factory: the second-pass
+     * {@link ReviewRule} and its pass cap, and the object-oriented and HPC design
+     * reviews that ride on it, all on by default. The same type backs
+     * {@link CodingAgentJob}; constructed with {@link #set(String, String)} as its
+     * property sink so every mutation travels to the worker.
      */
-    private int maxReviewPasses = CodingAgentJob.DEFAULT_MAX_REVIEW_PASSES;
+    private final ReviewConfig review = new ReviewConfig(this::set);
 
     /**
      * Post-completion verification command propagated to jobs created by this
@@ -216,27 +204,11 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      */
     public CodingAgentJobFactory() {
         super(KeyUtils.generateKey());
-        // Persist taskId in properties so it survives wire serialization.
-        // AbstractJobFactory.encode() does NOT serialize the taskId field,
-        // so without this the deserialized factory would get a new random ID.
-        set("factoryTaskId", super.getTaskId());
+        declareUnencodedKey("dedupMode");
 
         // Store default for pushToOrigin so isPushToOrigin() returns true
         // even before setPushToOrigin() is explicitly called.
         set("push", String.valueOf(true));
-    }
-
-    /**
-     * Returns the stable task identifier for this factory. The ID is
-     * persisted in the serialized properties map so that it survives
-     * wire serialisation and deserialisation.
-     *
-     * @return the factory's task ID
-     */
-    @Override
-    public String getTaskId() {
-        String stored = get("factoryTaskId");
-        return stored != null ? stored : super.getTaskId();
     }
 
     /**
@@ -343,57 +315,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     }
 
     /**
-     * Returns the working directory for jobs created by this factory.
-     * Reads from the serialized properties map, using the same key
-     * and encoding as {@link GitManagedJob}.
-     */
-    public String getWorkingDirectory() {
-        return GitManagedJob.base64Decode(get("workDir"));
-    }
-
-    /**
-     * Sets the working directory for jobs created by this factory.
-     *
-     * @param workingDirectory  absolute path to the working directory
-     */
-    public void setWorkingDirectory(String workingDirectory) {
-        set("workDir", GitManagedJob.base64Encode(workingDirectory));
-    }
-
-    /**
-     * Returns the git repository URL for automatic checkout.
-     */
-    public String getRepoUrl() {
-        return GitManagedJob.base64Decode(get("repoUrl"));
-    }
-
-    /**
-     * Sets the git repository URL. When set, the agent will clone
-     * this repo if no working directory is specified.
-     *
-     * @param repoUrl the git clone URL
-     */
-    public void setRepoUrl(String repoUrl) {
-        set("repoUrl", GitManagedJob.base64Encode(repoUrl));
-    }
-
-    /**
-     * Returns the default workspace path for repo checkouts.
-     */
-    public String getDefaultWorkspacePath() {
-        return GitManagedJob.base64Decode(get("defaultWsPath"));
-    }
-
-    /**
-     * Sets the default workspace path for repo checkouts.
-     *
-     * @param defaultWorkspacePath the absolute path for repo checkouts
-     */
-    public void setDefaultWorkspacePath(String defaultWorkspacePath) {
-        set("defaultWsPath", GitManagedJob.base64Encode(defaultWorkspacePath));
-    }
-
-    /**
      * Returns the maximum number of agentic turns Claude Code may take per job.
      *
      * @return the turn limit
@@ -427,23 +348,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      */
     public void setMaxBudgetUsd(double maxBudgetUsd) {
         resourceLimits.setMaxBudgetUsd(maxBudgetUsd);
-    }
-
-    /**
-     * Returns the target branch for git operations.
-     */
-    public String getTargetBranch() {
-        return GitManagedJob.base64Decode(get("branch"));
-    }
-
-    /**
-     * Sets the target branch for git operations.
-     * When set, each job will commit and push its changes to this branch.
-     *
-     * @param targetBranch the branch name (e.g., "feature/my-work")
-     */
-    public void setTargetBranch(String targetBranch) {
-        set("branch", GitManagedJob.base64Encode(targetBranch));
     }
 
     /**
@@ -513,24 +417,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     }
 
     /**
-     * Returns the workstream URL for jobs created by this factory.
-     */
-    public String getWorkstreamUrl() {
-        return GitManagedJob.base64Decode(get("workstreamUrl"));
-    }
-
-    /**
-     * Sets the workstream URL for jobs created by this factory.
-     * This single URL is used for both status reporting and
-     * messaging (by appending {@code /messages}).
-     *
-     * @param workstreamUrl the controller URL for the workstream
-     */
-    public void setWorkstreamUrl(String workstreamUrl) {
-        set("workstreamUrl", GitManagedJob.base64Encode(workstreamUrl));
-    }
-
-    /**
      * Returns the ar-manager HTTP URL.
      */
     public String getArManagerUrl() {
@@ -566,7 +452,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the dispatch-capable flag. Sourced from the workstream's
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable()} at
+     * {@code dispatchCapable} setting at
      * the call sites that build the factory. The flag is purely a
      * harness-CSV switch; the controller-side check is the real
      * backstop for either harness.
@@ -604,7 +490,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * credentials.
      *
      * <p>Set by the controller at submission time from the workstream's own
-     * policy ({@link io.flowtree.workstream.Workstream#permitsAgentPermissionBypass(String)}),
+     * policy (its {@code permitsAgentPermissionBypass} setting),
      * never by the agent. Stored in the inherited {@link AbstractJobFactory}
      * properties map for the same reason as {@code dispatchCapable}: a plain
      * field is dropped on the wire round-trip that ships a factory to a remote
@@ -736,6 +622,17 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
         enforceChanges.setMaxRetries(maxEnforceChangesRetries);
     }
 
+    /** Returns what jobs created by this factory must deliver, or {@code null} when undeclared. */
+    public JobDeliverable getDeliverable() { return enforceChanges.getDeliverable(); }
+
+    /**
+     * Sets what jobs created by this factory must deliver; a job that ends
+     * without it is reported FAILED.
+     *
+     * @param deliverable the deliverable, or {@code null} to declare none
+     */
+    public void setDeliverable(JobDeliverable deliverable) { enforceChanges.setDeliverable(deliverable); }
+
     /**
      * Returns the deduplication mode applied to jobs created by this factory.
      * Defaults to {@link CodingAgentJob#DEDUP_NONE} (disabled).
@@ -753,9 +650,10 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @param deduplicationMode {@link CodingAgentJob#DEDUP_LOCAL},
      *                          {@link CodingAgentJob#DEDUP_SPAWN},
      *                          or {@link CodingAgentJob#DEDUP_NONE}
+     * @throws IllegalArgumentException if the mode cannot travel unencoded; see
+     *                                  {@link JobFactory#requireUnencodedEntry(String, String)}
      */
     public void setDeduplicationMode(String deduplicationMode) {
-        this.deduplicationMode = deduplicationMode;
         set("dedupMode", deduplicationMode);
     }
 
@@ -833,10 +731,10 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * Returns whether jobs created by this factory activate the
      * {@link ObjectOrientedDesignRule}.
      *
-     * @return {@code true} if object-oriented design review is enabled; {@code false} by default
+     * @return {@code true} if object-oriented design review is enabled (the default)
      */
     public boolean isObjectOrientedReviewEnabled() {
-        return objectOrientedReviewEnabled;
+        return review.isObjectOrientedReviewEnabled();
     }
 
     /**
@@ -846,8 +744,28 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @param objectOrientedReviewEnabled {@code true} to enable object-oriented design review
      */
     public void setObjectOrientedReviewEnabled(boolean objectOrientedReviewEnabled) {
-        this.objectOrientedReviewEnabled = objectOrientedReviewEnabled;
-        set("objectOrientedReviewEnabled", String.valueOf(objectOrientedReviewEnabled));
+        review.setObjectOrientedReviewEnabled(objectOrientedReviewEnabled);
+    }
+
+    /**
+     * Returns whether jobs created by this factory activate the adversarial
+     * {@link HpcDesignReviewRule} (only while review is also enabled).
+     *
+     * @return {@code true} if HPC design review is enabled (the default)
+     */
+    public boolean isHpcDesignReviewEnabled() {
+        return review.isHpcDesignReviewEnabled();
+    }
+
+    /**
+     * Sets whether jobs created by this factory activate the adversarial
+     * {@link HpcDesignReviewRule}. Switched off per job by
+     * {@code hpcDesignReviewEnabled=false} on the submit request.
+     *
+     * @param hpcDesignReviewEnabled {@code false} to switch the HPC design review off
+     */
+    public void setHpcDesignReviewEnabled(boolean hpcDesignReviewEnabled) {
+        review.setHpcDesignReviewEnabled(hpcDesignReviewEnabled);
     }
 
     /**
@@ -883,7 +801,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the job-wide wall-clock ceiling in hours. Seeded from the workstream
-     * default by {@link Workstream#newJobFactory(String, String)}; a per-job
+     * default when the controller builds the factory; a per-job
      * value overrides it.
      *
      * @param maxWallClockHours the ceiling in hours, {@code 0} to disable the
@@ -921,7 +839,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @return {@code true} when review is enabled (the default)
      */
     public boolean isReviewEnabled() {
-        return reviewEnabled;
+        return review.isReviewEnabled();
     }
 
     /**
@@ -930,8 +848,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @param reviewEnabled {@code false} to disable the review phase
      */
     public void setReviewEnabled(boolean reviewEnabled) {
-        this.reviewEnabled = reviewEnabled;
-        set("reviewEnabled", String.valueOf(reviewEnabled));
+        review.setReviewEnabled(reviewEnabled);
     }
 
     /**
@@ -1067,7 +984,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @return the pass cap; defaults to {@link CodingAgentJob#DEFAULT_MAX_REVIEW_PASSES}
      */
     public int getMaxReviewPasses() {
-        return maxReviewPasses;
+        return review.getMaxReviewPasses();
     }
 
     /**
@@ -1077,12 +994,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @throws IllegalArgumentException if the value is not positive
      */
     public void setMaxReviewPasses(int maxReviewPasses) {
-        if (maxReviewPasses <= 0) {
-            throw new IllegalArgumentException(
-                    "maxReviewPasses must be positive, got: " + maxReviewPasses);
-        }
-        this.maxReviewPasses = maxReviewPasses;
-        set("maxReviewPasses", String.valueOf(maxReviewPasses));
+        review.setMaxReviewPasses(maxReviewPasses);
     }
 
     /**
@@ -1336,13 +1248,8 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
         if (decoded == null || decoded.isEmpty()) {
             return null;
         }
-        List<String> repos = new ArrayList<>();
-        for (String repo : decoded.split(",")) {
-            String normalized = repo.trim();
-            if (!normalized.isEmpty()) {
-                repos.add(normalized);
-            }
-        }
+        List<String> repos = Arrays.stream(decoded.split(","))
+                .map(String::trim).filter(repo -> !repo.isEmpty()).toList();
         return repos.isEmpty() ? null : repos;
     }
 
@@ -1421,10 +1328,8 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
         job.setMaxDeduplicationPasses(maxDeduplicationPasses);
         job.setEnforceMavenDependencies(enforceMavenDependencies);
         job.setEnforceOrganizationalPlacement(enforceOrganizationalPlacement);
-        job.setObjectOrientedReviewEnabled(objectOrientedReviewEnabled);
+        review.applyTo(job.review());
         job.setUseTmux(useTmux);
-        job.setReviewEnabled(reviewEnabled);
-        job.setMaxReviewPasses(maxReviewPasses);
         job.setRetrospectiveEnabled(retrospectiveEnabled);
         job.setFalsificationEnabled(falsificationEnabled);
         job.setCollaborative(collaborative);
@@ -1542,14 +1447,8 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
             case "enforceOrgPlacement":
                 this.enforceOrganizationalPlacement = Boolean.parseBoolean(value);
                 return;
-            case "objectOrientedReviewEnabled":
-                this.objectOrientedReviewEnabled = Boolean.parseBoolean(value);
-                return;
             case "useTmux":
                 this.useTmux = Boolean.parseBoolean(value);
-                return;
-            case "reviewEnabled":
-                this.reviewEnabled = Boolean.parseBoolean(value);
                 return;
             case "retrospectiveEnabled":
                 this.retrospectiveEnabled = Boolean.parseBoolean(value);
@@ -1560,15 +1459,12 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
             case "collaborative":
                 this.collaborative = Boolean.parseBoolean(value);
                 return;
-            case "maxReviewPasses":
-                this.maxReviewPasses = WireConfig.parsePositiveOrDefault(
-                        value, CodingAgentJob.DEFAULT_MAX_REVIEW_PASSES);
-                return;
             default:
-                // Post-completion, change-requirement and operator-grant keys are
-                // decoded by their owners; any other key is already stored in the
+                // Post-completion, change-requirement, review and operator-grant keys
+                // are decoded by their owners; any other key is already stored in the
                 // properties map by AbstractJobFactory.set().
                 if (!enforceChanges.applySetting(key, value)
+                        && !review.applySetting(key, value)
                         && !operatorGrants.applySetting(key, value)) {
                     postCompletion.applySetting(key, value);
                 }

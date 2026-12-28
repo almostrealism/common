@@ -16,22 +16,19 @@
 
 package io.almostrealism.expression;
 
-import io.almostrealism.collect.CollectionExpression;
-import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 
-import java.util.List;
 import java.util.OptionalDouble;
-import java.util.OptionalLong;
 import java.util.stream.Stream;
 
 /**
  * A maximum expression that returns the larger of two numeric sub-expressions.
  *
- * <p>Generates code using the language-specific {@code max()} function.
- * The derivative is computed by selecting the delta of the branch that is larger.</p>
+ * <p>Generates code using the language-specific {@code max()} function. Operand type
+ * alignment, bounds, evaluation and the derivative are shared with {@link Min} through
+ * {@link Extremum}.</p>
  */
-public class Max extends BinaryExpression<Double> {
+public class Max extends Extremum {
 	/**
 	 * Constructs a maximum expression for the two given operands.
 	 *
@@ -39,7 +36,7 @@ public class Max extends BinaryExpression<Double> {
 	 * @param b the second operand
 	 */
 	protected Max(Expression<? extends Number> a, Expression<? extends Number> b) {
-		super(Double.class, a, b);
+		super(a, b);
 	}
 
 	@Override
@@ -49,37 +46,24 @@ public class Max extends BinaryExpression<Double> {
 				getChildren().get(1).getExpression(lang));
 	}
 
+	/** {@inheritDoc} Selects the larger value. */
 	@Override
-	protected OptionalLong computeUpperBound(KernelStructureContext context) {
-		OptionalLong l = getChildren().get(0).upperBound(context);
-		OptionalLong r = getChildren().get(1).upperBound(context);
-		if (l.isPresent() && r.isPresent()) {
-			return OptionalLong.of(Math.max(l.getAsLong(), r.getAsLong()));
-		}
+	protected long select(long a, long b) { return Math.max(a, b); }
 
-		return OptionalLong.empty();
+	/** {@inheritDoc} Selects the larger value. */
+	@Override
+	protected double select(double a, double b) { return Math.max(a, b); }
+
+	/** {@inheritDoc} The left operand is selected where it is greater than the right. */
+	@Override
+	protected Expression<Boolean> selectsLeft() {
+		return getLeft().greaterThan(getRight());
 	}
 
+	/** {@inheritDoc} Delegates to {@link #of(Expression[])}. */
 	@Override
-	public Number evaluate(Number... children) {
-		return Math.max(children[0].doubleValue(), children[1].doubleValue());
-	}
-
-	@Override
-	public CollectionExpression delta(CollectionExpression target) {
-		return conditional(target.getShape(),
-				getLeft().greaterThan(getRight()),
-				getLeft().delta(target),
-				getRight().delta(target));
-	}
-
-	@Override
-	public Expression<Double> recreate(List<Expression<?>> children) {
-		if (children.size() != 2) {
-			throw new UnsupportedOperationException();
-		}
-
-		return Max.of((Expression<Double>) children.get(0), (Expression<Double>) children.get(1));
+	protected Expression<Double> rebuild(Expression<?> a, Expression<?> b) {
+		return Max.of((Expression<Double>) a, (Expression<Double>) b);
 	}
 
 	/**
@@ -110,14 +94,7 @@ public class Max extends BinaryExpression<Double> {
 		if (Stream.of(v).anyMatch(OptionalDouble::isEmpty)) {
 			Expression<Double> result = values[0];
 			for (int i = 1; i < values.length; i++) {
-				if (result.isFP() != values[i].isFP()) {
-					// Ensure that comparison is of similar type
-					result = result.isFP() ?
-							new Max(result, values[i].toDouble()) :
-							new Max(result.toDouble(), values[i]);
-				} else {
-					result = new Max(result, values[i]);
-				}
+				result = new Max(result, values[i]);
 			}
 
 			return result;

@@ -4,13 +4,22 @@ Usage (in a virtual environment with studio/bioscience/scripts/requirements.txt)
 
     python male_cns_cell_types.py --source /Users/Shared/models/male-cns-v1.0 \\
         --output <directory>
+    python male_cns_cell_types.py --source /Users/Shared/models/male-cns-v1.0 \\
+        --shuffle weights --seed 0 --output <new directory>
     python male_cns_cell_types.py rates --matrix <cell-type matrix> --output <directory>
     python male_cns_cell_types.py circuit --source <male-cns release> \\
         --matrix <cell-type matrix> --rates <rates directory> --output <directory>
 
-The first form writes the full matrix. ``rates`` runs the rate model's sugar
-experiment (no drive, the sugar GRNs, and the control set the Java test draws)
-on the full matrix in FP64 and writes every type's rates (``rates.safetensors``
+The first form writes the full matrix. With ``--shuffle {weights,degree} --seed s``
+it writes the matrix of a shuffled control instead: the neuron-level edges of the
+typed bodies are shuffled by ``connectome_shuffle``, the module
+``connectome_csr.py --shuffle`` uses, and aggregated with the same type
+assignment, so the same mode and seed give the type matrix and the compressed
+rows of one shuffled brain. Its mode and seed are recorded in ``shuffle.json``
+and the README, and it is written only to a directory that does not yet exist.
+
+``rates`` runs the rate model's sugar experiment (no drive, the sugar GRNs,
+and the control set the Java test draws) on the full matrix in FP64 and writes every type's rates (``rates.safetensors``
 and ``manifest.json``). ``circuit`` cuts a sub-matrix of at most
 ``CIRCUIT_LIMIT`` types for that experiment out of the full matrix, with spot
 checks and ``rate-reference.json`` holding the rates the experiment reaches on
@@ -38,6 +47,7 @@ The output directory receives:
   and ``class`` per type in index order, each the most common among the
   type's members;
 - ``spot-checks.json``, about 200 entries recomputed by a different path;
+- ``shuffle.json``, for a shuffled control only, its mode, seed and method;
 - ``README.md`` and ``SHA256SUMS``.
 """
 
@@ -48,6 +58,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import connectome_csr  # noqa: E402
+import connectome_shuffle  # noqa: E402
 import male_cns  # noqa: E402
 
 WEIGHTS_OUTPUT = "cell-type-weights.safetensors"
@@ -56,6 +68,7 @@ ANNOTATIONS_OUTPUT = "cell-type-annotations.tsv"
 SPOT_CHECKS_OUTPUT = "spot-checks.json"
 WEIGHTS_TEXT_OUTPUT = "cell-type-weights.tsv"
 COUNTS_OUTPUT = "cell-type-counts.tsv"
+SHUFFLE_OUTPUT = "shuffle.json"
 ANNOTATIONS_HEADER = "type\tsuperclass\tclass"
 COUNTS_HEADER = "type\tsize\tout_synapses"
 WEIGHTS_TEXT_HEADER = "post\tpre\tweight"
@@ -134,15 +147,109 @@ def aggregate(body_ids, body_types, transmitters, weights):
         count = count[keep]
         kept += int(keep.sum())
 
-        pre_type = sorted_types[pre_position]
-        flat = sorted_types[post_position] * t + pre_type
-        signed = (sorted_signs[pre_position] * count).astype(np.float64)
-        matrix += np.bincount(flat, weights=signed, minlength=t * t)
-        out_synapses += np.bincount(pre_type, weights=count, minlength=t).astype(np.int64)
+        flat, synapses = accumulate(sorted_types[pre_position], sorted_types[post_position],
+                                    sorted_signs[pre_position] * count, t)
+        matrix += flat
+        out_synapses += synapses
         print("aggregated %d of %d edges" % (min(start + CHUNK_ROWS, weights.num_rows), weights.num_rows),
               file=sys.stderr)
 
     return names, matrix.reshape(t, t), sizes, out_synapses, kept
+
+
+def accumulate(pre_type, post_type, signed, t):
+    """Sums signed edges into the flattened type matrix and the outgoing synapses of each type.
+
+    Args:
+        pre_type, post_type: the type index of each edge's presynaptic and
+            postsynaptic neuron.
+        signed: the signed synapse count of each edge.
+        t: the number of types.
+
+    Returns:
+        ``(flat, out_synapses)``: the float64 [T * T] sums, row-major by
+        postsynaptic type, and the int64 [T] sums of ``|signed|`` by
+        presynaptic type.
+    """
+    import numpy as np
+
+    flat = np.bincount(post_type * t + pre_type, weights=signed.astype(np.float64), minlength=t * t)
+    synapses = np.bincount(pre_type, weights=np.abs(signed), minlength=t).astype(np.int64)
+    return flat, synapses
+
+
+def shuffled_aggregate(dataset, mode, seed):
+    """Aggregates a shuffled control of a neuron-level connectome to cell types.
+
+    The neuron-level edges are shuffled by ``connectome_shuffle``, exactly as
+    ``connectome_csr.py --shuffle`` shuffles them, and summed by type as the
+    real edges are: the same type assignment and therefore the same type
+    sizes, with each shuffled edge contributing its signed weight.
+
+    Args:
+        dataset: a ``connectome_csr.Dataset`` whose annotations carry each
+            neuron's type.
+        mode: a ``connectome_shuffle.MODES`` mode.
+        seed: the seed of the shuffle.
+
+    Returns:
+        ``(names, matrix, sizes, out_synapses, kept, edges, record)``: as
+        ``aggregate`` returns, then the shuffled edges as ``(pre_type,
+        post_type, values)`` and the shuffle's provenance.
+
+    Raises:
+        SystemExit: if the shuffle breaks an invariant of its mode.
+    """
+    import numpy as np
+
+    body_types = [a[0] for a in dataset.annotations]
+    names = sorted(set(body_types))
+    index = {name: i for i, name in enumerate(names)}
+    types = np.array([index[name] for name in body_types], dtype=np.int64)
+    t, n = len(names), len(body_types)
+
+    original = (dataset.pre, dataset.post, dataset.signs[dataset.pre] * dataset.count)
+    pre, post, values, record = connectome_shuffle.shuffle_edges(n, *original, mode, seed)
+    try:
+        connectome_shuffle.require_invariants(n, original, (pre, post, values), mode)
+    except ValueError as error:
+        raise SystemExit(str(error))
+
+    flat, out_synapses = accumulate(types[pre], types[post], values, t)
+    return (names, flat.reshape(t, t), np.bincount(types, minlength=t), out_synapses, len(pre),
+            (types[pre], types[post], values), record)
+
+
+def recompute_edges(pairs, names, edges):
+    """Recomputes chosen entries of a type matrix from an edge list without the bincount path.
+
+    For each presynaptic type the edges are filtered to those leaving its
+    members, and each pair's value is the sum of the signed weights of those
+    edges whose postsynaptic neuron has the postsynaptic type.
+
+    Args:
+        pairs: ``(post, pre, kind)`` index pairs, as ``choose_pairs`` returns.
+        names: the type names, in index order.
+        edges: ``(pre_type, post_type, values)``, the type of each neuron-level
+            edge's presynaptic and postsynaptic neuron and its signed weight.
+
+    Returns:
+        A list of spot-check dicts, as ``recompute`` returns.
+    """
+    pre, post, values = edges
+    by_pre = {}
+    for post_type, pre_type, kind in pairs:
+        by_pre.setdefault(pre_type, []).append((post_type, kind))
+
+    checks = []
+    for pre_type, posts in sorted(by_pre.items()):
+        outgoing = pre == pre_type
+        targets, weights = post[outgoing], values[outgoing]
+        for post_type, kind in posts:
+            checks.append({"post": names[post_type], "pre": names[pre_type], "post_index": post_type,
+                           "pre_index": pre_type, "kind": kind,
+                           "value": int(weights[targets == post_type].sum())})
+    return checks
 
 
 def choose_pairs(matrix, largest_checks=LARGEST_CHECKS, sampled_checks=SAMPLED_CHECKS,
@@ -228,8 +335,20 @@ def recompute(pairs, names, body_ids, body_types, transmitters, weights):
     return checks
 
 
-def write_readme(path, source, names, sizes, kept, source_sums, command):
-    """Writes the output README recording provenance, filter and sign rule."""
+def write_readme(path, source, names, sizes, kept, source_sums, command, shuffle=None):
+    """Writes the output README recording provenance, filter and sign rule.
+
+    Args:
+        path: the README path.
+        source: the MaleCNS release directory.
+        names: the type names.
+        sizes: the number of bodies of each type.
+        kept: the number of edges aggregated.
+        source_sums: the SHA-256 of each source file, by name.
+        command: the command line.
+        shuffle: the provenance of a shuffled control, or None for the
+            connectome itself.
+    """
     lines = [
         "# MaleCNS v1.0 cell-type matrix",
         "",
@@ -263,6 +382,14 @@ def write_readme(path, source, names, sizes, kept, source_sums, command):
         "",
     ]
     lines += ["    %s  %s" % (source_sums[name], name) for name in male_cns.SOURCE_FILES]
+    if shuffle is not None:
+        lines += ["", "## Shuffled control", "",
+                  "- Mode: `%s`, seed %d; also recorded in `%s`." % (shuffle["mode"], shuffle["seed"], SHUFFLE_OUTPUT),
+                  "- Method: %s." % shuffle["method"],
+                  "- The neuron-level edges were shuffled, then aggregated with the type assignment above;",
+                  "  `connectome_csr.py --dataset male-cns --shuffle %s --seed %d` writes the same shuffled"
+                  % (shuffle["mode"], shuffle["seed"]),
+                  "  edges as compressed rows. The spot checks recompute entries from the shuffled edges."]
     lines += ["", "## Command", "", "    " + command, ""]
     with open(path, "w") as out:
         out.write("\n".join(lines))
@@ -956,7 +1083,8 @@ def circuit_main(argv):
         "mn9_final": mn9,
         "final": {run: [float(v) for v in results[run][0]] for run in ("grn", "control")},
         "full_matrix": {"mn9_final": full_mn9, "active_types": manifest["active_types"],
-                        "matrix_sha256": manifest["matrix_sha256"]},
+                        "matrix_sha256": manifest["matrix_sha256"],
+                        "matrix_inputs": manifest["matrix_inputs"]},
         "cut": cut,
     }
 
@@ -996,26 +1124,41 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--source", required=True, help="the MaleCNS v1.0 release directory")
     parser.add_argument("--output", required=True, help="the directory to write")
+    parser.add_argument("--shuffle", choices=connectome_shuffle.MODES,
+                        help="aggregate a shuffled control of this mode, written to a new directory")
+    parser.add_argument("--seed", type=int, help="the seed of the shuffle")
     args = parser.parse_args(argv)
+    if (args.shuffle is None) != (args.seed is None):
+        parser.error("--shuffle and --seed are given together")
+    if args.shuffle is not None:
+        connectome_shuffle.require_new_output(args.output, args.seed)
 
     source_sums = male_cns.source_checksums(args.source, male_cns.SOURCE_FILES)
 
     body_ids, body_types, superclasses, classes = male_cns.read_typed_bodies(args.source)
-    transmitters = male_cns.read_transmitters(args.source)
-    weights = male_cns.read_weights(args.source)
-
-    names, matrix, sizes, out_synapses, kept = aggregate(body_ids, body_types, transmitters, weights)
+    record = None
+    if args.shuffle is None:
+        transmitters = male_cns.read_transmitters(args.source)
+        weights = male_cns.read_weights(args.source)
+        names, matrix, sizes, out_synapses, kept = aggregate(body_ids, body_types, transmitters, weights)
+    else:
+        names, matrix, sizes, out_synapses, kept, edges, record = shuffled_aggregate(
+            connectome_csr.read_male_cns(args.source), args.shuffle, args.seed)
     if np.abs(matrix).max() >= male_cns.FP32_EXACT_LIMIT:
         raise SystemExit("an entry reaches 2^24 and would not be exact in FP32")
     if out_synapses.max() >= 2 ** 31:
         raise SystemExit("an outgoing synapse count does not fit in I32")
 
-    checks = recompute(choose_pairs(matrix), names, body_ids, body_types, transmitters, weights)
+    pairs = choose_pairs(matrix)
+    if record is None:
+        checks = recompute(pairs, names, body_ids, body_types, transmitters, weights)
+    else:
+        checks = recompute_edges(pairs, names, edges)
     for check in checks:
         if check["value"] != matrix[check["post_index"], check["pre_index"]]:
             raise SystemExit("spot check disagrees with the aggregate: " + json.dumps(check))
 
-    os.makedirs(args.output, exist_ok=True)
+    os.makedirs(args.output, exist_ok=record is None)
     male_cns.write_safetensors(os.path.join(args.output, WEIGHTS_OUTPUT), [
         ("weights", "F32", matrix.astype(np.float32)),
         ("type_sizes", "I32", sizes),
@@ -1032,9 +1175,13 @@ def main(argv=None):
 
     command = "python " + " ".join([os.path.basename(__file__)] + (argv or sys.argv[1:]))
     write_readme(os.path.join(args.output, "README.md"), args.source, names, sizes, kept,
-                 source_sums, command)
+                 source_sums, command, record)
+    if record is not None:
+        with open(os.path.join(args.output, SHUFFLE_OUTPUT), "w") as out:
+            json.dump(record, out, indent=1)
 
     outputs = [WEIGHTS_OUTPUT, TYPES_OUTPUT, ANNOTATIONS_OUTPUT, SPOT_CHECKS_OUTPUT, "README.md"]
+    outputs += [SHUFFLE_OUTPUT] if record is not None else []
     with open(os.path.join(args.output, "SHA256SUMS"), "w") as out:
         out.write("".join("%s  %s\n" % (male_cns.sha256(os.path.join(args.output, n)), n) for n in outputs))
 

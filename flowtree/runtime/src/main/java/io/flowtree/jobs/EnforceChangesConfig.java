@@ -33,6 +33,11 @@ import java.util.function.BiConsumer;
  * {@link #applySetting(String, String)} is the decode direction for both and
  * assigns without publishing.</p>
  *
+ * <p>It also carries the job's declared {@link JobDeliverable}. A change
+ * requirement says a job must change something; a deliverable says what it
+ * must publish, and a job that ends without it is
+ * {@link JobCompletionEvent.Status#FAILED} rather than degraded.</p>
+ *
  * @author Michael Murray
  * @see EnforceChangesRule
  */
@@ -44,11 +49,17 @@ class EnforceChangesConfig extends WireConfig {
     /** Wire key of the re-run cap. */
     private static final String MAX_RETRIES_KEY = "maxEnforceRetries";
 
+    /** Wire key of the declared deliverable. */
+    private static final String DELIVERABLE_KEY = "deliverable";
+
     /** Whether the job must produce at least one staged file change. */
     private boolean enabled;
 
     /** Whole-job cap on {@link EnforceChangesRule} re-runs; 0 means never. */
     private int maxRetries = CodingAgentJob.DEFAULT_MAX_RULE_RETRIES;
+
+    /** What the job was submitted to deliver, or {@code null} when undeclared. */
+    private JobDeliverable deliverable;
 
     /** Constructs a configuration whose state is not published as properties. */
     EnforceChangesConfig() {
@@ -106,6 +117,23 @@ class EnforceChangesConfig extends WireConfig {
     }
 
     /**
+     * Returns what the job was submitted to deliver.
+     *
+     * @return the declared deliverable, or {@code null} when none was declared
+     */
+    JobDeliverable getDeliverable() { return deliverable; }
+
+    /**
+     * Sets what the job was submitted to deliver.
+     *
+     * @param deliverable the deliverable, or {@code null} to declare none
+     */
+    void setDeliverable(JobDeliverable deliverable) {
+        this.deliverable = deliverable;
+        publish(DELIVERABLE_KEY, deliverable == null ? null : deliverable.toWire());
+    }
+
+    /**
      * Creates the rule that enforces this requirement, with this cap as its
      * whole-job budget.
      *
@@ -121,11 +149,13 @@ class EnforceChangesConfig extends WireConfig {
     void applyTo(EnforceChangesConfig target) {
         target.setEnabled(enabled);
         target.setMaxRetries(maxRetries);
+        if (deliverable != null || target.deliverable != null) target.setDeliverable(deliverable);
     }
 
     /**
      * Hands this configuration's wire properties to {@code sink}. The flag
-     * always has a value; the cap is {@code null} while it is at its default.
+     * always has a value; the cap is {@code null} while it is at its default, and
+     * the deliverable while none is declared.
      *
      * @param sink receives {@code (key, value)} for each wire property
      */
@@ -134,6 +164,7 @@ class EnforceChangesConfig extends WireConfig {
         sink.accept(ENABLED_KEY, String.valueOf(enabled));
         sink.accept(MAX_RETRIES_KEY, maxRetries != CodingAgentJob.DEFAULT_MAX_RULE_RETRIES
                 ? String.valueOf(maxRetries) : null);
+        sink.accept(DELIVERABLE_KEY, deliverable == null ? null : deliverable.toWire());
     }
 
     /**
@@ -152,6 +183,9 @@ class EnforceChangesConfig extends WireConfig {
             case MAX_RETRIES_KEY:
                 this.maxRetries = parseAtLeastOrDefault(
                         value, 0, CodingAgentJob.DEFAULT_MAX_RULE_RETRIES);
+                return true;
+            case DELIVERABLE_KEY:
+                this.deliverable = value == null || value.isEmpty() ? null : JobDeliverable.parse(value);
                 return true;
             default:
                 return false;

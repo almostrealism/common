@@ -22,6 +22,8 @@ if _MANAGER_DIR not in sys.path:
 with patch.dict(os.environ, {"AR_CONTROLLER_URL": "http://test:7780"}):
     import server
 
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
+
 
 def _grant_all_scopes():
     server._set_scopes(
@@ -33,6 +35,11 @@ def _grant_all_scopes():
 
 class TestSubmitPermissionBypassWireFormat(unittest.TestCase):
     """The flag is off by default and only an explicit grant reaches the wire."""
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_permission_bypass_default_omitted(self, mock_post):
@@ -63,6 +70,10 @@ class TestSubmitAgentPermissionBypassGuard(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The pass-through test mocks _controller_get with a blanket workstream
+        # list, which the collision guard would read as active jobs; the
+        # operator-only guard under test precedes the collision guard.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None

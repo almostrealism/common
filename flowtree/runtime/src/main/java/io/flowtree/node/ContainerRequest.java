@@ -23,10 +23,11 @@ import java.util.Map;
 
 /**
  * An immutable description of the container a {@link DockerNode} wants a
- * {@link ContainerLauncher} to start for one job: the image and command to run, the
- * resource limits, the environment and read-only mounts to inject, the single
- * writable per-job transcript mount, and the encoded job to feed to the container's
- * standard input.
+ * {@link ContainerLauncher} to start for one job: the image to run, the resource
+ * limits, the environment and read-only mounts to inject, the single writable per-job
+ * transcript mount, and the encoded job to feed to the container's standard input.
+ * The container runs the image's own entrypoint, which for the agent image is the
+ * per-job worker; a request never replaces it.
  *
  * <p>The request carries only values that are safe to repeat per job and that keep
  * each container isolated from the next: a distinct {@link #transcriptHostDir()} and
@@ -40,6 +41,13 @@ import java.util.Map;
  */
 public class ContainerRequest {
 
+	/**
+	 * What every {@linkplain #deviceFiles() device file} begins with, and no Container
+	 * Device Interface name does. {@link NodeConfig} builds the form of a configured device
+	 * from it, so the two cannot disagree on which kind an entry is.
+	 */
+	static final String DEVICE_FILE_PREFIX = "/dev/";
+
 	/** The unique container name, used both to start and to cancel the container. */
 	private final String name;
 
@@ -51,6 +59,15 @@ public class ContainerRequest {
 
 	/** The memory allotment (a {@code --memory} value), or {@code null} to leave unbounded. */
 	private final String memory;
+
+	/** The host name the container sees as its own, or {@code null} for the runtime's choice. */
+	private final String hostname;
+
+	/** The compute devices passed to the container; never {@code null}. */
+	private final List<String> devices;
+
+	/** The host paths mounted read-only at the same path; never {@code null}. */
+	private final List<String> hostPaths;
 
 	/** Environment variables injected into the container; never {@code null}. */
 	private final Map<String, String> env;
@@ -64,9 +81,6 @@ public class ContainerRequest {
 	/** The in-container path the transcript directory is mounted at. */
 	private final String transcriptMountPath;
 
-	/** The command the container runs (the worker main invocation); never {@code null}. */
-	private final List<String> command;
-
 	/** The encoded job fed to the container's standard input; never {@code null}. */
 	private final String encodedJob;
 
@@ -78,11 +92,13 @@ public class ContainerRequest {
 		this.image = builder.image;
 		this.cpus = builder.cpus;
 		this.memory = builder.memory;
+		this.hostname = builder.hostname;
+		this.devices = List.copyOf(builder.devices);
+		this.hostPaths = List.copyOf(builder.hostPaths);
 		this.env = Collections.unmodifiableMap(new LinkedHashMap<>(builder.env));
 		this.readOnlyMounts = Collections.unmodifiableMap(new LinkedHashMap<>(builder.readOnlyMounts));
 		this.transcriptHostDir = builder.transcriptHostDir;
 		this.transcriptMountPath = builder.transcriptMountPath;
-		this.command = List.copyOf(builder.command);
 		this.encodedJob = builder.encodedJob;
 	}
 
@@ -98,7 +114,8 @@ public class ContainerRequest {
 	/**
 	 * Returns the container image the worker runs from.
 	 *
-	 * @return  the container image.
+	 * @return  the container image, or {@code null} for a worker that runs directly on
+	 *          the host.
 	 */
 	public String image() {
 		return image;
@@ -120,6 +137,44 @@ public class ContainerRequest {
 	 */
 	public String memory() {
 		return memory;
+	}
+
+	/**
+	 * Returns the host name the container sees as its own.
+	 *
+	 * @return  the host name, or {@code null} to leave it to the runtime.
+	 */
+	public String hostname() {
+		return hostname;
+	}
+
+	/**
+	 * Returns the compute devices passed to the container.
+	 *
+	 * @return  the devices, each a device file or a device interface name; never {@code null}.
+	 */
+	public List<String> devices() {
+		return devices;
+	}
+
+	/**
+	 * Returns the {@link #devices()} that are device files, leaving out those named through
+	 * the Container Device Interface.
+	 *
+	 * @return  the paths of the device files, in order; never {@code null}.
+	 */
+	public List<String> deviceFiles() {
+		return devices.stream().filter(device -> device.startsWith(DEVICE_FILE_PREFIX)).toList();
+	}
+
+	/**
+	 * Returns the host paths mounted read-only at the same path inside the container.
+	 * They belong to the host, so a launcher mounts them as they are.
+	 *
+	 * @return  the host paths; never {@code null}.
+	 */
+	public List<String> hostPaths() {
+		return hostPaths;
 	}
 
 	/**
@@ -159,17 +214,6 @@ public class ContainerRequest {
 	}
 
 	/**
-	 * Returns the complete command the container runs. Its first element is the
-	 * executable, which replaces whatever entrypoint the image declares, so the
-	 * container runs exactly this process and nothing the image would otherwise start.
-	 *
-	 * @return  the command; never {@code null}.
-	 */
-	public List<String> command() {
-		return command;
-	}
-
-	/**
 	 * Returns the encoded job fed to the container's standard input.
 	 *
 	 * @return  the encoded job.
@@ -179,8 +223,8 @@ public class ContainerRequest {
 	}
 
 	/**
-	 * A builder for {@link ContainerRequest}. The container name, image, command and
-	 * encoded job are required; the resource limits, environment, mounts and
+	 * A builder for {@link ContainerRequest}. The worker name and encoded job are
+	 * required, and so is the image for a container; the resource limits, environment, mounts and
 	 * transcript directory are optional.
 	 */
 	public static class Builder {
@@ -197,6 +241,15 @@ public class ContainerRequest {
 		/** The memory allotment, or {@code null} to leave it unbounded. */
 		private String memory;
 
+		/** The container's host name, or {@code null} for the runtime's choice. */
+		private String hostname;
+
+		/** The compute devices passed to the container. */
+		private List<String> devices = List.of();
+
+		/** The host paths mounted read-only at the same path. */
+		private List<String> hostPaths = List.of();
+
 		/** Environment variables to inject into the container. */
 		private final Map<String, String> env = new LinkedHashMap<>();
 
@@ -209,15 +262,13 @@ public class ContainerRequest {
 		/** The in-container transcript mount path, or {@code null}. */
 		private String transcriptMountPath;
 
-		/** The command the container runs. */
-		private List<String> command = List.of();
-
 		/** The encoded job fed to the container's standard input. */
 		private String encodedJob = "";
 
 		/**
 		 * @param name   the unique container name; must not be {@code null}.
-		 * @param image  the container image; must not be {@code null}.
+		 * @param image  the container image, or {@code null} for a worker that runs
+		 *               directly on the host (an {@link AccountNode}'s).
 		 */
 		public Builder(String name, String image) {
 			this.name = name;
@@ -243,6 +294,39 @@ public class ContainerRequest {
 		 */
 		public Builder memory(String memory) {
 			this.memory = memory;
+			return this;
+		}
+
+		/**
+		 * Sets the host name the container sees as its own.
+		 *
+		 * @param hostname  the host name, or {@code null} to leave it to the runtime.
+		 * @return  this builder.
+		 */
+		public Builder hostname(String hostname) {
+			this.hostname = hostname;
+			return this;
+		}
+
+		/**
+		 * Sets the compute devices passed to the container.
+		 *
+		 * @param devices  the devices, each a device file or a device interface name.
+		 * @return  this builder.
+		 */
+		public Builder devices(List<String> devices) {
+			this.devices = devices;
+			return this;
+		}
+
+		/**
+		 * Sets the host paths mounted read-only at the same path inside the container.
+		 *
+		 * @param hostPaths  the absolute host paths.
+		 * @return  this builder.
+		 */
+		public Builder hostPaths(List<String> hostPaths) {
+			this.hostPaths = hostPaths;
 			return this;
 		}
 
@@ -280,18 +364,6 @@ public class ContainerRequest {
 		public Builder transcript(String hostDir, String mountPath) {
 			this.transcriptHostDir = hostDir;
 			this.transcriptMountPath = mountPath;
-			return this;
-		}
-
-		/**
-		 * Sets the complete command the container runs; its first element replaces the
-		 * image's entrypoint.
-		 *
-		 * @param command  the command the container runs; must not be {@code null}.
-		 * @return  this builder.
-		 */
-		public Builder command(List<String> command) {
-			this.command = command;
 			return this;
 		}
 

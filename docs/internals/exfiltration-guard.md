@@ -108,7 +108,16 @@ tokenised-`Include` config, a command-line forwarding/control option, a write in
 the config chain earlier on the same line, or a resolution the scan cannot vouch
 for all block; only a genuinely absent config chain (or a bare-destination
 resolution failure with no host-selecting override and an absent chain) falls back
-to today's literal match. The cases are carried by
+to today's literal match. The command and the config are read the way the real
+programs read them: ssh/scp/sftp option clusters are split as `getopt` splits
+them (so `-vM` and `-vL spec` are seen), `sudo`/`doas` options are parsed with
+their full grammar (an option outside it blocks), `env -iu NAME` consumes `NAME`,
+config lines are tokenised like OpenSSH (double-quoted `Include` paths are
+followed; an `Include` with single quotes, backslashes or a trailing comment,
+which OpenSSH versions read differently, blocks), a relative `Include` resolves
+against `~/.ssh` or the system config directory as OpenSSH does, and a write
+counts as reaching the chain when it reaches the same file by `realpath` or
+inode, including from a redirection-only command. The cases are carried by
 `test_exfiltration_guard_ssh_alias.py`.
 
 ## Bypass classes considered
@@ -368,5 +377,6 @@ For a human holding a legitimate blocked command:
 | `.claude/hooks/lib/test_exfiltration_guard_ssh_alias.py` | ssh config-alias resolution, driven through a fake trusted ssh and an isolated config tree |
 | `.claude/hooks/lib/guard_test_env.py` | test support: `isolate_ssh_config` points the resolver's config seams at an empty tree so the suites do not depend on the host's ambient `~/.ssh/config` |
 | `.claude/hooks/lib/test_exfiltration_guard_pinning.py` | pushing a sibling repository: allowed only when its origin is pinned in `[git-remotes]` (case-insensitively); a `[lab-hosts]` entry alone pins nothing |
+| `.claude/hooks/lib/test_exfiltration_guard_owner_acts.py` | the GitHub CLI operations that are the owner's acts (merging a pull request, marking one ready, dispatching a workflow with the `override_integrity_checks` input, rerunning a run whose dispatch inputs the guard cannot see): refused in every spelling, while the pull request reads an agent needs still pass |
 | `tools/ci/agent-protection/verify-exfiltration-guard.sh` | CI check: presence on `HEAD`, registration coverage, and (off `ci/` branches) no change against the base; its header documents the exit codes |
 | `tools/ci/agent-protection/exfil_guard_registration.py` | shared registration parsing, used by the verifier and its tests |

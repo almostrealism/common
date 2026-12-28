@@ -29,6 +29,11 @@
  *   <li>{@link org.almostrealism.stats.SphericalProbabilityDistribution} - Interface for spherical distributions (e.g., BRDF)</li>
  * </ul>
  *
+ * <h3>Dimensionality Reduction</h3>
+ * <ul>
+ *   <li>{@link org.almostrealism.stats.PrincipalComponents} - Leading principal components of a set of rows, and projection onto them</li>
+ * </ul>
+ *
  * <h3>Graphics/Physics</h3>
  * <ul>
  *   <li>{@link org.almostrealism.stats.BRDF} - Bidirectional Reflectance Distribution Function interface</li>

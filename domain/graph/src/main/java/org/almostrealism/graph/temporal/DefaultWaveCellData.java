@@ -17,6 +17,7 @@
 package org.almostrealism.graph.temporal;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.DelegateSpec;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 
@@ -49,7 +50,7 @@ public class DefaultWaveCellData extends PackedCollection implements WaveCellDat
 	 */
 	public DefaultWaveCellData() {
 		super(new TraversalPolicy(SIZE, 2), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new PackedCollection(new TraversalPolicy(2), 1, null,
 						spec.getDelegate(), spec.getOffset());
 		});
@@ -63,7 +64,7 @@ public class DefaultWaveCellData extends PackedCollection implements WaveCellDat
 	 */
 	public DefaultWaveCellData(MemoryData delegate, int delegateOffset) {
 		super(new TraversalPolicy(SIZE, 2), 1, delegateSpec -> {
-				PackedCollection.DelegateSpec spec = delegateSpec;
+				DelegateSpec spec = delegateSpec;
 				return new PackedCollection(new TraversalPolicy(2), 1, null,
 						spec.getDelegate(), spec.getOffset());
 		}, delegate, delegateOffset);

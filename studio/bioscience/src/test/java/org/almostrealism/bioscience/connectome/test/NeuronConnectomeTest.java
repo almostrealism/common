@@ -26,8 +26,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * {@link NeuronConnectome} on the synthetic connectome committed under
@@ -39,6 +42,59 @@ import java.util.stream.IntStream;
 public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 	/** The number of neurons of the synthetic connectome. */
 	private static final int NEURONS = 40;
+
+	/**
+	 * The averaging matrix of groups of neurons, multiplied on the device with the per-neuron
+	 * vector {@code i * i + 0.5},
+	 * gives the mean of the vector over each group, overlapping groups included, and invalid groups
+	 * are rejected.
+	 */
+	@Test(timeout = 120000)
+	public void groupAveragesAreGroupMeans() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			int[][] groups = { connectome.indicesOfType("T0"::equals), { 3 }, { 0, 1, 2, 3, 39 } };
+			try (PackedCollection averages = connectome.groupAverages(groups).evaluate()) {
+				assertEquals(groups.length, averages.getShape().length(0));
+				assertEquals(NEURONS, averages.getShape().length(1));
+
+				try (PackedCollection means = matmul(cp(averages),
+						integers(0, NEURONS).multiply(integers(0, NEURONS)).add(c(0.5))).evaluate()) {
+					double[] actual = means.toArray();
+					assertEquals(groups.length, actual.length);
+					for (int g = 0; g < groups.length; g++) {
+						double expected = IntStream.of(groups[g]).mapToDouble(i -> i * i + 0.5).average().orElseThrow();
+						assertEquals("group " + g, expected, actual[g], 1e-3 * expected);
+					}
+				}
+			}
+
+			assertRejected(() -> connectome.groupAverages());
+			assertRejected(() -> connectome.groupAverages(new int[0]));
+			assertRejected(() -> connectome.groupAverages(new int[] { 0 }, new int[] { NEURONS }));
+			assertRejected(() -> connectome.groupAverages(new int[] { 2, 2 }));
+		}
+	}
+
+	/**
+	 * Destroying the connectome releases the tensors it loaded and the index collections of its
+	 * ordering, all of which it owns, and destroying it a second time does not fail.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesTensorsAndOrdering() throws IOException {
+		NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+		List<PackedCollection> owned = List.of(connectome.getSigns(),
+				connectome.getOrdering().getRowOffsets(), connectome.getOrdering().getColumns());
+		for (PackedCollection collection : owned) {
+			Assert.assertFalse("A collection was released before the connectome", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+		for (PackedCollection collection : owned) {
+			Assert.assertTrue("An owned collection was not released", collection.isDestroyed());
+		}
+
+		connectome.destroy();
+	}
 
 	/** The loaded counts and totals agree with the metadata the script wrote. */
 	@Test(timeout = 120000)
@@ -127,6 +183,139 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 		}
 	}
 
+	/**
+	 * A mask over a large set of neurons evaluates, through the optimizing {@code evaluate()}, to
+	 * exactly the selected neurons. The mask is one sum over a comparison per index, so the graph
+	 * stays shallow; a chain of one nested sum per index overflowed the optimizer's estimate of
+	 * the expansion width long before this many indices.
+	 */
+	@Test(timeout = 300000)
+	public void maskOfManyNeurons() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(sugarCircuit())) {
+			int n = connectome.getNeuronCount();
+			int[] selected = IntStream.range(0, n).filter(i -> i % 3 != 1).toArray();
+			Assert.assertTrue(selected.length > 200);
+
+			try (PackedCollection mask = connectome.mask(selected).evaluate()) {
+				double[] values = mask.toArray();
+				assertEquals(n, values.length);
+				for (int i = 0; i < n; i++) {
+					assertEquals("mask " + i, i % 3 != 1 ? 1.0 : 0.0, values[i], 0.0);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A mask of a single neuron, a sum of one comparison, selects exactly that neuron at either end
+	 * of the index range, and a mask of no neuron or of an index below zero is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void maskOfOneNeuronAndBoundaries() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			for (int index : new int[] { 0, NEURONS - 1 }) {
+				try (PackedCollection mask = connectome.mask(index).evaluate()) {
+					double[] values = mask.toArray();
+					assertEquals(NEURONS, values.length);
+					for (int i = 0; i < NEURONS; i++) {
+						assertEquals("mask of " + index + " at " + i, i == index ? 1.0 : 0.0, values[i], 0.0);
+					}
+				}
+			}
+
+			assertRejected(() -> connectome.mask());
+			assertRejected(() -> connectome.mask(-1));
+		}
+	}
+
+	/**
+	 * A neuron table in the current six-column schema loads its sides, and the same table in the
+	 * legacy five-column schema, written before the side was annotated, loads with every side
+	 * empty and every other annotation intact.
+	 */
+	@Test(timeout = 60000)
+	public void loadsSixAndLegacyFiveColumnTables() throws IOException {
+		List<String> lines = Files.readAllLines(new File(synthetic(), NeuronConnectome.NEURONS_FILE).toPath(),
+				StandardCharsets.UTF_8);
+		lines.removeIf(String::isEmpty);
+		Assert.assertEquals(6, lines.get(0).split("\t", -1).length);
+
+		List<String> legacy = lines.stream()
+				.map(line -> line.substring(0, line.lastIndexOf('\t')))
+				.collect(Collectors.toList());
+
+		for (List<String> table : List.of(lines, legacy)) {
+			boolean sides = table == lines;
+			withNeuronTable(table, directory -> {
+				try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+					assertEquals(NEURONS, connectome.getNeuronCount());
+					for (int i = 0; i < NEURONS; i++) {
+						assertEquals(1000 + 7L * i, connectome.getBodyId(i));
+						assertEquals("T" + (i % 5), connectome.getType(i));
+						assertEquals(i % 3 == 2 ? "gaba" : "acetylcholine", connectome.getTransmitter(i));
+						assertEquals(sides ? (i % 2 == 0 ? "L" : "R") : "", connectome.getSide(i));
+					}
+				}
+			});
+		}
+	}
+
+	/**
+	 * A legacy five-column table whose rows carry a sixth field is rejected, since its rows must
+	 * match the width its header declares.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsLegacyTableWithWideRows() throws IOException {
+		List<String> lines = Files.readAllLines(new File(synthetic(), NeuronConnectome.NEURONS_FILE).toPath(),
+				StandardCharsets.UTF_8);
+		lines.removeIf(String::isEmpty);
+		String header = lines.get(0);
+		lines.set(0, header.substring(0, header.lastIndexOf('\t')));
+
+		withNeuronTable(lines, directory -> {
+			try {
+				NeuronConnectome.load(directory).destroy();
+				Assert.fail("A legacy header over six-column rows was accepted");
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+		});
+	}
+
+	/**
+	 * Writes a neuron table beside the synthetic connectome's tensors in a temporary directory, runs
+	 * a check over that directory and deletes it.
+	 *
+	 * @param table the lines of the neuron table
+	 * @param check the check, given the directory
+	 * @throws IOException if the directory cannot be written or loaded
+	 */
+	private void withNeuronTable(List<String> table, ConnectomeDirectoryCheck check) throws IOException {
+		Path directory = Files.createTempDirectory("connectome");
+		try {
+			Files.copy(new File(synthetic(), NeuronConnectome.TENSORS_FILE).toPath(),
+					directory.resolve(NeuronConnectome.TENSORS_FILE));
+			Files.write(directory.resolve(NeuronConnectome.NEURONS_FILE),
+					String.join("\n", table).getBytes(StandardCharsets.UTF_8));
+			check.accept(directory.toFile());
+		} finally {
+			Files.deleteIfExists(directory.resolve(NeuronConnectome.NEURONS_FILE));
+			Files.deleteIfExists(directory.resolve(NeuronConnectome.TENSORS_FILE));
+			Files.delete(directory);
+		}
+	}
+
+	/** A check over a connectome directory that may fail to read it. */
+	private interface ConnectomeDirectoryCheck {
+		/**
+		 * Runs the check.
+		 *
+		 * @param directory the connectome directory
+		 * @throws IOException if the directory cannot be read
+		 */
+		void accept(File directory) throws IOException;
+	}
+
 	/** A neuron table without the expected header is rejected before any tensor is loaded. */
 	@Test(timeout = 60000)
 	public void rejectsMalformedNeuronTable() throws IOException {
@@ -178,6 +367,65 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 			Files.delete(directory.resolve(NeuronConnectome.NEURONS_FILE));
 			Files.delete(directory.resolve(NeuronConnectome.TENSORS_FILE));
 			Files.delete(directory);
+		}
+	}
+
+	/**
+	 * The body ids are those the conversion script gives the synthetic connectome, {@code 1000 + 7i}
+	 * for neuron {@code i}, in index order, and the array is a copy: writing to it changes nothing.
+	 */
+	@Test(timeout = 120000)
+	public void bodyIdsInIndexOrder() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			long[] expected = IntStream.range(0, 40).mapToLong(i -> 1000L + 7L * i).toArray();
+			long[] bodyIds = connectome.getBodyIds();
+			Assert.assertArrayEquals(expected, bodyIds);
+			bodyIds[0] = -1;
+			Assert.assertArrayEquals(expected, connectome.getBodyIds());
+			Assert.assertEquals(1000L, connectome.getBodyId(0));
+		}
+	}
+
+	/**
+	 * The checksum of a loaded connectome is the SHA-256 of its tensors file that the conversion
+	 * script recorded in {@code SHA256SUMS}.
+	 */
+	@Test(timeout = 120000)
+	public void checksumMatchesRecordedDigest() throws IOException {
+		String recorded = Files.readAllLines(new File(synthetic(), "SHA256SUMS").toPath(), StandardCharsets.UTF_8)
+				.stream().map(line -> line.split("\\s+"))
+				.filter(fields -> fields[1].equals(NeuronConnectome.TENSORS_FILE))
+				.map(fields -> fields[0]).findFirst().orElseThrow();
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			Assert.assertEquals(recorded, connectome.getChecksum());
+		}
+	}
+
+	/**
+	 * The shuffle lookup the dataset tests share resolves the directory named
+	 * {@code <mode>-<seed>} under the shuffles' directory when it holds the connectome tensors.
+	 * The shuffles are copies of the synthetic connectome's tensors, written to a temporary
+	 * directory.
+	 */
+	@Test(timeout = 120000)
+	public void shuffleDirectoryResolvesModeAndSeed() throws IOException {
+		Path shuffles = Files.createTempDirectory("connectome-shuffles");
+		try {
+			for (String name : new String[] { "weights-0", "degree-3" }) {
+				Path directory = Files.createDirectory(shuffles.resolve(name));
+				Files.copy(new File(synthetic(), NeuronConnectome.TENSORS_FILE).toPath(),
+						directory.resolve(NeuronConnectome.TENSORS_FILE));
+			}
+
+			String property = "AR_SYNTHETIC_SHUFFLES_UNSET";
+			Assert.assertEquals(shuffles.resolve("weights-0").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "weights", 0));
+			Assert.assertEquals(shuffles.resolve("degree-3").toFile(),
+					shuffleDirectory(property, shuffles.toString(), "degree", 3));
+		} finally {
+			try (Stream<Path> paths = Files.walk(shuffles)) {
+				paths.sorted(Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+			}
 		}
 	}
 

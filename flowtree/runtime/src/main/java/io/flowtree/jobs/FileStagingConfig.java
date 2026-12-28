@@ -195,6 +195,24 @@ public final class FileStagingConfig {
     }
 
     /**
+     * Returns whether {@code branch} is a build-structure branch, on which the
+     * dependency and module structure of {@code pom.xml} files may change.
+     *
+     * <p>A branch whose name starts with {@code structure/} declares the Maven
+     * dependency and module graph as its subject. It is the same exemption the
+     * agent edit hook ({@code .claude/hooks/lib/pom_structure_check.py}) and the
+     * CI check ({@code tools/ci/agent-protection/check-pom-structure.sh}) apply,
+     * so a structural change the harness keeps is never one the pipeline rejects.
+     * It does not unlock CI files; only {@link #isCiBranch(String)} does.</p>
+     *
+     * @param branch the target branch, or {@code null}
+     * @return {@code true} when the branch name starts with {@code structure/}
+     */
+    public static boolean isStructureBranch(String branch) {
+        return branch != null && branch.startsWith("structure/");
+    }
+
+    /**
      * Returns the maximum file size in bytes. Files exceeding this
      * threshold are skipped during staging.
      *
@@ -236,7 +254,7 @@ public final class FileStagingConfig {
     /**
      * Returns whether CI/workflow file protection is active. When enabled,
      * a CI/workflow file ({@code .github/workflows/**}, {@code .github/actions/**},
-     * {@code tools/ci/**}) is blocked from staging whether or not it exists
+     * {@code tools/ci/**}, {@code .claude/hooks/**}) is blocked from staging whether or not it exists
      * at the merge-base, since the pipeline's CI file lock rejects a
      * branch-new workflow file as well as an edit to an existing one. This
      * is the harness side of the repository's CI file lock and is
@@ -281,8 +299,11 @@ public final class FileStagingConfig {
     /**
      * Returns whether {@code file} is CI configuration: a GitHub Actions
      * workflow or action definition ({@code .github/workflows/**},
-     * {@code .github/actions/**}) or CI tooling ({@code tools/ci/**}) — the
-     * paths the repository's CI file lock covers.
+     * {@code .github/actions/**}), CI tooling ({@code tools/ci/**}) or an agent
+     * hook ({@code .claude/hooks/**}) — the paths the repository's CI file lock
+     * covers. The hooks are enforcement in the same sense as the pipeline: a
+     * branch that weakened one would change what every later agent session may
+     * do, so only a CI branch or a signed bypass may change them.
      *
      * <p>These paths keep whole-file protection rather than the test-method
      * granularity {@link TestMethodProtection} applies to Java test sources:
@@ -296,7 +317,8 @@ public final class FileStagingConfig {
     private static boolean isCiWorkflowFile(String file) {
         return FileStager.matchesGlobPattern(file, ".github/workflows/**")
                 || FileStager.matchesGlobPattern(file, ".github/actions/**")
-                || FileStager.matchesGlobPattern(file, "tools/ci/**");
+                || FileStager.matchesGlobPattern(file, "tools/ci/**")
+                || FileStager.matchesGlobPattern(file, ".claude/hooks/**");
     }
 
     /**

@@ -203,8 +203,9 @@ public class SoundData {
 	/**
 	 * Compares this sound data with another for equality.
 	 *
-	 * <p>If both objects have keys, comparison is based on key and stem files.
-	 * Otherwise, comparison is based on file path.</p>
+	 * <p>A keyed sound is identified by its key and stem files, and an unkeyed
+	 * sound by its file path. A keyed sound never equals an unkeyed one, so the
+	 * rule is transitive and agrees with {@link #hashCode()}.</p>
 	 *
 	 * @param o the object to compare with
 	 * @return {@code true} if equal
@@ -213,7 +214,7 @@ public class SoundData {
 	public boolean equals(Object o) {
 		if (!(o instanceof SoundData soundData)) return false;
 
-		if (getKey() != null && soundData.getKey() != null) {
+		if (getKey() != null || soundData.getKey() != null) {
 			return Objects.equals(getKey(), soundData.getKey()) &&
 					Objects.equals(getStemFiles(), soundData.getStemFiles());
 		}
@@ -222,15 +223,15 @@ public class SoundData {
 	}
 
 	/**
-	 * Returns the hash code for this sound data.
-	 *
-	 * <p>Hash code is based on key if available, otherwise on file path.</p>
+	 * Returns the hash code for this sound data, following the same identity
+	 * rule as {@link #equals(Object)}: key and stem files for a keyed sound,
+	 * file path otherwise.
 	 *
 	 * @return the hash code
 	 */
 	@Override
 	public int hashCode() {
-		return getKey() == null ? Objects.hash(getFile()) : Objects.hashCode(getKey());
+		return getKey() == null ? Objects.hash(getFile()) : Objects.hash(getKey(), getStemFiles());
 	}
 
 	/**

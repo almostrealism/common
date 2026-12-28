@@ -245,6 +245,22 @@ public class WeightedSumComputation
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>When inlined, a weighted sum emits one product term for each member of the group it
+	 * reduces, so each output element's expression is {@code p_1 + p_2 + … + p_G} over
+	 * {@code G} products. The width is therefore the group size,
+	 * {@code inputGroupShape.getTotalSizeLong()}. The native loop form (see {@link #isLooped()})
+	 * only replaces this when the computation is compiled in its own scope; inlining into a
+	 * consumer always materialises every term, so the faithful width is the full group size
+	 * whether or not the group would be looped.</p>
+	 */
+	@Override
+	public long getExpansionWidth() {
+		return Math.max(1L, inputGroupShape.getTotalSizeLong());
+	}
+
+	/**
 	 * Extends the standard computation signature with the traversal policies
 	 * that determine the generated kernel. The position and group policies are
 	 * not derivable from the input and output shapes alone, so two weighted

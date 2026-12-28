@@ -1,0 +1,30 @@
+diff --git a/engine/ml/src/main/java/org/almostrealism/ml/StateDictionary.java b/engine/ml/src/main/java/org/almostrealism/ml/StateDictionary.java
+--- a/engine/ml/src/main/java/org/almostrealism/ml/StateDictionary.java
++++ b/engine/ml/src/main/java/org/almostrealism/ml/StateDictionary.java
+@@ -17,6 +17,8 @@
+ package org.almostrealism.ml;
+ 
+ import org.almostrealism.collect.PackedCollection;
++import org.almostrealism.hardware.Hardware;
++import io.almostrealism.code.MemoryProvider;
+ 
+ import java.util.Map;
+@@ -210,6 +212,22 @@ public class StateDictionary implements Destroyable {
+ 		return weights.get(key);
+ 	}
+ 
++	/**
++	 * Moves every checkpoint weight into kernel memory. A model that runs many steps
++	 * moves its weights first, so that no step pays for copying them from the
++	 * file-backed memory they were loaded into.
++	 */
++	public void moveToKernelMemory() {
++		MemoryProvider kernel = Hardware.getLocalHardware().getDataContext().getKernelMemoryProvider();
++		weights.forEach((key, weight) -> {
++			weight.getRootDelegate().reallocate(kernel);
++		});
++	}
++
+ 	/**
+ 	 * Releases every weight this dictionary holds.
+ 	 */

@@ -101,16 +101,8 @@ final class CodingAgentJobCodec {
         if (job.isEnforceOrganizationalPlacement()) {
             sb.append("::enforceOrgPlacement:=true");
         }
-        // objectOrientedReviewEnabled defaults to TRUE; emit only when false so a
-        // job that switched it off survives the wire instead of decoding to the default.
-        if (!job.isObjectOrientedReviewEnabled()) {
-            sb.append("::objectOrientedReviewEnabled:=false");
-        }
         if (job.isUseTmux()) {
             sb.append("::useTmux:=true");
-        }
-        if (!job.isReviewEnabled()) {
-            sb.append("::reviewEnabled:=false");
         }
         if (job.isRetrospectiveEnabled()) {
             sb.append("::retrospectiveEnabled:=true");
@@ -120,9 +112,6 @@ final class CodingAgentJobCodec {
         }
         if (job.isCollaborative()) {
             sb.append("::collaborative:=true");
-        }
-        if (job.getMaxReviewPasses() != CodingAgentJob.DEFAULT_MAX_REVIEW_PASSES) {
-            sb.append("::maxReviewPasses:=").append(job.getMaxReviewPasses());
         }
     }
 
@@ -186,14 +175,8 @@ final class CodingAgentJobCodec {
             case "enforceOrgPlacement":
                 job.setEnforceOrganizationalPlacement(Boolean.parseBoolean(value));
                 return true;
-            case "objectOrientedReviewEnabled":
-                job.setObjectOrientedReviewEnabled(Boolean.parseBoolean(value));
-                return true;
             case "useTmux":
                 job.setUseTmux(Boolean.parseBoolean(value));
-                return true;
-            case "reviewEnabled":
-                job.setReviewEnabled(Boolean.parseBoolean(value));
                 return true;
             case "retrospectiveEnabled":
                 job.setRetrospectiveEnabled(Boolean.parseBoolean(value));
@@ -203,9 +186,6 @@ final class CodingAgentJobCodec {
                 return true;
             case "collaborative":
                 job.setCollaborative(Boolean.parseBoolean(value));
-                return true;
-            case "maxReviewPasses":
-                job.setMaxReviewPasses(WireConfig.parsePositiveOrDefault(value, CodingAgentJob.DEFAULT_MAX_REVIEW_PASSES));
                 return true;
             case "runner":
                 // Legacy single-runner key. Honored when no defaultRunner/runners

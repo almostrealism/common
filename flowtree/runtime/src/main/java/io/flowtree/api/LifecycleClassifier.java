@@ -21,7 +21,7 @@ import java.time.Instant;
 import java.util.List;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.workstream.Workstream;
 
 /**
@@ -29,8 +29,7 @@ import io.flowtree.workstream.Workstream;
  *
  * <p>The classifier answers "is this workstream done?" from the workstream's
  * persisted metadata ({@code kind}, {@code defaultBranch}, {@code baseBranch}),
- * the GitHub pull-request data fetched by
- * {@link WorkstreamListing#warmPrCache}, and the persisted timestamp of the
+ * the GitHub pull-request data held by {@link PullRequestStateCache}, and the persisted timestamp of the
  * workstream's most recent job. It deliberately does not query
  * {@link io.flowtree.controller.JobStatsStore} itself — the caller reads
  * {@code lastJobAt} and passes it in, so the classifier and
@@ -39,10 +38,12 @@ import io.flowtree.workstream.Workstream;
  *
  * <p>Order of precedence:</p>
  * <ol>
- *   <li>{@code kind == "standing"} or {@code kind == "orchestrator"} — return
- *       {@code "standing"} / {@code "orchestrator"} verbatim. A standing
- *       workstream is never eligible for archival, so the classifier
- *       short-circuits regardless of PR or job data.</li>
+ *   <li>A workstream {@link Workstream#getArchivalExemption() exempt from
+ *       archival} — the same exemption a {@link MergeArchiveOffer} cites —
+ *       short-circuits regardless of PR or job data and is labelled with that
+ *       exemption: {@code "standing"}, {@code "orchestrator"}, or
+ *       {@code "planner"} for a {@code feature} workstream holding the planner
+ *       tracker role.</li>
  *   <li>An open pull request for {@code defaultBranch} → {@code "active"}.</li>
  *   <li>{@code lastJobAt} falls within the idle window → {@code "active"},
  *       even with no open PR: recent work is active regardless of PR
@@ -97,10 +98,10 @@ final class LifecycleClassifier {
 
     /**
      * Classifies a workstream using the supplied inputs. {@code branchPrs} is
-     * the list of GitHub pull requests the listing's PR cache resolved for
-     * {@code defaultBranch}; {@code null} when the cache had no entry for the
-     * workstream's repository, as distinct from an empty list, which means
-     * the repository resolved but has no PRs for this branch.
+     * every GitHub pull request of {@code defaultBranch} in every state, as
+     * {@link PullRequestStateCache#pullRequests} returns them; {@code null}
+     * when they are not known, as distinct from an empty list, which means the
+     * branch is known to have no pull request.
      * {@code lastJobAt} is the persisted timestamp of the workstream's most
      * recent job (from {@code job_timing.completed_at}, or
      * {@code started_at} for a still-running job); {@code null} when no job
@@ -115,10 +116,10 @@ final class LifecycleClassifier {
      */
     static Classification classify(Workstream ws, List<JsonNode> branchPrs, int idleDays,
                                     Instant lastJobAt) {
-        String kind = ws.getKind();
-        if ("standing".equals(kind) || "orchestrator".equals(kind)) {
-            return new Classification(kind,
-                    "kind=" + kind + " — classifier defers to explicit workstream classification");
+        String exemption = ws.getArchivalExemption();
+        if (exemption != null) {
+            return new Classification(exemption,
+                    "exempt as " + exemption + ": outlives any one pull request");
         }
 
         boolean hasOpenPr = false;
@@ -168,7 +169,9 @@ final class LifecycleClassifier {
         }
         if (branchPrs == null) {
             return new Classification("unknown",
-                    "repo or branch could not be resolved to a GitHub repository");
+                    "the branch's pull requests are not known: the repository is not on GitHub,"
+                            + " GitHub could not be asked, or the branch was not looked up within"
+                            + " the listing's deadline yet");
         }
         return new Classification("idle",
                 "no job or pull request activity in the last " + idleDays + " days");

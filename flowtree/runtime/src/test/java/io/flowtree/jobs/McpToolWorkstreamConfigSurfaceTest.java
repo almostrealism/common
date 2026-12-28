@@ -99,7 +99,9 @@ public class McpToolWorkstreamConfigSurfaceTest extends TestSuiteBase {
 		"default_phase_config",
 		"phase_configs",
 		"dispatch_capable",
-		"default_use_tmux"
+		"default_use_tmux",
+		"subscribed_channels",
+		"syndication_channels"
 	));
 
 	/**

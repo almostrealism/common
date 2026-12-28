@@ -277,6 +277,59 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
+	 * Creates a leaky ReLU activation layer factory: {@code x} for non-negative inputs and
+	 * {@code slope * x} for negative ones.
+	 *
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return function that creates a leaky ReLU layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> leakyRelu(double slope, ComputeRequirement... requirements) {
+		return shape -> leakyRelu(shape, slope, requirements);
+	}
+
+	/**
+	 * Creates a leaky ReLU layer for the given shape.
+	 *
+	 * @param shape        the input/output shape
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return the leaky ReLU {@link CellularLayer}
+	 */
+	default CellularLayer leakyRelu(TraversalPolicy shape, double slope, ComputeRequirement... requirements) {
+		return layer("leakyRelu", shape, shape, input -> leakyRelu(traverseEach(input), slope), requirements);
+	}
+
+	/**
+	 * The gated tanh activation of a channel-split input: the input's {@code axis} is divided
+	 * into two equal halves {@code a} and {@code b}, and the result is
+	 * {@code tanh(a) * sigmoid(b)}, with the halved axis. This is the gate of gated
+	 * convolutional stacks (dilated residual networks for audio and the coupling networks of
+	 * normalising flows), where a convolution produces both halves at once.
+	 *
+	 * @param input the input, whose {@code axis} has an even length
+	 * @param axis  the axis to split
+	 * @return the gated activation, shaped like {@code input} with {@code axis} halved
+	 * @throws IllegalArgumentException if the axis length is odd
+	 */
+	default CollectionProducer gatedTanh(Producer<PackedCollection> input, int axis) {
+		TraversalPolicy shape = shape(input);
+		int length = shape.length(axis);
+		if (length % 2 != 0) {
+			throw new IllegalArgumentException("gatedTanh requires an even length on axis " + axis + ", not " + shape);
+		}
+
+		TraversalPolicy half = shape.replaceDimension(axis, length / 2);
+		int[] secondPosition = new int[shape.getDimensions()];
+		secondPosition[axis] = length / 2;
+
+		CollectionProducer in = c(input);
+		CollectionProducer filter = in.subset(half, new int[shape.getDimensions()]);
+		CollectionProducer gate = in.subset(half, secondPosition);
+		return tanh(filter).multiply(sigmoid(gate));
+	}
+
+	/**
 	 * Creates a SiLU (Sigmoid Linear Unit) activation layer factory.
 	 * SiLU is defined as: f(x) = x * sigmoid(x)
 	 *
@@ -301,8 +354,9 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
-	 * Creates a GELU (Gaussian Error Linear Unit) activation layer factory.
-	 * GELU is defined as: f(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+	 * Creates a GELU (Gaussian Error Linear Unit) activation layer factory, in its tanh
+	 * approximation: f(x) = 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3))). For the exact
+	 * form, see {@link #geluErf(ComputeRequirement...)}.
 	 *
 	 * @param requirements Optional compute requirements
 	 * @return Function that creates a GELU activation layer for any input shape
@@ -327,6 +381,35 @@ public interface ActivationFeatures extends GeometryFeatures {
 					tanh(x.add(x3.multiply(c(0.044715)))
 							.multiply(c(ROOT_2_BY_PI)));
 			return c(0.5).multiply(x).multiply(tanh.add(c(1)));
+		}, requirements);
+	}
+
+	/**
+	 * Creates a factory for the exact GELU activation, {@code x * Phi(x)} with {@code Phi} the
+	 * standard normal distribution function: f(x) = 0.5 * x * (1 + erf(x / sqrt(2))). This is
+	 * PyTorch's default {@code GELU()}, and Hugging Face's {@code "gelu"} activation, which models
+	 * trained with it (Whisper-style audio encoders among them) expect; {@link #gelu} is the tanh
+	 * approximation, PyTorch's {@code GELU(approximate="tanh")}.
+	 *
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the activation layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> geluErf(ComputeRequirement... requirements) {
+		return shape -> geluErf(shape, requirements);
+	}
+
+	/**
+	 * Creates an exact GELU layer, 0.5 * x * (1 + erf(x / sqrt(2))), for the given shape.
+	 *
+	 * @param shape        the input and output shape
+	 * @param requirements optional compute requirements
+	 * @return the activation layer
+	 * @see #geluErf(ComputeRequirement...)
+	 */
+	default CellularLayer geluErf(TraversalPolicy shape, ComputeRequirement... requirements) {
+		return layer("geluErf", shape, shape, input -> {
+			CollectionProducer x = c(input).traverseEach();
+			return c(0.5).multiply(x).multiply(erf(x.multiply(c(1.0 / Math.sqrt(2.0)))).add(c(1.0)));
 		}, requirements);
 	}
 

@@ -44,8 +44,23 @@ fi
 if [ -n "${MOCK_DOCKER_FAIL_ON_2:-}" ] && [[ "$*" == *"${MOCK_DOCKER_FAIL_ON_2}"* ]]; then
   exit 1
 fi
-# A running stack, for the snapshot a swap restores on failure.
+# A running stack, for the snapshot a swap restores on failure. The image
+# cases come first: `inspect -f {{.Image}}` would otherwise match `inspect*`.
 case "$*" in
+  # An image pulled by digest carries that digest, and a pushed tag a digest
+  # of its repository, unless MOCK_REPO_DIGESTS says otherwise.
+  "image inspect -f {{range .RepoDigests}}"*)
+    ref="${*: -1}"
+    if [ -n "${MOCK_REPO_DIGESTS+x}" ]; then
+      printf '%s\n' "${MOCK_REPO_DIGESTS}"
+    elif [[ "${ref}" == *@* ]]; then
+      echo "${ref}"
+    else
+      echo "${ref%:*}@sha256:$(printf 'c%.0s' $(seq 1 64))"
+    fi
+    ;;
+  "image inspect -f {{.Id}}"*) echo "${MOCK_IMAGE_ID:-sha256:rehearsed}" ;;
+  "inspect -f {{.Image}} "*)   echo "${MOCK_RUNNING_IMAGE:-sha256:rehearsed}" ;;
   *" ps -q"*) [ -z "${MOCK_DOCKER_PS_IDS:-}" ] || echo "${MOCK_DOCKER_PS_IDS}" ;;
   inspect*)   [ -z "${MOCK_DOCKER_INSPECT:-}" ] || echo "${MOCK_DOCKER_INSPECT}" ;;
   # The preflight counts the documentation corpus in the new ar-manager image.
@@ -55,8 +70,10 @@ exit 0
 EOF
 chmod +x "$MOCK_BIN/docker"
 
+# Logged beside the docker calls, so a case can assert no Maven build ran.
 cat > "$MOCK_BIN/mvn" <<'EOF'
 #!/usr/bin/env bash
+echo "MVN $*" >> "$MOCK_DOCKER_LOG"
 exit 0
 EOF
 chmod +x "$MOCK_BIN/mvn"
@@ -81,6 +98,14 @@ cat > "$MOCK_BIN/curl" <<'EOF'
 echo "401"
 EOF
 chmod +x "$MOCK_BIN/curl"
+
+# --with-llm drives ollama; the curl mock above reports a server already up,
+# so only `ollama list`/`ollama pull` are reached, and both succeed silently.
+cat > "$MOCK_BIN/ollama" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$MOCK_BIN/ollama"
 
 cleanup() {
   rm -rf "$MOCK_BIN"
@@ -363,8 +388,9 @@ preflight_starts() {
 
 SWAP_UP="up -d --force-recreate --wait"
 PREFLIGHT_UP="-p controller-preflight"
-AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env
-    FLOWTREE_ROOT_HOST=controller.example CLAUDE_CODE_OAUTH_TOKEN=placeholder)
+# An agent deploy runs no agent on this daemon, so it is given no agent
+# credentials: a case that needed them would fail rather than prompt.
+AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env)
 
 echo ""
 echo "rebuild.sh safe replacement tests"
@@ -427,21 +453,25 @@ run_case "a failed swap with nothing previously running reports there is nothing
     flowtree-controller -- \
     MOCK_DOCKER_FAIL_ON="--force-recreate --wait"
 
-run_case "an agent deploy builds the agent images before replacing the controller stack" 0 \
-    "Replacing the agent pool" "" \
+run_case "an agent deploy builds the worker image before replacing the controller stack" 0 \
+    "Retiring the Server-in-a-container agent pool" "is required to rebuild the agent pool" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)"
-check_docker_log "every image is built before any container is replaced" \
+    "${AGENT_ENV_ARGS[@]}"
+check_docker_log "every image is built before the controller stack is replaced and the old pool retired" \
     in_order "compose -f flowtree/runtime/agent/docker-compose.yml build" "${PREFLIGHT_UP}" \
         "compose -f flowtree/runtime/controller/docker-compose.yml ${SWAP_UP}" \
-        "compose -f flowtree/runtime/agent/docker-compose.yml ${SWAP_UP} --wait-timeout 6000 --remove-orphans"
+        "compose -f flowtree/runtime/agent/docker-compose.yml down --remove-orphans"
+check_docker_log "an agent deploy starts no agent container" \
+    absent "compose -f flowtree/runtime/agent/docker-compose.yml up"
 
 run_case "a failed agent build leaves the controller stack running" 1 \
     "" "Replacing the controller stack" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)" \
+    "${AGENT_ENV_ARGS[@]}" \
     MOCK_DOCKER_FAIL_ON="agent/docker-compose.yml build"
 check_docker_log "no container is replaced when an agent image fails to build" absent "${SWAP_UP}"
+check_docker_log "no agent container is removed when an agent image fails to build" \
+    absent "agent/docker-compose.yml down"
 
 run_case "a preflight whose ar-manager image has no documentation corpus fails" 1 \
     "no usable documentation corpus" "Replacing the controller stack" \
@@ -502,6 +532,181 @@ run_case "a rehearsal fails when an image fails to build" 1 \
     --rehearse -- \
     FLEET_BIND_ADDR=127.0.0.1 FLOWTREE_HOST_DIR="$(mktemp -d)" \
     MOCK_DOCKER_FAIL_ON="controller/docker-compose.yml build"
+
+# ── Deploying the rehearsed images (--images, --publish) ─────────────
+#
+# A deploy ships the digests the rehearsal of its commit recorded and builds
+# nothing. These cases hold that it pulls by digest, refuses an image whose
+# digest is not the recorded one, leaves the running stack untouched when a
+# transfer fails, checks what runs after the swap, and records the manifest
+# that a rollback redeploys. Every repository name here is invented.
+
+REGISTRY="ghcr.io/example/flowtree"
+DIGEST_A="sha256:$(printf 'a%.0s' $(seq 1 64))"
+DIGEST_B="sha256:$(printf 'b%.0s' $(seq 1 64))"
+REHEARSED_COMMIT="$(printf '1%.0s' $(seq 1 40))"
+
+# write_manifest FILE DIGEST [SERVICE...]: an image manifest naming SERVICE
+# (default: every controller-stack service) at DIGEST.
+write_manifest() {
+  local file="$1" digest="$2" service
+  shift 2
+  [ $# -gt 0 ] || set -- ar-memory ar-tracker flowtree-controller ar-manager
+  echo "commit ${REHEARSED_COMMIT}" > "${file}"
+  for service in "$@"; do
+    echo "${service} ${REGISTRY}-${service}@${digest}" >> "${file}"
+  done
+}
+
+# file_matches NAME A B: records pass/fail for NAME by whether files A and B
+# exist and are identical.
+file_matches() {
+  if [ -f "$2" ] && [ -f "$3" ] && cmp -s "$2" "$3"; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $1"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED_TESTS+=("$1")
+    echo "  FAIL: $1"
+  fi
+}
+
+echo ""
+echo "rebuild.sh rehearsed-image deploy tests"
+
+IMAGES_DIR="$(mktemp -d)"
+MANIFEST_A="${IMAGES_DIR}/a.manifest"
+MANIFEST_B="${IMAGES_DIR}/b.manifest"
+write_manifest "${MANIFEST_A}" "${DIGEST_A}"
+write_manifest "${MANIFEST_B}" "${DIGEST_B}"
+IMAGES_HOST="$(mktemp -d)"
+IMAGES_ARGS=(FLEET_BIND_ADDR=100.64.1.2 FLOWTREE_HOST_DIR="${IMAGES_HOST}" MOCK_DOCKER_PS_IDS=0123abcd
+    "${AGENT_ENV_ARGS[@]}")
+
+run_case "an --images deploy runs the rehearsed digests and builds nothing" 0 \
+    "Every controller-stack service runs the rehearsed image of ${REHEARSED_COMMIT}" "" \
+    --images="${MANIFEST_A}" --agents -- \
+    "${IMAGES_ARGS[@]}"
+check_docker_log "an --images deploy runs no Maven build" absent "MVN "
+check_docker_log "an --images deploy builds no controller-stack image" absent "docker-compose.yml build"
+check_docker_log "an --images deploy pulls by digest, then preflights, then swaps without building" \
+    in_order "ARGS pull ${REGISTRY}-ar-memory@${DIGEST_A}" \
+        "ARGS tag ${REGISTRY}-ar-memory@${DIGEST_A} controller-ar-memory" \
+        "${PREFLIGHT_UP}" "${SWAP_UP} --wait-timeout 6000 --no-build"
+check_docker_log "an --images deploy still retires the Server-in-a-container pool" \
+    in_order "${SWAP_UP}" "compose -f flowtree/runtime/agent/docker-compose.yml down --remove-orphans"
+file_matches "the deployed manifest is recorded as current.manifest" \
+    "${MANIFEST_A}" "${IMAGES_HOST}/deploy/current.manifest"
+
+run_case "a second --images deploy keeps the first one's manifest for a rollback" 0 \
+    "roll back with flowtree/runtime/rebuild.sh --images=${IMAGES_HOST}/deploy/previous.manifest" "" \
+    --images="${MANIFEST_B}" -- \
+    "${IMAGES_ARGS[@]}"
+file_matches "the replaced manifest becomes previous.manifest" \
+    "${MANIFEST_A}" "${IMAGES_HOST}/deploy/previous.manifest"
+file_matches "the new manifest becomes current.manifest" \
+    "${MANIFEST_B}" "${IMAGES_HOST}/deploy/current.manifest"
+
+run_case "rolling back is redeploying previous.manifest" 0 \
+    "runs the rehearsed image" "" \
+    --images="${IMAGES_HOST}/deploy/previous.manifest" -- \
+    "${IMAGES_ARGS[@]}"
+check_docker_log "the rollback pulls the previous digests" \
+    in_order "ARGS pull ${REGISTRY}-ar-memory@${DIGEST_A}"
+file_matches "after the rollback the rolled-back-to manifest is current" \
+    "${MANIFEST_A}" "${IMAGES_HOST}/deploy/current.manifest"
+file_matches "after the rollback the rolled-back-from manifest is previous" \
+    "${MANIFEST_B}" "${IMAGES_HOST}/deploy/previous.manifest"
+
+run_case "an image whose digest is not the one the rehearsal recorded is refused" 1 \
+    "is not the digest the" "Replacing the controller stack" \
+    --images="${MANIFEST_A}" -- \
+    "${IMAGES_ARGS[@]}" MOCK_REPO_DIGESTS="${REGISTRY}-ar-memory@${DIGEST_B}"
+check_docker_log "nothing is preflighted when a digest does not match" absent "${PREFLIGHT_UP}"
+check_docker_log "nothing running is replaced when a digest does not match" absent "--force-recreate"
+check_docker_log "no image is renamed when a digest does not match" absent "ARGS tag "
+
+run_case "a failed transfer leaves the running stack untouched" 1 \
+    "the current stack is untouched" "Replacing the controller stack" \
+    --images="${MANIFEST_A}" -- \
+    "${IMAGES_ARGS[@]}" MOCK_DOCKER_FAIL_ON="pull ${REGISTRY}-ar-tracker"
+check_docker_log "a partial transfer renames no image" absent "ARGS tag "
+check_docker_log "a partial transfer replaces nothing" absent "--force-recreate"
+
+run_case "a swap whose containers do not run the rehearsed images is rolled back" 1 \
+    "is not running the rehearsed image" "Pruning superseded images" \
+    --images="${MANIFEST_A}" -- \
+    "${IMAGES_ARGS[@]}" MOCK_RUNNING_IMAGE=sha256:other \
+    MOCK_DOCKER_INSPECT="flowtree-controller controller-flowtree-controller sha256:previous"
+check_docker_log "the previous images are restored after a wrong image came up" \
+    in_order "${SWAP_UP}" "ARGS tag sha256:previous controller-flowtree-controller" \
+        "up -d --force-recreate --no-build --wait"
+
+MANIFEST_SHORT="${IMAGES_DIR}/short.manifest"
+write_manifest "${MANIFEST_SHORT}" "${DIGEST_A}" ar-memory ar-tracker flowtree-controller
+run_case "a manifest without every controller-stack service is refused before anything is pulled" 1 \
+    "names no image for ar-manager" "" \
+    --images="${MANIFEST_SHORT}" -- \
+    "${IMAGES_ARGS[@]}"
+check_docker_log "nothing is pulled for an incomplete manifest" absent "ARGS pull"
+
+MANIFEST_TAG="${IMAGES_DIR}/tag.manifest"
+write_manifest "${MANIFEST_TAG}" "${DIGEST_A}"
+sed -i.bak "s|^ar-tracker .*|ar-tracker ${REGISTRY}-ar-tracker:latest|" "${MANIFEST_TAG}"
+run_case "a manifest entry not pinned to a digest is refused" 1 \
+    "not pinned to one sha256 digest" "" \
+    --images="${MANIFEST_TAG}" -- \
+    "${IMAGES_ARGS[@]}"
+check_docker_log "nothing is pulled for an unpinned manifest" absent "ARGS pull"
+
+MANIFEST_EXTRA="${IMAGES_DIR}/extra.manifest"
+write_manifest "${MANIFEST_EXTRA}" "${DIGEST_A}" ar-memory ar-tracker flowtree-controller ar-manager fleet-db
+run_case "a manifest naming a service outside the controller stack is refused" 1 \
+    "not a controller-stack service" "" \
+    --images="${MANIFEST_EXTRA}" -- \
+    "${IMAGES_ARGS[@]}"
+
+MANIFEST_NO_COMMIT="${IMAGES_DIR}/no-commit.manifest"
+grep -v '^commit ' "${MANIFEST_A}" > "${MANIFEST_NO_COMMIT}"
+run_case "a manifest that does not name its commit is refused" 1 \
+    "does not start with the commit" "" \
+    --images="${MANIFEST_NO_COMMIT}" -- \
+    "${IMAGES_ARGS[@]}"
+
+run_case "--images takes no service names" 1 \
+    "deploys the whole controller stack" "" \
+    ar-manager --images="${MANIFEST_A}" -- \
+    "${IMAGES_ARGS[@]}"
+
+PUBLISHED="${IMAGES_DIR}/published.manifest"
+run_case "--publish pushes the rehearsal's images and writes their manifest" 0 \
+    "Published the rehearsed images" "" \
+    --publish="${REGISTRY}" -- \
+    IMAGE_MANIFEST="${PUBLISHED}"
+check_docker_log "--publish tags and pushes the rehearsal project's images" \
+    in_order "ARGS tag flowtree-rehearsal-ar-memory ${REGISTRY}-ar-memory:" \
+        "ARGS push ${REGISTRY}-ar-memory:"
+check_docker_log "--publish builds and starts nothing" absent "compose"
+if [ "$(grep -c "@sha256:" "${PUBLISHED}" 2>/dev/null)" = 4 ] \
+    && head -1 "${PUBLISHED}" | grep -qE '^commit [0-9a-f]{40}$'; then
+  PASS=$((PASS + 1))
+  echo "  PASS: the published manifest names the commit and one digest per service"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("the published manifest names the commit and one digest per service")
+  echo "  FAIL: the published manifest names the commit and one digest per service"
+fi
+
+run_case "a published manifest deploys" 0 \
+    "runs the rehearsed image" "" \
+    --images="${PUBLISHED}" -- \
+    FLEET_BIND_ADDR=100.64.1.2 FLOWTREE_HOST_DIR="$(mktemp -d)" MOCK_DOCKER_PS_IDS=0123abcd
+
+run_case "--publish refuses a repository prefix that is not lower case" 1 \
+    "not a lower-case image repository prefix" "" \
+    --publish=ghcr.io/Example/flowtree -- \
+    IMAGE_MANIFEST="${IMAGES_DIR}/upper.manifest"
+check_docker_log "a refused --publish pushes nothing" absent "ARGS push"
 
 # ── Operator settings carried from a file outside the checkout ───────
 #
@@ -636,6 +841,70 @@ run_case "an unsearchable settings directory stops the deploy instead of resetti
     FLEET_BIND_ADDR=100.64.1.2
 check_compose_env "an unsearchable settings directory writes no compose env with the settings dropped" \
     compose_env_lacks "FLEET_BIND_ADDR=100.64.1.2"
+
+# ── --with-llm agent env target ─────────────────────────────────────
+#
+# --with-llm writes OPENCODE_* into the host Server's agent env file. A
+# defaulted path that does not exist means no Server under this account loads
+# it (the split-account deploy host), so the run must stop before building
+# anything; an explicit FLOWTREE_AGENT_ENV, or a defaulted file that exists,
+# receives the settings.
+
+# check_agent_env NAME FILE: records pass/fail for NAME by whether FILE holds
+# the OPENCODE_PROVIDER_URL that --with-llm writes.
+check_agent_env() {
+  if grep -q '^OPENCODE_PROVIDER_URL=http://host.docker.internal:11434/v1$' "$2" 2>/dev/null; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $1"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED_TESTS+=("$1")
+    echo "  FAIL: $1"
+  fi
+}
+
+echo ""
+echo "rebuild.sh --with-llm agent env tests"
+
+LLM_HOME="$(mktemp -d)"
+run_case "--with-llm refuses a defaulted agent env file that does not exist" 1 \
+    "does not exist, so no host Server" "Preflight passed" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="${LLM_HOME}"
+check_docker_log "a refused --with-llm run builds nothing" absent "build"
+if [ ! -e "${LLM_HOME}/flowtree-agent/agent.env" ]; then
+  PASS=$((PASS + 1))
+  echo "  PASS: a refused --with-llm run creates no agent env file"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("a refused --with-llm run creates no agent env file")
+  echo "  FAIL: a refused --with-llm run creates no agent env file"
+fi
+
+LLM_AGENT_HOME="$(mktemp -d)"
+printf 'FLOWTREE_ROOT_HOST=controller.example\n' > "${LLM_AGENT_HOME}/agent.env"
+run_case "--with-llm writes to an installed host Server's defaulted agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_HOME="${LLM_AGENT_HOME}"
+check_agent_env "the defaulted agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_AGENT_HOME}/agent.env"
+if grep -q '^FLOWTREE_ROOT_HOST=controller.example$' "${LLM_AGENT_HOME}/agent.env"; then
+  PASS=$((PASS + 1))
+  echo "  PASS: --with-llm keeps the operator's other agent env settings"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("--with-llm keeps the operator's other agent env settings")
+  echo "  FAIL: --with-llm keeps the operator's other agent env settings"
+fi
+
+LLM_EXPLICIT_ENV="$(mktemp -d)/agent-user/agent.env"
+run_case "--with-llm creates an explicitly named agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_ENV="${LLM_EXPLICIT_ENV}"
+check_agent_env "the explicitly named agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_EXPLICIT_ENV}"
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then

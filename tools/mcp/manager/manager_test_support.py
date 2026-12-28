@@ -65,6 +65,31 @@ def _grant_scopes(*scopes):
     server._set_scopes(list(scopes), label="test")
 
 
+def neutralize_submit_collision_guard(test_case):
+    """Turn off the submit-time collision guard for a TestCase.
+
+    ``workstream_submit_task`` now runs ``_detect_submit_collision`` before it
+    reaches ``_controller_post``, reading the workstream's active/pending jobs
+    and the branch's open-PR labels. A test that resolves a workstream (or
+    mocks ``_controller_get`` with a blanket list) and expects the submission
+    to reach the controller would otherwise be refused, or make real network
+    calls for reads it never set up. Patching the detector to return ``None``
+    (no collision) restores the pre-guard behaviour so such tests keep
+    exercising what they were written for. The dedicated collision tests in
+    ``test_workstream_submit_collision.py`` leave the guard in place.
+
+    Call from ``setUp``; the patch is stopped automatically on teardown.
+
+    Args:
+        test_case: The ``unittest.TestCase`` whose cleanup registers the stop.
+    """
+    import workstream_submit_tools
+    patcher = mock.patch.object(
+        workstream_submit_tools, "_detect_submit_collision", return_value=None)
+    patcher.start()
+    test_case.addCleanup(patcher.stop)
+
+
 def _clear_scopes():
     """Clear the request scope context (an unauthenticated request)."""
     server._request_scopes.set(None)
@@ -99,3 +124,19 @@ def _clear_workspaces():
 def _reset_workspace_cache():
     server._workspace_map_cache["map"] = None
     server._workspace_map_cache["fetched"] = 0.0
+
+
+def _review_threads(*resolved):
+    """A GraphQL reviewThreads answer with one thread per ``resolved`` flag."""
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [{"isResolved": flag} for flag in resolved]}}}}}
+
+
+def _no_review_threads(test):
+    """Answer every GraphQL request with no review threads for the rest of
+    ``test``, so a tool deriving ``merge_readiness`` never reaches GitHub."""
+    patcher = patch.object(server, "_github_graphql_request",
+                           return_value=_review_threads())
+    patcher.start()
+    test.addCleanup(patcher.stop)

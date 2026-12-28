@@ -184,6 +184,24 @@ scanner exists, `python3` is missing, the scan times out or exits non-zero), eve
 Java file is refused and the job completes `DEGRADED` with the reason. See
 `docs/internals/agent-hooks.md` ("New-type equivalence gate").
 
+**Consumer repositories.** The search is the framework's, so a repository that builds on
+the framework does not carry it. When the repository being changed has no copy on its base
+branch, `NewTypeAudit` runs the copy from the first of the job's dependent checkouts
+(`GitManagedJob.getDependentRepoPaths()`) whose merge-base carries it, against the
+consumer's own tree. The merge-base is taken against that checkout's `origin/<baseBranch>`, or its own
+default branch (`refs/remotes/origin/HEAD`) when it lacks the consumer's base-branch name. The
+copy is read through `AgentProtectionTooling.readFile`, the same lookup the test lock uses
+for the framework's agent-protection scripts. A reusable QA round registers the framework as
+the workstream's dependent repository for every caller other than the framework itself, and a
+workstream registered with `dependentRepos` naming it does the same. Such a consumer gets the
+type audit, the deduplication session and the staging refusal exactly as the framework's own
+jobs do, with nothing copied into its tree. A checkout sits on the job's own branch, so its
+working tree and branch head are never read. A checkout's merge-base copy is also preferred
+over a working-tree copy in the repository being changed, since the audited session could
+have written that copy itself. Only when no checkout carries the search is that working-tree
+copy used (the branch that introduces the search). The framework's own repository always
+carries the search on its base branch, so its checkouts are never consulted there.
+
 ### Via ar-manager MCP
 
 The `workstream_submit_task` tool exposes the `deduplication_mode` parameter.
@@ -316,13 +334,64 @@ The submit response echoes `objectOrientedReviewEnabled` alongside
 factory.setObjectOrientedReviewEnabled(false);  // default is true; requires review
 ```
 
+The object-oriented review shares its machinery with the HPC design review
+below through `ChangedClassReviewRule`: changed-class selection and git
+inspection, the per-branch verdict ledger, verdict-file reading and the cost
+meter.
+
+## Adversarial HPC Design Review
+
+`HpcDesignReviewRule` reviews a branch for violations of the project's HPC
+design rules — computation in Java instead of the Producer graph, a device or
+memory provider chosen by application code, evaluation below the top of the call
+stack, manual isolation, a `Features` mixin instantiated instead of implemented,
+a parallel type or method, a test that skips — the shapes the owner has found by
+hand in review after every automated check passed them. It runs after the
+object-oriented review, is enabled by default and is job-level only.
+
+- **Risk gate.** `HpcRiskGate` reads the lines the branch added to each changed
+  production class, and to each changed test class for skips only, and reports
+  the signals it sees. Each signal names the rules a review of it must test. The
+  gate makes no model call: when it flags nothing, the rule costs the job a few
+  git commands and no session.
+- **Rules catalogue.** The rules, each with the owner's quoted objections, live
+  in the resource `io/flowtree/jobs/hpc-design-rules.md`, loaded by
+  `HpcDesignRuleCatalogue`. A rule's section starts at a `## <slug>: <title>`
+  heading; the slug is how the gate's signals name it.
+- **Stage 1, brainstorm.** One session receives the flagged diff, the rules the
+  signals touch, and the job's prompt as the branch's stated intent. It assumes
+  the author is trying to get a violation past the checks and writes
+  branch-specific hypotheses, in a fixed field format, to
+  `.flowtree/hpc-hypotheses.md`. It does not edit code.
+- **Stage 2, hunt.** A fresh session receives the hypotheses and nothing else of
+  the brainstorm: the rule parses the file and renders only each hypothesis's
+  fields, so the brainstorm's prose and transcript never reach it. Each
+  hypothesis is `FIXED`, `REFUTED` (only with a `file:line` citation),
+  `UNFIXED` or `UNDETERMINED`. The hunter is mandated to fix what it confirms
+  in the code — moving computation into the Producer graph, removing the device
+  choice, and so on — never by adding an exemption, a flag or a warning. It
+  records a status per hypothesis and a verdict per class in
+  `.flowtree/hpc-review.md`.
+- **Verdicts.** A class is settled in its own per-branch ledger
+  (`ObjectOrientedReviewLedger`, file suffix `-hpc.tsv`) keyed by the git blob
+  id of its content, only when its verdict is `CLEAN` or `FIXED` and every
+  hypothesis about it was cleared. Everything left open is posted as an unusual
+  job status and reviewed again by the next job.
+
+The rule is assembled when review is enabled and `hpcDesignReviewEnabled` is
+`true` (the default). CI follow-up submitters do not send the field, so the
+review runs on their jobs too. Switch it off per job with
+`hpc_design_review_enabled=False` on `workstream_submit_task`, or
+`factory.setHpcDesignReviewEnabled(false)`. The submit response echoes
+`hpcDesignReviewEnabled`.
+
 ## MCP Tools
 
 Claude Code sessions started by `ClaudeCodeJob` automatically have access to these MCP tools:
 
 - **ar-manager** — A centralized HTTP MCP server providing Slack messaging (`send_message`), GitHub PR operations (`github_pr_*`, `github_read_file`, `github_request_copilot_review`), memory access (`memory_recall`, `memory_store`), workstream context (`workstream_context`, `workstream_get_status`, `workstream_submit_task`), and read-only tracker queries. Replaces the legacy `ar-messages` and `ar-github` pushed tools that were consolidated into ar-manager.
 - **ar-secrets** — A small in-container stdio MCP server that renders workspace secrets into files on the agent's local filesystem (`secret_list_names`, `secret_render_file`).
-- **Project servers** — Any servers defined in `.mcp.json` (filtered by `.claude/settings.json`) are included automatically.
+- **Project servers** — Any servers defined in `.mcp.json` (filtered by `.claude/settings.json`) are included automatically. A server may ship in one of the job's dependent repositories: its source names that checkout through the `AR_DEPENDENT_REPO_<NAME>` variable the job sets (see [Servers That Ship in a Dependent Repository](configuration.md#servers-that-ship-in-a-dependent-repository)).
 
 The ar-manager tool list is appended to `--allowedTools` automatically whenever the job has both an ar-manager URL and an `armt_tmp_*` bearer token. ar-manager reads the workstream URL forwarded from the controller to route `send_message` events to the correct workstream.
 
@@ -386,7 +455,7 @@ Shared utility class (`io.flowtree.jobs.McpToolDiscovery`) that scans Python MCP
 
 Start events are fired by the controller immediately when a job is submitted, providing fast feedback to the Slack channel. Completion events are fired by the agent after Claude Code finishes and git operations complete. The agent POSTs completion events to the controller via the `workstreamUrl`, where `SlackNotifier` formats and posts the result to Slack.
 
-Completion events carry timing information extracted from the final `result` object of Claude Code's `--output-format stream-json` output: `durationMs`, `durationApiMs`, `costUsd`, and `numTurns`. These are populated via `withTimingInfo()` on the agent side (by `ClaudeCodeJob.populateEventDetails()`) and deserialized on the controller side (by `FlowTreeApiEndpoint.handleStatusEvent()`). The `SlackNotifier` writes timing data to `JobStatsStore` for aggregation.
+Completion events carry timing information extracted from the final `result` object of Claude Code's `--output-format stream-json` output: `durationMs`, `durationApiMs`, `costUsd`, and `numTurns`. These are populated via `withTimingInfo()` on the agent side (by `ClaudeCodeJob.populateEventDetails()`) and deserialized on the controller side (by `StatusEventHandler.handle()`). The `SlackNotifier` writes timing data to `JobStatsStore` for aggregation.
 
 ## Serialization
 

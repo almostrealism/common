@@ -20,6 +20,10 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 /**
  * Verifies the capability-label detection and application logic of
  * {@link AutomaticLabel}: how {@code os.name} maps to a platform value, how a host
@@ -136,6 +140,72 @@ public class AutomaticLabelTest extends TestSuiteBase {
 		} finally {
 			restoreOsName(original);
 		}
+	}
+
+	/** The GPU label has its own fixed key. */
+	@Test(timeout = 10000)
+	public void gpuKeyIsStable() {
+		Assert.assertEquals("gpu", AutomaticLabel.GPU.key());
+	}
+
+	/** Every Mac offers Metal, whatever its filesystem holds. */
+	@Test(timeout = 10000)
+	public void macOffersMetal() throws IOException {
+		Path root = Files.createTempDirectory("gpu-root");
+		Assert.assertEquals("metal", AutomaticLabel.gpuOf("Mac OS X", root));
+	}
+
+	/** A Linux machine whose NVIDIA driver is loaded offers CUDA. */
+	@Test(timeout = 10000)
+	public void linuxWithNvidiaDriverOffersCuda() throws IOException {
+		Path root = Files.createTempDirectory("gpu-root");
+		Path version = root.resolve(AutomaticLabel.NVIDIA_DRIVER_VERSION);
+		Files.createDirectories(version.getParent());
+		Files.writeString(version, "NVRM version: NVIDIA UNIX Open Kernel Module\n");
+		Assert.assertEquals("cuda", AutomaticLabel.gpuOf("Linux", root));
+	}
+
+	/** A Linux machine without the NVIDIA driver has no GPU label at all. */
+	@Test(timeout = 10000)
+	public void linuxWithoutNvidiaDriverHasNoGpu() throws IOException {
+		Path root = Files.createTempDirectory("gpu-root");
+		Assert.assertNull(AutomaticLabel.gpuOf("Linux", root));
+	}
+
+	/**
+	 * Applying the GPU label assigns exactly what detection finds for this
+	 * machine, and on a machine with no supported GPU leaves the key unset
+	 * rather than assigning an empty or placeholder value.
+	 */
+	@Test(timeout = 10000)
+	public void gpuApplyAssignsTheDetectedValueOrNothing() {
+		String expected = AutomaticLabel.gpuOf(System.getProperty("os.name", ""), Path.of("/"));
+		Assert.assertEquals(expected, AutomaticLabel.GPU.detect());
+
+		Node node = new Node(null, 0, 4, 4);
+		AutomaticLabel.GPU.applyTo(node);
+
+		Assert.assertEquals(expected, node.getLabels().get("gpu"));
+		Assert.assertEquals(expected != null, node.getLabels().containsKey("gpu"));
+	}
+
+	/** The GPU label never reports its absence; the labels every machine has do. */
+	@Test(timeout = 10000)
+	public void onlyTheGpuLabelIsSilentWhenAbsent() {
+		Assert.assertFalse(AutomaticLabel.GPU.reportsAbsence());
+		Assert.assertTrue(AutomaticLabel.PLATFORM.reportsAbsence());
+		Assert.assertTrue(AutomaticLabel.HOSTNAME.reportsAbsence());
+	}
+
+	/** A configured GPU label is never replaced by detection. */
+	@Test(timeout = 10000)
+	public void configuredGpuSurvivesDetection() {
+		Node node = new Node(null, 0, 4, 4);
+		node.setLabel("gpu", "custom");
+
+		AutomaticLabel.GPU.applyTo(node);
+
+		Assert.assertEquals("custom", node.getLabels().get("gpu"));
 	}
 
 	/**

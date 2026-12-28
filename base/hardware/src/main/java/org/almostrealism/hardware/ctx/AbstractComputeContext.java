@@ -22,7 +22,6 @@ import io.almostrealism.streams.Semaphore;
 import io.almostrealism.kernel.KernelPreferences;
 import io.almostrealism.profile.CompilationTimingListener;
 import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.KernelMemoryGuard;
@@ -120,6 +119,28 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 * <p>If set, all compute contexts will report compilation events to this listener.</p>
 	 */
 	public static CompilationTimingListener compilationTimingListener;
+
+	/**
+	 * Runs a workload with the given listener receiving the compilations it causes, and restores
+	 * the previously registered {@link #compilationTimingListener} afterwards, whether or not the
+	 * workload completes normally. The listener only observes compilation; it does not change what
+	 * is compiled.
+	 *
+	 * @param <R>      the type of the workload's result
+	 * @param listener the listener to receive the compilations while the workload runs
+	 * @param workload the workload to run
+	 * @return the result of the workload
+	 */
+	public static <R> R observeCompilations(CompilationTimingListener listener, Supplier<R> workload) {
+		CompilationTimingListener previous = compilationTimingListener;
+		compilationTimingListener = listener;
+
+		try {
+			return workload.get();
+		} finally {
+			compilationTimingListener = previous;
+		}
+	}
 
 	/**
 	 * Global counter for assigning unique IDs to executor threads.
@@ -305,25 +326,6 @@ public abstract class AbstractComputeContext<T extends DataContext<MemoryData>> 
 	 */
 	@Override
 	public T getDataContext() { return dc; }
-
-	/**
-	 * Returns the key under which a context caches the instruction set compiled for a scope.
-	 *
-	 * <p>When {@link ScopeSettings#enableInstructionSetReuse} is true and a signature is
-	 * available, the signature is the key, so that structurally identical scopes share one
-	 * compiled program. Otherwise the scope name is the key.</p>
-	 *
-	 * @param name      the scope name, used when there is no usable signature
-	 * @param signature the scope's structural signature, or null
-	 * @return the cache key
-	 */
-	protected static String instructionSetKey(String name, String signature) {
-		if (ScopeSettings.enableInstructionSetReuse && signature != null) {
-			return signature;
-		}
-
-		return name;
-	}
 
 	/**
 	 * Records a compilation event if a timing listener is registered.

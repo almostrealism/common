@@ -15,6 +15,7 @@
  */
 package org.almostrealism.space;
 
+import org.almostrealism.algebra.Vector;
 import org.almostrealism.geometry.BasicGeometry;
 
 import java.util.ArrayDeque;
@@ -49,11 +50,9 @@ public class GeometryStack extends BasicGeometry {
 
 		BasicGeometry g = stack.removeFirst();
 		
-		this.location = location.subtract(g.location);
+		this.location = new Vector(subtract(cp(location), cp(g.location)).evaluate(), 0);
 		this.size = size / g.size;
-		scale.setX(scale.getX() / g.scale.getX());
-		scale.setY(scale.getY() / g.scale.getY());
-		scale.setZ(scale.getZ() / g.scale.getZ());
+		divide(cp(scale), cp(g.scale)).into(scale).evaluate();
 		rotateX = rotateX - g.rotateX;
 		rotateY = rotateY - g.rotateY;
 		rotateZ = rotateZ - g.rotateZ;
@@ -70,11 +69,9 @@ public class GeometryStack extends BasicGeometry {
 	public void push(BasicGeometry g) {
 		this.stack.addFirst(g);
 		
-		this.location = location.add(g.location);
+		this.location = new Vector(add(cp(location), cp(g.location)).evaluate(), 0);
 		this.size = size * g.size;
-		scale.setX(scale.getX() * g.scale.getX());
-		scale.setY(scale.getY() * g.scale.getY());
-		scale.setZ(scale.getZ() * g.scale.getZ());
+		multiply(cp(scale), cp(g.scale)).into(scale).evaluate();
 		rotateX = rotateX + g.rotateX;
 		rotateY = rotateY + g.rotateY;
 		rotateZ = rotateZ + g.rotateZ;

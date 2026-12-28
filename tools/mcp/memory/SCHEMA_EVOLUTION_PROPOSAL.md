@@ -41,7 +41,6 @@ All columns are added to `entries`. None are required at write time.
 | Column | Type | Default | Purpose |
 |---|---|---|---|
 | `content_hash` | TEXT | NULL | SHA-256 of `content`, set on write. Enables exact-dedup enforcement and audit without rescanning. |
-| `origin` | TEXT | `'unknown'` | Provenance: `interactive-remember`, `job`, `import`, `passthrough-fallback`. Lets recall exclude non-knowledge and weight by source. |
 | `embedding_source` | TEXT | `'content'` | Which text was embedded: `reformulated` (store_dual) or `original`. Enables A/B of reformulation vs raw retrieval. |
 | `verification_status` | TEXT | `'unverified'` | `unverified` \| `verified` \| `refuted` \| `stale`. The truth lifecycle. |
 | `verified_at` | TEXT | NULL | ISO-8601 timestamp of the last verification pass. |
@@ -49,7 +48,17 @@ All columns are added to `entries`. None are required at write time.
 | `superseded_by` | TEXT | NULL | `id` of the memory that replaces this one. Non-destructive correction. |
 | `hit_count` | INTEGER | 0 | Times this entry was returned by a search that fed an answer. |
 | `last_hit_at` | TEXT | NULL | ISO-8601 timestamp of the most recent hit. |
-| `session_id` | TEXT | NULL | The session/job that created the memory, for downstream-outcome joins. |
+
+Provenance is not proposed here because the store already records it: the
+channel work added `origin_kind` (`agent`, `message`, `syndication`,
+`import`; `NULL` for rows written before it), `origin_job_id` (the job that
+wrote the row — the downstream-outcome join key) and `origin_workstream_id`.
+An earlier draft of this proposal had an `origin` column with another
+vocabulary and a `session_id` column for the same facts; they were dropped
+so that no fact is held in two columns. What the earlier `origin` values
+said about the *text* is carried by the columns below: a passthrough dump is
+`verification_status = 'refuted'`, a Consultant rewrite is
+`embedding_source = 'reformulated'`.
 
 ### Design notes
 
@@ -75,7 +84,6 @@ def _migrate_add_qc_columns(self):
     columns = {row[1] for row in cursor.fetchall()}
     additions = {
         "content_hash": "TEXT",
-        "origin": "TEXT DEFAULT 'unknown'",
         "embedding_source": "TEXT DEFAULT 'content'",
         "verification_status": "TEXT DEFAULT 'unverified'",
         "verified_at": "TEXT",
@@ -83,7 +91,6 @@ def _migrate_add_qc_columns(self):
         "superseded_by": "TEXT",
         "hit_count": "INTEGER DEFAULT 0",
         "last_hit_at": "TEXT",
-        "session_id": "TEXT",
     }
     for name, decl in additions.items():
         if name not in columns:
@@ -106,9 +113,9 @@ this proposal), **dry-run by default**, writing a report of proposed
 values before anything is committed:
 
 1. `content_hash` — compute SHA-256 for every row.
-2. `origin` — classify:
+2. text kind (reported, not stored) — classify:
    - passthrough banner / prompt leak in content → `passthrough-fallback`
-     (these 37 rows also get `verification_status = 'refuted'`).
+     (these 37 rows get `verification_status = 'refuted'`).
    - `source` is a `{"original": ...}` wrapper → `interactive-remember`
      with `embedding_source = 'reformulated'`.
    - otherwise → `job` (verbatim), `embedding_source = 'original'`.
@@ -126,8 +133,8 @@ Today `search` returns pure L2 distance with a repo/branch/tag
 post-filter. The proposal adds, after the vector search and before
 returning:
 
-- **Exclude by default:** `verification_status = 'refuted'`,
-  `origin = 'passthrough-fallback'`, and rows with a non-null
+- **Exclude by default:** `verification_status = 'refuted'` (which
+  includes every passthrough dump) and rows with a non-null
   `superseded_by` (follow the link to the successor instead).
 - **Re-rank:** blend embedding distance with a recency/usage/verification
   boost, e.g. `effective_score = L2 * penalty` where `penalty` grows for
@@ -144,7 +151,7 @@ Additive HTTP routes on `ar-memory` (no breaking changes):
   `verified_at`, `confidence`.
 - `POST /api/memory/{id}/supersede` — set `superseded_by` on the old row.
 - `GET  /api/memory/quality` — corpus QC rollup (counts by
-  `verification_status`, `origin`, dupes, never-hit) so the census can run
+  `verification_status`, `origin_kind`, dupes, never-hit) so the census can run
   server-side instead of pulling the whole corpus.
 
 ### 5.3 Write-path guard (independent of the schema; do this first)

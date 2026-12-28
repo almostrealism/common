@@ -251,3 +251,30 @@ export class Trace {
     return this.payload.error ?? null;
   }
 }
+
+/**
+ * The translucent stage planes drawn behind the glyphs (S4): one box per stage
+ * group, around that stage's node positions with a small margin. Shared by the
+ * standalone page and the embed mode.
+ *
+ * @param {import('../shared/envelope.js').Envelope} envelope the indexed envelope
+ * @returns {{id: string, label: string, kind: string, min: number[], max: number[]}[]} the regions
+ */
+export function stageRegions(envelope) {
+  const byStage = new Map();
+  for (const node of envelope.data.nodes) {
+    const box = byStage.get(node.group) ?? { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+    for (let axis = 0; axis < 3; axis++) {
+      box.min[axis] = Math.min(box.min[axis], node.position[axis]);
+      box.max[axis] = Math.max(box.max[axis], node.position[axis]);
+    }
+    byStage.set(node.group, box);
+  }
+  const regions = [];
+  for (const [stageId, box] of byStage) {
+    const group = envelope.groups.get(stageId);
+    regions.push({ id: stageId, label: group?.label ?? stageId, kind: stageId,
+      min: box.min.map((v) => v - 4), max: box.max.map((v) => v + 4) });
+  }
+  return regions;
+}

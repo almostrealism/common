@@ -621,6 +621,18 @@ public interface CollectionProducer extends
 	}
 
 	/**
+	 * Computes the cosine similarity between this collection and another of the same
+	 * shape, reducing over all elements of both.
+	 *
+	 * @param other the collection to compare with
+	 * @return a producer for the single-element cosine similarity
+	 * @see ArithmeticFeatures#cosineSimilarity(Producer, Producer)
+	 */
+	default CollectionProducer cosineSimilarity(Producer<PackedCollection> other) {
+		return cosineSimilarity(this, other);
+	}
+
+	/**
 	 * Returns the maximum element along the specified axis.
 	 *
 	 * @param axis the axis to reduce over

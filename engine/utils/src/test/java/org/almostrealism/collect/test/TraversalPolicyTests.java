@@ -17,7 +17,9 @@
 package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.CollectionExtent;
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -173,6 +175,87 @@ public class TraversalPolicyTests extends TestSuiteBase {
 		for (int j = 0; j < 10; j++) {
 			for (int k = 0; k < 4; k++) {
 				assertEquals((j / 5) * 4 + k, subset.index(k, j));
+			}
+		}
+	}
+
+	/**
+	 * Repeating an output axis of a permuted policy must put the traversal rate on the input axis
+	 * that output axis reads, because rates belong to input axes. {@code (2, 3).permute(1, 0)} has
+	 * output {@code (3, 2)} reading the {@code (2, 3)} input transposed, so output axis 1 reads input
+	 * axis 0 and output axis 0 reads input axis 1. Repeating either output axis must leave the input
+	 * space {@code (2, 3)} unchanged and map each output position to the element it repeats. Placing
+	 * the rate in the slot numbered by the output axis instead rates the other input axis, giving
+	 * input lengths such as {@code (4, 1)} and indices into the wrong elements.
+	 */
+	@Test(timeout = 10000)
+	public void repeatOfPermutedPolicyRatesTheAxisItReads() {
+		TraversalPolicy permuted = new TraversalPolicy(2, 3).permute(1, 0);
+
+		TraversalPolicy rows = permuted.repeat(1, 4);
+		assertEquals(3, rows.length(0));
+		assertEquals(8, rows.length(1));
+		assertEquals(2, rows.inputLengthLong(0));
+		assertEquals(3, rows.inputLengthLong(1));
+		assertEquals(6, rows.getTotalInputSizeLong());
+		for (int c = 0; c < 3; c++) {
+			for (int j = 0; j < 8; j++) {
+				assertEquals((j / 4) * 3 + c, rows.index(c, j));
+			}
+		}
+
+		TraversalPolicy columns = permuted.repeat(0, 2);
+		assertEquals(6, columns.length(0));
+		assertEquals(2, columns.length(1));
+		assertEquals(2, columns.inputLengthLong(0));
+		assertEquals(3, columns.inputLengthLong(1));
+		for (int i = 0; i < 6; i++) {
+			for (int r = 0; r < 2; r++) {
+				assertEquals(r * 3 + i / 2, columns.index(i, r));
+			}
+		}
+
+		TraversalPolicy broadcast = new TraversalPolicy(1, 3).permute(1, 0).broadcast(1, 4);
+		assertEquals(3, broadcast.length(0));
+		assertEquals(4, broadcast.length(1));
+		assertEquals(1, broadcast.inputLengthLong(0));
+		assertEquals(3, broadcast.inputLengthLong(1));
+		for (int c = 0; c < 3; c++) {
+			for (int j = 0; j < 4; j++) {
+				assertEquals(c, broadcast.index(c, j));
+			}
+		}
+	}
+
+	/**
+	 * {@link TraversalPolicy#withRate(int, int, long)} and {@link TraversalPolicy#withInput(int...)}
+	 * on a permuted policy must rate the input axis each output axis reads, and an axis outside
+	 * {@code [0, dims)} must be rejected. For {@code (2, 3).permute(1, 0)}, output axis 0 reads
+	 * input axis 1 and output axis 1 reads input axis 0.
+	 */
+	@Test(timeout = 10000)
+	public void withRateOfPermutedPolicyRatesTheAxisItReads() {
+		TraversalPolicy permuted = new TraversalPolicy(2, 3).permute(1, 0);
+
+		TraversalPolicy rated = permuted.withRate(0, 2, 1);
+		assertEquals(2, rated.rateNumeratorLong(1));
+		assertEquals(1, rated.rateNumeratorLong(0));
+		assertEquals(2, rated.inputLengthLong(0));
+		assertEquals(6, rated.inputLengthLong(1));
+
+		TraversalPolicy input = permuted.withInput(6, 2);
+		assertEquals(3, input.length(0));
+		assertEquals(2, input.length(1));
+		assertEquals(2, input.inputLengthLong(0));
+		assertEquals(6, input.inputLengthLong(1));
+		assertEquals(12, input.getTotalInputSizeLong());
+
+		for (int axis : new int[] { -1, 2 }) {
+			try {
+				permuted.withRate(axis, 2, 1);
+				Assert.fail("Axis " + axis + " is outside a two-dimensional policy");
+			} catch (IllegalArgumentException expected) {
+				// The axis must be rejected before it is used as an index
 			}
 		}
 	}
@@ -605,6 +688,39 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} adds the length of the joined
+	 * shape on the joined axis to this shape's own and keeps every other axis, along the first axis
+	 * and along an inner one alike, and keeps the traversal axis of this shape.
+	 */
+	@Test(timeout = 10000)
+	public void concatLengthensTheJoinedAxis() {
+		TraversalPolicy inner = new TraversalPolicy(2, 3, 4).traverse(1)
+				.concat(1, new TraversalPolicy(2, 5, 4));
+		Assert.assertTrue(inner.equalsIgnoreAxis(new TraversalPolicy(2, 8, 4)));
+		Assert.assertEquals(1, inner.getTraversalAxis());
+
+		TraversalPolicy first = new TraversalPolicy(2, 3).concat(0, new TraversalPolicy(1, 3));
+		Assert.assertTrue(first.equalsIgnoreAxis(new TraversalPolicy(3, 3)));
+	}
+
+	/**
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} rejects an axis the shape does
+	 * not have, a shape with another number of dimensions, and a shape that differs on an axis other
+	 * than the joined one, with a message that {@link Try#forOperation} attributes to the operation.
+	 */
+	@Test(timeout = 10000)
+	public void concatRejectsShapesItCannotJoin() {
+		TraversalPolicy shape = new TraversalPolicy(2, 3, 4);
+		TraversalPolicy same = new TraversalPolicy(2, 3, 4);
+		assertRejected("op axis 3 is out of range", () -> Try.forOperation("op", () -> shape.concat(3, same)));
+		assertRejected("op axis -1 is out of range", () -> Try.forOperation("op", () -> shape.concat(-1, same)));
+		assertRejected("op cannot join (3, 4) to (2, 3, 4), which has another number of dimensions",
+				() -> Try.forOperation("op", () -> shape.concat(1, new TraversalPolicy(3, 4))));
+		assertRejected("op cannot join (2, 1, 5) to (2, 3, 4) along axis 1; they differ on axis 2",
+				() -> Try.forOperation("op", () -> shape.concat(1, new TraversalPolicy(2, 1, 5))));
+	}
+
+	/**
 	 * A one-dimensional negative shape is rejected by the constructor. Before the first dimension
 	 * was validated, {@code new TraversalPolicy(-1)} was silently accepted.
 	 */
@@ -674,6 +790,48 @@ public class TraversalPolicyTests extends TestSuiteBase {
 		assertRejected(message, () -> new TraversalPolicy(first, 33));
 		assertRejected(message, () -> new TraversalPolicy(null, false, true, false, first, 33));
 		assertRejected("overflows a 64-bit element count", () -> new TraversalPolicy(first, -32));
+	}
+
+	/**
+	 * The batch of an item keeps the leading dimensions of the batch shape that the item does
+	 * not have, followed by the item's dimensions, traversed so that its count is the number of
+	 * items.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfPrependsLeadingDimensions() {
+		TraversalPolicy batch = shape(4, 5, 6).batchOf(shape(2, 3));
+		Assert.assertEquals(shape(4, 2, 3).traverse(1), batch);
+		Assert.assertEquals(4, batch.getCountLong());
+		Assert.assertEquals(24, batch.getTotalSizeLong());
+
+		TraversalPolicy deeper = shape(7, 4, 5).batchOf(shape(3));
+		Assert.assertEquals(shape(7, 4, 3).traverse(2), deeper);
+		Assert.assertEquals(28, deeper.getCountLong());
+	}
+
+	/**
+	 * A shape with no more dimensions than the item has no batch dimensions to add, so the item
+	 * itself is returned.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfWithoutLeadingDimensionsIsTheItem() {
+		TraversalPolicy item = shape(2, 3);
+		Assert.assertSame(item, shape(5, 6).batchOf(item));
+		Assert.assertSame(item, shape(9).batchOf(item));
+	}
+
+	/**
+	 * The batch describes a new collection, so it carries no ordering even when the batch shape
+	 * it is derived from does.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfDropsTheOrdering() {
+		TraversalPolicy ordered = new TraversalPolicy(new RepeatTraversalOrdering(6), 4, 6);
+		Assert.assertNotNull(ordered.getOrder());
+
+		TraversalPolicy batch = ordered.batchOf(shape(3));
+		Assert.assertNull(batch.getOrder());
+		Assert.assertEquals(shape(4, 3).traverse(1), batch);
 	}
 
 	/**

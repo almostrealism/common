@@ -88,6 +88,9 @@ For long-running tests (30+ minutes), use `if (skipLongTests) return;` at the st
 The AR project has a complex transitive dependency structure. **Never** add dependencies unless
 100% certain they are not already available transitively. Write code assuming the dependency
 exists, run `mvn compile`, and if it fails inform the developer rather than editing the pom.
+Dependency and module structure (`<dependency>`, `<dependencies>`, `<dependencyManagement>`,
+`<module>`, `<modules>`, `<parent>` entries) changes only on a branch named `structure/...`;
+CI fails such a change on any other branch.
 
 ### Never Reference Version Numbers
 
@@ -189,7 +192,7 @@ Avoid creating separate weight container classes unless weight transformations o
 
 1. Check for existing implementations - don't reinvent the wheel
 2. Identify generalization opportunities - can existing code be extended?
-3. Check design documents in `ringsdesktop/docs/planning/` if implementing a planned feature
+3. Check the design documents for the feature, if any, before implementing a planned feature
 4. State your reuse plan before writing code
 
 ### Before Completing

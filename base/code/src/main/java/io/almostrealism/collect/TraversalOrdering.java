@@ -132,12 +132,44 @@ public interface TraversalOrdering extends IndexSet, Signature {
 	 * Returns the number of physical elements this ordering addresses, or empty if unbounded.
 	 * This is the length of the backing memory the ordering reads from: every non-negative
 	 * position returned by {@link #indexOf(Expression)} is less than it. It is used to size
-	 * and bound-check memory, and is not the number of logical indices the ordering maps.
+	 * and bound-check memory, and is not the number of logical indices the ordering is defined
+	 * over, which is its {@link #getIndexCount() index count}.
+	 *
+	 * <p>The two must agree: "every non-negative position is less than the length" holds only
+	 * over the indices the ordering is defined over, so an ordering with a length is never
+	 * defined over an index whose position would reach it. Its index count is at most
+	 * {@link #getIndexCountWithin(int) getIndexCountWithin(length)}; a fixed-length identity,
+	 * for example, is defined over exactly the indices below its length.</p>
 	 *
 	 * @return the optional physical element count
 	 */
 	default OptionalInt getLength() {
 		return OptionalInt.empty();
+	}
+
+	/**
+	 * Returns how many of the leading indices of this ordering, from zero, have positions within
+	 * the first {@code positions} positions, or empty if every non-negative index has one. Index
+	 * {@code i} is counted only when every index before it is counted too and it is within the
+	 * {@link #getIndexCount() index count}; an index whose position is negative (an absent
+	 * element) counts, since its position is never looked up. This is how a
+	 * {@link #compose(TraversalOrdering) composition} learns its index count: only the indices of
+	 * the first ordering whose positions are within the index count of the second may be mapped
+	 * by it.
+	 *
+	 * <p>The default knows the positions only through the {@link #getLength() length}. When the
+	 * length is at most {@code positions}, every index this ordering is defined over has a
+	 * position within it and this is the {@link #getIndexCount() index count}; otherwise no index
+	 * is known to have one, and the result is zero. An ordering that can find its positions
+	 * refines this.</p>
+	 *
+	 * @param positions the number of positions, from zero, that a position must be within
+	 * @return the number of leading indices with positions within {@code positions}, or empty if
+	 *         there is no limit
+	 */
+	default OptionalInt getIndexCountWithin(int positions) {
+		OptionalInt length = getLength();
+		return length.isPresent() && length.getAsInt() <= positions ? getIndexCount() : OptionalInt.of(0);
 	}
 
 	/**
@@ -209,5 +241,24 @@ public interface TraversalOrdering extends IndexSet, Signature {
 		} else {
 			return new DelegatedTraversalOrdering(this, other);
 		}
+	}
+
+	/**
+	 * Returns the ordering of the elements of this ordering from logical index {@code offset}
+	 * on: index {@code i} of the result is mapped as this ordering maps {@code offset + i}. This
+	 * is the ordering of a view that starts {@code offset} elements into data laid out by this
+	 * ordering, and it addresses the same memory, so it has the same
+	 * {@link #getLength() length}.
+	 *
+	 * <p>The shift is only ever applied before an ordering that describes memory. A shift on its
+	 * own would address memory beyond the logical elements it maps, which no length could
+	 * describe, so it is never available as a layout by itself.</p>
+	 *
+	 * @param offset the logical index at which the result starts
+	 * @return this ordering if {@code offset} is zero, otherwise the shifted ordering
+	 * @throws IllegalArgumentException if {@code offset} is negative
+	 */
+	default TraversalOrdering from(int offset) {
+		return offset == 0 ? this : DefaultTraversalOrdering.shift(offset).compose(this);
 	}
 }

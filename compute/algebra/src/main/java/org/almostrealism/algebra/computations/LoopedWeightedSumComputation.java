@@ -179,6 +179,20 @@ public class LoopedWeightedSumComputation extends AggregatedProducerComputation 
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>When inlined, this weighted sum unrolls both its loops (see
+	 * {@link #getValueAt(Expression)}): the {@code count} outer iterations each emit the
+	 * {@code innerCount} products of their inner sum, so each output element's expression holds
+	 * {@code count * innerCount} product terms. The width is therefore that product, larger than
+	 * the {@code count} the base aggregation reports because the inner sum is unrolled as well.</p>
+	 */
+	@Override
+	public long getExpansionWidth() {
+		return Math.max(1L, (long) count * innerCount);
+	}
+
+	/**
 	 * Computes the inner weighted sum for a given output index and outer loop index.
 	 * This method is shared by both getValueAt() and getExpression().
 	 *

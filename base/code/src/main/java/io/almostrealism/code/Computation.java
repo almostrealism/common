@@ -25,6 +25,8 @@ import io.almostrealism.scope.Variable;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.function.Supplier;
+
 /**
  * A {@link Computation} is a {@link Computable} that describes a computational
  * process specifically via a {@link Scope}. This interface is the primary abstraction
@@ -124,6 +126,22 @@ public interface Computation<T> extends
 		int remaining = cap - leaves;
 		return (int) Math.min(Integer.MAX_VALUE, (long) leaves +
 				process.sumByPosition(node -> ScopeLifecycle.getScopeArgumentCount(node, remaining), remaining));
+	}
+
+	/**
+	 * Returns an upper bound on the kernel arguments the given input takes when a kernel reads
+	 * it without folding it into an aggregate argument: the
+	 * {@link #getInputArgumentBound(int) input argument bound} of a computation, the leaves of
+	 * any other {@link Process}, and one for anything else.
+	 *
+	 * @param input the input a kernel reads
+	 * @param cap   the count past which the exact bound does not matter
+	 * @return the bound if it is at most {@code cap}, otherwise a value greater than {@code cap}
+	 */
+	static int getArgumentBound(Supplier<?> input, int cap) {
+		if (input instanceof Computation<?> computation) return computation.getInputArgumentBound(cap);
+		if (input instanceof Process<?, ?> process) return process.countLeaves(cap);
+		return 1;
 	}
 
 	/**

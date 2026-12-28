@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.WaveDetailsStore;
+
 import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -23,6 +25,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /**
@@ -77,6 +80,55 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	public boolean remove(Object o) { return o != null && identifiers.remove(o); }
 
 	/**
+	 * Runs {@code put}, a write of one record, keeping this set in step with it: an incomplete
+	 * record leaves the set before it is written (so a concurrent reader never trusts it while it is
+	 * replaced) and a complete one joins it after (so it is visible once written). When {@code put}
+	 * fails the record it was to replace stays in place, so the identifier is kept in the set exactly
+	 * when {@code storedComplete} reports that record complete; a failed write therefore never drops
+	 * an unchanged complete record. The caller holds the record's write lock throughout.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param complete       whether the record being written is complete
+	 * @param put            writes the record
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 */
+	void write(String identifier, boolean complete, Runnable put, BooleanSupplier storedComplete) {
+		if (!complete) remove(identifier);
+
+		try {
+			put.run();
+		} catch (Throwable failure) {
+			restoreAfterFailedWrite(identifier, storedComplete, failure);
+			throw failure;
+		}
+
+		if (complete) add(identifier);
+	}
+
+	/**
+	 * Keeps the identifier of a record whose write failed exactly when the record left in place is
+	 * complete. When asking whether it is complete fails too, the identifier stays removed (a record
+	 * not known to be complete is never trusted) and that failure is added to the write's failure as
+	 * a suppressed exception, so the write's own failure is the one the caller sees.
+	 *
+	 * @param identifier     the record's identifier
+	 * @param storedComplete reports whether the record stored for the identifier is complete
+	 * @param failure        the write's failure
+	 */
+	private void restoreAfterFailedWrite(String identifier, BooleanSupplier storedComplete, Throwable failure) {
+		boolean keep;
+		try {
+			keep = storedComplete.getAsBoolean();
+		} catch (Throwable readFailure) {
+			failure.addSuppressed(readFailure);
+			keep = false;
+		}
+
+		if (keep) add(identifier);
+		else remove(identifier);
+	}
+
+	/**
 	 * Seeds this set from a store's persisted state when a library is opened over
 	 * it: every stored identifier, taken to be complete for the model the store
 	 * was last fully validated against. Recording that model lets the first
@@ -92,6 +144,45 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	void restore(Collection<String> identifiers, String validatedModel) {
 		this.identifiers.addAll(identifiers);
 		this.modelId = validatedModel;
+	}
+
+	/**
+	 * Seeds this set from the given store when a library is opened over it: every
+	 * stored identifier, under the combined validation key of the analysis versions
+	 * the store was last fully validated against (see {@link #restore(Collection, String)}).
+	 *
+	 * @param store the store the library is opened over
+	 */
+	void restore(WaveDetailsStore store) {
+		String[] validated = store.getValidatedAnalysisVersions();
+		restore(store.allIdentifiers(),
+				TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
+	}
+
+	/**
+	 * Records in the given store the feature model and analysis versions it was validated
+	 * against, so a relaunch with all of them unchanged can skip re-reading every stored
+	 * record. This is the counterpart of {@link #restore(WaveDetailsStore)}, invoked once
+	 * an {@link AudioLibrary#refresh()} has fully drained.
+	 *
+	 * <p>The marker is recorded only when this set {@link #covers vouches} for every stored
+	 * identifier under the combined {@code validationKey}. A stale record that could not be
+	 * recomputed, or a refresh that drains after a newer one revalidated the set for another
+	 * key, vouches for nothing; the marker is then cleared so the next launch rescans. The
+	 * store flushes and tests this atomically with its writes (see
+	 * {@link WaveDetailsStore#setValidatedModel(String, String, Predicate)}).</p>
+	 *
+	 * @param store         the store to record the marker in
+	 * @param modelId       the feature model validated against, or {@code null}
+	 * @param tagVersion    the tag version validated against, or {@code null}
+	 * @param keyVersion    the key-estimator version validated against, or {@code null}
+	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
+	 * @param validationKey the combined key this set was revalidated under
+	 */
+	void recordValidated(WaveDetailsStore store, String modelId, String tagVersion,
+						 String keyVersion, String tempoVersion, String validationKey) {
+		store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
+				ids -> covers(validationKey, ids));
 	}
 
 	/**
@@ -132,11 +223,21 @@ final class CompleteIdentifierSet extends AbstractSet<String> {
 	synchronized List<String> revalidate(String modelId, Predicate<String> complete) {
 		if (modelId == null || modelId.equals(this.modelId)) return List.of();
 
-		List<String> stale = new ArrayList<>(identifiers).stream()
-				.filter(complete.negate())
-				.toList();
+		List<String> stale = unkept(complete);
 		identifiers.removeAll(stale);
 		this.modelId = modelId;
 		return stale;
+	}
+
+	/**
+	 * Returns a snapshot of the identifiers in this set that {@code kept} rejects.
+	 * The set itself is not changed, so a caller can remove each one afterwards
+	 * under whatever lock its record needs.
+	 *
+	 * @param kept whether the item with a given identifier stays
+	 * @return the identifiers {@code kept} rejects
+	 */
+	List<String> unkept(Predicate<String> kept) {
+		return new ArrayList<>(identifiers).stream().filter(kept.negate()).toList();
 	}
 }

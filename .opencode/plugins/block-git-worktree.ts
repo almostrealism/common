@@ -1,7 +1,7 @@
 // .opencode/plugins/block-git-worktree.ts
 //
-// opencode adapter for the "block git worktree add" policy, which holds only
-// in a FlowTree job session (see .claude/hooks/lib/agent_session.py).
+// opencode adapter for the "block git worktree add" policy, which holds in
+// every session, interactive or FlowTree job.
 //
 // The decision logic lives in the shared core
 //   .claude/hooks/lib/git_command_check.py

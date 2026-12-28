@@ -23,6 +23,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.agent.Phase;
@@ -203,6 +204,14 @@ public class WorkstreamConfig {
          */
         private List<String> completionListeners;
 
+        /** FlowTree memory channels the workstream subscribes to; see {@link ChannelSubscriptions}. */
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        private List<String> subscribedChannels;
+
+        /** FlowTree memory channels the workstream's finished jobs are syndicated into. */
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        private List<String> syndicationChannels;
+
         /**
          * Branch-name prefixes whose jobs may bypass the agent runtime's
          * permission prompts; see
@@ -300,7 +309,7 @@ public class WorkstreamConfig {
         private boolean dormantForCompletionListeners;
         /** See {@link Workstream#getKind()}. */
         @JsonInclude(JsonInclude.Include.NON_DEFAULT)
-        private String kind = "feature";
+        private String kind = Workstream.KIND_FEATURE;
         /** Returns the persistent workstream identifier. */
         public String getWorkstreamId() { return workstreamId; }
         /** Sets the persistent workstream identifier. */
@@ -434,6 +443,26 @@ public class WorkstreamConfig {
         public void setCompletionListeners(List<String> completionListeners) {
             this.completionListeners = (completionListeners == null)
                     ? new ArrayList<>() : new ArrayList<>(completionListeners);
+        }
+
+        /** Returns the subscribed FlowTree memory channel entries; never {@code null}. */
+        public List<String> getSubscribedChannels() {
+            return subscribedChannels == null ? Collections.emptyList() : subscribedChannels;
+        }
+
+        /** Sets the subscribed FlowTree memory channel entries; {@code null} clears them. */
+        public void setSubscribedChannels(List<String> subscribedChannels) {
+            this.subscribedChannels = subscribedChannels == null ? null : new ArrayList<>(subscribedChannels);
+        }
+
+        /** Returns the syndication FlowTree memory channels; never {@code null}. */
+        public List<String> getSyndicationChannels() {
+            return syndicationChannels == null ? Collections.emptyList() : syndicationChannels;
+        }
+
+        /** Sets the syndication FlowTree memory channels; {@code null} clears them. */
+        public void setSyndicationChannels(List<String> syndicationChannels) {
+            this.syndicationChannels = syndicationChannels == null ? null : new ArrayList<>(syndicationChannels);
         }
 
         /**
@@ -627,6 +656,7 @@ public class WorkstreamConfig {
             }
             ws.setArchived(archived);
             ws.setCompletionListeners(completionListeners);
+            ws.setChannelSubscriptions(new ChannelSubscriptions(subscribedChannels, syndicationChannels));
             ws.setAgentPermissionBypassBranches(agentPermissionBypassBranches);
             ws.setDispatchCapable(dispatchCapable);
             ws.setTrackerCapabilities(trackerCapabilities);
@@ -684,6 +714,8 @@ public class WorkstreamConfig {
                     .applyTo(this);
             setArchived(ws.isArchived());
             setCompletionListeners(ws.getCompletionListeners());
+            setSubscribedChannels(ws.getChannelSubscriptions().subscribed());
+            setSyndicationChannels(ws.getChannelSubscriptions().syndication());
             setAgentPermissionBypassBranches(ws.getAgentPermissionBypassBranches());
             setDispatchCapable(ws.isDispatchCapable());
             setTrackerCapabilities(ws.getTrackerCapabilities());

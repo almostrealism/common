@@ -33,7 +33,6 @@ Key methods:
 | `Evaluable<T> into(Object destination)` | Compile for in-place computation into a pre-allocated destination |
 | `T evaluate(Object... args)` | Default path: optimizes the graph, then compiles and evaluates (`Process.optimized(this).get().evaluate(args)`) |
 | `T evaluateExplicit(Object... args)` | Calls `get().evaluate(args)` without invoking optimization itself; `get()` may still return a cached `Evaluable`, including an optimized one if this producer was already optimized (see `Producer.evaluateExplicit`) |
-| `T evaluateOptimized(Object... args)` | Deprecated alias of `evaluate(args)` |
 
 The most important of these is `get()`. It is the bridge between description and
 execution.

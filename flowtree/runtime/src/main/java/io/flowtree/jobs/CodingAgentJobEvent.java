@@ -90,6 +90,12 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
     private String blockedDetail;
     /** Whether a {@link Status#BLOCKED} claim was corroborated by the harness. */
     private boolean blockedVerified;
+    /** Whether a {@link Status#BLOCKED} event carries an owner-action verdict; see {@link BlockReport}. */
+    private boolean blockedOwnerAction;
+    /** The CI gate an owner-action verdict names, or {@code null}. */
+    private String blockedGate;
+    /** The repository paths an owner-action verdict concerns; never {@code null}. */
+    private List<String> blockedPaths = List.of();
 
     /**
      * {@code true} when the post-completion command exhausted its per-job pass
@@ -206,6 +212,11 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         event.blockedCategory = report.getCategory();
         event.blockedDetail = report.getDetail();
         event.blockedVerified = report.isVerified();
+        if (report.isOwnerAction()) {
+            event.blockedOwnerAction = true;
+            event.blockedGate = report.getGate();
+            event.blockedPaths = report.getPaths();
+        }
         event.setErrorMessage(report.describe());
         return event;
     }
@@ -480,6 +491,21 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         return blockedVerified;
     }
 
+    @Override
+    public boolean isBlockedOwnerAction() {
+        return blockedOwnerAction;
+    }
+
+    @Override
+    public String getBlockedGate() {
+        return blockedGate;
+    }
+
+    @Override
+    public List<String> getBlockedPaths() {
+        return blockedPaths;
+    }
+
     /**
      * Sets the per-runner cost breakdown for this job.
      *
@@ -748,6 +774,11 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         this.blockedCategory = JsonFieldExtractor.extractString(body, "blockedCategory");
         this.blockedDetail = JsonFieldExtractor.extractString(body, "blockedDetail");
         this.blockedVerified = JsonFieldExtractor.extractBoolean(body, "blockedVerified");
+        this.blockedOwnerAction = JsonFieldExtractor.extractBoolean(body, "blockedOwnerAction");
+        if (blockedOwnerAction) {
+            this.blockedGate = JsonFieldExtractor.extractString(body, "blockedGate");
+            this.blockedPaths = List.copyOf(JsonFieldExtractor.extractStringArray(body, "blockedPaths"));
+        }
     }
 
     /**
@@ -785,12 +816,32 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * {@code exited with code N}, so a killed launch is not mistaken for an
      * ordinary non-zero exit.</p>
      *
+     * <p>A declared {@link JobDeliverable} is a contract on every terminal path,
+     * the signal-kill path included: a killed job whose only commit stayed local
+     * or landed only in a dependent repository did not deliver a commit on its
+     * target branch, so it is {@link Status#FAILED} with the
+     * {@code deliverableMissing=} reason rather than the auto-publishable
+     * {@link Status#DEGRADED} its commit would otherwise earn.</p>
+     *
      * <p>A job with {@link CodingAgentJob#isEnforceChanges()} on that exited
      * cleanly with nothing committed is reported {@link Status#DEGRADED}. It
      * had to produce a change, and {@link EnforceChangesRule} has spent its
      * re-run budget ({@link CodingAgentJob#getMaxEnforceChangesRetries()},
      * possibly 0) without getting one. It delivered nothing a person can review,
      * and that is made visible rather than reported as success.</p>
+     *
+     * <p>A job whose prompt asks it to act on pull-request review feedback is
+     * reported {@link Status#DEGRADED} — needing attention, with the link of each
+     * thread — while any open pull request of its branch, in the primary or a
+     * dependent repository, still has an unresolved review thread nobody
+     * answered in a repository the job committed nothing to; see
+     * {@link JobWorkOutcome#unaddressedReviewFeedback}. A companion pull
+     * request's threads are otherwise easy to leave untouched while the
+     * primary pull request reads clean. The same holds while such a pull
+     * request, or its threads, could not be read at all
+     * ({@link JobWorkOutcome#uncheckedReviewFeedback}): a failed GitHub
+     * request is not evidence that nothing was left to answer. The event stays auto-publishable when
+     * the job did commit elsewhere, so that work still gets its pull request.</p>
      *
      * <p>A job whose agent reported a {@link BlockReport} is {@link Status#BLOCKED},
      * and that outcome is authoritative over the process exit code: the block is
@@ -818,7 +869,12 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
             return blocked(job.getTaskId(), job.getTaskString(), acc.blockReport());
         }
         PrimaryPhaseOutcome primary = job.primaryOutcome();
+        String missing = job.workOutcome().describeMissing(job.enforceChanges().getDeliverable());
         if (primary.killedBySignal()) {
+            if (missing != null) {
+                return failed(job.getTaskId(), job.getTaskString(),
+                        primary.describeSignalKillWithMissingDeliverable(missing), null);
+            }
             if (job.hasPublishedCommit() || job.hasAgentCommitted()) {
                 CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
                         primary.describeSignalKill());
@@ -858,11 +914,25 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         if (unpublished != null) {
             return failed(job.getTaskId(), job.getTaskString(), unpublished, null);
         }
+        if (missing != null) {
+            return failed(job.getTaskId(), job.getTaskString(), missing, null);
+        }
         if (job.isEnforceChanges() && job.workOutcome().publishedNothing()) {
             return degraded(job.getTaskId(), job.getTaskString(),
                     "enforceChanges required a change, but the result was empty: nothing was committed on "
                     + job.getTargetBranch() + " after " + job.getEnforcementAttempt() + " of "
                     + job.getMaxEnforceChangesRetries() + " permitted re-run(s) of the agent.");
+        }
+        BranchPullRequests pullRequests = job.workOutcome().branchPullRequests();
+        List<BranchPullRequests.UnansweredThread> unaddressed = job.workOutcome()
+                .unaddressedReviewFeedback(job.getPrompt(), pullRequests);
+        List<BranchPullRequests.UncheckedRepository> unchecked = job.workOutcome()
+                .uncheckedReviewFeedback(job.getPrompt(), pullRequests);
+        if (!unaddressed.isEmpty() || !unchecked.isEmpty()) {
+            CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
+                    BranchPullRequests.describe(unaddressed, unchecked));
+            event.withAutoPublishWhenDegraded(job.hasPublishedCommit());
+            return event;
         }
         List<String> abandoned = AbandonedTestRunDetector.findAbandonedRunsForJob(
                 job.getWorkingDirectory(), job.getSessionStartedAt());

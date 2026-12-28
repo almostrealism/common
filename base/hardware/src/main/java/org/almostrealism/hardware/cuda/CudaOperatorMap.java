@@ -19,13 +19,8 @@ package org.almostrealism.hardware.cuda;
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareOperatorMap;
 import org.almostrealism.io.Console;
-import org.almostrealism.io.ConsoleFeatures;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 
 /**
  * The {@link InstructionSet} for one compiled {@link CudaProgram}.
@@ -34,18 +29,9 @@ import java.util.Map;
  * {@link CudaOperator} per key, since an operator carries per-dispatch state such as its
  * work size.</p>
  */
-public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
+public class CudaOperatorMap extends HardwareOperatorMap<CudaProgram, CudaOperator> {
 	/** The context the program belongs to. */
 	private final CudaComputeContext context;
-
-	/** The compiled program. */
-	private CudaProgram prog;
-
-	/** The operators created by each thread, by key. */
-	private ThreadLocal<Map<String, CudaOperator>> operators;
-
-	/** Every operator created, for destruction. */
-	private List<CudaOperator> allOperators;
 
 	/**
 	 * Compiles the given source and creates the instruction set.
@@ -57,64 +43,26 @@ public class CudaOperatorMap implements InstructionSet, ConsoleFeatures {
 	 * @throws org.almostrealism.hardware.HardwareException if compilation fails
 	 */
 	public CudaOperatorMap(CudaComputeContext context, OperationMetadata metadata, String func, String src) {
+		super(func, new CudaProgram(context, metadata, func, src));
 		this.context = context;
-		this.operators = new ThreadLocal<>();
-		this.allOperators = new ArrayList<>();
-		this.prog = new CudaProgram(context, metadata, func, src);
 
 		if (CudaOperator.enableVerboseLog) {
 			log("Source:");
 			log(src);
 		}
 
-		prog.compile();
+		getProgram().compile();
 	}
 
 	@Override
-	public synchronized CudaOperator get(String key, int argCount) {
-		Map<String, CudaOperator> ops = operators.get();
-		if (ops == null) {
-			ops = new HashMap<>();
-			operators.set(ops);
-		}
-
-		CudaOperator op = ops.get(key);
-		if (op == null) {
-			op = new CudaOperator(context, prog, key, argCount);
-			ops.put(key, op);
-			allOperators.add(op);
-		}
-
-		return op;
+	protected CudaOperator createOperator(String key, int argCount) {
+		return new CudaOperator(context, getProgram(), key, argCount);
 	}
 
+	/** Removes this instruction set from the context's cache. */
 	@Override
-	public boolean isDestroyed() {
-		return operators == null;
-	}
-
-	@Override
-	public synchronized void destroy() {
-		String name = null;
-		String signature = null;
-
-		if (prog != null) {
-			name = prog.getName();
-			signature = prog.signature();
-			prog.destroy();
-			prog = null;
-		}
-
-		if (operators != null) {
-			operators.remove();
-			operators = null;
-		}
-
-		allOperators = null;
-
-		if (name != null || signature != null) {
-			context.destroyed(name, signature);
-		}
+	protected void destroyed() {
+		context.destroyed(this);
 	}
 
 	@Override

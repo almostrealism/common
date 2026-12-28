@@ -49,6 +49,9 @@ public class ConcatenatedResource extends DistributedResource implements Console
 	/** Suffix appended after the last child resource's content (currently empty). */
 	private static final String footer = "";
 
+	/** Separator emitted after each child resource's content. */
+	private static final String separator = "\n";
+
 	/**
 	 * A {@link ResourceHeaderParser} that recognises the
 	 * {@link ConcatenatedResource} header byte sequence and maps it to the
@@ -90,7 +93,7 @@ public class ConcatenatedResource extends DistributedResource implements Console
 		private final String[] files;
 
 		/** Separator bytes injected between consecutive child streams. */
-		private byte[] sep = "\n".getBytes();
+		private byte[] sep = separator.getBytes();
 
 		/** The input stream currently being read. */
 		private InputStream current;
@@ -202,7 +205,8 @@ public class ConcatenatedResource extends DistributedResource implements Console
 	/**
 	 * Returns the total byte count of this concatenated resource. This is the
 	 * sum of all children's {@link DistributedResource#getTotalBytes()} values
-	 * plus one newline separator byte per child plus the footer bytes.
+	 * plus one separator per child plus the footer bytes, which is exactly the
+	 * number of bytes {@link #getInputStream()} produces.
 	 *
 	 * @return total byte length of the concatenated content
 	 * @throws RuntimeException wrapping any {@link IOException} encountered
@@ -216,7 +220,7 @@ public class ConcatenatedResource extends DistributedResource implements Console
 			String l = buf.readLine();
 			l = l.substring(header.length());
 			String[] c = t.getChildren(l);
-			long tot = c.length * 2L;
+			long tot = (long) c.length * separator.getBytes().length;
 
 			for (int i = 0; i < c.length; i++) {
 				DistributedResource r = t.getResource(c[i]);

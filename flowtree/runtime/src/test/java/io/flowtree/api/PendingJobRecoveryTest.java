@@ -20,12 +20,17 @@ import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.CodingAgentJob;
+import io.flowtree.jobs.ShellCommandJob;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -82,12 +87,12 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             CodingAgentJob.Factory submitted = new CodingAgentJob.Factory("submitted work");
             submitted.setTargetBranch("feature/submitted");
             String submittedId = submitted.getTaskId();
-            stats.recordJobSubmitted(submittedId, "ws-1", "submitted work", null, null, now);
+            stats.recordJobSubmitted(submittedId, "ws-1", "submitted work", null, null, now, null, null);
             previous.persist(submittedId, submitted.encode());
 
             CodingAgentJob.Factory started = new CodingAgentJob.Factory("started work");
             String startedId = started.getTaskId();
-            stats.recordJobSubmitted(startedId, "ws-1", "started work", null, null, now);
+            stats.recordJobSubmitted(startedId, "ws-1", "started work", null, null, now, null, null);
             stats.recordJobStarted(startedId, "ws-1", "started work", "node-a", now.plusSeconds(60));
             previous.persist(startedId, started.encode());
 
@@ -129,7 +134,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             Instant now = Instant.parse("2026-08-22T12:00:00Z");
             CodingAgentJob.Factory factory = new CodingAgentJob.Factory("work");
             String jobId = factory.getTaskId();
-            stats.recordJobSubmitted(jobId, "ws-1", "work", null, null, now);
+            stats.recordJobSubmitted(jobId, "ws-1", "work", null, null, now, null, null);
             recovery.persist(jobId, factory.encode());
 
             recovery.clear(jobId);
@@ -161,7 +166,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
 
             CodingAgentJob.Factory previous = new CodingAgentJob.Factory("previous process work");
             String previousId = previous.getTaskId();
-            stats.recordJobSubmitted(previousId, "ws-1", "previous process work", null, null, now);
+            stats.recordJobSubmitted(previousId, "ws-1", "previous process work", null, null, now, null, null);
             PendingJobRecovery before = newRecovery(dir);
             before.persist(previousId, previous.encode());
             before.close();
@@ -170,7 +175,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             try {
                 CodingAgentJob.Factory fresh = new CodingAgentJob.Factory("fresh work");
                 String freshId = fresh.getTaskId();
-                stats.recordJobSubmitted(freshId, "ws-1", "fresh work", null, null, now.plusSeconds(5));
+                stats.recordJobSubmitted(freshId, "ws-1", "fresh work", null, null, now.plusSeconds(5), null, null);
                 current.persist(freshId, fresh.encode());
 
                 Assert.assertEquals("both jobs are still SUBMITTED", 2, pendingIds(stats).size());
@@ -197,7 +202,7 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             Instant now = Instant.parse("2026-08-22T12:00:00Z");
             CodingAgentJob.Factory factory = new CodingAgentJob.Factory("durable work");
             String jobId = factory.getTaskId();
-            stats.recordJobSubmitted(jobId, "ws-1", "durable work", null, null, now);
+            stats.recordJobSubmitted(jobId, "ws-1", "durable work", null, null, now, null, null);
 
             PendingJobRecovery first = newRecovery(dir);
             first.persist(jobId, factory.encode());
@@ -214,6 +219,135 @@ public class PendingJobRecoveryTest extends TestSuiteBase {
             }
         } finally {
             stats.close();
+        }
+    }
+
+    /**
+     * The submission a job was accepted with is kept beside its factory, read
+     * back across a reopen, and removed with it when the job ends; a job
+     * persisted without one has none.
+     */
+    @Test(timeout = 30000)
+    public void keepsTheSubmissionUntilTheJobEnds() throws Exception {
+        File dir = Files.createTempDirectory("recovery-submission").toFile();
+        dir.deleteOnExit();
+        String body = "{\"prompt\":\"submitted work\",\"requiredLabels\":{\"platform\":\"linux\"}}";
+        CodingAgentJob.Factory submitted = new CodingAgentJob.Factory("submitted work");
+        CodingAgentJob.Factory bare = new CodingAgentJob.Factory("bare work");
+
+        PendingJobRecovery first = newRecovery(dir);
+        first.persist(submitted.getTaskId(), submitted.encode(), body);
+        first.persist(bare.getTaskId(), bare.encode());
+        first.close();
+
+        PendingJobRecovery second = newRecovery(dir);
+        try {
+            Assert.assertEquals("the submission survives a reopen", body, second.submission(submitted.getTaskId()));
+            Assert.assertNull("a job persisted without a submission has none", second.submission(bare.getTaskId()));
+            Assert.assertNull("an unknown job has none", second.submission("job-unknown"));
+
+            second.clear(submitted.getTaskId());
+            Assert.assertNull("an ended job's submission is removed", second.submission(submitted.getTaskId()));
+        } finally {
+            second.close();
+        }
+    }
+
+    /**
+     * A recovery database created before submissions were kept gains the
+     * column when it is opened: its existing factories are still recovered and
+     * new jobs keep their submissions.
+     */
+    @Test(timeout = 30000)
+    public void addsTheSubmissionColumnToAnEarlierDatabase() throws Exception {
+        File dir = Files.createTempDirectory("recovery-migrate").toFile();
+        dir.deleteOnExit();
+        String path = new File(dir, "job-recovery").getAbsolutePath();
+        CodingAgentJob.Factory earlier = new CodingAgentJob.Factory("earlier work");
+        try (Connection connection = DriverManager.getConnection(
+                "jdbc:hsqldb:file:" + path + ";shutdown=true", "SA", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE recoverable_job (job_id VARCHAR(255) PRIMARY KEY,"
+                    + " factory_blob LONGVARCHAR NOT NULL)");
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO recoverable_job (job_id, factory_blob) VALUES (?, ?)")) {
+                insert.setString(1, earlier.getTaskId());
+                insert.setString(2, earlier.encode());
+                insert.executeUpdate();
+            }
+        }
+
+        PendingJobRecovery recovery = newRecovery(dir);
+        try {
+            CodingAgentJob.Factory later = new CodingAgentJob.Factory("later work");
+            recovery.persist(later.getTaskId(), later.encode(), "{\"prompt\":\"later work\"}");
+
+            Assert.assertEquals("{\"prompt\":\"later work\"}", recovery.submission(later.getTaskId()));
+            Assert.assertNull(recovery.submission(earlier.getTaskId()));
+            List<JobFactory> dispatched = new ArrayList<>();
+            Assert.assertEquals("the earlier factory is still recovered", 1,
+                    recovery.recover(Set.of(earlier.getTaskId()), dispatched::add));
+        } finally {
+            recovery.close();
+        }
+    }
+
+    /**
+     * A job whose persisted factory asks for self-notify is reported across a
+     * reopen, still when its factory is persisted again, and no longer once the
+     * job ends; a factory without the setting and one of a job kind that never
+     * asks for it are not reported.
+     */
+    @Test(timeout = 30000)
+    public void reportsSelfNotifyJobsFromTheirFactoriesUntilTheyEnd() throws Exception {
+        File dir = Files.createTempDirectory("recovery-self-notify").toFile();
+        dir.deleteOnExit();
+        ShellCommandJob.Factory marked = new ShellCommandJob.Factory("echo marked");
+        marked.setSelfNotify(true);
+        ShellCommandJob.Factory unmarked = new ShellCommandJob.Factory("echo unmarked");
+        CodingAgentJob.Factory agent = new CodingAgentJob.Factory("agent work");
+
+        PendingJobRecovery first = newRecovery(dir);
+        Assert.assertTrue("an empty store reports no self-notify jobs", first.selfNotifyJobIds().isEmpty());
+        first.persist(marked.getTaskId(), marked.toWire());
+        first.persist(unmarked.getTaskId(), unmarked.toWire());
+        first.persist(agent.getTaskId(), agent.toWire());
+        first.close();
+
+        PendingJobRecovery second = newRecovery(dir);
+        try {
+            Assert.assertEquals("only the self-notify job survives the reopen as self-notify",
+                    Set.of(marked.getTaskId()), second.selfNotifyJobIds());
+
+            second.persist(marked.getTaskId(), marked.toWire(), "{\"command\":\"echo again\"}");
+            Assert.assertEquals("persisting the factory again keeps the setting",
+                    Set.of(marked.getTaskId()), second.selfNotifyJobIds());
+
+            second.clear(marked.getTaskId());
+            Assert.assertTrue("an ended job is no longer self-notify", second.selfNotifyJobIds().isEmpty());
+        } finally {
+            second.close();
+        }
+    }
+
+    /**
+     * A stored blob that does not decode is left out of the self-notify jobs
+     * without hiding the jobs whose factories do decode.
+     */
+    @Test(timeout = 30000)
+    public void skipsAnUndecodableBlobWhenReportingSelfNotifyJobs() throws Exception {
+        File dir = Files.createTempDirectory("recovery-self-notify-undecodable").toFile();
+        dir.deleteOnExit();
+        ShellCommandJob.Factory marked = new ShellCommandJob.Factory("echo marked");
+        marked.setSelfNotify(true);
+
+        PendingJobRecovery recovery = newRecovery(dir);
+        try {
+            recovery.persist("job-undecodable", "no.such.Factory::selfNotify:=true");
+            recovery.persist(marked.getTaskId(), marked.toWire());
+            Assert.assertEquals(Set.of(marked.getTaskId()), recovery.selfNotifyJobIds());
+        } finally {
+            recovery.close();
         }
     }
 }

@@ -653,6 +653,25 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Applies the leaky rectifier element-wise: {@code x} where {@code x >= 0} and
+	 * {@code slope * x} where {@code x < 0}. For a slope in {@code [0, 1]} this equals
+	 * {@code max(x, slope * x)}, which is how it is expressed, so the result is a single
+	 * element-wise expression with no branch.
+	 *
+	 * @param a     the collection producer to rectify
+	 * @param slope the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @return a {@link CollectionProducer} computing the leaky rectifier of each element
+	 * @throws IllegalArgumentException if {@code slope} is outside {@code [0, 1]}
+	 */
+	default CollectionProducer leakyRelu(Producer<PackedCollection> a, double slope) {
+		if (slope < 0.0 || slope > 1.0) {
+			throw new IllegalArgumentException("leakyRelu requires a slope in [0, 1], not " + slope);
+		}
+
+		return max(a, CollectionFeatures.getInstance().c(a).multiply(slope));
+	}
+
+	/**
 	 * Computes the element-wise modulo of two collection producers, returning the remainder
 	 * of dividing each element of {@code a} by the corresponding element of {@code b}.
 	 *
@@ -723,6 +742,30 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		} else {
 			return sq(vector).sum().sqrt();
 		}
+	}
+
+	/**
+	 * Computes the cosine similarity between two collections of the same shape, treating
+	 * every element of each collection as one component of a flat vector. The dot product
+	 * and both {@link #magnitude(Producer) magnitudes} reduce over all elements, so inputs of
+	 * any rank (for example a {@code [batch, channels, frames]} latent) produce a
+	 * single-element result in [-1, 1]. A small constant (1e-6) is added to the product of
+	 * the magnitudes so a zero vector yields 0 rather than NaN.
+	 *
+	 * <p>Both inputs are re-traversed at axis 0 before reducing, because {@code sum()} and
+	 * {@link #magnitude(Producer)} reduce over each traversal item. An input traversed past
+	 * axis 0 (for example {@code cp(x).traverse(1)} or {@code cp(x).each()}) therefore still
+	 * yields one similarity over all of its elements rather than one per item.</p>
+	 *
+	 * @param a the first collection
+	 * @param b the second collection, with the same shape as {@code a}
+	 * @return a {@link CollectionProducer} computing the single-element cosine similarity
+	 */
+	default CollectionProducer cosineSimilarity(Producer<PackedCollection> a, Producer<PackedCollection> b) {
+		CollectionProducer flatA = traverse(0, a);
+		CollectionProducer flatB = traverse(0, b);
+		CollectionProducer dotProduct = multiply(flatA, flatB).sum();
+		return dotProduct.divide(magnitude(flatA).multiply(magnitude(flatB)).add(1e-6));
 	}
 
 	/**

@@ -212,9 +212,15 @@ backend, Metal and OpenCL included. Bin counts must be powers of 2. A transform 
 along a strided axis of a multidimensional collection (see `FourierTransform`'s five-argument
 constructor).
 
+For other lengths, `dft(size, real)` computes the discrete Fourier transform of every run of
+`size` real values as two dense products with cosine and sine bases, giving `[runs, size, 2]`.
+`stft` uses it for any frame size that is not a power of 2, such as Whisper's 400-sample windows.
+
 #### Log-Mel Spectrogram
-`TemporalFeatures` also provides the log-mel front end of audio-language models, matching
-`torchaudio`'s conventions:
+The FFT, the window functions, the STFT and the spectrogram family below are declared by
+`SpectrogramFeatures`, which `TemporalFeatures` extends, so every `TemporalFeatures` implementor
+has them. It provides the log-mel front end of audio-language models, matching `torchaudio`'s
+conventions:
 
 ```java
 // Centered, reflect-padded STFT with a periodic Hann window (WindowComputation.Type.HANN_PERIODIC),
@@ -228,6 +234,19 @@ frames of a signal the caller has already padded (for example with
 `reflectPad(signal, padding, validLength)`, whose valid length is known only at run time).
 `onsetStrength(fftSize, hopSize, sampleRate, numMelBands, fMin, fMax, signal)` builds a log-mel
 spectral-flux onset-strength envelope on the same front end.
+
+Whisper and the audio encoders modeled on it read different features, which
+`whisperLogMelSpectrogram` computes as Whisper's feature extractor does:
+
+```java
+// Centered periodic-Hann STFT (last frame dropped), Slaney mel filterbank from 0 Hz to Nyquist,
+// log10(max(energy, 1e-10)) raised to at least the clip's maximum minus 8, then (x + 4) / 4
+CollectionProducer features = whisperLogMelSpectrogram(400, 160, 16000, 128, signal);
+                                                          // [numMelBands, n / hopSize]
+```
+
+`slaneyMelFilterbank` (the `librosa` default: Slaney mel scale, area-normalized filters) is
+available on its own, beside `htkMelFilterbank`.
 
 #### Multidimensional FFT and Spectral Analysis (`SpectralFeatures`)
 `SpectralFeatures`, which `TemporalFeatures` extends, works on fields sampled on regular periodic
@@ -499,7 +518,8 @@ TemporalRunner.enableIsolation = false;
 
 ### Core Interfaces
 - `Temporal` - Tick-based execution interface
-- `TemporalFeatures` - Convenience methods for creating operations
+- `TemporalFeatures` - Convenience methods for creating operations (extends `SpectrogramFeatures`)
+- `SpectrogramFeatures` - 1-D FFT/IFFT, DFT, STFT, mel filterbanks, log-mel spectrograms (HTK and Whisper), onset strength
 - `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
 - `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
 - `Updatable` - Simple periodic update interface (legacy)
@@ -564,7 +584,7 @@ High-capacity (10M+ entries) GPU-accelerated time-series. Features:
 
 ### TemporalFeatures
 Feature interface providing factory methods for:
-- FFT and IFFT operations (and, through `SpectralFeatures`, N-D FFTs and spectral analysis)
+- FFT, IFFT, STFT and spectrogram operations (inherited from `SpectrogramFeatures`, and through `SpectralFeatures`, N-D FFTs and spectral analysis)
 - Low-pass and high-pass filters
 - Interpolation with various configurations
 - Coefficient generation (Hamming window)

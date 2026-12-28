@@ -94,6 +94,17 @@ Two receiver defects of this kind, both found by chaining plainly and both fixed
   `CALLBACK_EXECUTOR` became an `ElasticExecutor`, so a burst of settled callbacks shares a few
   threads instead of starting one each (`MetalSemaphoreSettlementTest`).
 
+- **Memory per pending native dispatch.** A native dispatch with a dependency returns as soon as
+  it is registered on that dependency, but the memory prepared for it (the temporary destinations
+  of arguments evaluated ahead of dispatch, sized like the operation's output) is allocated when it
+  is submitted. A simulation of 100 replicas of a 451-neuron network chained 10,000 steps ahead of
+  the few it could run, each holding a 360 KB temporary, and exhausted direct memory within
+  seconds; each `run()` of a few hundred steps had hidden it by ending in a wait. The fix is in
+  `NativeExecution`: at most `maxPending` dependent dispatches (`AR_HARDWARE_NATIVE_PENDING`,
+  64 by default) may be pending at once, and a further one waits on its submitting thread until one
+  finishes. A thread that coordinates or runs a native dispatch never waits, since it may be the
+  one that settles a pending dispatch's dependency (`ChainedSubmissionTest`).
+
 The second fix shows what a legitimate bound looks like: it lives in the receiver, it is sized by
 the resource that runs out (a command queue allows a bounded number of uncompleted command
 buffers), and it costs nothing when nothing is waiting for the host. The bound is now part of the
@@ -124,6 +135,18 @@ bound to the destination, ordered after `dependsOn`, and returns once the dispat
 issued; the delivery's `getCompletion()` is what the next step chains on, exactly as a
 `submit` result is. It requests `evaluable.into(destination)`, never `evaluable` itself, so the
 compiled work is reused rather than built again for the request.
+
+An evaluation that takes no arguments and is already bound to its destination is an operation,
+and is submitted as one: `DestinationEvaluable` and `HardwareEvaluable` implement `Submittable`.
+Their `submit` issues the bound evaluation after `dependsOn` and returns its completion; a host
+evaluation (a short-circuit, or a kernel that cannot be submitted) waits for `dependsOn`,
+evaluates and returns `null`, as `Submittable.of` does. `Assignment.get()` returns such a member
+when it evaluates an isolated value straight into the assignment's destination, so an
+`OperationListRunner` (a compiled model's forward or backward pass, for example) chains it like
+any other member. While `HardwareEvaluable` was only `Runnable`, each of these members was wrapped
+in a host step that waited for everything issued before it and then for its own result; on Metal,
+removing those waits took each training step of `SyntheticDenseTrainingTest.denseClassification`
+from five command-buffer commits to three.
 
 Only a dispatch returns before its work has run. A request that can deliver only after its work has
 finished (an evaluation that runs on the host, or one whose output is monitored and must be read)

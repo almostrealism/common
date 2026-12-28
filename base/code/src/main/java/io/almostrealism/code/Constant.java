@@ -79,9 +79,6 @@ public class Constant<T> implements Operator<T> {
 	 */
 	@Override
 	public Scope<T> getScope(KernelStructureContext context) {
-		Scope<T> s = new Scope<>();
-		// TODO  This is not correct
-		// s.getVariables().add(new Variable(v.getClass().getSimpleName(), v));
-		return s;
+		return new Scope<>();
 	}
 }

@@ -261,6 +261,44 @@ public class NodeConfigTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Every typed Node advertises its kind, a container kind included, so runtimes
+	 * that share a platform can be told apart by a job's required labels.
+	 */
+	@Test(timeout = 10000)
+	public void everyKindIsLabelledWithItsKind() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "native");
+		p.setProperty("nodes.1.kind", "docker");
+		p.setProperty("nodes.1.image", "flowtree/agent:latest");
+		p.setProperty("nodes.1.labels.platform", "linux");
+		p.setProperty("nodes.2.kind", "colima");
+		p.setProperty("nodes.2.image", "flowtree/agent:latest");
+
+		List<NodeConfig> configs = NodeConfig.parse(p);
+		String[] expected = {"native", "docker", "colima"};
+		for (int i = 0; i < expected.length; i++) {
+			Node node = new Node(null, i, 4, 4);
+			configs.get(i).applyLabels(node, Collections.singletonMap("hostname", "build-host"));
+			Assert.assertEquals("node " + i + " is labelled with its kind", expected[i],
+					node.getLabels().get(NodeKind.LABEL));
+		}
+	}
+
+	/** A configured {@code node-kind} label is kept, as a configured value always is. */
+	@Test(timeout = 10000)
+	public void configuredKindLabelIsNotOverwritten() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "docker");
+		p.setProperty("nodes.0.image", "flowtree/agent:latest");
+		p.setProperty("nodes.0.labels.node-kind", "sandbox");
+
+		Node node = new Node(null, 0, 4, 4);
+		NodeConfig.parse(p).get(0).applyLabels(node, Collections.emptyMap());
+
+		Assert.assertEquals("sandbox", node.getLabels().get(NodeKind.LABEL));
+	}
+
+	/**
 	 * A colima entry carries its image and the {@code docker} context it drives through
 	 * to the config, so a host with more than one daemon selects Colima's deterministically.
 	 */

@@ -613,6 +613,20 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((male_cns_cell_types.RATE_CONSTANTS["steps"],), tensors["grn_mn9_trace"].shape)
         self.assertEqual(manifest["mn9_final"]["grn"], tensors["grn_mn9_trace"][-1])
 
+    def test_circuit_records_every_matrix_input(self):
+        """The circuit's reference names every input file of the matrix the rates were run on."""
+        with tempfile.TemporaryDirectory() as root:
+            matrix, rates, circuit = self.run_pipeline(root)
+            reference = self.read_reference(circuit)
+            with open(os.path.join(rates, male_cns_cell_types.MANIFEST_OUTPUT)) as source:
+                manifest = json.load(source)
+            digests = male_cns_cell_types.matrix_input_digests(matrix)
+        self.assertEqual(digests, reference["full_matrix"]["matrix_inputs"])
+        self.assertEqual(manifest["matrix_inputs"], reference["full_matrix"]["matrix_inputs"])
+        self.assertEqual(set(male_cns_cell_types.MATRIX_INPUTS), set(reference["full_matrix"]["matrix_inputs"]))
+        self.assertEqual(manifest["matrix_sha256"],
+                         reference["full_matrix"]["matrix_inputs"][male_cns_cell_types.WEIGHTS_OUTPUT])
+
     def test_exact_cut_drops_only_the_silent_type(self):
         with tempfile.TemporaryDirectory() as root:
             _, rates, circuit = self.run_pipeline(root)

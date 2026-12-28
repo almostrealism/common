@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
+import io.flowtree.node.JobWorker;
 import io.flowtree.node.AutomaticLabel;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.HostFingerprint;
@@ -96,19 +97,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
     /** Shared Jackson mapper used to build JSON payloads for workstream messaging. */
     private static final ObjectMapper eventMapper = new ObjectMapper();
-
-
-    /**
-     * System property key for a server-wide working directory override.
-     *
-     * <p>When set (via {@code -Dflowtree.workingDirectory=...} or the
-     * {@code nodes.workingDirectory} property in the flowtree properties
-     * file), this value takes precedence over the working directory
-     * assigned by the job factory. This allows the server that
-     * <em>executes</em> a job to control where work takes place,
-     * independent of the creating server's configuration.</p>
-     */
-    public static final String WORKING_DIRECTORY_PROPERTY = "flowtree.workingDirectory";
 
 
     // ---- Identity and branch configuration ----
@@ -462,7 +450,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
             }
 
             // Apply server-wide workspace override if configured.
-            String serverWorkDir = System.getProperty(WORKING_DIRECTORY_PROPERTY);
+            String serverWorkDir = System.getProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
             if (serverWorkDir != null && !serverWorkDir.isEmpty()) {
                 log("Overriding default workspace path with server property: " + serverWorkDir);
                 defaultWorkspacePath = serverWorkDir;
@@ -517,27 +505,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
             // Handle git operations if a target branch is specified.
             if (targetBranch != null && !targetBranch.isEmpty()) {
-                // Detect and handle git tampering.  If the agent switched branches,
-                // created commits, or otherwise mutated the repo, revert to the
-                // pre-work state and allow the subclass to retry the session.
-                tampering.detect();
-
-                if (tampering.isDetected()) {
-                    tampering.revert();
-
-                    // Give the subclass a chance to restart.  onGitTampering() may
-                    // call doWork() again (with an amended prompt) and will return
-                    // true if it wants us to re-evaluate.
-                    if (onGitTampering()) {
-                        tampering.reset();
-                        tampering.detect();
-                        if (tampering.isDetected()) {
-                            tampering.revert();
-                            warn("Git tampering persisted after restart -- "
-                                + "all agent changes destroyed");
-                        }
-                    }
-                }
+                tampering.detectAndRevert(this::onGitTampering);
 
                 // Fail the job if binary litter (*.bin) was left in the working
                 // tree, even if it was never staged. Other components stage and
@@ -550,15 +518,11 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                     log("This job does not commit; skipping git operations");
                 } else {
                     if (!validateChanges()) {
-                        throw new IllegalStateException(
-                            "Job failed: change validation rejected this job's work, so nothing"
-                                + " was committed or pushed. The changes are still in the working"
-                                + " tree on the agent host. See the validation diagnostics above"
-                                + " for what rejected them.");
+                        throw new IllegalStateException(workOutcome.describeValidationFailure());
                     }
 
                     commitHandler = new GitCommitHandler(this);
-                    commitHandler.handle(repoSetup.hasMergeConflicts());
+                    commitHandler.handle(repoSetup);
                     commitHandler.handleDependentRepos(repoSetup);
                 }
             }
@@ -617,7 +581,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
-        workOutcome.rescue().describe(event);
+        workOutcome.describe(event);
         populateEventDetails(event);
         postStatusEvent(event);
     }
@@ -659,6 +623,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Default implementation does nothing
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
+
+    /** Whether the harness's clean base-branch merge is published when nothing else is committed. */
+    protected boolean publishesBaseSync() { return false; }
 
     /**
      * Returns {@code true} if the agent created git commits since {@code doWork()} started.
@@ -965,6 +932,20 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     public List<String> getDependentRepoPaths() {
         return repoSetup != null ? repoSetup.getDependentRepoPaths() : new ArrayList<>();
+    }
+
+    /**
+     * Returns the clone URL the dependent repository checked out at
+     * {@code path} was prepared from: one of {@link #getDependentRepos()},
+     * recorded by the harness rather than read from the checkout's
+     * {@code origin} remote, which the agent can change.
+     *
+     * @param path a path returned by {@link #getDependentRepoPaths()}
+     * @return the configured clone URL, or {@code null} when no dependent
+     *         repository was prepared at {@code path}
+     */
+    String getDependentRepoUrl(String path) {
+        return repoSetup != null ? repoSetup.getDependentRepoUrl(path) : null;
     }
 
     /**

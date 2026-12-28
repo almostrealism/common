@@ -17,13 +17,18 @@
 package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.kernel.KernelIndex;
+import org.almostrealism.algebra.Pair;
+import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionProvider;
@@ -31,10 +36,17 @@ import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
+import org.almostrealism.color.RGB;
+import org.almostrealism.geometry.Ray;
+import org.almostrealism.geometry.TransformMatrix;
+import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.Bytes;
+import org.junit.Assert;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -199,6 +211,38 @@ public class CollectionOrderingTests extends TestSuiteBase {
 		assertFalse(composed.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
 		assertEquals(1, composed.indexOf(0));
 		assertEquals(-1, composed.indexOf(1));
+	}
+
+	/**
+	 * When the first ordering of a composition may give an index a negative (absent) position
+	 * at run time, the second ordering is consulted only behind a conditional on that position,
+	 * for both the position and the membership: a conjunction evaluates all of its operands, so
+	 * the second ordering would otherwise map the absent position, reading an index table out of
+	 * bounds or giving the absent element a stored position. A first ordering that cannot give a
+	 * negative position is composed without a guard.
+	 */
+	@Test(timeout = 10000)
+	public void composedOrderingGuardsAbsentPositions() {
+		TraversalOrdering sparse = idx -> (Expression<Integer>) idx.subtract(1);
+		TraversalOrdering shift = new DefaultTraversalOrdering(4).from(2);
+		DelegatedTraversalOrdering composed = new DelegatedTraversalOrdering(sparse, shift);
+		Expression<Integer> index = new KernelIndex().withLimit(4);
+
+		Expression<Integer> position = composed.indexOf(index);
+		assertTrue(position.getClass().getSimpleName(), position instanceof Conditional);
+		assertTrue("an absent position stays negative", position.getChildren().get(2).isPossiblyNegative());
+
+		Expression<Boolean> member = composed.containsIndex(index);
+		assertTrue(member.getClass().getSimpleName(), member instanceof Conditional);
+		assertFalse(member.getChildren().get(2).booleanValue().orElseThrow());
+
+		assertEquals(-1, composed.indexOf(0));
+		assertEquals(2, composed.indexOf(1));
+		assertFalse(composed.containsIndex(new IntegerConstant(0)).booleanValue().orElseThrow());
+		assertTrue(composed.containsIndex(new IntegerConstant(1)).booleanValue().orElseThrow());
+
+		DelegatedTraversalOrdering shifted = new DelegatedTraversalOrdering(new DefaultTraversalOrdering(4).from(1), shift);
+		assertFalse(shifted.indexOf(index) instanceof Conditional);
 	}
 
 	/**
@@ -395,19 +439,16 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A provider over a collection whose outer {@link io.almostrealism.collect.TraversalPolicy} is
-	 * regular, but which inherits a {@link ExplicitIndexTraversalOrdering} from its delegate, is
-	 * refused by
+	 * A provider over a view created with no ordering of its own, which inherits a
+	 * {@link ExplicitIndexTraversalOrdering} from its delegate, is refused by
 	 * {@link org.almostrealism.collect.computations.CollectionProvider#into(Object)} just as an
 	 * explicitly ordered shape is, rather than flat-copying the backing memory and silently dropping
 	 * the ordering.
 	 *
-	 * <p>Here {@link org.almostrealism.collect.PackedCollection#getShape()} reports a regular shape —
-	 * so {@link io.almostrealism.collect.TraversalPolicy#isRegular()} is {@code true} and the shape
-	 * alone would admit the flat copy — while
-	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering()} composes the delegate's ordering,
-	 * so logical reads still apply it. The guard must inspect the memory ordering, not only the
-	 * shape.</p>
+	 * <p>The view's {@link org.almostrealism.collect.PackedCollection#getShape() shape} carries the
+	 * ordering it inherits, which is also its
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering() memory ordering}, so the shape is
+	 * not regular and logical reads apply the ordering.</p>
 	 */
 	@Test(timeout = 10000)
 	public void inheritedOrderingIntoPlainDestinationIsRefused() {
@@ -418,7 +459,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			PackedCollection ordered = new PackedCollection(shape(4), 0, values, 0, order);
 			PackedCollection view = new PackedCollection(shape(4), 0, ordered, 0);
 
-			assertTrue("the view's outer shape should be regular", view.getShape().isRegular());
+			assertFalse("the view's shape should carry the ordering it inherits", view.getShape().isRegular());
 			assertNotNull("the view should inherit the delegate's memory ordering", view.getMemOrdering());
 			assertTrue("the destination should be regular", destination.getShape().isRegular());
 
@@ -541,9 +582,10 @@ public class CollectionOrderingTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A regular provider is refused when the destination's outer shape is regular but it inherits an
-	 * {@link ExplicitIndexTraversalOrdering} from its delegate, because its logical reads still apply
-	 * the ordering through {@link org.almostrealism.hardware.MemoryData#getMemOrdering()}.
+	 * A regular provider is refused when the destination, created with no ordering of its own,
+	 * inherits an {@link ExplicitIndexTraversalOrdering} from its delegate: its shape carries that
+	 * ordering, and its logical reads apply it through
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering()}.
 	 */
 	@Test(timeout = 10000)
 	public void plainSourceIntoInheritedOrderingDestinationIsRefused() {
@@ -554,7 +596,7 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			PackedCollection ordered = new PackedCollection(shape(4), 0, destinationValues, 0, order);
 			PackedCollection destination = new PackedCollection(shape(4), 0, ordered, 0);
 
-			assertTrue("the destination's outer shape should be regular", destination.getShape().isRegular());
+			assertFalse("the destination's shape should carry the ordering it inherits", destination.getShape().isRegular());
 			assertNotNull("the destination should inherit the delegate's ordering", destination.getMemOrdering());
 
 			try {
@@ -648,5 +690,157 @@ public class CollectionOrderingTests extends TestSuiteBase {
 			assertTrue("views sharing one ordering present the same elements",
 					ordered.hasSameElements(orderedAgain));
 		}
+	}
+
+	/**
+	 * An ordering with a length is defined only over the indices whose positions lie within it:
+	 * every index of a lookup table, and the indices below the length of a fixed-length identity,
+	 * from the start of a shifted view of one too. An ordering without a length, or one that
+	 * leaves the indices beyond its entries absent, has no limit.
+	 */
+	@Test(timeout = 10000)
+	public void indexCountIsBoundedByTheLength() {
+		assertEquals(2, new DefaultTraversalOrdering(2).getIndexCount().getAsInt());
+		assertEquals(4, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1))
+				.getIndexCount().getAsInt());
+		assertEquals(2, new DefaultTraversalOrdering(4).from(2).getIndexCount().getAsInt());
+		assertFalse(new DefaultTraversalOrdering().getIndexCount().isPresent());
+		assertFalse(new RepeatTraversalOrdering(3).getIndexCount().isPresent());
+		assertFalse(new IndexMaskTraversalOrdering(pack(0, 3)).getIndexCount().isPresent());
+	}
+
+	/**
+	 * A view whose fixed-length identity ordering is shorter than the view is refused, since its
+	 * last elements would be read past the region checked against the delegate (here past the
+	 * end of the delegate itself), and the refusal leaves the view as it was. The same layout is
+	 * accepted when it covers the view, and a view of a part of a longer delegate reads only
+	 * that part.
+	 */
+	@Test(timeout = 10000)
+	public void viewLongerThanItsIdentityLayoutIsRefused() {
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+
+		Bytes view = new Bytes(3);
+		try {
+			view.setDelegate(values, 2, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element view through a layout of two would read past the delegate");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
+		}
+
+		Assert.assertNull(view.getMemOrdering());
+		Assert.assertNull(view.getDelegate());
+
+		try {
+			view.setDelegate(values, 0, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element view through a layout of two is refused within the delegate too");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
+		}
+
+		view.setDelegate(values, 1, new DefaultTraversalOrdering(3));
+		assertEquals(3, view.getDelegatedLength());
+		assertTrue(Arrays.equals(new double[] { 2.0, 3.0, 4.0 }, view.toArray()));
+
+		Bytes masked = new Bytes(3);
+		masked.setDelegate(values, 0, new IndexMaskTraversalOrdering(pack(0, 2)));
+		assertTrue(Arrays.equals(new double[] { 1.0, 0.0, 2.0 }, masked.toArray()));
+	}
+
+	/**
+	 * A collection with memory of its own is refused a fixed-length identity shorter than it,
+	 * whether the layout is given when the collection is created, which would allocate only the
+	 * length of the layout, or later to memory already allocated, and a refused layout leaves the
+	 * collection as it was.
+	 */
+	@Test(timeout = 10000)
+	public void ownedCollectionLongerThanItsIdentityLayoutIsRefused() {
+		try {
+			new PackedCollection(shape(2), 0, null, 0, new DefaultTraversalOrdering(1));
+			Assert.fail("a two element collection through a layout of one would read past its memory");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 1 indices"));
+		}
+
+		PackedCollection owned = pack(1.0, 2.0, 3.0);
+		try {
+			owned.setDelegate(null, 0, new DefaultTraversalOrdering(2));
+			Assert.fail("a three element collection through a layout of two reads past the layout");
+		} catch (HardwareException expected) {
+			assertTrue(expected.getMessage(), expected.getMessage().contains("only 2 indices"));
+		}
+
+		Assert.assertNull(owned.getMemOrdering());
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0 }, owned.toArray()));
+
+		owned.setDelegate(null, 0, new DefaultTraversalOrdering(3));
+		assertTrue(Arrays.equals(new double[] { 1.0, 2.0, 3.0 }, owned.toArray()));
+	}
+
+	/**
+	 * The host accessors of a pair and of a vector over ordered data return its logical
+	 * elements, as {@link PackedCollection#toDouble(int)} and kernels do, not the order in which
+	 * the data happens to be stored.
+	 */
+	@Test(timeout = 10000)
+	public void hostAccessorsReadOrderedDataInLogicalOrder() {
+		PackedCollection permutation = new PackedCollection(shape(4), 0,
+				pack(10.0, 20.0, 30.0, 40.0), 0, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+
+		Pair pair = new Pair(permutation, 2);
+		assertEquals(40.0, pair.getX());
+		assertEquals(20.0, pair.getY());
+
+		Vector vector = new Vector(permutation, 1);
+		assertTrue(Arrays.equals(new double[] { 10.0, 40.0, 20.0 }, vector.toArray()));
+		assertEquals(10.0, vector.getX());
+		assertEquals(20.0, vector.getZ());
+	}
+
+	/**
+	 * The host accessors of a ray, of a transform matrix and of a color over ordered data read
+	 * its logical elements, and a color updated through them writes its sums back to the logical
+	 * elements it views, leaving the elements outside the view unchanged.
+	 */
+	@Test(timeout = 10000)
+	public void geometryAndColorAccessorsReadOrderedDataInLogicalOrder() {
+		Ray ray = new Ray(reversed(8), 1);
+		assertTrue(Arrays.equals(new double[] { 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 }, ray.toArray()));
+		assertTrue(Arrays.equals(new double[] { 6.0, 5.0, 4.0 }, ray.getOrigin().toArray()));
+		assertTrue(Arrays.equals(new double[] { 3.0, 2.0, 1.0 }, ray.getDirection().toArray()));
+
+		TransformMatrix matrix = new TransformMatrix(reversed(17), 1);
+		double[] expected = new double[16];
+		Arrays.setAll(expected, i -> 15.0 - i);
+		assertTrue(Arrays.equals(expected, matrix.toArray()));
+		assertEquals(15.0, matrix.getMatrix()[0][0]);
+		assertEquals(4.0, matrix.getMatrix()[2][3]);
+		assertEquals(0.0, matrix.getMatrix()[3][3]);
+
+		PackedCollection colors = reversed(4);
+		RGB color = new RGB(colors, 1);
+		assertEquals(2.0, color.getRed());
+		assertEquals(1.0, color.getGreen());
+		assertEquals(0.0, color.getBlue());
+
+		color.addTo(new RGB(10.0, 20.0, 30.0));
+		assertEquals(12.0, color.getRed());
+		assertEquals(21.0, color.getGreen());
+		assertEquals(30.0, color.getBlue());
+		assertTrue(Arrays.equals(new double[] { 3.0, 12.0, 21.0, 30.0 }, colors.toArray()));
+	}
+
+	/**
+	 * Returns a collection of {@code n} elements stored as {@code 0 .. n-1} whose ordering
+	 * reverses them, so that its logical elements are {@code n-1 .. 0}.
+	 *
+	 * @param n the number of elements
+	 * @return the reversed collection
+	 */
+	private PackedCollection reversed(int n) {
+		PackedCollection stored = integers(0, n).evaluate();
+		PackedCollection table = integers(0, n).minus().add(n - 1).evaluate();
+		return new PackedCollection(shape(n), 0, stored, 0,
+				new ExplicitIndexTraversalOrdering(table));
 	}
 }

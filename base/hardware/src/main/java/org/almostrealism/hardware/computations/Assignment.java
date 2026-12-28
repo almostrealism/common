@@ -20,6 +20,7 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
@@ -32,6 +33,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Countable;
@@ -39,8 +41,10 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Aggregatable;
@@ -104,6 +108,18 @@ import java.util.stream.Collectors;
  * // output[global_id * 4 + 1] = value[global_id * 4 + 1];
  * // output[global_id * 4 + 2] = value[global_id * 4 + 2];
  * // output[global_id * 4 + 3] = value[global_id * 4 + 3];
+ * }</pre>
+ *
+ * <p>When unrolling would repeat a large value many times (see {@link ScopeSettings#isUnrolled}),
+ * as it does for a row of a matrix product assigned by the single thread of a compiled loop, the
+ * elements are written by a single statement inside a loop over them instead, so that the value
+ * expression is generated once rather than once per element:</p>
+ *
+ * <pre>{@code
+ * // memLength = 128:
+ * // for (int e = 0; e < 128; e++) {
+ * //     output[global_id * 128 + e] = value[global_id * 128 + e];
+ * // }
  * }</pre>
  *
  * <h2>Adaptive Memory Length</h2>
@@ -285,8 +301,52 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	/**
 	 * Generates the assignment scope with value-to-destination assignment statements.
 	 *
-	 * <p>Creates assignment statements for each element based on the memory length,
-	 * adapting to kernel context when {@code enableAdaptiveMemLength} is true.</p>
+	 * <p>Creates an assignment statement for each of the {@link #getMemLength(KernelStructureContext)
+	 * elements} each kernel thread writes. The elements are each written by a statement of their
+	 * own unless {@link ScopeSettings#isUnrolled} judges the values, measured by the first of them,
+	 * too large to repeat that many times, in which case they are written by one statement in the
+	 * loop {@link #getElementLoop} returns.</p>
+	 *
+	 * <p>A scope holding that loop does not {@link Scope#collectAssignments() collect} to a flat
+	 * list of assignments, so a {@link Repeated} enclosing it does not
+	 * {@link Repeated#promoteAccumulators() promote accumulators} for any of its children. That
+	 * costs the elements written in the loop, which unrolled would each have been promoted to a
+	 * local of their own, and the other statements of the enclosing loop as well.</p>
+	 *
+	 * @param context the kernel structure context for index generation
+	 * @return a scope containing the assignment statements
+	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
+	 *         present but zero, indicating a broken producer of kernel context
+	 * @throws UnsupportedOperationException if the kernel count does not evenly
+	 *         divide this assignment's element count
+	 * @see #getMemLength(KernelStructureContext)
+	 */
+	@Override
+	public Scope<Void> getScope(KernelStructureContext context) {
+		Scope<Void> scope = super.getScope(context);
+
+		int len = getMemLength(context);
+		for (int i = 0; i < len; i++) {
+			Expression index = new KernelIndex(context);
+			if (len > 1) index = index.multiply(len).add(i);
+
+			ExpressionAssignment<?> statement = getElementAssignment(index);
+			if (i == 0 && !ScopeSettings.isUnrolled(len, statement.getExpression())) {
+				scope.add(getElementLoop(context));
+				return scope;
+			}
+
+			scope.getStatements().add(statement);
+		}
+
+		return scope;
+	}
+
+	/**
+	 * Returns the number of consecutive elements each thread of a kernel with the given structure
+	 * assigns: the memory length this assignment was created with when the size of the kernel is
+	 * unknown or equal to this assignment's {@link #getCountLong() count}, and otherwise, when
+	 * {@link #enableAdaptiveMemLength} is set, that count divided by the number of threads.
 	 *
 	 * <p><strong>Contract on {@link KernelStructureContext#getKernelMaximum()}:</strong>
 	 * if it returns {@code isPresent()}, the value MUST be a positive count of
@@ -299,79 +359,164 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * the whole compilation is invalid — there is no sane fallback, so we fail
 	 * loudly.</p>
 	 *
-	 * @param context the kernel structure context for index generation
-	 * @return a scope containing the assignment statements
+	 * @param context the kernel structure context the scope is generated for
+	 * @return the number of elements each kernel thread assigns
 	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
 	 *         present but zero, indicating a broken producer of kernel context
 	 * @throws UnsupportedOperationException if the kernel count does not evenly
 	 *         divide this assignment's element count
 	 */
-	@Override
-	public Scope<Void> getScope(KernelStructureContext context) {
-		Scope<Void> scope = super.getScope(context);
-
-		int len = memLength;
+	protected int getMemLength(KernelStructureContext context) {
 		OptionalLong contextCount = context.getKernelMaximum();
+		if (!contextCount.isPresent()) return memLength;
 
-		if (contextCount.isPresent()) {
-			long ctx = contextCount.getAsLong();
-			if (ctx <= 0) {
-				throw new IllegalStateException(
-						"KernelStructureContext reported a kernel maximum of "
-						+ ctx + " for " + context + ". A kernel with " + ctx
-						+ " iterations cannot exist. If the caller does not know "
-						+ "the kernel bound, it MUST return OptionalLong.empty() "
-						+ "from getKernelMaximum() — NEVER a present zero. "
-						+ "Fix the KernelStructureContext, not this call site.");
-			}
-			if (ctx != getCountLong()) {
-				if (enableAdaptiveMemLength && getCountLong() % ctx == 0) {
-					len = Math.toIntExact(getCountLong() / ctx);
-				} else {
-					throw new UnsupportedOperationException();
-				}
-			}
+		long ctx = contextCount.getAsLong();
+		if (ctx <= 0) {
+			throw new IllegalStateException(
+					"KernelStructureContext reported a kernel maximum of "
+					+ ctx + " for " + context + ". A kernel with " + ctx
+					+ " iterations cannot exist. If the caller does not know "
+					+ "the kernel bound, it MUST return OptionalLong.empty() "
+					+ "from getKernelMaximum() — NEVER a present zero. "
+					+ "Fix the KernelStructureContext, not this call site.");
 		}
 
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getArgument(0);
+		if (ctx == getCountLong()) return memLength;
 
-		for (int i = 0; i < len; i++) {
-			Expression index = new KernelIndex(context);
-			if (len > 1) index = index.multiply(len).add(i);
-
-			TraversableExpression exp = getArgument(1).getTraversableExpression();
-			Expression<Double> value = exp == null ? getArgument(1).reference(index) : exp.getValueAt(index);
-			if (value == null) {
-				throw new UnsupportedOperationException();
-			}
-
-			ExpressionAssignment<?> v;
-			TraversableExpression out = output.getTraversableExpression();
-
-			if (out == null) {
-				v = output.reference(index).assign(value);
-			} else {
-				Expression o = out.getValueAt(index);
-				v = o.assign(value);
-			}
-
-			scope.getStatements().add(v);
+		if (enableAdaptiveMemLength && getCountLong() % ctx == 0) {
+			return Math.toIntExact(getCountLong() / ctx);
 		}
 
-		return scope;
+		throw new UnsupportedOperationException();
+	}
+
+	/**
+	 * Returns a loop that assigns the {@link #getMemLength(KernelStructureContext) consecutive
+	 * elements} each thread of a kernel with the given structure covers, one per iteration, with
+	 * a single statement whose index is {@code kernelIndex * memLength + iteration}. This is the
+	 * form {@link #getScope} uses when {@link ScopeSettings#isUnrolled} judges the elements too
+	 * many for the size of their values: the value expression is generated once rather than once
+	 * per element, so the size of the kernel no longer grows with the number of elements each
+	 * thread writes.
+	 *
+	 * <p>The elements are assigned in the same order as the unrolled statements would assign
+	 * them, so a value that reads an element written earlier in the same assignment sees the same
+	 * data either way.</p>
+	 *
+	 * @param context the kernel structure context for index generation
+	 * @return the loop over the elements
+	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
+	 *         present but zero, indicating a broken producer of kernel context
+	 * @throws UnsupportedOperationException if the kernel count does not evenly
+	 *         divide this assignment's element count
+	 */
+	protected Repeated<Void> getElementLoop(KernelStructureContext context) {
+		int len = getMemLength(context);
+		DefaultIndex element = new DefaultIndex(getVariablePrefix() + "_e", len);
+
+		Repeated<Void> loop = new Repeated<>(getFunctionName() + "_elements",
+				new OperationMetadata(getFunctionName() + "_elements", "Assignment (Elements)"), element);
+
+		Scope<Void> body = new Scope<>(getFunctionName() + "_element",
+				new OperationMetadata(getFunctionName() + "_element", "Assignment (Element)"));
+		body.getStatements().add(getElementAssignment(new KernelIndex(context).multiply(len).add(element)));
+		loop.add(body);
+		return loop;
+	}
+
+	/**
+	 * Returns the statement that assigns the value of this assignment at the given index to the
+	 * element of the destination at the same index.
+	 *
+	 * @param index the index of the element to assign
+	 * @return the assignment statement
+	 * @throws UnsupportedOperationException if the value cannot be expressed at {@code index}
+	 */
+	protected ExpressionAssignment<?> getElementAssignment(Expression<?> index) {
+		ArrayVariable<Double> output = getArgument(0);
+
+		TraversableExpression exp = getArgument(1).getTraversableExpression();
+		Expression<Double> value = exp == null ? getArgument(1).reference(index) : exp.getValueAt(index);
+		if (value == null) {
+			throw new UnsupportedOperationException();
+		}
+
+		TraversableExpression out = output.getTraversableExpression();
+		if (out == null) {
+			return output.reference(index).assign(value);
+		}
+
+		Expression o = out.getValueAt(index);
+		return o.assign(value);
 	}
 
 	/**
 	 * Returns a runnable that performs the assignment operation.
 	 *
-	 * <p>Attempts short-circuit optimization using {@link DestinationEvaluable} when the
-	 * value is an {@link AcceleratedOperation} or {@link Provider}. Falls back to
-	 * standard scope compilation when shapes don't match or aggregation would cause issues.</p>
+	 * <p>The assignment is compiled into a kernel, which writes each element of the value
+	 * through the destination's mapping and batches with the surrounding work on the backend.
+	 * The exception is a destination that is a {@link Provider} of memory, which
+	 * {@link #getDirect()} may write without compiling this assignment; see that method for
+	 * when it does.</p>
 	 *
 	 * @return a runnable that executes the assignment
 	 */
 	@Override
 	public Runnable get() {
+		Runnable direct = Computable.provider(getInputs().get(0)) ? getDirect() : null;
+		return direct == null ? super.get() : direct;
+	}
+
+	/**
+	 * Returns a runnable that writes the value into the memory of a {@link Provider} destination
+	 * without compiling this assignment, or null when the assignment must be compiled.
+	 *
+	 * <p>Uses {@link DestinationEvaluable} when the value is an {@link AcceleratedOperation},
+	 * and a {@link Runner} copy when it is a {@link Provider}. Returns null, so that the
+	 * assignment is compiled, when shapes don't match or no direct route applies.</p>
+	 *
+	 * <p>A value whose {@link Producer#getMatchRoot() match root} is {@link Isolated}, such as a
+	 * reshape of an isolated computation, is evaluated as its own dispatch whatever the
+	 * assignment does, so compiling the assignment would only add a kernel copying its result.
+	 * Its {@link HardwareEvaluable} may wrap others, so the operation it evaluates is found
+	 * through every level of wrapping ({@link HardwareEvaluable#getDestinationOperation()}).
+	 * When that is an {@link AcceleratedOperation}, the value evaluates straight into the
+	 * destination through {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into
+	 * memory of its own that a second kernel would then copy. Any other value wrapped more than
+	 * once, such as a traversal of a computation, is compiled with the assignment into one
+	 * operation, as it would be inlined anyway. The direct route is taken only when the kernel
+	 * {@link HardwareEvaluable#acceptsDestination(Object, Object...) accepts} the destination as
+	 * its own output: a wrapper whose result processor re-views a smaller kernel result as a
+	 * larger one, as a repeat does, leaves elements of the destination that only the processed
+	 * view holds, so such a value is compiled with the assignment instead.</p>
+	 *
+	 * <p>Every one of these direct routes writes element {@code i} of the value at backing
+	 * position {@code i} of the destination. A destination that is not
+	 * {@link MemoryData#isRegularLayout() laid out regularly} reads its logical elements from other
+	 * backing positions, so it is always compiled with the assignment, which writes each element
+	 * through the destination's mapping. Likewise a value whose shape is not
+	 * {@link TraversalPolicy#isRegular() regular}, such as a reshape carrying an ordering of its
+	 * own, presents its logical elements in an order other than the one its kernel or provider
+	 * writes them in, so it is compiled with the assignment, which reads it through that
+	 * ordering. A traversal is regular: it changes only the axis, never the layout.</p>
+	 *
+	 * <p>A destination that is not a provider, such as a dynamically indexed view, is never
+	 * written this way: evaluating it would produce a temporary rather than the memory it views.
+	 * {@link #get()} therefore consults this method only for a provider destination, whose memory
+	 * is read with {@link Provider#valueOf(Supplier, Class)} without evaluating anything; a provider
+	 * whose value is not a {@link MemoryBank} is compiled with the assignment.</p>
+	 *
+	 * <p>A constant assigned into a destination whose memory is {@link JVMMemory} is written with
+	 * {@link JVMMemory#fill(MemoryData, int, double)}. This is a host write, and it is intended:
+	 * the destination is JVM heap memory, so the data is on the host by definition and there is
+	 * no copy between the host and an accelerator to avoid. Compiling the assignment instead adds
+	 * kernel compilation and, on every run, staging of the heap destination through native
+	 * memory; {@code AssignmentHeapDestinationTimingTest} measures the difference. Every other
+	 * destination is written by a kernel or a device copy.</p>
+	 *
+	 * @return a runnable that writes the destination directly, or null to compile the assignment
+	 */
+	private Runnable getDirect() {
 		Supplier<Evaluable<? extends T>> out = getInputs().get(0);
 		Supplier<Evaluable<? extends T>> in = getInputs().get(1);
 
@@ -379,59 +524,61 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 			TraversalPolicy inShape = ((Shape<?>) in).getShape();
 			TraversalPolicy outShape = ((Shape<?>) out).getShape();
 
+			// A mismatch would need an Evaluable that, for example, repeats one value many times
 			if (inShape.getTotalSizeLong() != outShape.getTotalSizeLong() ||
 				inShape.getCountLong() != outShape.getCountLong()) {
-				// There are some cases where it makes sense to just generate a Scope
-				// here, because (for example) the alternative might be to provide an
-				// Evaluable that repeats the same value many times over
-				return super.get();
+				return null;
 			}
+		}
+
+		if (in instanceof Shape && !((Shape<?>) in).getShape().isRegular()) {
+			return null;
+		}
+
+		MemoryBank destination = Provider.valueOf(out, MemoryBank.class);
+
+		if (destination == null || !destination.isRegularLayout()) {
+			return null;
 		}
 
 		Evaluable<?> ev = in.get();
 
-		// If the destination is a provider, there are many optimization
-		// options beyond compiling the Assignment Scope into a kernel
-		if (Computable.provider(out)) {
-			MemoryBank destination = (MemoryBank) out.get().evaluate();
-
-			if (ev instanceof HardwareEvaluable<?>) {
-				ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();
-			}
-
-			OptionalDouble s = Algebraic.getConstant(in);
-
-			// If the source is a constant, and the destination is
-			// regular JVMMemory, the result can be written directly
-			if (s.isPresent()) {
-				MemoryData d = ((Provider<MemoryData>) out.get()).get();
-
-				if (d.getMem() instanceof JVMMemory) {
-					int len = getCount() * memLength;
-					return JVMMemory.fill(d, len, s.getAsDouble());
-				}
-			}
-
-
-			// Provider-to-provider assignment is a plain memory copy; see Runner
-			if (ev instanceof Provider<?>) {
-				return new Runner(Hardware.getLocalHardware().getComputer().getContext(this),
-						(Supplier) out, (Supplier) in);
-			}
-
-			// An AcceleratedOperation source still uses DestinationEvaluable.
-			if (ev instanceof AcceleratedOperation<?>) {
-				return new DestinationEvaluable(ev, destination);
-			}
-
-			return super.get();
+		if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
+				ev instanceof HardwareEvaluable<?> &&
+				((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
+				((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
+			Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
+			return target instanceof Runnable ? (Runnable) target : target::evaluate;
 		}
 
-		// TODO  It would be preferable to always use DestinationEvaluable, but it
-		// TODO  handles the evaluation of Producers which do not directly support
-		// TODO  kernel evaluation differently than ProcessDetailsFactory (which is
-		// TODO  sometimes not ideal - see DestinationEvaluable.evaluate)
-		return super.get();
+		if (ev instanceof HardwareEvaluable<?>) {
+			ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();
+		}
+
+		OptionalDouble s = Algebraic.getConstant(in);
+
+		// A constant written into regular JVMMemory is a direct fill: the destination is host memory
+		if (s.isPresent()) {
+			MemoryData d = ((Provider<MemoryData>) out.get()).get();
+
+			if (d.getMem() instanceof JVMMemory) {
+				int len = getCount() * memLength;
+				return JVMMemory.fill(d, len, s.getAsDouble());
+			}
+		}
+
+		// Provider-to-provider assignment is a plain memory copy; see Runner
+		if (ev instanceof Provider<?>) {
+			return new Runner(getMetadata(), Hardware.getLocalHardware().getComputer().getContext(this),
+					(Supplier) out, (Supplier) in);
+		}
+
+		// An AcceleratedOperation source still uses DestinationEvaluable.
+		if (ev instanceof AcceleratedOperation<?>) {
+			return new DestinationEvaluable(ev, destination);
+		}
+
+		return null;
 	}
 
 	/**
@@ -619,8 +766,14 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * run time and their offsets are read then, so no compiled kernel — and therefore no signature-keyed
 	 * instruction reuse — is involved, and a copy into one region is never confused with a copy into
 	 * another.</p>
+	 *
+	 * <p>The runner reports the {@link OperationMetadata} of the {@link Assignment} it was created
+	 * from, so a profile attributes each run to that assignment rather than to an anonymous entry
+	 * created afresh for every call.</p>
 	 */
-	public static class Runner implements Runnable, Submittable {
+	public static class Runner implements Runnable, Submittable, OperationInfo {
+		/** Metadata of the {@link Assignment} this runner performs. */
+		private final OperationMetadata metadata;
 		/**
 		 * Fallback context for the copy: the {@link io.almostrealism.code.Computer}'s
 		 * selection for the {@link Assignment} this runner was created from, matching what
@@ -637,17 +790,25 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		/**
 		 * Creates a runner over the given context and the destination/source producers.
 		 *
+		 * @param metadata    metadata of the assignment this runner performs
 		 * @param context     the context whose {@code copy} performs the assignment
 		 * @param destination producer of the destination memory
 		 * @param source      producer of the source memory
 		 */
-		protected Runner(ComputeContext<MemoryData> context,
+		protected Runner(OperationMetadata metadata, ComputeContext<MemoryData> context,
 						 Supplier<Evaluable<? extends MemoryData>> destination,
 						 Supplier<Evaluable<? extends MemoryData>> source) {
+			this.metadata = metadata;
 			this.context = context;
 			this.destination = destination;
 			this.source = source;
 		}
+
+		@Override
+		public OperationMetadata getMetadata() { return metadata; }
+
+		@Override
+		public String describe() { return getMetadata().getShortDescription(); }
 
 		@Override
 		public void run() {

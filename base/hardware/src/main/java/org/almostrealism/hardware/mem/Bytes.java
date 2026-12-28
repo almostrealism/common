@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.Memory;
+import io.almostrealism.collect.TraversalOrdering;
 import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
 
@@ -209,9 +210,25 @@ public class Bytes extends MemoryDataAdapter implements MemoryBank<Bytes> {
 	 * @param delegateOffset Offset into the delegate memory
 	 */
 	public Bytes(int memLength, int atomicLength, MemoryData delegate, int delegateOffset) {
+		this(memLength, atomicLength, delegate, delegateOffset, null);
+	}
+
+	/**
+	 * Creates a zero-copy typed array view into existing memory, laid out in that memory by
+	 * {@code order}, as {@link #setDelegate(MemoryData, int, TraversalOrdering)} describes:
+	 * {@code delegateOffset} counts elements of the delegate's memory and {@code order} is the
+	 * whole layout of this view.
+	 *
+	 * @param memLength      Size of the view in bytes
+	 * @param atomicLength   Size of each element in bytes
+	 * @param delegate       The memory to delegate to
+	 * @param delegateOffset Offset into the delegate memory
+	 * @param order          The memory ordering of the view, or {@code null} for none
+	 */
+	public Bytes(int memLength, int atomicLength, MemoryData delegate, int delegateOffset, TraversalOrdering order) {
 		this.atomicLength = atomicLength;
 		this.memLength = memLength;
-		setDelegate(delegate, delegateOffset);
+		setDelegate(delegate, delegateOffset, order);
 	}
 
 	/**

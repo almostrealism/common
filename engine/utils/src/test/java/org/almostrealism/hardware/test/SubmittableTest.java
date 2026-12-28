@@ -147,6 +147,81 @@ public class SubmittableTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A chain hands each operation the completion of the one before it, the first receiving the
+	 * chain's dependency, and returns the last operation's completion; an empty chain returns the
+	 * dependency itself. Nothing is waited for on the success path.
+	 */
+	@Test(timeout = 30000)
+	public void chainOrdersEachOperationAfterThePrevious() {
+		RecordingOperation first = new RecordingOperation();
+		RecordingOperation second = new RecordingOperation();
+		RecordingOperation third = new RecordingOperation();
+		CountedCompletion dependsOn = new CountedCompletion();
+
+		Semaphore last = Submittable.chain(List.of(first, second, third), dependsOn);
+
+		Assert.assertSame(third.completion, last);
+		Assert.assertEquals(List.of(dependsOn), first.received);
+		Assert.assertEquals(List.of(first.completion), second.received);
+		Assert.assertEquals(List.of(second.completion), third.received);
+		Assert.assertEquals(0, dependsOn.waits);
+		Assert.assertEquals(0, first.completion.waits);
+		Assert.assertEquals(0, second.completion.waits);
+		Assert.assertEquals(0, third.completion.waits);
+
+		Assert.assertSame(dependsOn, Submittable.chain(List.of(), dependsOn));
+		Assert.assertNull(Submittable.chain(List.of(), null));
+	}
+
+	/**
+	 * When a later submission in a chain throws, the failure propagates unchanged, but only after
+	 * the completion of the last operation already submitted has been waited for, so no started
+	 * work is left running against resources the caller releases on seeing the failure. A failure
+	 * of that work is attached as suppressed. Operations after the failing one are never submitted,
+	 * and when the first submission fails the chain's own dependency is not waited for.
+	 */
+	@Test(timeout = 30000)
+	public void chainSettlesStartedWorkBeforeAFailurePropagates() {
+		RecordingOperation first = new RecordingOperation();
+		RecordingOperation after = new RecordingOperation();
+		CountedCompletion dependsOn = new CountedCompletion();
+		IllegalStateException failure = new IllegalStateException("copy submission failed");
+		Submittable failing = d -> { throw failure; };
+
+		try {
+			Submittable.chain(List.of(first, failing, after), dependsOn);
+			Assert.fail("The submission failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+		}
+
+		Assert.assertEquals(1, first.completion.waits);
+		Assert.assertEquals(0, dependsOn.waits);
+		Assert.assertTrue(after.received.isEmpty());
+		Assert.assertEquals(0, failure.getSuppressed().length);
+
+		IllegalStateException stageFailure = new IllegalStateException("stage failed");
+		Submittable failedStage = d -> () -> { throw stageFailure; };
+		try {
+			Submittable.chain(List.of(failedStage, failing), null);
+			Assert.fail("The submission failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+		}
+		Assert.assertArrayEquals(new Throwable[] { stageFailure }, failure.getSuppressed());
+
+		IllegalStateException immediate = new IllegalStateException("first submission failed");
+		try {
+			Submittable.chain(List.of(d -> { throw immediate; }, after), dependsOn);
+			Assert.fail("The submission failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(immediate, e);
+		}
+		Assert.assertEquals(0, dependsOn.waits);
+		Assert.assertTrue(after.received.isEmpty());
+	}
+
+	/**
 	 * Settling on behalf of a propagating failure waits for the guarded work, attaches a
 	 * different failure of that work as suppressed, does not attach the propagating failure to
 	 * itself when the work rethrows that very instance, and leaves the failure untouched when the

@@ -22,6 +22,7 @@ import org.junit.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.Assert.assertNull;
 
@@ -109,6 +110,29 @@ public class AgentProtectionToolingTest extends TestSuiteBase {
             framework.setDefaultBranch("master");
             AgentProtectionTooling tooling = new AgentProtectionTooling(framework.asRepositories(), "main");
             assertEquals("merge-base copy", tooling.read(SCRIPT, quietLogger()));
+        }
+    }
+
+    /**
+     * A file anywhere in a checkout, not only a script in
+     * {@link AgentProtectionTooling#DIRECTORY}, is read the same way: from the
+     * checkout's merge-base, never from its branch or working tree. This is how
+     * the new-type audit reaches the framework's type-equivalence search for a
+     * consumer repository that does not carry it.
+     */
+    @Test(timeout = 30000)
+    public void readFileReadsAnyPathAtTheMergeBase() throws Exception {
+        String scanner = ".claude/hooks/lib/type_equivalence.py";
+        try (CheckoutFixture framework = CheckoutFixture.create(
+                Map.of(scanner, "merge-base copy", SCRIPT_PATH, "merge-base script"))) {
+            framework.commitOnBranch(scanner, "branch copy");
+            framework.writeWorkingTree(scanner, "working-tree copy");
+
+            AgentProtectionTooling tooling = new AgentProtectionTooling(framework.asRepositories(), "master");
+            assertEquals("merge-base copy", tooling.readFile(scanner, quietLogger()));
+            assertEquals("merge-base script", tooling.readFile(SCRIPT_PATH, quietLogger()));
+            assertEquals("merge-base script", tooling.read(SCRIPT, quietLogger()));
+            assertNull(tooling.readFile(".claude/hooks/lib/absent.py", quietLogger()));
         }
     }
 

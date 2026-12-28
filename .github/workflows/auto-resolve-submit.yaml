@@ -137,8 +137,8 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # A failure on a Metal lane (test-mac, test-media-mac) can only be
-      # reproduced where Metal is, so the agent is pinned to a macOS Node.
+      # A failure on a GPU lane can only be reproduced where that GPU is, so
+      # the agent is pinned: Metal lanes to a macOS Node, CUDA lanes to gpu=cuda.
       # Decided from the run's own job list, not the staged request. Runs
       # only when a request was staged, so a run with nothing to submit
       # does not depend on the jobs query succeeding.

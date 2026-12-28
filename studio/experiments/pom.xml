@@ -65,6 +65,24 @@
 					</dependency>
 				</dependencies>
 			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-enforcer-plugin</artifactId>
+				<executions>
+					<!--
+					Gson reaches this module only through ar-ml-djl, whose DJL dependency
+					needs it at runtime (see that module's pom). Only the transitive ban is
+					skipped here: declaring Gson directly is still refused, and
+					BannedJsonLibraryDetector still refuses any use of it in these sources.
+					-->
+					<execution>
+						<id>ban-gson-transitive</id>
+						<configuration>
+							<skip>true</skip>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 </project>

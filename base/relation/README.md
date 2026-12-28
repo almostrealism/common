@@ -252,7 +252,6 @@ This applies just as much when the graph is a `Producer` rather than an
 | `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
 | `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
 | `producer.into(destination)` | No — `get().into(destination)` |
-| `producer.evaluateOptimized(args)` | **Yes** — deprecated alias of `evaluate(args)` |
 | `Process.optimized(producer).get()` | **Yes** |
 
 `evaluate(...)` is the default: it optimizes, so a composite graph containing a

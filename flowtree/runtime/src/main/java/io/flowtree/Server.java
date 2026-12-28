@@ -59,6 +59,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -279,6 +280,9 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 	/** Default TCP port on which the server listens for incoming peer connections. */
 	public static final int defaultPort = 7766;
 
+	/** Property naming the listening port; zero or negative opens no server socket. */
+	public static final String PORT_PROPERTY = "server.port";
+
 	/** Thread priority constant for high-importance server threads. */
 	public static final int HIGH_PRIORITY = 1;
 
@@ -402,7 +406,7 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 			this.group.nodes().add(new TomcatNode(group, nodes().size()));
 		}
 		
-		int port = Integer.parseInt(p.getProperty("server.port",
+		int port = Integer.parseInt(p.getProperty(PORT_PROPERTY,
 					String.valueOf(Server.defaultPort)));
 
 		if (port > 0) {
@@ -1010,16 +1014,20 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 	
 	/**
 	 * Constructs a {@link Message} of type {@link Message#ServerStatus} containing
-	 * the current average job time and activity rating of this server's node group.
+	 * the current average job time and activity rating of this server's node group,
+	 * and its {@link NodeStatusReport routing status}: labels, busy flag, free and
+	 * total execution slots, and the task ids of every job it holds.
 	 *
 	 * @return  A {@link Message} encoding the server status.
 	 * @throws IOException  If an IO error occurs while building the message.
 	 */
 	public Message getStatusMessage() throws IOException {
+		Set<String> held = new LinkedHashSet<>();
+		this.group.appendHeldTaskIds(held);
 		String stat = "jobtime:" + this.group.getAverageJobTime()
 				+ ";activity:" + this.group.getAverageActivityRating()
-				+ ";" + new NodeStatusReport(this.group.isWorking(),
-						this.group.getLabels()).encode();
+				+ ";" + new NodeStatusReport(this.group.isWorking(), this.group.getLabels(),
+						this.group.getFreeSlotCount(), this.group.getNodes().length, held).encode();
 		Message m = new Message(Message.ServerStatus, -1);
 		m.setString(stat);
 		return m;

@@ -26,7 +26,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The {@code tools/ci/agent-protection/detect-test-hiding.sh} integrity gate
@@ -70,6 +74,12 @@ public final class TestHidingAudit {
 
     /** Location of the audit script relative to the repository root. */
     public static final String SCRIPT_SUBPATH = AgentProtectionTooling.DIRECTORY + SCRIPT_NAME;
+
+    /** The rule name a refusal by this audit carries; see {@link ValidationRefusal#rule()}. */
+    public static final String RULE = "test-hiding audit (" + SCRIPT_NAME + ")";
+
+    /** One violation line of the script's report: {@code - **path**: pattern — detail}. */
+    private static final Pattern VIOLATION_LINE = Pattern.compile("(?m)^- \\*\\*(.+?)\\*\\*: ");
 
     /** Exit code the script uses to signal that a test-hiding violation was found. */
     private static final int VIOLATION_EXIT_CODE = 2;
@@ -188,6 +198,27 @@ public final class TestHidingAudit {
      *                              waiting for git or the audit process
      */
     public boolean passes(ConsoleFeatures logger) throws IOException, InterruptedException {
+        return audit(logger) == null;
+    }
+
+    /**
+     * Runs the test-hiding audit script, as {@link #passes(ConsoleFeatures)}
+     * does, and returns why it refused the changes.
+     *
+     * <p>A violation names each test file the script flagged; an
+     * infrastructure failure of the script refuses the change as a whole, with
+     * no paths, since a check that could not run is not evidence of a clean
+     * audit.</p>
+     *
+     * @param logger sink for {@code log}/{@code warn} diagnostics
+     * @return the refusal, or {@code null} when the changes pass (or no
+     *         trusted copy of the script exists)
+     * @throws IOException          if the audit process cannot be started or
+     *                              the script cannot be read
+     * @throws InterruptedException if the current thread is interrupted while
+     *                              waiting for git or the audit process
+     */
+    public ValidationRefusal audit(ConsoleFeatures logger) throws IOException, InterruptedException {
         String script = tooling.read(SCRIPT_NAME, logger);
         if (script != null) {
             Path extracted = Files.createTempFile("detect-test-hiding-", ".sh");
@@ -202,7 +233,7 @@ public final class TestHidingAudit {
         if (!trustsWorkingTree) {
             logger.warn("No configured checkout carries " + SCRIPT_SUBPATH
                     + " at its merge-base; the working-tree copy is not trusted, skipping validation");
-            return true;
+            return null;
         }
 
         Path auditScript = workingDirectory != null
@@ -213,7 +244,7 @@ public final class TestHidingAudit {
         }
 
         logger.log("detect-test-hiding.sh not found, skipping validation");
-        return true;
+        return null;
     }
 
     /**
@@ -222,12 +253,12 @@ public final class TestHidingAudit {
      *
      * @param auditScript the audit script to run
      * @param logger      sink for {@code log}/{@code warn} diagnostics
-     * @return {@code true} only on a clean exit-{@code 0} pass
+     * @return {@code null} on a clean exit-{@code 0} pass, otherwise the refusal
      * @throws IOException          if the audit process cannot be started
      * @throws InterruptedException if the current thread is interrupted while
      *                              waiting for the audit process to exit
      */
-    private boolean run(Path auditScript, ConsoleFeatures logger)
+    private ValidationRefusal run(Path auditScript, ConsoleFeatures logger)
             throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder("bash", auditScript.toString(),
                 "origin/" + baseBranch);
@@ -242,14 +273,32 @@ public final class TestHidingAudit {
 
         if (code == VIOLATION_EXIT_CODE) {
             logger.warn("Test-hiding violations detected - aborting commit:\n" + auditOutput);
-            return false;
+            return new ValidationRefusal(RULE, flaggedPaths(auditOutput), auditOutput);
         } else if (code != 0) {
             logger.warn("detect-test-hiding.sh exited with code " + code
                     + " (infrastructure error) - treating as a failed validation: " + auditOutput);
-            return false;
+            return new ValidationRefusal(RULE, List.of(), SCRIPT_NAME + " exited with code " + code
+                    + " (infrastructure error), so the change could not be checked:\n" + auditOutput);
         }
 
         logger.log("Test integrity check passed");
-        return true;
+        return null;
+    }
+
+    /**
+     * Returns the test files a violation report flags, in report order and
+     * without repeats. The script lists each violation as
+     * {@code - **path**: pattern — detail}.
+     *
+     * @param report the script's output
+     * @return the flagged paths; empty when the report names none
+     */
+    static List<String> flaggedPaths(String report) {
+        Set<String> paths = new LinkedHashSet<>();
+        Matcher matcher = VIOLATION_LINE.matcher(report);
+        while (matcher.find()) {
+            paths.add(matcher.group(1));
+        }
+        return new ArrayList<>(paths);
     }
 }

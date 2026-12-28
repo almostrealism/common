@@ -52,6 +52,9 @@ final class StubContainerSession implements ContainerSession {
 	/** Thrown from {@link #awaitExit()} when set, as an undelivered encoded job. */
 	private IOException deliveryFailure;
 
+	/** Thrown from the output reader's first read when set, as a broken output pipe. */
+	private IOException readFailure;
+
 	/**
 	 * @param output    the canned output, or {@code null} for none.
 	 * @param exitCode  the exit status to report.
@@ -97,9 +100,28 @@ final class StubContainerSession implements ContainerSession {
 		return this;
 	}
 
+	/**
+	 * Makes the reader {@link #output()} hands out fail on its first read, as a broken
+	 * output pipe does while the worker process is still running.
+	 *
+	 * @param failure  the read failure to throw.
+	 * @return  this session.
+	 */
+	StubContainerSession failingRead(IOException failure) {
+		this.readFailure = failure;
+		return this;
+	}
+
 	@Override
 	public BufferedReader output() {
+		IOException failure = readFailure;
 		return new BufferedReader(new StringReader(output)) {
+			@Override
+			public String readLine() throws IOException {
+				if (failure != null) throw failure;
+				return super.readLine();
+			}
+
 			@Override
 			public void close() throws IOException {
 				outputClosed.set(true);

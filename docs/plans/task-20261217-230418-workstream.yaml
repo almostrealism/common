@@ -1,0 +1,4 @@
+# Reproducing the multi-genome render timeout needs a GPU backend and the curated sample
+# library, which FlowTree's Metal (macOS) nodes carry.
+requiredLabels:
+  platform: macos

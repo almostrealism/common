@@ -69,7 +69,7 @@ name: "Implement Plan"
 # dispatched ref, so a branch that edits it controls what runs with the
 # secret. That exposure rests on the same mitigations as pull request runs;
 # see "No job that runs pull request code holds controller credentials" in
-# .github/CLAUDE.md.
+# docs/ci/remediation-jobs.md.
 
 on:
   workflow_call:

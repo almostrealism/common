@@ -133,6 +133,59 @@ class BlockGitCommitTests(unittest.TestCase):
             d = self.core.decide(command, "block-git-commit")
             self.assertEqual(d["action"], "block", command)
 
+    def test_eval_reads_all_of_its_arguments(self):
+        # eval joins every argument into the script it runs, not just the first one.
+        for command in ("eval git commit -m x",
+                        "eval -- git commit",
+                        "ls && eval git commit",
+                        "bash -c 'ls' && eval git commit -m x",
+                        "sh -c 'echo hi'; bash -c 'git commit'"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "block", command)
+        for command in ("eval echo git commit",
+                        "eval git status; echo commit",
+                        "eval"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "allow", command)
+
+    def test_shell_wrapper_with_valued_options_still_blocks(self):
+        # An option's value (pipefail, extglob, an rcfile) is not the command string.
+        for command in ('bash -o pipefail -c "git commit -m x"',
+                        "bash -euo pipefail -c 'git commit'",
+                        "bash +O extglob -c 'git commit'",
+                        "bash --rcfile /dev/null -c 'git commit'",
+                        "bash +e -c 'git commit'",
+                        "sh -- 'git commit'"):
+            d = self.core.decide(command, "block-git-commit")
+            self.assertEqual(d["action"], "block", command)
+
+    def test_shell_script_argument(self):
+        argument = self.core.shell_script_argument
+        self.assertEqual(argument(["-o", "pipefail", "-c", "s"]), "s")
+        self.assertEqual(argument(["-euo", "pipefail", "-c", "s"]), "s")
+        self.assertEqual(argument(["+e", "-c", "s", "argv0"]), "s")
+        self.assertEqual(argument(["--noprofile", "-c", "s"]), "s")
+        self.assertEqual(argument(["-c", "--", "-s"]), "-s")
+        self.assertEqual(argument(["-", "s"]), "s")
+        self.assertEqual(argument([""]), "")
+        self.assertIsNone(argument([]))
+        self.assertIsNone(argument(["-o"]))
+        self.assertIsNone(argument(["-o", "pipefail"]))
+        self.assertIsNone(argument(["--"]))
+
+    def test_shell_runs_command_string(self):
+        runs = self.core.shell_runs_command_string
+        self.assertTrue(runs(["-c", "s"]))
+        self.assertTrue(runs(["-lc", "s"]))
+        self.assertTrue(runs(["-euo", "pipefail", "-c", "s"]))
+        self.assertTrue(runs(["-co", "pipefail", "s"]))
+        self.assertFalse(runs(["script.sh"]))
+        self.assertFalse(runs(["-e", "script.sh", "-c"]))
+        self.assertFalse(runs(["-o", "noclobber", "script.sh"]))
+        self.assertFalse(runs(["-C", "script.sh"]))
+        self.assertFalse(runs(["--rcfile", "c", "script.sh"]))
+        self.assertFalse(runs([]))
+
     def test_command_position_variants_still_block(self):
         for command in ("git add -A && git commit -m x",
                         "cd /tmp; git commit",
@@ -552,11 +605,11 @@ class StdinModeTests(unittest.TestCase):
         self.assertEqual(r.stderr, "")
 
     def test_worktree_add_allowed_in_interactive_session(self):
-        # Only a FlowTree job loses work done in another worktree; a
-        # developer's session may create one.
+        """Named for the exemption interactive sessions once had; they are now blocked too,
+        since a session's hooks guard only the working tree it was started in."""
         r = self._run_stdin("block-git-worktree", "git worktree add /tmp/wt", job=False)
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stderr, "")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not permitted in any session", r.stderr)
 
     def test_legacy_workstream_url_marks_a_job(self):
         # A node running a harness from before AR_FLOWTREE_JOB still sets
@@ -641,8 +694,9 @@ class ArgvModeTests(unittest.TestCase):
         self.assertEqual(obj["action"], "block")
 
     def test_worktree_add_returns_allow_json_in_interactive_session(self):
+        """Named for the exemption interactive sessions once had; the argv adapter now blocks too."""
         r = self._run_argv("block-git-worktree", "git worktree add /tmp/wt", job=False)
-        self.assertEqual(json.loads(r.stdout)["action"], "allow")
+        self.assertEqual(json.loads(r.stdout)["action"], "block")
 
     def test_warn_git_log_returns_warn_json(self):
         r = self._run_argv("warn-git-log", "git log")

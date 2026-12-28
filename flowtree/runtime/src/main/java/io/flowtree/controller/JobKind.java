@@ -25,8 +25,11 @@ import java.util.Locale;
  * <p>No kind is persisted on a job's row today, so {@link #classify} back-derives
  * it from the two durable signals that survive on {@code job_timing}: the
  * {@code trigger_reason} the controller stamped at submission
- * ({@code manual} / {@code auto_resolve} / {@code completion_listener}) and the
- * last lifecycle {@code phase} the job's harness reported. A job for which
+ * ({@code manual} / {@code auto_resolve} / {@code completion_listener} /
+ * {@code blocked_rerun}) and the last lifecycle {@code phase} the job's
+ * harness reported. A {@code blocked_rerun} is a job the controller submitted
+ * again on other Node labels after it ended blocked for want of a resource, so
+ * it is the same kind of work as the job it continues. A job for which
  * neither signal is present — an older row recorded before those columns
  * existed — is {@link #UNKNOWN} rather than silently bucketed as coding, so the
  * retrospective can report the uncertain fraction honestly instead of inflating
@@ -41,8 +44,8 @@ import java.util.Locale;
  * doing its normal lifecycle, not a CI review or QA job. {@link #classify}
  * therefore treats a {@code manual} trigger as authoritative — a manual job is
  * {@link #CODING} whatever phase it ended in — and consults the phase only for
- * the automated dispatches ({@code auto_resolve}, {@code completion_listener}),
- * where the phase does name the dispatched job's purpose.</p>
+ * the automated dispatches ({@code auto_resolve}, {@code completion_listener},
+ * {@code blocked_rerun}), where the phase does name the dispatched job's purpose.</p>
  *
  * <p>There is deliberately no shell kind: a shell-command job carries the same
  * {@code manual} trigger as a coding job and reports no phase, so neither
@@ -89,7 +92,8 @@ public enum JobKind {
      *
      * @param triggerReason the controller-stamped trigger reason
      *                      ({@code manual} / {@code auto_resolve} /
-     *                      {@code completion_listener}), or {@code null}
+     *                      {@code completion_listener} / {@code blocked_rerun}),
+     *                      or {@code null}
      * @param phase         the last lifecycle phase the job reported, or {@code null}
      * @return the derived kind; {@link #UNKNOWN} when neither signal classifies the row
      */
@@ -118,7 +122,7 @@ public enum JobKind {
         if (t.equals("auto_resolve")) {
             return CI_REVIEW;
         }
-        if (t.equals("completion_listener")) {
+        if (t.equals("completion_listener") || t.equals("blocked_rerun")) {
             return CODING;
         }
 

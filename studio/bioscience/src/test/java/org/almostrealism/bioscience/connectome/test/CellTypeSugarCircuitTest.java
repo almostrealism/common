@@ -16,9 +16,10 @@
 
 package org.almostrealism.bioscience.connectome.test;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.time.SimulationRunner;
@@ -89,15 +90,15 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	@Test(timeout = 300000)
 	public void sugarDrivesMn9() throws IOException {
 		File directory = sugarCircuit();
-		JsonObject reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
-		JsonObject driven = reference.getAsJsonObject("driven");
-		JsonObject expectedFinal = reference.getAsJsonObject("final");
+		JsonNode reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE);
+		JsonNode driven = reference.get("driven");
+		JsonNode expectedFinal = reference.get("final");
 		int steps = STEPS;
 
 		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory);
 			 RatePopulation population = population(connectome)) {
 			int mn9 = connectome.indexOf(MN9);
-			assertConstants(reference.getAsJsonObject("constants"));
+			assertConstants(reference.get("constants"));
 			assertDrivenSets(connectome, driven);
 			SimulationRunner runner = new SimulationRunner(population, DT);
 
@@ -107,9 +108,9 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 			double[] mn9Final = new double[2];
 			String[] runs = { "grn", "control" };
 			for (int r = 0; r < runs.length; r++) {
-				double[] expected = doubles(expectedFinal.getAsJsonArray(runs[r]));
+				double[] expected = doubles(expectedFinal.get(runs[r]));
 				double[] actual = responseRates(runner, population,
-						indices(connectome, names(driven.getAsJsonArray(runs[r]))), steps);
+						indices(connectome, names(driven.get(runs[r]))), steps);
 				double difference = maxDifference(expected, actual);
 				log("backend=" + backend() + " run=" + runs[r] + " mn9Expected=" + expected[mn9]
 						+ " mn9Actual=" + actual[mn9] + " maxDifference=" + difference);
@@ -135,33 +136,33 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	@Test(timeout = 60000)
 	public void recordedMarginIsConsistent() throws IOException {
 		File directory = sugarCircuit();
-		JsonObject reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
+		JsonNode reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE);
 
 		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory)) {
 			int mn9 = connectome.indexOf(MN9);
 			double margin = recordedMargin(reference, mn9);
-			JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
-			assertEquals(mn9Final.get("grn").getAsDouble() - mn9Final.get("control").getAsDouble(),
+			JsonNode mn9Final = reference.get("mn9_final");
+			assertEquals(mn9Final.get("grn").asDouble() - mn9Final.get("control").asDouble(),
 					margin, RECORD_TOLERANCE);
 
-			JsonObject understated = reference.deepCopy();
-			understated.getAsJsonObject("cut").addProperty("margin", margin * 0.01);
+			ObjectNode understated = reference.deepCopy();
+			understated.withObjectProperty("cut").put("margin", margin * 0.01);
 			assertMarginRejected(understated, mn9);
 
-			JsonObject summary = reference.deepCopy();
-			summary.getAsJsonObject("mn9_final").addProperty("grn", mn9Final.get("grn").getAsDouble() + 1.0);
+			ObjectNode summary = reference.deepCopy();
+			summary.withObjectProperty("mn9_final").put("grn", mn9Final.get("grn").asDouble() + 1.0);
 			assertMarginRejected(summary, mn9);
 
-			JsonObject full = reference.deepCopy();
-			full.getAsJsonObject("cut").addProperty("full_margin", margin);
+			ObjectNode full = reference.deepCopy();
+			full.withObjectProperty("cut").put("full_margin", margin);
 			assertMarginRejected(full, mn9);
 
-			JsonObject weak = reference.deepCopy();
-			double control = mn9Final.get("control").getAsDouble();
+			ObjectNode weak = reference.deepCopy();
+			double control = mn9Final.get("control").asDouble();
 			double weakGrn = control + 0.1 * margin;
-			weak.getAsJsonObject("final").getAsJsonArray("grn").set(mn9, new JsonPrimitive(weakGrn));
-			weak.getAsJsonObject("mn9_final").addProperty("grn", weakGrn);
-			weak.getAsJsonObject("cut").addProperty("margin", weakGrn - control);
+			weak.withObjectProperty("final").withArrayProperty("grn").set(mn9, weakGrn);
+			weak.withObjectProperty("mn9_final").put("grn", weakGrn);
+			weak.withObjectProperty("cut").put("margin", weakGrn - control);
 			assertMarginRejected(weak, mn9);
 		}
 	}
@@ -178,22 +179,22 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * @return the margin the per-type rates give
 	 * @throws AssertionError when any recorded value disagrees or the margin is not retained
 	 */
-	private static double recordedMargin(JsonObject reference, int mn9) {
-		JsonObject finalRates = reference.getAsJsonObject("final");
-		JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
-		JsonObject cut = reference.getAsJsonObject("cut");
-		JsonObject fullMn9 = reference.getAsJsonObject("full_matrix").getAsJsonObject("mn9_final");
+	private static double recordedMargin(JsonNode reference, int mn9) {
+		JsonNode finalRates = reference.get("final");
+		JsonNode mn9Final = reference.get("mn9_final");
+		JsonNode cut = reference.get("cut");
+		JsonNode fullMn9 = reference.get("full_matrix").get("mn9_final");
 
 		for (String run : List.of("grn", "control")) {
-			Assert.assertEquals("mn9_final." + run, finalRates.getAsJsonArray(run).get(mn9).getAsDouble(),
-					mn9Final.get(run).getAsDouble(), RECORD_TOLERANCE);
+			Assert.assertEquals("mn9_final." + run, finalRates.get(run).get(mn9).asDouble(),
+					mn9Final.get(run).asDouble(), RECORD_TOLERANCE);
 		}
 
-		double margin = finalRates.getAsJsonArray("grn").get(mn9).getAsDouble()
-				- finalRates.getAsJsonArray("control").get(mn9).getAsDouble();
-		double fullMargin = fullMn9.get("grn").getAsDouble() - fullMn9.get("control").getAsDouble();
-		Assert.assertEquals("cut.margin", margin, cut.get("margin").getAsDouble(), RECORD_TOLERANCE);
-		Assert.assertEquals("cut.full_margin", fullMargin, cut.get("full_margin").getAsDouble(), RECORD_TOLERANCE);
+		double margin = finalRates.get("grn").get(mn9).asDouble()
+				- finalRates.get("control").get(mn9).asDouble();
+		double fullMargin = fullMn9.get("grn").asDouble() - fullMn9.get("control").asDouble();
+		Assert.assertEquals("cut.margin", margin, cut.get("margin").asDouble(), RECORD_TOLERANCE);
+		Assert.assertEquals("cut.full_margin", fullMargin, cut.get("full_margin").asDouble(), RECORD_TOLERANCE);
 		Assert.assertTrue("full-matrix margin " + fullMargin + " is not positive", fullMargin > 0.0);
 		Assert.assertTrue("the cut keeps a margin of " + margin + " against " + fullMargin + " on the full matrix",
 				margin >= MIN_RETAINED_FRACTION * fullMargin);
@@ -206,7 +207,7 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * @param reference the altered reference
 	 * @param mn9       MN9's index in the circuit
 	 */
-	private static void assertMarginRejected(JsonObject reference, int mn9) {
+	private static void assertMarginRejected(JsonNode reference, int mn9) {
 		try {
 			recordedMargin(reference, mn9);
 		} catch (AssertionError expected) {
@@ -227,13 +228,13 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	@Test(timeout = 300000)
 	public void drivenSetsAreTheExperiment() throws IOException {
 		File directory = sugarCircuit();
-		JsonObject driven = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE)
-				.getAsJsonObject().getAsJsonObject("driven");
+		JsonNode driven = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE)
+				.get("driven");
 
 		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory)) {
 			assertDrivenSets(connectome, driven);
 
-			List<String> control = names(driven.getAsJsonArray("control"));
+			List<String> control = names(driven.get("control"));
 			assertDrivenSetsRejected(connectome, driven, "baseline", List.of(MN9));
 			assertDrivenSetsRejected(connectome, driven, "grn", SUGAR_GRNS.subList(0, 3));
 			assertDrivenSetsRejected(connectome, driven, "control", control.subList(0, 3));
@@ -283,13 +284,13 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 */
 	@Test(timeout = 60000)
 	public void constantsAreTheExperiment() throws IOException {
-		JsonObject constants = NeuronConnectomeChecks.json(sugarCircuit(), SUGAR_CIRCUIT_REFERENCE_FILE)
-				.getAsJsonObject().getAsJsonObject("constants");
+		JsonNode constants = NeuronConnectomeChecks.json(sugarCircuit(), SUGAR_CIRCUIT_REFERENCE_FILE)
+				.get("constants");
 		assertConstants(constants);
 
 		for (String name : List.of("dt", "tau", "r_max", "gain", "drive", "steps")) {
 			assertConstantRejected(constants, name,
-					name.equals("steps") ? STEPS / 10 : constants.get(name).getAsDouble() * 2);
+					name.equals("steps") ? STEPS / 10 : constants.get(name).asDouble() * 2);
 		}
 
 		assertConstantRejected(constants, "steps", STEPS + 0.5);
@@ -302,9 +303,9 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * @param name      the constant to replace
 	 * @param value     the value to record for it instead
 	 */
-	private void assertConstantRejected(JsonObject constants, String name, Number value) {
-		JsonObject altered = constants.deepCopy();
-		altered.addProperty(name, value);
+	private void assertConstantRejected(JsonNode constants, String name, Number value) {
+		ObjectNode altered = constants.deepCopy();
+		altered.set(name, new ObjectMapper().valueToTree(value));
 
 		try {
 			assertConstants(altered);
@@ -337,12 +338,11 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * @param run        the run whose driven types are replaced
 	 * @param names      the type names driven in that run instead
 	 */
-	private void assertDrivenSetsRejected(CellTypeConnectome connectome, JsonObject driven,
+	private void assertDrivenSetsRejected(CellTypeConnectome connectome, JsonNode driven,
 										  String run, List<String> names) {
-		JsonObject altered = driven.deepCopy();
-		JsonArray replacement = new JsonArray();
+		ObjectNode altered = driven.deepCopy();
+		ArrayNode replacement = altered.putArray(run);
 		names.forEach(replacement::add);
-		altered.add(run, replacement);
 
 		try {
 			assertDrivenSets(connectome, altered);
@@ -359,7 +359,7 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * @param values the array
 	 * @return its values
 	 */
-	private static double[] doubles(JsonArray values) {
-		return StreamSupport.stream(values.spliterator(), false).mapToDouble(v -> v.getAsDouble()).toArray();
+	private static double[] doubles(JsonNode values) {
+		return StreamSupport.stream(values.spliterator(), false).mapToDouble(v -> v.asDouble()).toArray();
 	}
 }

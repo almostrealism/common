@@ -18,8 +18,10 @@ package org.almostrealism.audio;
 
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Lifecycle;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -147,7 +149,8 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	/** Channel audio data buffers, one per channel. */
 	private List<CollectionProducer> data;
 
-	/** Per-channel writer receptors that accept push data from the processing pipeline. */
+	/** Per-channel writer receptors that accept push data from the processing pipeline, created here. */
+	@Owned
 	private List<Writer> channels;
 
 	/**
@@ -382,13 +385,13 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	 * @return supplier of a Runnable that performs the copy when executed
 	 */
 	public Supplier<Runnable> export(int channel, PackedCollection destination) {
-		TraversalPolicy shape = shape(getChannelData(channel));
+		CollectionProducer channelData = getChannelData(channel);
+		TraversalPolicy shape = shape(channelData);
 		int len = destination.getMemLength();
 		if (shape.getTotalSize() > 1 && shape.getTotalSize() > len)
 			len = shape.getTotalSize();
 
-		Evaluable<PackedCollection> d = getChannelData(channel).get();
-		return copy("WaveOutput Export", d::evaluate, () -> destination, len);
+		return copy("WaveOutput Export", channelData, p(destination), len);
 	}
 
 	/**
@@ -499,23 +502,22 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 	 * Releases the channel writers and, when this output allocated its own buffer, that buffer.
 	 * A buffer supplied by the caller is left to the caller.
 	 *
-	 * <p>The writers, the channel-producer views and the owned buffer are released through
-	 * {@link Destroyable#releaseAll} so that a failure releasing one does not strand the rest;
-	 * in particular the owned buffer is released even when an earlier view release fails.</p>
+	 * <p>The {@link Owned} writers (released first, by the default {@code destroy()}), the
+	 * channel-producer views and the owned buffer are released through {@link Try#runAll} so
+	 * that a failure releasing one does not strand the rest; in particular the owned buffer is
+	 * released even when an earlier view release fails.</p>
 	 */
 	@Override
 	public void destroy() {
 		List<Runnable> releases = new ArrayList<>();
-		if (channels != null)
-			for (Writer channel : channels) releases.add(channel::destroy);
+		releases.add(() -> Destroyable.super.destroy());
 		if (data != null)
 			for (CollectionProducer producer : data) releases.add(producer::destroy);
 		if (ownedData != null) releases.add(ownedData::destroy);
 
 		try {
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		} finally {
-			channels = null;
 			data = null;
 			ownedData = null;
 		}
@@ -533,9 +535,11 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 		private final int channel;
 
 		/** Single-element collection holding the current write cursor (frame index). */
+		@Owned
 		private PackedCollection cursor;
 
 		/** Single-element collection holding the source frame index during a bulk push. */
+		@Owned
 		private PackedCollection bulkIndex;
 
 		/**
@@ -631,18 +635,6 @@ public class WaveOutput implements Lifecycle, Destroyable, CodeFeatures {
 		public void reset() {
 			Lifecycle.super.reset();
 			cursor.clear();
-		}
-
-		@Override
-		public void destroy() {
-			if (cursor != null) {
-				cursor.destroy();
-				cursor = null;
-			}
-			if (bulkIndex != null) {
-				bulkIndex.destroy();
-				bulkIndex = null;
-			}
 		}
 	}
 }

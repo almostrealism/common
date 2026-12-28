@@ -79,6 +79,10 @@ PROTOBUF_SIZE_LIMIT = 1024 * 1024 * 1024
 # dump scripts write beside their shards; read_state_dictionary skips them.
 SIDECAR_SUFFIX = ".json"
 
+# Suffixes PyTorch checkpoints are saved with; load_checkpoint reads such a file
+# with the restricted loader and any other as safetensors.
+PICKLED_SUFFIXES = (".pth", ".pt", ".ckpt", ".bin")
+
 # Suffix of the per-stage files reference dumps were written as before they
 # became protobuf shards; dump_reference_activations removes them on rewrite.
 LEGACY_REFERENCE_SUFFIX = ".bin"
@@ -99,6 +103,72 @@ def load_safetensors(path):
     tensors are materialized. ``safetensors`` is imported here (not at module
     scope) so the rest of this module is usable without it installed.
     """
+    state = {}
+    with _safe_open()(path, framework="numpy") as handle:
+        for key in handle.keys():
+            state[key] = _upcast(handle.get_tensor(key))
+    return state
+
+
+def load_checkpoint(path, keys=()):
+    """Read a checkpoint into ``dict[str, numpy.ndarray]``, whichever of the two formats it is in.
+
+    A file with one of the ``PICKLED_SUFFIXES`` is read by the restricted loader of
+    ``pytorch_checkpoint``, which executes nothing from the file; ``keys`` then names the nested
+    mapping holding the weights, outermost key first. Any other file is read by
+    :func:`load_safetensors`. Floating tensors are upcast to ``float32`` in either case.
+    """
+    if not str(path).lower().endswith(PICKLED_SUFFIXES):
+        if keys:
+            raise ValueError("a safetensors checkpoint is flat and has no nested keys to select")
+        return load_safetensors(path)
+
+    from pytorch_checkpoint import load_pytorch_checkpoint
+    return {key: _upcast(array) for key, array in load_pytorch_checkpoint(path, keys).items()}
+
+
+class ShardedCheckpoint:
+    """A checkpoint whose tensors are split over the ``.safetensors`` shards of one directory.
+
+    Opening it reads only the shards' headers, through ``safetensors.safe_open``, to record which
+    shard holds each tensor; ``tensor`` then reads one tensor from its memory-mapped shard, upcast
+    as ``load_safetensors`` upcasts. Reference scripts use it to read single weights of checkpoints
+    far larger than memory.
+    """
+
+    def __init__(self, directory):
+        safe_open = _safe_open()
+        self._shard_of = {}
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".safetensors"):
+                continue
+            path = os.path.join(directory, name)
+            with safe_open(path, framework="numpy") as handle:
+                for key in handle.keys():
+                    if key in self._shard_of:
+                        raise ValueError(f"{key} is defined by more than one shard")
+                    self._shard_of[key] = path
+
+    def keys(self):
+        """The names of every tensor of the checkpoint, sorted."""
+        return sorted(self._shard_of)
+
+    def tensor(self, key):
+        """Read one tensor by its name, upcast to ``float32`` if it is floating."""
+        path = self._shard_of.get(key)
+        if path is None:
+            raise KeyError(key)
+        with _safe_open()(path, framework="numpy") as handle:
+            return _upcast(handle.get_tensor(key))
+
+
+def _safe_open():
+    """Import and return ``safetensors.safe_open``, with ``bfloat16`` support where available.
+
+    Importing ml_dtypes registers a numpy-compatible ``bfloat16`` dtype, which safetensors' numpy
+    backend needs to return bf16 tensors (numpy has no native bf16). Best-effort: if it is absent,
+    fp32/fp16 still load and a bf16 checkpoint surfaces a clear error rather than a cryptic one.
+    """
     try:
         from safetensors import safe_open
     except ImportError as exc:  # pragma: no cover - environment guard
@@ -106,20 +176,11 @@ def load_safetensors(path):
             "safetensors is required to read .safetensors checkpoints. "
             "Install with: pip install safetensors") from exc
 
-    # Importing ml_dtypes registers a numpy-compatible ``bfloat16`` dtype, which
-    # safetensors' numpy backend needs to return bf16 tensors (numpy has no
-    # native bf16). Best-effort: if it is absent, fp32/fp16 still load and a bf16
-    # checkpoint surfaces a clear error rather than a cryptic one.
     try:  # pragma: no cover - exercised indirectly by bf16 test
         import ml_dtypes  # noqa: F401
     except ImportError:
         pass
-
-    state = {}
-    with safe_open(path, framework="numpy") as handle:
-        for key in handle.keys():
-            state[key] = _upcast(handle.get_tensor(key))
-    return state
+    return safe_open
 
 
 def _upcast(array):
@@ -255,6 +316,19 @@ def rename_regex(pattern, repl):
     return rule(match=compiled, rename=lambda key: compiled.sub(repl, key))
 
 
+def rename_weight_norm_parametrizations():
+    """Give weight-normalized weights the names :func:`fold_weight_norm` looks for.
+
+    ``torch.nn.utils.parametrizations.weight_norm`` stores the magnitude and direction of a weight as
+    ``parametrizations.weight.original0`` and ``original1``, where the older
+    ``torch.nn.utils.weight_norm`` stores the same two tensors as ``weight_g`` and ``weight_v``.
+    """
+    suffixes = {"0": "weight_g", "1": "weight_v"}
+    pattern = re.compile(r"(^|\.)parametrizations\.weight\.original([01])$")
+    return rule(match=pattern, rename=lambda key: pattern.sub(
+        lambda found: found.group(1) + suffixes[found.group(2)], key))
+
+
 def fold_weight_norm(g_suffix=".weight_g", v_suffix=".weight_v",
                      out_suffix=".weight", eps=1e-12):
     """Fold PyTorch weight-norm ``(weight_g, weight_v)`` pairs into one weight.
@@ -265,21 +339,37 @@ def fold_weight_norm(g_suffix=".weight_g", v_suffix=".weight_v",
     with ``dim=0`` for conv weights). The ``g``/``v`` keys are removed; all other
     keys pass through. This is the reusable form of the folding previously inlined
     in ``extract_stable_audio_autoencoder.py``.
+
+    A pair with no module prefix (a single-layer checkpoint, or one whose whole module
+    path a ``strip_prefix`` rule removed) is the suffix without its leading ``.``:
+    ``weight_g``/``weight_v`` fold into ``weight``.
     """
+    def name(base, suffix):
+        """The key of ``suffix`` under module ``base``; ``None`` is the root module."""
+        return suffix.lstrip(".") if base is None else base + suffix
+
+    def module_of(key):
+        """The module ``key`` is the ``g_suffix`` of, ``None`` for the root, or ``False``."""
+        if key.endswith(g_suffix):
+            return key[: -len(g_suffix)]
+        if key == name(None, g_suffix):
+            return None
+        return False
+
     def apply(state):
         out = {}
         consumed = set()
         for key in state:
-            if key.endswith(g_suffix):
-                base = key[: -len(g_suffix)]
-                v_key = base + v_suffix
+            base = module_of(key)
+            if base is not False:
+                v_key = name(base, v_suffix)
                 if v_key in state:
                     weight_g = state[key].astype(np.float32)
                     weight_v = state[v_key].astype(np.float32)
                     axes = tuple(range(1, weight_v.ndim))
                     norm = np.sqrt(np.sum(weight_v * weight_v, axis=axes, keepdims=True))
                     folded = weight_g * weight_v / (norm + eps)
-                    out[base + out_suffix] = folded.astype(np.float32)
+                    out[name(base, out_suffix)] = folded.astype(np.float32)
                     consumed.add(key)
                     consumed.add(v_key)
         for key, array in state.items():
@@ -779,14 +869,15 @@ def run_reference_stages(model, test_input, stage_names=None):
 # Generic CLI driver (used by thin per-model entry points)
 # ---------------------------------------------------------------------------
 
-def extract(safetensors_path, out_dir, rules, shard_prefix="weights"):
+def extract(checkpoint_path, out_dir, rules, shard_prefix="weights", keys=()):
     """Load -> remap -> write, the full path a thin config entry point invokes.
 
-    Returns the remapped state so a caller can additionally generate reference
-    dumps. Prints a short inventory for operator visibility.
+    The checkpoint is a ``.safetensors`` file or a pickled PyTorch one; see
+    :func:`load_checkpoint` for ``keys``. Returns the remapped state so a caller can
+    additionally generate reference dumps. Prints a short inventory for operator visibility.
     """
-    print(f"Loading safetensors: {safetensors_path}")
-    state = load_safetensors(safetensors_path)
+    print(f"Loading checkpoint: {checkpoint_path}")
+    state = load_checkpoint(checkpoint_path, keys)
     print(f"  {len(state)} source tensors")
 
     mapped = remap(state, rules)

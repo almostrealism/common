@@ -22,8 +22,16 @@ import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.algebra.MatrixFeatures;
+import org.almostrealism.algebra.computations.Choice;
+import org.almostrealism.algebra.computations.LoopedWeightedSumComputation;
+import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
+import org.almostrealism.algebra.computations.WeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionMaxComputation;
+import org.almostrealism.collect.computations.CollectionSumComputation;
 import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -40,7 +48,7 @@ import org.junit.Test;
  * @see Process#getExpansionWidth()
  * @see ParallelProcessContext
  */
-public class ExpansionWidthTests extends TestSuiteBase {
+public class ExpansionWidthTests extends TestSuiteBase implements MatrixFeatures {
 
 	/**
 	 * A multi-operand pointwise operation like {@code multiply(x, y)} emits
@@ -202,5 +210,125 @@ public class ExpansionWidthTests extends TestSuiteBase {
 		} finally {
 			ParallelProcessContext.enableProductExpansionWidth = prior;
 		}
+	}
+
+	/**
+	 * A weighted sum emits one product per member of the contracted dimension, so its expansion
+	 * width is the group size. A dense {@code matmul} of a {@code (3, 4)} matrix with a 4-vector
+	 * contracts over four elements, so the width is read from the actual contracted group rather
+	 * than guessed.
+	 */
+	@Test(timeout = 15000)
+	public void weightedSumReportsGroupSize() {
+		PackedCollection matrix = new PackedCollection(shape(3, 4));
+		PackedCollection vector = new PackedCollection(shape(4));
+
+		CollectionProducer product = matmul(cp(matrix), cp(vector));
+		assertTrue("a dense matmul routes through a weighted sum",
+				product instanceof WeightedSumComputation);
+		assertEquals(4L, ((WeightedSumComputation) product).getExpansionWidth());
+	}
+
+	/**
+	 * A looped weighted sum unrolls both its outer and inner sums when inlined, so its width is
+	 * the product of the two counts ({@code outerCount * innerCount}), larger than the outer count
+	 * the base aggregation would report.
+	 */
+	@Test(timeout = 15000)
+	public void loopedWeightedSumReportsOuterTimesInner() {
+		int outerCount = 2;
+		int innerCount = 3;
+		int outputSize = 2;
+		int inputLength = outputSize + innerCount - 1;
+
+		TraversalPolicy inputShape = shape(outerCount, inputLength);
+		TraversalPolicy weightShape = shape(outerCount, innerCount);
+		PackedCollection input = new PackedCollection(inputShape);
+		PackedCollection weights = new PackedCollection(weightShape);
+
+		LoopedWeightedSumComputation.InputIndexer inputIndexer =
+				(outputIndex, outerIndex, innerIndex) ->
+						outerIndex.multiply(inputLength).add(outputIndex).add(innerIndex);
+		LoopedWeightedSumComputation.WeightIndexer weightIndexer =
+				(outputIndex, outerIndex, innerIndex) ->
+						outerIndex.multiply(innerCount).add(innerIndex);
+
+		LoopedWeightedSumComputation looped = new LoopedWeightedSumComputation(
+				"testExpansionWidth", shape(outputSize).traverseEach(),
+				outerCount, innerCount, inputShape, weightShape,
+				inputIndexer, weightIndexer, cp(input), cp(weights));
+
+		assertEquals((long) outerCount * innerCount, looped.getExpansionWidth());
+	}
+
+	/**
+	 * A segmented weighted sum reads its output from memory rather than inlining its expression
+	 * (its iteration count is unknown at build time), so it emits nothing verbatim and reports the
+	 * default width {@code 1}. A matmul over a matrix whose ordering enumerates its rows routes
+	 * through this computation, so it is exercised directly here.
+	 */
+	@Test(timeout = 15000)
+	public void segmentedWeightedSumReportsWidthOne() {
+		int n = 4;
+		int[] offsets = new int[n + 1];
+		int[] columns = new int[n];
+		for (int i = 0; i <= n; i++) offsets[i] = i;
+		for (int i = 0; i < n; i++) columns[i] = i;
+
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(n, offsets, columns);
+		PackedCollection values = new PackedCollection(shape(n)).randFill();
+		PackedCollection matrix = new PackedCollection(shape(n, n), 0, values, 0, order);
+		PackedCollection vector = new PackedCollection(shape(n)).randFill();
+
+		CollectionProducer product = matmul(cp(matrix), cp(vector));
+		assertTrue("a matmul over a row-enumerated matrix routes through a segmented weighted sum",
+				product instanceof SegmentedWeightedSumComputation);
+		assertEquals(1L, ((SegmentedWeightedSumComputation) product).getExpansionWidth());
+	}
+
+	/**
+	 * An aggregation emits one combined term for each member of the group it reduces, so its width
+	 * is the group size. The expected value is read from the configured group rather than guessed.
+	 */
+	@Test(timeout = 15000)
+	public void aggregatedSumReportsGroupSize() {
+		CollectionProducer input = cp(new PackedCollection(shape(5))).traverse(0);
+		CollectionSumComputation sum = new CollectionSumComputation(input);
+
+		long expected = shape(input).getSize();
+		assertTrue("group larger than one so the width is distinguishable from the default",
+				expected > 1);
+		assertEquals(expected, sum.getExpansionWidth());
+	}
+
+	/**
+	 * An extremum reduction combines the same number of group members as any other aggregation, so
+	 * it inherits the group-size width of {@link io.almostrealism.compute.Process#getExpansionWidth()}
+	 * from the shared aggregation base rather than defining its own.
+	 */
+	@Test(timeout = 15000)
+	public void aggregatedExtremumReportsGroupSize() {
+		CollectionProducer input = cp(new PackedCollection(shape(6))).traverse(0);
+		CollectionMaxComputation max = new CollectionMaxComputation(input);
+
+		long expected = shape(input).getSize();
+		assertTrue("group larger than one so the width is distinguishable from the default",
+				expected > 1);
+		assertEquals(expected, max.getExpansionWidth());
+	}
+
+	/**
+	 * A choice selects one option by index and performs a single gather rather than materialising
+	 * every option, so its width is the two operand emissions (the decision and the gathered
+	 * choice) and is independent of the choice count. Built here with four choices to confirm the
+	 * width is {@code 2}, not {@code 4}.
+	 */
+	@Test(timeout = 15000)
+	public void choiceReportsTwoOperandEmissions() {
+		PackedCollection bank = pack(1.0, 1.0, 2.0, 1.0, 3.0, 4.0, 5.0, 6.0)
+				.reshape(shape(4, 2)).traverse(1);
+		Choice choice = new Choice(shape(2), 4, c(0.7), cp(bank));
+
+		assertEquals(2L, choice.getExpansionWidth());
 	}
 }

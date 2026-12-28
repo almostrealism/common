@@ -45,7 +45,7 @@ from consult_evidence import (
     marker_ids,
 )
 from consult_tiers import (
-    Caller, classify_mentions, extract_mentions, parse_time, tier,
+    BranchState, Caller, classify_mentions, extract_mentions, parse_time, tier,
 )
 from inference_diagnosis import not_configured_cause
 from snapshot_index import SnapshotIndex
@@ -178,8 +178,14 @@ def _non_semantic_namespaces() -> set:
     return {n.strip() for n in raw.split(",") if n.strip()}
 
 
-def search_memories(client, query: str, repo: str, branch: str) -> tuple[list, list, list]:
+def search_memories(client, query: str, repo: str, branch: str,
+                    channels: Optional[list] = None,
+                    subscriber: str = "") -> tuple[list, list, list]:
     """Search every semantic namespace and merge by distance.
+
+    ``channels`` are ``(workspace_id, channel)`` pairs of FlowTree memory
+    channels whose notes are unioned into each search; notes ``subscriber``
+    wrote to them are left out, being its own.
 
     Returns ``(memories, namespaces_searched, degraded_reasons)``. The
     namespace list comes from the store, newest write first; ``default`` is
@@ -202,12 +208,15 @@ def search_memories(client, query: str, repo: str, branch: str) -> tuple[list, l
         reasons.append("memory_namespaces_capped")
         semantic = semantic[:MAX_NAMESPACES]
 
+    union = {"channels": channels,
+             "exclude_origin_workstream_id": subscriber or None} if channels else {}
     merged: dict = {}
     for namespace in semantic:
         try:
             found = client.search(query=query, namespace=namespace,
                                   limit=MEMORY_CANDIDATES,
-                                  repo_url=repo or None, branch=branch or None)
+                                  repo_url=repo or None, branch=branch or None,
+                                  **union)
         except ConnectionError as e:
             logging.getLogger("ar-manager").warning(
                 "Memory search failed during consult: %s", e)
@@ -451,11 +460,14 @@ class ConsultTurn:
             scope resolver failed, in which case notes are not searched.
         caller: Caller and target branch for tiering.
         conversation: The conversation this turn belongs to, if any.
+        subscriptions: ``(subscriber_workstream_id, [(workspace_id, channel)])``
+            — the FlowTree memory channels whose notes join the search, and
+            the workstream whose own channel notes are left out.
     """
 
     def __init__(self, question: str, context: str, keywords, repo: str,
                  branch: str, scope_error: bool, caller: Caller,
-                 conversation=None):
+                 conversation=None, subscriptions: tuple = ("", [])):
         self.question = question
         self.context = context
         self.keywords = keywords
@@ -464,6 +476,7 @@ class ConsultTurn:
         self.scope_error = scope_error
         self.caller = caller
         self.conversation = conversation
+        self.subscriber, self.channels = subscriptions
         self.index = snapshot_index()
         self.corpus = corpus_identity(self.index)
         self.degraded_reasons: list = []
@@ -732,19 +745,25 @@ class ConsultTurn:
             return []
         query = " ".join([self.question] + self.retrieval_keywords)
         memories, self.namespaces, reasons = search_memories(
-            client, query, self.repo, self.branch)
+            client, query, self.repo, self.branch, self.channels, self.subscriber)
         self.degraded_reasons.extend(reasons)
         from memory_text import prefers_reformulated, present
         memories, _ = present(memories, reformulated=prefers_reformulated())
+        if any(m.get("channel") for m in memories):
+            import channel_tools
+            channel_tools.mark_channel_origin(memories)
 
         tiered = []
         branch_degraded = False
         for memory in memories:
             symbols = classify_mentions(
                 extract_mentions(memory.get("content", "")), self.index)
-            state, degraded = _branch_states.resolve(
-                memory.get("repo_url") or self.repo,
-                str(memory.get("branch") or ""), self.caller)
+            if memory.get("channel"):
+                state, degraded = BranchState(), False
+            else:
+                state, degraded = _branch_states.resolve(
+                    memory.get("repo_url") or self.repo,
+                    str(memory.get("branch") or ""), self.caller)
             branch_degraded = branch_degraded or degraded
             changed = (self.index.changed_after(symbols["present"],
                                                 parse_time(memory.get("created_at")))
@@ -752,7 +771,8 @@ class ConsultTurn:
             item_tier, why = tier(memory, state, self.caller,
                                   self.corpus.get("built_at", ""),
                                   symbols["absent"], now=clock(),
-                                  changed_names=changed)
+                                  changed_names=changed,
+                                  foreign_repo=self._foreign(memory))
             tiered.append((memory, item_tier, state, symbols, why))
         if branch_degraded:
             self.degraded_reasons.append(BRANCH_STATE_REASON)
@@ -765,7 +785,20 @@ class ConsultTurn:
             item = self.evidence.add_note(memory, item_tier, state.describe(),
                                           symbols, why)
             presented.append((memory, item))
+        if presented:
+            import channel_tools
+            channel_tools.log_returned("consult", [m for m, _ in presented])
         return presented
+
+    def _foreign(self, memory: dict) -> bool:
+        """Whether a channel note was written about another repository."""
+        origin = memory.get("origin_repo_url")
+        if not memory.get("channel") or not origin or not self.repo:
+            return False
+        def key(url):
+            parsed = server._extract_owner_repo(url)
+            return tuple(p.lower() for p in parsed) if parsed else url.strip().lower()
+        return key(origin) != key(self.repo)
 
     @staticmethod
     def _related(memory: dict, item) -> dict:

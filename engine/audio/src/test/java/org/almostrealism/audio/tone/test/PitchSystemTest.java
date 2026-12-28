@@ -16,14 +16,8 @@
 
 package org.almostrealism.audio.tone.test;
 
-import org.almostrealism.audio.tone.KeyNaming;
-import org.almostrealism.audio.tone.KeyPosition;
-import org.almostrealism.audio.tone.KeyboardTuning;
-import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.audio.tone.PitchSystem;
-import org.almostrealism.audio.tone.Scale;
 import org.almostrealism.audio.tone.WesternChromaticSystem;
-import org.almostrealism.time.Frequency;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -39,118 +33,6 @@ public class PitchSystemTest extends TestSuiteBase {
 
 	/** The stable proto number the built-in Western system owns. */
 	private static final int WESTERN_NUMBER = 1;
-
-	/**
-	 * A minimal position for the impostor fixture; only {@link #position()} and
-	 * {@link #next()} are exercised.
-	 */
-	private static final class StubPosition implements KeyPosition<StubPosition> {
-		/** The zero-based absolute position. */
-		private final int position;
-
-		/**
-		 * Creates a position at the given absolute coordinate.
-		 *
-		 * @param position the absolute position
-		 */
-		private StubPosition(int position) {
-			this.position = position;
-		}
-
-		@Override
-		public int position() {
-			return position;
-		}
-
-		@Override
-		public StubPosition next() {
-			return new StubPosition(position + 1);
-		}
-	}
-
-	/**
-	 * A fixture system whose number and period are chosen by the test, so it can
-	 * claim the built-in Western number or a reserved number, or declare an
-	 * invalid period; registering it in any of those forms must be refused.
-	 */
-	private static final class ImpostorSystem implements PitchSystem<StubPosition> {
-		/** The persisted number this fixture claims. */
-		private final int number;
-
-		/** The period this fixture declares. */
-		private final int period;
-
-		/** Creates a fixture claiming the built-in Western number with period 12. */
-		private ImpostorSystem() {
-			this(WESTERN_NUMBER, 12);
-		}
-
-		/**
-		 * Creates a fixture claiming the given number and period.
-		 *
-		 * @param number the persisted number to claim
-		 * @param period the period to declare
-		 */
-		private ImpostorSystem(int number, int period) {
-			this.number = number;
-			this.period = period;
-		}
-
-		@Override
-		public int period() {
-			return period;
-		}
-
-		@Override
-		public int protoNumber() {
-			return number;
-		}
-
-		@Override
-		public Scale<StubPosition> chromatic() {
-			return new Scale<>() {
-				@Override
-				public StubPosition valueAt(int position) {
-					return new StubPosition(position);
-				}
-
-				@Override
-				public int length() {
-					return period;
-				}
-			};
-		}
-
-		@Override
-		public KeyboardTuning defaultTuning() {
-			return (key, numbering) -> new Frequency(1.0 + key);
-		}
-
-		@Override
-		public KeyNaming defaultNaming() {
-			return new KeyNaming() {
-				@Override
-				public String noteName(PitchSystem<?> system, int pitchClass) {
-					return "x" + pitchClass;
-				}
-
-				@Override
-				public String name(MusicalKey key) {
-					return noteName(key.system(), key.tonicClass());
-				}
-			};
-		}
-
-		@Override
-		public StubPosition keyPosition(int absolutePosition) {
-			return new StubPosition(absolutePosition);
-		}
-
-		@Override
-		public StubPosition tonic(int pitchClass, int octave) {
-			return new StubPosition(octave * period() + pitchClass);
-		}
-	}
 
 	/** Registering the already-registered built-in instance again is a no-op. */
 	@Test(timeout = 10000)
@@ -169,7 +51,7 @@ public class PitchSystemTest extends TestSuiteBase {
 		Assert.assertSame(WesternChromaticSystem.INSTANCE, PitchSystem.forNumber(WESTERN_NUMBER));
 
 		try {
-			PitchSystem.register(new ImpostorSystem());
+			PitchSystem.register(new FixturePitchSystem(WESTERN_NUMBER, 12));
 			Assert.fail("expected a conflicting registration under number " + WESTERN_NUMBER + " to be rejected");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue("the message should name the contested number",
@@ -189,7 +71,7 @@ public class PitchSystemTest extends TestSuiteBase {
 	public void registeringReservedNumberIsRejected() {
 		for (int number : new int[] {0, -1, Integer.MIN_VALUE}) {
 			try {
-				PitchSystem.register(new ImpostorSystem(number, 12));
+				PitchSystem.register(new FixturePitchSystem(number, 12));
 				Assert.fail("expected registration under reserved number " + number + " to be rejected");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue("the message should name the reserved number",
@@ -207,7 +89,7 @@ public class PitchSystemTest extends TestSuiteBase {
 		int unusedNumber = 977;
 		for (int period : new int[] {0, -12}) {
 			try {
-				PitchSystem.register(new ImpostorSystem(unusedNumber, period));
+				PitchSystem.register(new FixturePitchSystem(unusedNumber, period));
 				Assert.fail("expected a period of " + period + " to be rejected");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue("the message should name the bad period",

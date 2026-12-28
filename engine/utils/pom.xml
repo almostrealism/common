@@ -35,6 +35,34 @@
 					</properties>
 				</configuration>
 			</plugin>
+			<plugin>
+				<!--
+				Scans every module's sources, main and test, for any use of the Gson
+				library as soon as this module's classes are compiled, so a build that
+				compiles anything downstream of engine/utils fails on one. Every module
+				above the domain layer depends on this module, and the scan reads the
+				whole repository, so a new module is covered as well.
+				-->
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>exec-maven-plugin</artifactId>
+				<version>3.5.0</version>
+				<executions>
+					<execution>
+						<id>ban-gson-sources</id>
+						<phase>process-classes</phase>
+						<goals>
+							<goal>java</goal>
+						</goals>
+						<configuration>
+							<mainClass>org.almostrealism.util.BannedJsonLibraryDetector</mainClass>
+							<arguments>
+								<argument>${project.basedir}/../..</argument>
+							</arguments>
+							<cleanupDaemonThreads>false</cleanupDaemonThreads>
+						</configuration>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
 

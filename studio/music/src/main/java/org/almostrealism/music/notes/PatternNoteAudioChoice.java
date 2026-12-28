@@ -95,13 +95,21 @@ public class PatternNoteAudioChoice implements PatternNoteAudio {
 		return getDelegate(audioSelection).getAudio(target, channel, audioSelection);
 	}
 
+	/**
+	 * Returns the selection scaled by {@link #selectionComparisonGranularity} and
+	 * truncated to an integer, the quantity both {@link #equals(Object)} and
+	 * {@link #hashCode()} are based on.
+	 *
+	 * @return the selection value at comparison granularity
+	 */
+	private long getComparableSelection() {
+		return (long) (getNoteAudioSelection() * selectionComparisonGranularity);
+	}
+
 	@Override
 	public boolean equals(Object obj) {
 		if (obj instanceof PatternNoteAudioChoice other) {
-
-			long compA = (long) (other.getNoteAudioSelection() * selectionComparisonGranularity);
-			long compB = (long) (getNoteAudioSelection() * selectionComparisonGranularity);
-			return compA == compB;
+			return getComparableSelection() == other.getComparableSelection();
 		}
 
 		return false;
@@ -109,6 +117,6 @@ public class PatternNoteAudioChoice implements PatternNoteAudio {
 
 	@Override
 	public int hashCode() {
-		return Double.valueOf(getNoteAudioSelection()).hashCode();
+		return Long.hashCode(getComparableSelection());
 	}
 }

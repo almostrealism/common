@@ -108,6 +108,59 @@ public class GlobalTimeManagerResetTest extends TestSuiteBase implements CellFea
 	}
 
 	/**
+	 * A break that is removed must stop resetting the clock once setup runs again.
+	 * Breaks are removed by shrinking {@link GlobalTimeManager#getResets()} (deleting
+	 * one break, or clearing them all before a project's breaks are applied), so the
+	 * next setup has fewer resets to schedule than the one before; the reset frames it
+	 * scheduled for the removed breaks must not survive in the clock.
+	 */
+	@Test(timeout = 120000)
+	public void removedResetNoLongerFires() {
+		GlobalTimeManager time = prepare(4);
+		time.addReset(8);
+		time.setup().get().run();
+
+		time.getResets().remove(Integer.valueOf(8));
+		time.setup().get().run();
+
+		Runnable tick = time.tick().get();
+		for (int i = 0; i < 800; i++) tick.run();
+
+		Assert.assertEquals("the pure position no longer has the removed reset",
+				400, time.positionForFrame(800));
+		Assert.assertEquals("the clock must not reset at the removed break's frame",
+				400.0, time.getClock().getFrame(), 0.0);
+	}
+
+	/**
+	 * Clearing every break (as happens before a project's breaks are applied) must
+	 * disable every reset slot, so the clock counts straight through the frames the
+	 * cleared breaks used to occupy.
+	 */
+	@Test(timeout = 120000)
+	public void clearedResetsDisableEverySlot() {
+		GlobalTimeManager time = prepare(4);
+		time.addReset(8);
+		time.setup().get().run();
+
+		time.getResets().clear();
+		time.setup().get().run();
+
+		for (int i = 0; i < GlobalTimeManager.MAX_RESETS; i++) {
+			Assert.assertEquals("reset slot " + i + " must be disabled",
+					-1, time.getClock().getReset(i));
+		}
+
+		Runnable tick = time.tick().get();
+		for (int i = 0; i < 900; i++) tick.run();
+
+		Assert.assertEquals("the pure position has no resets left",
+				900, time.positionForFrame(900));
+		Assert.assertEquals("the clock must not reset at any cleared break",
+				900.0, time.getClock().getFrame(), 0.0);
+	}
+
+	/**
 	 * The same reset must fire when the tick is compiled inside a {@code loop}
 	 * advancing a whole buffer per run — the realtime PDSL runner's clock shape.
 	 */
