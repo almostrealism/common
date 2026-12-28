@@ -309,6 +309,27 @@ public class BlockedJobRerunTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A re-run refused because another job is in flight on its branch names that
+	 * job in the refusal. It is reported as not submitted, with the reason, and
+	 * the job in the way is neither announced as the re-run nor recorded as one.
+	 */
+	@Test(timeout = 30000)
+	public void collisionRefusalIsNotMistakenForAReRun() {
+		BlockedJobRerun rerun = rerun();
+		submitResponse = "{\"ok\":true,\"skipped\":true,\"reason\":\"the branch is taken\","
+				+ "\"refusal\":\"collision\",\"blockingJobs\":[{\"jobId\":\"job-other\","
+				+ "\"workstreamId\":\"" + WORKSTREAM + "\"}]}";
+		rerun.request(JOB, macos());
+
+		rerun.onJobCompleted(WORKSTREAM, blocked(JOB));
+
+		Assert.assertTrue("the job in the way is not a re-run: " + triggerReasons, triggerReasons.isEmpty());
+		Assert.assertEquals(1, notices.size());
+		Assert.assertTrue(notices.get(0), notices.get(0).contains("the branch is taken"));
+		Assert.assertFalse(notices.get(0), notices.get(0).contains("job-other"));
+	}
+
+	/**
 	 * When the submit path refuses the re-run (no agents connected, a
 	 * submit-time limit, a remediation cap) the refusal is posted to the
 	 * workstream and no trigger reason is recorded.

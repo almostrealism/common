@@ -17,7 +17,6 @@
 package io.flowtree.api;
 
 import fi.iki.elonen.NanoHTTPD.Response;
-import io.flowtree.JsonFieldExtractor;
 import io.flowtree.controller.JobRecord;
 import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
@@ -25,6 +24,7 @@ import io.flowtree.git.RepositoryUrl;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
+import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -205,14 +205,15 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
 
     /**
      * What one job commits to: the workstream it runs on, the repository it
-     * names and the branch. The job also checks out the workstream's dependent
-     * repositories on the same branch ({@link Workstream#dependsOnRepo}), with
+     * names and the branch. The job also checks out the workstream's other
+     * repositories on the same branch ({@link Workstream#checkouts}), with
      * the same commit lifecycle, so it commits to that branch of each of them
-     * too. That holds on a trunk branch as well: a trunk job pushes the trunk
-     * of every repository it checks out.
+     * too: a companion job, which names a dependent repository, also commits to
+     * the workstream's primary one. That holds on a trunk branch as well: a
+     * trunk job pushes the trunk of every repository it checks out.
      *
      * @param workstreamId the workstream the job runs on
-     * @param workstream   that workstream, whose dependent repositories the job
+     * @param workstream   that workstream, whose repositories the job
      *                     checks out; {@code null} when it is not registered
      * @param repoUrl      the repository the job names; {@code null} when unknown
      * @param branch       the branch it commits to; {@code null} when unknown
@@ -252,15 +253,26 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         }
 
         /**
-         * Returns whether this job checks out {@code url}: it is the repository
-         * the job names, or one its workstream depends on.
+         * Returns the repositories this job checks out: every one of its
+         * workstream's and the one it names, or only the latter when its
+         * workstream is not registered.
+         *
+         * @return the repositories; empty when none is known
+         */
+        private List<String> checkouts() {
+            if (workstream != null) return workstream.checkouts(repoUrl);
+            return repoUrl == null ? List.of() : List.of(repoUrl);
+        }
+
+        /**
+         * Returns whether this job checks out {@code url}.
          *
          * @param url the repository
          * @return {@code true} when the job checks out that repository
          */
         boolean checksOut(String url) {
-            return new RepositoryUrl(repoUrl).isSameRepository(new RepositoryUrl(url))
-                    || (workstream != null && workstream.dependsOnRepo(url));
+            RepositoryUrl named = new RepositoryUrl(url);
+            return checkouts().stream().anyMatch(repo -> new RepositoryUrl(repo).isSameRepository(named));
         }
 
         /**
@@ -274,9 +286,7 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
         boolean overlaps(Target other) {
             if (workstreamId.equals(other.workstreamId)) return true;
             if (branch == null || !branch.equals(other.branch)) return false;
-            if (other.checksOut(repoUrl)) return true;
-            List<String> dependents = workstream == null ? null : workstream.getDependentRepos();
-            return dependents != null && dependents.stream().anyMatch(other::checksOut);
+            return checkouts().stream().anyMatch(other::checksOut);
         }
 
         /**
@@ -349,15 +359,9 @@ public final class BranchSubmissionGate implements ConsoleFeatures {
          * @return the response
          */
         Response toResponse() {
-            StringBuilder json = new StringBuilder(",\"refusal\":\"" + JsonFieldExtractor.escapeJson(code)
-                    + "\",\"blockingJobs\":[");
-            for (int i = 0; i < blockingJobs.size(); i++) {
-                if (i > 0) json.append(',');
-                json.append("{\"jobId\":\"").append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).jobId()))
-                        .append("\",\"workstreamId\":\"")
-                        .append(JsonFieldExtractor.escapeJson(blockingJobs.get(i).workstreamId())).append("\"}");
-            }
-            return FlowTreeApiEndpoint.skippedResponse(reason, json.append(']').toString());
+            List<Map<String, String>> jobs = blockingJobs.stream().map(job ->
+                    Map.of("jobId", job.jobId(), "workstreamId", job.workstreamId())).toList();
+            return new SkippedSubmission(reason).with("refusal", code).with("blockingJobs", jobs).toResponse();
         }
     }
 }
