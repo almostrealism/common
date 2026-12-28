@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -24,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Random;
+import java.util.Set;
 
 /**
  * Measures the device memory held by the greedy sampling step of the generator built by
@@ -41,7 +43,9 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 
 	/**
 	 * Selecting a token greedily (temperature zero) many times leaves the allocated device memory
-	 * where one selection left it, and selects the most probable token every time.
+	 * where one selection left it, and selects the most probable token every time. Only the blocks
+	 * allocated after the first selection are counted, so memory that other tests release meanwhile
+	 * does not change the reading.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void greedySelectionDoesNotAccumulateMemory() {
@@ -59,16 +63,15 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 			generator.setTemperature(0.0);
 
 			Assert.assertEquals(3, (int) generator.sample(logits));
-			long before = allocatedMemory();
+			Set<NativeRef<?>> baseline = allocatedBlocks();
 
 			for (int i = 0; i < STEPS; i++) {
 				Assert.assertEquals(3, (int) generator.sample(logits));
 			}
 
-			long after = settledAllocatedMemory(before, 2000);
-			log("allocated before=" + before + " after=" + after + " steps=" + STEPS);
-			Assert.assertEquals("Greedy selection retained memory across " + STEPS + " steps",
-					before, after);
+			long left = settledAllocatedSince(baseline, 0, 2000);
+			log("left=" + left + " steps=" + STEPS);
+			Assert.assertEquals("Greedy selection retained memory across " + STEPS + " steps", 0, left);
 		} finally {
 			if (generator != null) generator.destroy();
 			if (inference != null) inference.destroy();

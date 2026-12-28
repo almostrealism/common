@@ -19,9 +19,9 @@ package org.almostrealism.model;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
-import io.almostrealism.lifecycle.Setup;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.ConvolutionWeights;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,8 +32,8 @@ import java.util.function.Supplier;
  * A {@link SequentialBlock} whose layers are built over weights that the block creates for them:
  * the randomly drawn weights of an untrained layer, or the effective weight a weight-normalized
  * convolution computes from its stored magnitude and direction. The layers borrow those weights,
- * so the block is their owner. It allocates a weight through {@link #weight}, or takes over an
- * object that computes its own weights through {@link #own}, computes their values during
+ * so the block is their owner. It allocates a weight through {@link #weight}, or takes over the
+ * parameters of a convolution through {@link #own}, computes their values during
  * {@link #setup()}, ahead of the setup of its children, and releases them when it is
  * {@link #destroy() destroyed}.
  *
@@ -43,7 +43,7 @@ import java.util.function.Supplier;
  * caller of the model that reads it.</p>
  */
 public class WeightedBlock extends SequentialBlock {
-	/** The weights created through {@link #weight} and the parts given to {@link #own}, in order. */
+	/** The weights created through {@link #weight} and the parameters given to {@link #own}, in order. */
 	@Owned
 	private List<Destroyable> parts = new ArrayList<>();
 
@@ -84,33 +84,33 @@ public class WeightedBlock extends SequentialBlock {
 	}
 
 	/**
-	 * Takes ownership of a part that layers of this block are built over and that computes its own
-	 * state during its {@link Setup#setup() setup}, such as the parameters of a weight-normalized
-	 * convolution. The part's setup becomes part of this block's {@link #setup()}, and the part is
-	 * released with this block.
+	 * Takes ownership of the parameters of a convolution that layers of this block are built over.
+	 * Their {@link ConvolutionWeights#setup() setup}, which computes the filters of a
+	 * weight-normalized convolution, becomes part of this block's {@link #setup()}, and they are
+	 * released with this block. A block owns the weights of its layers and nothing else, so no
+	 * other kind of object can be given to it.
 	 *
-	 * @param <T>  the type of the part
-	 * @param part the part, which nothing else may release from here on
-	 * @return {@code part}
-	 * @throws IllegalStateException if this block has been destroyed, in which case the part
-	 *                               remains the caller's
+	 * @param convolution the parameters, which nothing else may release from here on
+	 * @return {@code convolution}
+	 * @throws IllegalStateException if this block has been destroyed, in which case the parameters
+	 *                               remain the caller's
 	 */
-	public <T extends Setup & Destroyable> T own(T part) {
+	public ConvolutionWeights own(ConvolutionWeights convolution) {
 		if (parts == null) {
-			throw new IllegalStateException("Cannot give a part to a destroyed block");
+			throw new IllegalStateException("Cannot give parameters to a destroyed block");
 		}
 
-		parts.add(part);
-		initialization.add(part.setup());
-		return part;
+		parts.add(convolution);
+		initialization.add(convolution.setup());
+		return convolution;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Computes the values of every {@link #weight weight} this block created and every part it
-	 * {@link #own owns}, in the order they were added, and then runs the setup of each child
-	 * block.</p>
+	 * <p>Computes the values of every {@link #weight weight} this block created and of the
+	 * convolution parameters it {@link #own owns}, in the order they were added, and then runs the
+	 * setup of each child block.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
@@ -123,8 +123,8 @@ public class WeightedBlock extends SequentialBlock {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also releases the weights this block created and the parts it owns, and forgets how to
-	 * initialize them.</p>
+	 * <p>Also releases the weights this block created and the parameters it owns, and forgets how
+	 * to initialize them.</p>
 	 */
 	@Override
 	public void destroy() {

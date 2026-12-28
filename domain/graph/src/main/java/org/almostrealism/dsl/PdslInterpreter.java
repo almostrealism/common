@@ -945,8 +945,7 @@ public class PdslInterpreter {
 				&& accumStmt.getBody().get(0) instanceof PdslNode.ExpressionStatement) {
 			PdslNode.Expression expr =
 					((PdslNode.ExpressionStatement) accumStmt.getBody().get(0)).getExpression();
-			Object result = evaluateExpression(expr, env);
-			Destroyable.initialize(objectToBlock(result, block.getOutputShape(), env),
+			Destroyable.initialize(stage(expr, env).apply(block.getOutputShape()),
 					accumBlock -> block.accum(accumBlock));
 		} else {
 			Destroyable.initialize(new SequentialBlock(block.getOutputShape()), subBlock -> {
@@ -968,7 +967,7 @@ public class PdslInterpreter {
 								  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy shape = block.getOutputShape();
 		List<PdslNode.Expression> factors = List.of(prodStmt.getLeft(), prodStmt.getRight());
-		Destroyable.<Block>initialize(factors.size(), i -> expressionToBlock(factors.get(i), shape, env),
+		Destroyable.<Block>initialize(factors.size(), i -> stage(factors.get(i), env).apply(shape),
 				parts -> block.product(parts.get(0), parts.get(1)));
 	}
 
@@ -983,7 +982,7 @@ public class PdslInterpreter {
 		if (branches.isEmpty()) {
 			throw new PdslParseException("accum_blocks requires at least one branch body");
 		}
-		Destroyable.<Block>initialize(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+		Destroyable.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
 				parts -> block.accum(parts));
 	}
 
@@ -995,7 +994,7 @@ public class PdslInterpreter {
 										SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		List<PdslNode.Expression> branches = concatStmt.getBlocks();
-		Destroyable.<Block>initialize(branches.size(), i -> expressionToBlock(branches.get(i), inputShape, env),
+		Destroyable.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
 				parts -> block.concat(parts));
 	}
 
@@ -1417,37 +1416,26 @@ public class PdslInterpreter {
 	// ---- Block construction helpers ----
 
 	/**
-	 * Evaluates the expression of a statement that appends one stage to a block or model, and
-	 * returns the factory of that stage. The expression is evaluated here, once; the factory only
-	 * converts its result with {@link #objectToBlock}. What a factory creates is released by the
-	 * container if it does not fit, which a block added directly is not.
+	 * Evaluates an expression that gives a block, and returns the factory of that block for the
+	 * shape where it is placed. An expression is evaluated here, once; the factory only converts
+	 * its result with {@link #objectToBlock}. The body of an inline block is interpreted by the
+	 * factory, because its layers are built for the shape they are placed at. What a factory
+	 * creates is released by the container it is added to if it does not fit, which a block added
+	 * directly is not.
 	 *
-	 * @param expr the expression, giving a block or a block factory
+	 * @param expr the expression, giving a block or a block factory, or an inline block
 	 * @param env  the current variable environment
-	 * @return a factory of the stage for the container's current output shape
+	 * @return a factory of the block for its input shape
 	 */
 	private Function<TraversalPolicy, Block> stage(PdslNode.Expression expr, PdslEnvironment env) {
-		Object result = evaluateExpression(expr, env);
-		return shape -> objectToBlock(result, shape, env);
-	}
-
-	/**
-	 * Evaluates an expression and wraps the result as a {@link Block} with the given input shape.
-	 *
-	 * @param expr       Expression to evaluate (may be an inline block or a named block/factory)
-	 * @param inputShape Input shape for factory-function blocks
-	 * @param env        Current variable environment
-	 * @return The resulting block
-	 */
-	private Block expressionToBlock(PdslNode.Expression expr,
-									TraversalPolicy inputShape, PdslEnvironment env) {
 		if (expr instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inline = (PdslNode.InlineBlock) expr;
-			return Destroyable.initialize(new SequentialBlock(inputShape),
+			return shape -> Destroyable.initialize(new SequentialBlock(shape),
 					subBlock -> interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env)));
 		}
+
 		Object result = evaluateExpression(expr, env);
-		return objectToBlock(result, inputShape, env);
+		return shape -> objectToBlock(result, shape, env);
 	}
 
 	/**

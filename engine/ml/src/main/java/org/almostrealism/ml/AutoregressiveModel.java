@@ -659,33 +659,36 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Builds the per-step input loader for a model whose tokens carry a fixed number of
-	 * attribute values. The embedding is compiled once, with the values as a kernel
-	 * argument, and reused for every token: an embedding built from a token's values as
+	 * Builds an operation that a generation step runs on a fixed number of values known only at
+	 * that step: the attribute values of a token to embed into a model input, or the bounds of the
+	 * tokens the step permits, by which its logits are filtered. The computation is compiled once,
+	 * with the values as a kernel argument, and reused for every step: one built from the values as
 	 * literals would be a different program per distinct token, which is the cost every
 	 * autoregressive model would otherwise pay each step. The compiled operation assigns
-	 * the embedding directly into {@code input}, so no intermediate result is copied
-	 * through the host.
+	 * the result directly into {@code destination}, so no intermediate result is copied
+	 * through the host. The computation may read other collections too, such as an embedding table
+	 * or the output of a compiled model, whose contents are read each time the operation runs.
 	 *
-	 * <p>The loader owns the token-value buffer and the compiled operation it creates, and
-	 * {@link TokenLoader#destroy() destroying} it releases them; {@code input} remains the
+	 * <p>The loader owns the value buffer and the compiled operation it creates, and
+	 * {@link TokenLoader#destroy() destroying} it releases them; {@code destination} remains the
 	 * caller's, and so is the loader: the generator that creates it releases it.</p>
 	 *
-	 * @param <T>       the token type
-	 * @param input     the model input the embedding is written into
-	 * @param values    how many values a token packs
-	 * @param pack      writes a token's values into a collection of {@code values} elements
-	 * @param embedding builds the embedding of the values behind the given producer
-	 * @return a loader that writes a token into {@code input} before a forward pass
+	 * @param <T>         the type a step supplies its values as, such as the token type
+	 * @param destination the collection the result is written into, such as a model input
+	 * @param values      how many values a step packs
+	 * @param pack        writes a step's values into a collection of {@code values} elements
+	 * @param computation builds the result, such as an embedding, from the values behind the given
+	 *                    producer
+	 * @return a loader that computes {@code destination} from the values of a step
 	 */
-	public static <T> TokenLoader<T> tokenLoader(PackedCollection input, int values,
+	public static <T> TokenLoader<T> tokenLoader(PackedCollection destination, int values,
 												 BiConsumer<T, PackedCollection> pack,
-												 Function<Producer<PackedCollection>, Producer<PackedCollection>> embedding) {
+												 Function<Producer<PackedCollection>, Producer<PackedCollection>> computation) {
 		Ops ops = Ops.o();
 		PackedCollection tokenValues = new PackedCollection(values);
-		TraversalPolicy shape = ops.shape(input.getShape().getTotalSize());
-		Runnable load = Process.optimized(ops.a(ops.cp(input.reshape(shape)),
-				ops.c(embedding.apply(ops.cp(tokenValues))).reshape(shape))).get();
+		TraversalPolicy shape = ops.shape(destination.getShape().getTotalSize());
+		Runnable load = Process.optimized(ops.a(ops.cp(destination.reshape(shape)),
+				ops.c(computation.apply(ops.cp(tokenValues))).reshape(shape))).get();
 
 		return new TokenLoader<>() {
 			@Override
@@ -704,10 +707,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Loads tokens into a model input, as created by {@link #tokenLoader}, and releases the
-	 * resources it loads with when destroyed.
+	 * Computes a collection, such as a model input, from the values of one generation step, as
+	 * created by {@link #tokenLoader}, and releases the resources it computes with when destroyed.
 	 *
-	 * @param <T> the token type
+	 * @param <T> the type a step supplies its values as, such as the token type
 	 */
 	public interface TokenLoader<T> extends Consumer<T>, Destroyable {
 	}

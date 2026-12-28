@@ -172,7 +172,10 @@ everywhere opt out by overriding `isMaterializableConstant()` to return `false`:
 (`CollectionConstantComputation`, including zeros) and a bare arithmetic sequence
 (`ArithmeticSequenceComputation`, so its integer values are never rounded by a buffer's precision).
 A projection of one of these that reads nothing else (a repeat, permute or subset, see
-`IndexProjectionProducerComputation`) is as cheap to inline as its input, so it opts out as well.
+`IndexProjectionProducerComputation`) is as cheap to inline as its input, so it opts out as well,
+and so does a reshape of one (`ReshapeProducer`). A comparison (`CollectionComparisonComputation`)
+opts out when all of its inputs do: a large grid that compares the positions of a sequence stays an
+expression of the index instead of becoming a buffer the size of the grid.
 A computation that is zero, such as a repeat of zeros, is never materializable.
 
 **Use Case:** Large precomputed tables (for example a filter response table) read by index.

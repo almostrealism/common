@@ -197,10 +197,10 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * A part given to {@link WeightedBlock#own} is computed by the block's setup, here filters
-	 * {@code g * v / ||v||} with a norm of 5 and a magnitude of 2, and is released with the block,
-	 * while the magnitude and direction it borrows are not. A destroyed block refuses a part, which
-	 * then stays the caller's.
+	 * Parameters given to {@link WeightedBlock#own} are computed by the block's setup, here filters
+	 * {@code g * v / ||v||} with a norm of 5 and a magnitude of 2, and released with the block,
+	 * while the magnitude and direction it borrows are not. A destroyed block refuses
+	 * parameters, which then stay the caller's.
 	 */
 	@Test(timeout = 60000)
 	public void ownedPartIsSetUpAndReleasedWithTheBlock() {

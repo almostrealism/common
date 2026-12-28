@@ -156,8 +156,9 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	 * one length. The effective filters of weight-normalised convolutions belong to the model's
 	 * main chain, a {@link WeightedBlock}, and the buffers the auxiliary inputs are captured into
 	 * are {@link Owned owned} fields of this model; destroying the model releases both, and
-	 * {@link #setup()} computes the filters, reading the weights when it runs. The weights belong to the caller and are not released. When a weight is missing, the
-	 * state allocated before it was read is released.
+	 * {@link #setup()} computes the filters, reading the weights when it runs. The weights belong
+	 * to the caller and are not released. When a weight is missing, the state allocated before it
+	 * was read is released.
 	 *
 	 * @param config  the hyperparameters
 	 * @param weights the weights under the published names
@@ -214,7 +215,7 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 			this.residualFirst = new ConvolutionWeights[stages][blocks][];
 			this.residualSecond = new ConvolutionWeights[stages][blocks][];
 			for (int i = 0; i < stages; i++) {
-				upsample[i] = convolution(ConvolutionWeights.transposed(weights, "dec.ups." + i));
+				upsample[i] = parameters.own(ConvolutionWeights.transposed(weights, "dec.ups." + i));
 				excitation[i] = convolution("dec.noise_convs." + i);
 				for (int j = 0; j < blocks; j++) {
 					String block = "dec.resblocks." + (i * blocks + j) + ".";
@@ -485,26 +486,14 @@ public class SoVitsModel extends Model implements RelativePositionAttentionFeatu
 	}
 
 	/**
-	 * Reads the parameters of one convolution, which this model owns, as
-	 * {@link #convolution(ConvolutionWeights)} describes.
+	 * Reads the parameters of one convolution, which this model's main chain owns: filters they
+	 * create from a weight-normalised form are computed by its setup and released with this model.
 	 *
 	 * @param name the convolution's name in the weights
 	 * @return its parameters
 	 */
 	private ConvolutionWeights convolution(String name) {
-		return convolution(new ConvolutionWeights(weights, name));
-	}
-
-	/**
-	 * Gives the parameters of a convolution this model read to the model's main chain: filters
-	 * they computed from a weight-normalised form are computed by its setup and released with
-	 * this model.
-	 *
-	 * @param conv the parameters, which nothing else holds
-	 * @return {@code conv}
-	 */
-	private ConvolutionWeights convolution(ConvolutionWeights conv) {
-		return parameters.own(conv);
+		return parameters.own(new ConvolutionWeights(weights, name));
 	}
 
 	/**

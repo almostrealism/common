@@ -277,9 +277,29 @@ public class IndicesOfMaxTest extends TestSuiteBase implements AllocationTestFea
 	 */
 	@Test(timeout = 120000)
 	public void embeddedSearchMatchesIsolatedSearch() {
-		int groups = 3;
-		int size = 6;
-		int k = 3;
+		assertEmbeddedMatchesIsolated(3, 6, 3);
+	}
+
+	/**
+	 * The embedded and the isolated search also agree when they choose every position of a group,
+	 * or all but one, so that no slot stays vacant: each group is then sorted, ties in position
+	 * order.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedSearchMatchesIsolatedSearchOfWholeGroup() {
+		assertEmbeddedMatchesIsolated(3, 4, 3);
+		assertEmbeddedMatchesIsolated(3, 4, 4);
+	}
+
+	/**
+	 * Asserts that searches for the {@code k} largest and the {@code k} smallest values of each group
+	 * give the positions a host selection gives, both embedded in a reading kernel and isolated.
+	 *
+	 * @param groups the number of groups
+	 * @param size   the number of values in each group, which hold only three distinct values
+	 * @param k      the number of positions to choose
+	 */
+	private void assertEmbeddedMatchesIsolated(int groups, int size, int k) {
 		PackedCollection values = integers(0, groups * size).multiply(5.0).mod(c(3.0))
 				.reshape(shape(groups, size)).evaluate();
 		PackedCollection negated = cp(values).minus().evaluate();

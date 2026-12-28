@@ -186,6 +186,32 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The tokenizer permits the same track ids for every event type, and permits none of them, nor
+	 * the {@code patch_change} event id, at any other step. The logits filter relies on both: it
+	 * excludes the tracks a filter leaves out of a note, and a forbidden event type, at every step
+	 * of every event.
+	 */
+	@Test(timeout = 10000)
+	public void filteredTokenIdsBelongToOneStepOfEveryEventType() {
+		SkyTntTokenizerV2 tokenizer = new SkyTntTokenizerV2();
+		int[] tracks = tokenizer.getValidTokenIds(3, SkyTntTokenizerV2.EVENT_NOTE);
+		Assert.assertEquals(SkyTntTokenizerV2.TRACK_RANGE, tracks.length);
+
+		for (int type = SkyTntTokenizerV2.EVENT_NOTE; type <= SkyTntTokenizerV2.EVENT_KEY_SIGNATURE; type++) {
+			Assert.assertArrayEquals("tracks of type " + type, tracks, tokenizer.getValidTokenIds(3, type));
+
+			for (int step = 0; step < SkyTntTokenizerV2.MAX_TOKEN_SEQ; step++) {
+				for (int id : tokenizer.getValidTokenIds(step, type)) {
+					String position = "id " + id + " at step " + step + " of type " + type;
+					Assert.assertEquals(position, step == 3,
+							id >= tracks[0] && id <= tracks[tracks.length - 1]);
+					if (step > 0) Assert.assertNotEquals(position, SkyTntTokenizerV2.EVENT_PATCH_CHANGE, id);
+				}
+			}
+		}
+	}
+
+	/**
 	 * The constructor stores the supplied config and builds a tokenizer, both
 	 * reachable through the public accessors without loading real weights.
 	 */
