@@ -347,9 +347,13 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * tightest sound bound. Deriving the bound from the residues of the range
 	 * endpoints alone is unsound, because such a straddling range attains
 	 * {@code 0} at an interior point that is neither endpoint.</p>
+	 *
+	 * <p>A dividend that may be negative is floored rather than truncated, so under a
+	 * positive constant modulus its residue is bounded below by {@code 0} too.</p>
 	 */
 	@Override
 	protected OptionalLong computeLowerBound(KernelStructureContext context) {
+		if (!isPossiblyNegative() && getLeft().isPossiblyNegative()) return OptionalLong.of(0);
 		if (isFP() || getLeft().isPossiblyNegative() || getRight().isPossiblyNegative())
 			return super.computeLowerBound(context);
 
@@ -371,6 +375,19 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		}
 
 		return OptionalLong.of(0);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An integer modulo by a positive constant is never negative, whatever the sign of the
+	 * dividend, since a dividend that may be negative is floored (see
+	 * {@link #intMod(long, long)}).</p>
+	 */
+	@Override
+	protected boolean computePossiblyNegative() {
+		if (!isFP() && getRight().longValue().orElse(0) > 0) return false;
+		return super.computePossiblyNegative();
 	}
 
 	@Override
