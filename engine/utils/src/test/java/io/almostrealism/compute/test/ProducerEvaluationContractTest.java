@@ -107,6 +107,38 @@ public class ProducerEvaluationContractTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Producer#into(Object)} routes through optimization like
+	 * {@link Producer#evaluate(Object...)}, so evaluating into a destination runs the same
+	 * optimized computation as evaluating without one, while {@code get().into(...)} remains
+	 * the unoptimized path.
+	 */
+	@Test(timeout = 60000)
+	public void intoRoutesThroughOptimizationWhileGetIntoDoesNot() {
+		RoutingProducer producer = new RoutingProducer("unoptimized");
+
+		Assert.assertEquals("optimized into out", producer.into("out").evaluate());
+		Assert.assertEquals("unoptimized into out", producer.get().into("out").evaluate());
+	}
+
+	/**
+	 * Evaluating a composite graph whose reduction is read by several consumers into a
+	 * destination writes the reduced values into that destination.
+	 */
+	@Test(timeout = 60000)
+	public void intoWritesCompositeGraphToDestination() {
+		PackedCollection a = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection destination = new PackedCollection(4);
+
+		CollectionProducer sum = cp(a).sum();
+		PackedCollection result = cp(a).multiply(sum).add(sum).into(destination).evaluate();
+
+		for (int i = 0; i < 4; i++) {
+			assertEquals((i + 1) * 10.0 + 10.0, destination.toDouble(i));
+			assertEquals((i + 1) * 10.0 + 10.0, result.toDouble(i));
+		}
+	}
+
+	/**
 	 * A minimal {@link Producer} that is also a {@link Process}, so
 	 * {@link Process#optimized(java.util.function.Supplier)} invokes its
 	 * {@link #optimize(ProcessContext)} method. Its unoptimized {@link #get()} and its
@@ -127,10 +159,25 @@ public class ProducerEvaluationContractTest extends TestSuiteBase {
 			this.tag = tag;
 		}
 
+		/**
+		 * Returns an {@link Evaluable} that evaluates to this producer's tag and, through
+		 * {@link Evaluable#into(Object)}, to the tag followed by the destination, so that the
+		 * routing of {@link Producer#into(Object)} is observable too.
+		 */
 		@Override
 		public Evaluable<String> get() {
 			String value = tag;
-			return args -> value;
+			return new Evaluable<>() {
+				@Override
+				public String evaluate(Object... args) {
+					return value;
+				}
+
+				@Override
+				public Evaluable<String> into(Object destination) {
+					return args -> value + " into " + destination;
+				}
+			};
 		}
 
 		@Override
