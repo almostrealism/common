@@ -17,6 +17,7 @@
 package org.almostrealism.audio.tone.test;
 
 import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.Scale;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.audio.tone.WesternChromaticSystem;
 import org.almostrealism.audio.tone.WesternScales;
@@ -25,10 +26,11 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Covers reading a {@link org.almostrealism.audio.tone.Scale} back as a
+ * Covers reading a {@link Scale} back as a
  * {@link MusicalKey} ({@link MusicalKey#of}), the pitch-class lookup it rests on
- * ({@link org.almostrealism.audio.tone.PitchSystem#pitchClass(int)}), and moving a
- * key by a number of pitch classes ({@link MusicalKey#transposedBy(int)}).
+ * ({@link org.almostrealism.audio.tone.PitchSystem#pitchClass(int)}), moving a
+ * key by a number of pitch classes ({@link MusicalKey#transposedBy(int)}), and
+ * finding the smallest such movement ({@link MusicalKey#nearestTransposition}).
  */
 public class MusicalKeyFromScaleTest extends TestSuiteBase {
 
@@ -67,6 +69,15 @@ public class MusicalKeyFromScaleTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void noScaleIsNoKey() {
 		Assert.assertTrue(MusicalKey.of(null).isEmpty());
+
+		Scale<WesternChromatic> empty = new Scale<>() {
+			@Override
+			public WesternChromatic valueAt(int position) { throw new IndexOutOfBoundsException(position); }
+
+			@Override
+			public int length() { return 0; }
+		};
+		Assert.assertTrue(MusicalKey.of(empty).isEmpty());
 	}
 
 	/**
@@ -92,5 +103,36 @@ public class MusicalKeyFromScaleTest extends TestSuiteBase {
 		Assert.assertEquals(0, aMinor.transposedBy(3).tonicClass());
 		Assert.assertTrue("E minor shares G major's notes",
 				eMinor.sharesPitchClasses(MusicalKey.userSet(WESTERN, 7, WesternScales.majorShape())));
+	}
+
+	/** The nearest transposition is signed, prefers the smaller movement, and goes up on a tie. */
+	@Test(timeout = 10000)
+	public void nearestTranspositionIsTheSmallestMovement() {
+		MusicalKey aMinor = MusicalKey.userSet(WESTERN, 9, WesternScales.minorShape());
+		MusicalKey gMajor = MusicalKey.userSet(WESTERN, 7, WesternScales.majorShape());
+
+		Assert.assertEquals("A minor moves down to E minor, G major's relative", -5,
+				aMinor.nearestTransposition(gMajor::sharesPitchClasses).orElseThrow());
+		Assert.assertEquals("no movement when the condition already holds", 0,
+				aMinor.nearestTransposition(k -> true).orElseThrow());
+		Assert.assertEquals("a tritone is as near up as down", 6,
+				aMinor.nearestTransposition(k -> k.tonicClass() == 3).orElseThrow());
+		Assert.assertEquals("of two that pass, the nearer", -2,
+				aMinor.nearestTransposition(k -> k.tonicClass() == 0 || k.tonicClass() == 7).orElseThrow());
+		Assert.assertTrue("no transposition passes",
+				aMinor.nearestTransposition(k -> false).isEmpty());
+	}
+
+	/** Every pitch class of an odd, non-Western period is reachable, within half of it. */
+	@Test(timeout = 10000)
+	public void nearestTranspositionReachesEveryPitchClass() {
+		FixturePitchSystem other = new FixturePitchSystem(WESTERN.protoNumber() + 41, 19);
+		MusicalKey key = MusicalKey.userSet(other, 4, null);
+		for (int c = 0; c < other.period(); c++) {
+			int tonic = c;
+			int steps = key.nearestTransposition(k -> k.tonicClass() == tonic).orElseThrow();
+			Assert.assertEquals(tonic, key.transposedBy(steps).tonicClass());
+			Assert.assertTrue(Math.abs(steps) <= 9);
+		}
 	}
 }

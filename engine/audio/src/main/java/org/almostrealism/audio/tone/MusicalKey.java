@@ -21,8 +21,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 /**
  * A musical key: a tonic pitch class within a {@link PitchSystem}, a scale shape
@@ -171,6 +174,25 @@ public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scale
 	 */
 	public MusicalKey transposedBy(int steps) {
 		return new MusicalKey(system, Math.floorMod(tonicClass + steps, system.period()), scaleShape, confidence);
+	}
+
+	/**
+	 * Returns the smallest movement, in pitch classes, after which this key
+	 * satisfies {@code condition}: the signed argument of {@link #transposedBy(int)},
+	 * positive for up. Every transposition is considered, nearest first, and of two
+	 * equally near ones the upward one is preferred, so the result is never more
+	 * than half a period in either direction.
+	 *
+	 * @param condition the test a transposed key must pass, for example
+	 *                  {@code other::sharesPitchClasses}
+	 * @return the signed number of pitch classes to move by, or empty when no
+	 *         transposition of this key passes
+	 */
+	public OptionalInt nearestTransposition(Predicate<MusicalKey> condition) {
+		return IntStream.rangeClosed(0, system.period() / 2)
+				.flatMap(steps -> IntStream.of(steps, -steps))
+				.filter(steps -> condition.test(transposedBy(steps)))
+				.findFirst();
 	}
 
 	/**
