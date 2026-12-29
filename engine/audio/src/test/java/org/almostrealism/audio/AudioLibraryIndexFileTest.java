@@ -102,6 +102,35 @@ public class AudioLibraryIndexFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A file rewritten in place since it was indexed is indexed again under the content
+	 * it holds now, and a lookup of what it held before no longer returns it once
+	 * confirmed.
+	 */
+	@Test(timeout = 60000)
+	public void rewrittenFileIsIndexedByItsCurrentContent() throws IOException {
+		File root = Files.createTempDirectory("audio-library-index-test").toRealPath().toFile();
+		root.deleteOnExit();
+
+		AudioLibrary library = new AudioLibrary(root, 44100);
+
+		try {
+			File file = new File(root, "rewritten.wav");
+			Files.write(file.toPath(), "first-content".getBytes());
+			String first = library.indexFile(file);
+			Assert.assertEquals(file, library.confirmedFileFor(first));
+
+			Files.write(file.toPath(), "second-content".getBytes());
+			Assert.assertNull("the old content is not in the library any more", library.confirmedFileFor(first));
+
+			String second = library.indexFile(file);
+			Assert.assertNotEquals("the file was identified by its old content", first, second);
+			Assert.assertEquals(file, library.confirmedFileFor(second));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A lookup limited to the files a caller accepts passes over a copy it does not
 	 * accept, whether the copies are indexed or found by searching the tree, and
 	 * resolves to nothing when no copy is accepted.
