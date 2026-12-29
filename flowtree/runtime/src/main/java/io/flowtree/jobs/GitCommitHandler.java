@@ -281,13 +281,24 @@ class GitCommitHandler implements ConsoleFeatures {
     /**
      * Returns the files a commit must evaluate: those {@code git status}
      * reports as changed and, while a merge is in progress, every file the
-     * merged commit changed since its merge-base with {@code HEAD}.
+     * merged commit changed since its merge-base with {@code HEAD} whose
+     * version in the merged commit differs from its version in {@code HEAD}.
      *
      * <p>The second set matters because {@code git status} compares against
      * {@code HEAD}. A file the merge brought in from the base branch, which the
      * agent then put back to the target branch's version, matches {@code HEAD}
      * and is invisible to it, yet committing it would silently revert the base
      * branch's change inside the merge commit.</p>
+     *
+     * <p>A base change that {@code HEAD} already carries is left out: both sides
+     * hold the same version, so the merge commit cannot revert it, and when
+     * {@code git status} does not list the file either, the commit records it
+     * exactly as {@code HEAD} has it. That includes a file both sides deleted,
+     * for example one the target branch changed and later removed while the
+     * base branch removed it too. Such a file is in none of the working tree,
+     * the index, {@code HEAD} and {@code MERGE_HEAD}, so there is nothing to
+     * stage for it, and offering it to staging would fail the commit over a
+     * path that is already in its intended state.</p>
      *
      * <p>The merged commit is whatever {@code MERGE_HEAD} names, trusted or not:
      * it is the commit the merge commit will record as merged, so its changes
@@ -315,8 +326,9 @@ class GitCommitHandler implements ConsoleFeatures {
             throw new IOException("Could not list the files " + mergedCommit
                     + " changed since its merge-base with HEAD");
         }
+        Set<String> divergent = gitOps.changedPaths("HEAD", mergedCommit);
         Set<String> candidates = new LinkedHashSet<>(changedFiles);
-        candidates.addAll(baseChanges);
+        baseChanges.stream().filter(divergent::contains).forEach(candidates::add);
         return new ArrayList<>(candidates);
     }
 

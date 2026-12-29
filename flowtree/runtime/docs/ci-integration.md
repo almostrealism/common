@@ -1078,6 +1078,8 @@ The `FileStager.evaluateFiles()` method returns a `StagingResult` that classifie
 
 A path absent from the working tree is staged as a deletion with `git rm --cached --ignore-unmatch` (`GitOperations.stage`), because `git add` fails on a path that is also gone from the index, which is what an agent leaves when it resolves a modify/delete conflict with `git rm`. A staging command that fails is recorded as a skip whose reason is the command and git's own message.
 
+While a merge is in progress, the candidates are the paths `git status` lists plus the paths the merged commit changed since its merge-base whose version in `MERGE_HEAD` differs from `HEAD`'s (`GitCommitHandler.stagingCandidates`), so a base change the agent put back to the target branch's version is still evaluated. A base change `HEAD` already carries is not a candidate: both sides agree on it, so the merge commit cannot revert it. That includes a file both sides deleted, which is in none of the working tree, the index, `HEAD` and `MERGE_HEAD` and is therefore already in its intended state; offering it to `GitOperations.stage`, which refuses a path it can find nowhere, would fail the commit for nothing.
+
 #### Merge resolutions the guardrails reject
 
 While a merge of the base branch is in progress, `RepositoryCommitter.restoreRejected` settles every path that was not staged — in the primary repository and in each dependent repository alike, since both are committed through `RepositoryCommitter`:
