@@ -134,6 +134,27 @@ public class GitTamperingDetectorTest extends TestSuiteBase {
     }
 
     /**
+     * Resetting away a commit the harness prepared adds no commit, yet it is
+     * detected, and reverting puts the prepared commit back.
+     */
+    @Test(timeout = 60000)
+    public void discardedPreWorkCommitIsDetectedAndRestored() throws IOException, InterruptedException {
+        work.write("synchronized.txt", "from the base\n");
+        work.commitAll("synchronization the harness made");
+        String prepared = work.git("rev-parse", "HEAD").trim();
+        GitTamperingDetector detector = new GitTamperingDetector(job, TARGET);
+        detector.recordPreWorkState();
+        work.git("reset", "-q", "--hard", "HEAD~1");
+
+        detector.detect();
+        assertTrue(detector.isDetected());
+        assertEquals("HEAD no longer contains the pre-work commit " + prepared + ".",
+                detector.getDescription());
+        detector.revert();
+        assertEquals(prepared, work.git("rev-parse", "HEAD").trim());
+    }
+
+    /**
      * Commits that already exist on {@code origin/<target>} are not the
      * agent's, so a fast-forward to the remote is not flagged.
      */
