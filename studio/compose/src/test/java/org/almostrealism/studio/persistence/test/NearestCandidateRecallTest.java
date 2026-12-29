@@ -20,6 +20,7 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.persist.index.HnswIndex;
@@ -197,13 +198,16 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 	/**
 	 * An index written by a version that pooled whole clips is discarded when the
 	 * store is opened, and is rebuilt from the stored features when the model is
-	 * declared, with no record analysed again.
+	 * declared, with no record analysed again. The prototypes discovered from its
+	 * similarities are discarded with it; those of a current index are kept.
 	 */
 	@Test(timeout = 120000)
 	public void anIndexOfOtherVectorsIsRebuilt() {
 		String model = "m";
 		int sounds = 6;
 		File root = tempDir.resolve("earlier").toFile();
+		PrototypeIndexData prototypes = new PrototypeIndexData(1234L, model,
+				List.of(new PrototypeIndexData.Community("s-0", 0.5, List.of("s-0"))));
 
 		ProtobufWaveDetailsStore earlier = new ProtobufWaveDetailsStore(root);
 		try (PackedCollection silence = new PackedCollection(1, BINS).randnFill()) {
@@ -222,6 +226,8 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 					}
 				}
 			}
+
+			earlier.setPrototypeIndex(prototypes);
 		} finally {
 			earlier.close();
 		}
@@ -229,6 +235,7 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(root);
 		try {
 			Assert.assertEquals("the earlier vectors are gone", 0, reopened.indexedEmbeddingCount());
+			Assert.assertNull("the prototypes found with them are gone", reopened.getPrototypeIndex());
 
 			reopened.setEmbeddingModel(model);
 			Assert.assertEquals("every record is indexed again", sounds, reopened.indexedEmbeddingCount());
@@ -238,6 +245,8 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 						.map(result -> result.identifier()).toList();
 				Assert.assertEquals(List.of("s-" + i), nearest);
 			}
+
+			reopened.setPrototypeIndex(prototypes);
 		} finally {
 			reopened.close();
 		}
@@ -245,6 +254,7 @@ public class NearestCandidateRecallTest extends TestSuiteBase {
 		ProtobufWaveDetailsStore again = new ProtobufWaveDetailsStore(root);
 		try {
 			Assert.assertEquals("a current index is kept", sounds, again.indexedEmbeddingCount());
+			Assert.assertNotNull("its prototypes are kept", again.getPrototypeIndex());
 		} finally {
 			again.close();
 		}

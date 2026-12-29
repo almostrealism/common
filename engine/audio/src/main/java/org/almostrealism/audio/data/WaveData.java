@@ -571,18 +571,17 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Returns the computation that resamples each row of a signal at this audio's rate to the
+	 * Returns the computation that resamples one channel at this audio's rate to the
 	 * given rate, as {@link #resample(int, int)} describes, keeping the first {@code length}
 	 * output frames. Only those frames are computed, so the cost is bounded by {@code length}
 	 * rather than by the length of the signal.
 	 *
-	 * @param signal     the signal, shaped {@code [channels, frames]}
+	 * @param signal     the channel, shaped {@code [1, frames]}
 	 * @param sampleRate the desired sample rate in Hz, other than this audio's
 	 * @param length     the number of output frames, at most the resampled frame count
-	 * @return the resampled signal, shaped {@code [channels, length]}
+	 * @return the resampled channel, shaped {@code [1, length]}
 	 */
 	private CollectionProducer resampled(CollectionProducer signal, int sampleRate, int length) {
-		int channels = shape(signal).length(0);
 		int frames = shape(signal).length(1);
 		int divisor = BigInteger.valueOf(this.sampleRate).gcd(BigInteger.valueOf(sampleRate)).intValue();
 		int advance = this.sampleRate / divisor;
@@ -639,13 +638,10 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		CollectionProducer left = min(floors, last);
 		CollectionProducer right = min(add(floors, c(1.0)), last);
 
-		// Each row reads its own frames of the flattened signal
-		CollectionProducer rows = repeat(length, traverse(1,
-				integers(0, channels).multiply(c(frames)).reshape(channels, 1)));
-		CollectionProducer samples = signal.reshape(shape(channels * frames));
-		CollectionProducer leftValues = c(shape(channels, length), samples, rows.add(repeat(channels, traverse(0, left))));
-		CollectionProducer rightValues = c(shape(channels, length), samples, rows.add(repeat(channels, traverse(0, right))));
-		return leftValues.add(repeat(channels, traverse(0, fraction)).multiply(rightValues.subtract(leftValues)));
+		CollectionProducer samples = signal.reshape(shape(frames));
+		CollectionProducer leftValues = c(shape(length), samples, left);
+		CollectionProducer rightValues = c(shape(length), samples, right);
+		return leftValues.add(fraction.multiply(rightValues.subtract(leftValues))).reshape(shape(1, length));
 	}
 
 	/**
@@ -767,20 +763,28 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 		if (sampleRate == getSampleRate()) {
 			return frames <= maxFrames ? signal : subset(shape(channels, maxFrames), signal, 0, 0);
+		} else if (channels > 1) {
+			// Each channel is converted on its own, so an index is never larger than a source
+			// frame: an index into all of the channels would lose single-precision exactness
+			// that much sooner
+			CollectionProducer[] rows = new CollectionProducer[channels];
+			for (int c = 0; c < channels; c++) {
+				rows[c] = converted(subset(shape(1, frames), signal, c, 0), sampleRate, maxFrames);
+			}
+
+			return concat(shape(channels, shape(rows[0]).length(1)), rows);
 		}
 
 		long needed = (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
 		if (needed < frames) {
 			frames = (int) needed;
-			signal = subset(shape(channels, frames), signal, 0, 0);
+			signal = subset(shape(1, frames), signal, 0, 0);
 		}
 
 		if (sampleRate < getSampleRate()) {
 			CollectionProducer coefficients = lowPassCoefficients(c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
 					getSampleRate(), ANTI_ALIASING_ORDER);
-			// One row of coefficients per channel keeps each channel's window inside its own row
-			signal = c(MultiOrderFilter.create(signal,
-					channels == 1 ? coefficients : repeat(channels, coefficients)));
+			signal = c(MultiOrderFilter.create(signal, coefficients));
 		}
 
 		return resampled(signal, sampleRate,
