@@ -155,6 +155,15 @@ public class LibraryFiles {
 	}
 
 	/**
+	 * Indexes the tree unless a walk of it (by {@link #indexFiles()} or {@link #rescan}) is
+	 * already in the index. A caller that arrives while another is indexing here waits for
+	 * that walk rather than making its own.
+	 */
+	synchronized void ensureIndexed() {
+		if (!index.isComplete()) indexFiles();
+	}
+
+	/**
 	 * Indexes a single file under its content identifier, without walking the tree. The file
 	 * is identified by its current bytes: whatever was cached about its path is forgotten first,
 	 * because a file is indexed this way exactly when new content has just been placed there (a
@@ -167,7 +176,6 @@ public class LibraryFiles {
 	 */
 	String indexFile(File file) {
 		if (file == null) return null;
-
 		FileWaveDataProvider.forgetFile(file);
 		String identifier = new FileWaveDataProvider(file).getIdentifier();
 		if (identifier == null) {

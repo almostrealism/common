@@ -163,7 +163,7 @@ public class SamplePackArchive extends Archive {
 		Path resolved = (destination.isAbsolute() ? destination : libraryRoot.resolve(destination)).normalize();
 		Path confined = confineToRoot(resolved, libraryRoot);
 
-		PackImport extraction = new PackImport(this, library, confined, libraryRoot, originFor(source), limits);
+		PackImport extraction = new PackImport(this, library, confined, originFor(source), limits);
 		return extraction.commit(getPackName(), extraction.run());
 	}
 
@@ -228,9 +228,6 @@ public class SamplePackArchive extends Archive {
 		/** The library this import writes into. */
 		private final AudioLibrary library;
 
-		/** The library root, used to confine dedup hits to files inside it. */
-		private final Path libraryRoot;
-
 		/** The origin recorded on every imported and already-present sample, or {@code null}. */
 		private final SampleOrigin origin;
 
@@ -240,16 +237,14 @@ public class SamplePackArchive extends Archive {
 		 * @param archive     the sample-pack archive
 		 * @param library     the library to import into
 		 * @param destination the resolved destination directory
-		 * @param libraryRoot the library root
 		 * @param origin      the origin to record on each sample, or {@code null}
 		 * @param limits      the safety bounds
 		 */
 		private PackImport(SamplePackArchive archive, AudioLibrary library,
-						   Path destination, Path libraryRoot, SampleOrigin origin,
+						   Path destination, SampleOrigin origin,
 						   ArchiveLimits limits) {
 			super(archive, destination, limits);
 			this.library = library;
-			this.libraryRoot = libraryRoot;
 			this.origin = origin;
 		}
 
@@ -293,41 +288,18 @@ public class SamplePackArchive extends Archive {
 		}
 
 		/**
-		 * Resolves a content identifier to a library file already holding it. The
-		 * library index is built from {@link FileWaveDataProvider}'s path-keyed
-		 * identifier cache, which a file rewritten in place since it was cached
-		 * leaves stale, so an indexed hit is re-indexed from its current bytes
-		 * ({@link AudioLibrary#indexFile(File)} identifies a file by what it holds now)
-		 * before it is trusted. The library tree canonicalizes
-		 * links, so an index entry can name a file outside the library root; such a
-		 * file is never trusted as a dedup hit, and the entry is placed inside the
-		 * library instead.
+		 * Resolves a content identifier to a library file already holding it, as
+		 * {@link AudioLibrary#confirmedFileFor(String)} confirms it: a stale index hit
+		 * is not trusted, and a file outside the library root is never a dedup hit (the
+		 * entry is placed inside the library instead).
 		 *
 		 * @param identity the content identifier
 		 * @return the library file, or {@code null}
 		 */
 		@Override
 		protected Path locateExisting(String identity) {
-			File indexed = library.indexedFileFor(identity);
-			if (indexed != null && indexed.isFile() && isWithinLibrary(indexed.toPath())) {
-				if (identity.equals(library.indexFile(indexed))) return indexed.toPath();
-			}
-			return null;
-		}
-
-		/**
-		 * Returns whether a file's real path, following any links, lies inside the
-		 * library root. A file whose real path cannot be read is treated as outside.
-		 *
-		 * @param file the file to check
-		 * @return true if the file resolves to a location inside the library root
-		 */
-		private boolean isWithinLibrary(Path file) {
-			try {
-				return file.toRealPath().startsWith(libraryRoot.toRealPath());
-			} catch (IOException e) {
-				return false;
-			}
+			File existing = library.confirmedFileFor(identity);
+			return existing == null ? null : existing.toPath();
 		}
 
 		/**
