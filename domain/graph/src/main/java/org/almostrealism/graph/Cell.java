@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -29,6 +30,7 @@ import org.almostrealism.heredity.Cellular;
 import org.almostrealism.heredity.CellularTemporalFactor;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
+import org.almostrealism.lifecycle.SuppliedRunnable;
 
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -210,7 +212,7 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 *
 	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
 	 * resolved for each evaluation instead. Nothing refers to the evaluable of that output
-	 * afterwards, so what it has cached is released as soon as it has been evaluated.</p>
+	 * afterwards, so what it has memoized is released as soon as it has been evaluated.</p>
 	 *
 	 * @return a factor representing this cell's transformation
 	 */
@@ -219,42 +221,18 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			CaptureReceptor<T> capture = new CaptureReceptor<>();
 			setReceptor(capture);
 
-			Supplier<Runnable> operation = push(input);
+			SuppliedRunnable operation = new SuppliedRunnable(push(input));
 			Evaluable<T> result =
 					Optional.ofNullable(capture.getReceipt())
 					.map(Producer::get).orElse(null);
 
-			/** Runs the operation of the cell, and releases what it and its result have cached. */
-			class ResultantEvaluable implements Evaluable<T>, Memoizing {
-				/** The compiled operation, or {@code null} before the first evaluation. */
-				private Runnable compiled;
+			return new CompositeEvaluable<>(args -> {
+				operation.run();
+				if (result != null) return result.evaluate(args);
 
-				/** Returns the operation, compiling it on the first call. */
-				private synchronized Runnable getCompiled() {
-					if (compiled == null) compiled = operation.get();
-					return compiled;
-				}
-
-				@Override
-				public T evaluate(Object... args) {
-					getCompiled().run();
-					Evaluable<T> output = Optional.ofNullable(result).orElseGet(capture.getReceipt()::get);
-
-					try {
-						return output.evaluate(args);
-					} finally {
-						if (output != result) Memoizing.release(output);
-					}
-				}
-
-				@Override
-				public synchronized void releaseCachedValues() {
-					Memoizing.release(compiled);
-					Memoizing.release(result);
-				}
-			}
-
-			return new ResultantEvaluable();
+				Evaluable<T> output = capture.getReceipt().get();
+				return Memoizing.applyOnce(output, o -> o.evaluate(args));
+			}, operation, result);
 		};
 	}
 

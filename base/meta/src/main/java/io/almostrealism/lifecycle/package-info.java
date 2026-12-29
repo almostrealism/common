@@ -35,7 +35,11 @@
  *       without ending their useful life (a weaker relative of {@code Destroyable}).</li>
  * </ul>
  *
- * <p>These interfaces have no external dependencies and form the absolute foundation of
+ * <p>{@link io.almostrealism.lifecycle.SharedResources} builds on {@code Destroyable} for an
+ * owner whose resources are used by others, possibly on other threads: it destroys each one only
+ * when the owner has released it and nobody is still using it.</p>
+ *
+ * <p>These types have no external dependencies and form the absolute foundation of
  * the {@code base/meta} module, which itself has no transitive dependencies on other
  * AR modules.</p>
  */

@@ -17,8 +17,6 @@
 package org.almostrealism.audio.sources.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Memoizing;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.notes.NoteAudioSourceAggregator;
@@ -26,12 +24,14 @@ import org.almostrealism.audio.sources.BufferDetails;
 import org.almostrealism.audio.sources.SummingSourceAggregator;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Stream;
 
 /**
  * Tests that aggregators which combine their sources on the host both compute the expected
@@ -41,42 +41,15 @@ public class SourceAggregatorReleaseTest extends TestSuiteBase {
 	/** The number of frames aggregated. */
 	private static final int FRAMES = 4;
 
-	/** Returns a fixed value and counts how often it is released. */
-	private static class CountingEvaluable implements Evaluable<PackedCollection>, Memoizing {
-		/** The value every evaluation returns. */
-		private final PackedCollection value;
-
-		/** The number of releases requested. */
-		private final AtomicInteger releases;
-
-		/**
-		 * Creates the evaluable.
-		 *
-		 * @param value    the value every evaluation returns
-		 * @param releases counts the releases requested
-		 */
-		private CountingEvaluable(PackedCollection value, AtomicInteger releases) {
-			this.value = value;
-			this.releases = releases;
-		}
-
-		@Override
-		public PackedCollection evaluate(Object... args) { return value; }
-
-		@Override
-		public void releaseCachedValues() { releases.incrementAndGet(); }
-	}
-
 	/**
-	 * Creates a source with a known shape and value.
+	 * Creates a source with a known shape.
 	 *
-	 * @param releases counts the releases that reach the source
-	 * @param value    the audio of the source
+	 * @param audio evaluates to the audio of the source, and counts the releases that reach it
 	 * @return the source
 	 */
-	private Producer<PackedCollection> source(AtomicInteger releases, PackedCollection value) {
-		TraversalPolicy shape = shape(value.getMemLength());
-		Producer<PackedCollection> input = () -> new CountingEvaluable(value, releases);
+	private Producer<PackedCollection> source(ReleaseCountingEvaluable<PackedCollection> audio) {
+		TraversalPolicy shape = shape(audio.evaluate().getMemLength());
+		Producer<PackedCollection> input = () -> audio;
 		Function<PackedCollection[], Function<Object[], PackedCollection>> first = in -> args -> in[0];
 		return new DynamicCollectionProducer(shape, first, false, true, input);
 	}
@@ -84,16 +57,16 @@ public class SourceAggregatorReleaseTest extends TestSuiteBase {
 	/** Summed sources, one shorter than the buffer, are added frame by frame and each released once. */
 	@Test(timeout = 60000)
 	public void summedSourcesAreReleased() {
-		AtomicInteger a = new AtomicInteger();
-		AtomicInteger b = new AtomicInteger();
+		ReleaseCountingEvaluable<PackedCollection> a = new ReleaseCountingEvaluable<>(pack(1.0, 2.0, 3.0, 4.0));
+		ReleaseCountingEvaluable<PackedCollection> b = new ReleaseCountingEvaluable<>(pack(10.0, 20.0));
 
 		PackedCollection result = new SummingSourceAggregator().aggregate(
 				new BufferDetails(OutputLine.sampleRate, FRAMES), null, null,
-				source(a, pack(1.0, 2.0, 3.0, 4.0)), source(b, pack(10.0, 20.0))).evaluate();
+				source(a), source(b)).evaluate();
 
 		assertFrames(result, 11.0, 22.0, 3.0, 4.0);
-		Assert.assertEquals(1, a.get());
-		Assert.assertEquals(1, b.get());
+		Assert.assertEquals(1, a.getReleaseCount());
+		Assert.assertEquals(1, b.getReleaseCount());
 	}
 
 	/** A sum of no sources is silence. */
@@ -108,19 +81,20 @@ public class SourceAggregatorReleaseTest extends TestSuiteBase {
 	/** The selecting aggregator releases the choice, and the sources of the candidates. */
 	@Test(timeout = 120000)
 	public void selectedAggregationIsReleased() {
-		AtomicInteger choice = new AtomicInteger();
-		AtomicInteger sources = new AtomicInteger();
+		ReleaseCountingEvaluable<PackedCollection> choice = new ReleaseCountingEvaluable<>(pack(0.0));
+		List<ReleaseCountingEvaluable<PackedCollection>> sources = Stream.of(
+				pack(1.0, 1.0, 1.0, 1.0), pack(2.0, 2.0, 2.0, 2.0), pack(3.0, 3.0, 3.0, 3.0))
+				.map(audio -> new ReleaseCountingEvaluable<PackedCollection>(audio)).toList();
 
 		PackedCollection result = new NoteAudioSourceAggregator()
-				.getAggregator(source(choice, pack(0.0)))
+				.getAggregator(source(choice))
 				.aggregate(new BufferDetails(OutputLine.sampleRate, FRAMES), null, null,
-						source(sources, pack(1.0, 1.0, 1.0, 1.0)),
-						source(sources, pack(2.0, 2.0, 2.0, 2.0)),
-						source(sources, pack(3.0, 3.0, 3.0, 3.0))).evaluate();
+						source(sources.get(0)), source(sources.get(1)), source(sources.get(2))).evaluate();
 
 		assertFrames(result, 6.0, 6.0, 6.0, 6.0);
-		Assert.assertEquals(1, choice.get());
-		Assert.assertTrue("the sources must be released", sources.get() >= 3);
+		Assert.assertEquals(1, choice.getReleaseCount());
+		sources.forEach(audio ->
+				Assert.assertTrue("every source must be released", audio.getReleaseCount() >= 1));
 	}
 
 	/**

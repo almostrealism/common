@@ -18,9 +18,9 @@ package org.almostrealism.hardware;
 
 import io.almostrealism.code.ComputableParallelProcess;
 import io.almostrealism.compute.Process;
-import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
@@ -364,7 +364,6 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	 *   <li><strong>createDestination(size):</strong> Uses destination factory if provided</li>
 	 *   <li><strong>into(destination):</strong> Creates {@link DestinationEvaluable} for writing to banks</li>
 	 *   <li><strong>evaluate(args):</strong> Delegates to the wrapped function</li>
-	 *   <li><strong>releaseCachedValues():</strong> Releases what the wrapped function has cached</li>
 	 * </ul>
 	 *
 	 * @return An evaluable that can create destinations and write to target memory
@@ -373,8 +372,16 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 	public Evaluable<T> get() {
 		Evaluable<T> e = super.get();
 
-		/** Evaluates the wrapped function, allocating destinations with this producer's factories. */
-		class MemoryDataEvaluable implements Evaluable<T>, Memoizing {
+		return new CompositeEvaluable<T>(args -> {
+			T result = e.evaluate(args);
+
+			if (count.isPresent() && result != null && result.getMemLength() < count.getAsLong()) {
+				throw new IllegalArgumentException("Supplied memory has " +
+						result.getMemLength() + " elements, but " + count.getAsLong() + " are required");
+			}
+
+			return result;
+		}, e) {
 			@Override
 			public Multiple<T> createDestination(int size) {
 				if (destination == null) {
@@ -388,24 +395,7 @@ public class DynamicProducerForMemoryData<T extends MemoryData> extends DynamicP
 			public Evaluable<T> into(Object destination) {
 				return new DestinationEvaluable(e, (MemoryBank) destination);
 			}
-
-			@Override
-			public T evaluate(Object... args) {
-				T result = e.evaluate(args);
-
-				if (count.isPresent() && result != null && result.getMemLength() < count.getAsLong()) {
-					throw new IllegalArgumentException("Supplied memory has " +
-							result.getMemLength() + " elements, but " + count.getAsLong() + " are required");
-				}
-
-				return result;
-			}
-
-			@Override
-			public void releaseCachedValues() { Memoizing.release(e); }
-		}
-
-		return new MemoryDataEvaluable();
+		};
 	}
 
 	/**

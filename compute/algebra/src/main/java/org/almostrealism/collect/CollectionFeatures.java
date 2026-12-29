@@ -590,7 +590,7 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * compiled program instead of poisoning their enclosing scope's signature.</p>
 	 *
 	 * <p>A gather of a single value is evaluated on the host. Both inputs are resolved on the
-	 * first evaluation, and what their evaluables cache is released with the gather's own.</p>
+	 * first evaluation, and what their evaluables memoize is released with the gather's own.</p>
 	 *
 	 * @param shape the output shape
 	 * @param collection the collection to read values from

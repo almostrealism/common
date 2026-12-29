@@ -671,12 +671,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 	/**
 	 * Releases the values of constant arguments that this operation's
-	 * {@link ProcessDetailsFactory} evaluated and cached, which nothing else would release
+	 * {@link ProcessDetailsFactory} evaluated and memoized, which nothing else would release
 	 * before this operation is destroyed; see {@link ProcessDetailsFactory#releaseConstants()}.
 	 * The operation remains usable, and its next invocation evaluates them again.
 	 */
 	@Override
-	public void releaseCachedValues() {
+	public void releaseMemoized() {
 		ProcessDetailsFactory factory = detailsFactory;
 		if (factory != null) factory.releaseConstants();
 	}

@@ -18,6 +18,7 @@
  * <ul>
  *   <li>{@link Producer} - Computation factory (Supplier of Evaluable)</li>
  *   <li>{@link Evaluable} - Direct computation execution</li>
+ *   <li>{@link CompositeEvaluable} - Evaluable defined by a function and the objects it uses</li>
  *   <li>{@link Tree} - Tree traversal and analysis</li>
  *   <li>{@link Countable} - Parallelism count specification</li>
  *   <li>{@link Composition} - Combines two Producers</li>

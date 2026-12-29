@@ -17,7 +17,7 @@
 package org.almostrealism.color.computations;
 
 import io.almostrealism.code.AdaptProducer;
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
@@ -58,20 +58,9 @@ public class AdaptProducerRGB extends AdaptProducer<PackedCollection> {
 	public Evaluable<PackedCollection> get() {
 		Evaluable<PackedCollection> e = super.get();
 
-		/** Evaluates the adapted producer, allocating destinations as {@link RGB} banks. */
-		class RGBEvaluable implements Evaluable<PackedCollection>, Memoizing {
+		return new CompositeEvaluable<>(e::evaluate, e) {
 			@Override
 			public MemoryBank<PackedCollection> createDestination(int size) { return (MemoryBank) RGB.bank(size); }
-
-			@Override
-			public PackedCollection evaluate(Object... arguments) {
-				return e.evaluate(arguments);
-			}
-
-			@Override
-			public void releaseCachedValues() { Memoizing.release(e); }
-		}
-
-		return new RGBEvaluable();
+		};
 	}
 }

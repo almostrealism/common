@@ -685,9 +685,9 @@ public class HardwareEvaluable<T> implements
 	 * kernel evaluable that has been created; none is created for the purpose.</p>
 	 */
 	@Override
-	public void releaseCachedValues() {
-		Memoizing.release(shortCircuit);
-		kernel.forEachAvailable(Memoizing::release);
+	public void releaseMemoized() {
+		Memoizing.releaseMemoized(shortCircuit);
+		kernel.forEachAvailable(evaluable -> Memoizing.releaseMemoized(evaluable));
 	}
 
 	@Override

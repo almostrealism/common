@@ -20,6 +20,8 @@ import io.almostrealism.code.ProducerArgumentReference;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.lifecycle.SharedResources;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
@@ -328,10 +330,19 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * The values of constant arguments this factory evaluated for the {@link #enableConstantCache
 	 * constant cache}, which it owns. A value can be carried over only while the {@link #prepared}
 	 * snapshot holds it: {@link #reset()}, {@link #setEvaluator}, {@link #releaseConstants()} and
-	 * {@link #destroy()} each supersede it and {@link CachedConstants#release() release} every
-	 * value, which is destroyed once no invocation that bound it is still in flight.
+	 * {@link #destroy()} each supersede it and {@link SharedResources#release() release} every
+	 * value, which is destroyed once no invocation that bound it is still in flight. Each such
+	 * invocation is a {@link SharedResources.Reader reader}, possibly an asynchronous kernel that
+	 * has not finished.
+	 *
+	 * <p>This decides when the owner of a value may destroy it. {@link
+	 * org.almostrealism.hardware.mem.KernelMemoryGuard} answers a different question: when a memory
+	 * provider may release a native block that has already been given up, by a destroy or by garbage
+	 * collection. It protects only memory that resolves to a native block, and it keeps that block
+	 * rather than the {@link MemoryData} the invocation has bound, which a destroy empties at once
+	 * and which the kernel's arguments are still prepared from.</p>
 	 */
-	private final CachedConstants constants = new CachedConstants();
+	private final SharedResources<MemoryData> constants = new SharedResources<>(MemoryData::isDestroyed);
 
 	/**
 	 * Constructs a factory for producing {@link AcceleratedProcessDetails} instances, treating
@@ -444,7 +455,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@code existing}, normally the most recently {@link #prepared} one. {@code existing} is
 	 * reused when it matches them, and otherwise supplies the evaluables and constant values the
 	 * new snapshot carries over. A carried constant value that this factory no longer
-	 * {@link CachedConstants#holds holds}, because a release has superseded it, is evaluated again.
+	 * {@link SharedResources#holds holds}, because a release has superseded it, is evaluated again.
 	 *
 	 * <p>The snapshot is built entirely in local state and only published to
 	 * {@link #prepared} once every argument slot has been resolved. A failure
@@ -892,16 +903,16 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * downstream consumer.</p>
 	 *
 	 * <p>The constant values the snapshot binds are kept from being destroyed until the
-	 * invocation finishes (see {@link CachedConstants}): the invocation {@link
-	 * CachedConstants#begin() begins} before anything is bound, {@link
-	 * CachedConstants.Invocation#bind binds} the values of the snapshot it settles on, and is
+	 * invocation finishes (see {@link SharedResources}): its {@link SharedResources.Reader reader}
+	 * {@link SharedResources#begin() begins} before anything is bound, {@link
+	 * SharedResources.Reader#bind binds} the values of the snapshot it settles on, and is
 	 * then {@link AcceleratedProcessDetails#readConstants owned} by the details, which end it
 	 * when their completion settles or when their dispatch will never be issued; a construction
 	 * that fails ends it at once. A snapshot whose values were
 	 * {@link #releaseConstants() released}, or that holds a value a release destroyed before
 	 * the invocation began, is prepared again once, from its evaluables; nothing the new
 	 * preparation evaluates can be released before the invocation ends. A value destroyed by
-	 * anything other than a release is reported (see {@link CachedConstants#holdsAll}), and
+	 * anything other than a release is reported (see {@link SharedResources#holdsAll}), and
 	 * {@link #evaluateConstant} keeps every value it evaluates out of any {@link Heap} stage.</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
@@ -914,15 +925,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			return construct(prepared, null, dependsOn);
 		}
 
-		CachedConstants.Invocation invocation = constants.begin();
+		SharedResources<MemoryData>.Reader constantReader = constants.begin();
 
 		try {
 			PreparedArguments bound = prepared.isComplete() && constants.holdsAll(prepared.getConstants())
 					? prepared : prepare(prepared.withoutConstants(), prepared.output, prepared.args);
-			invocation.bind(bound.getConstants());
-			return construct(bound, invocation, dependsOn);
+			constantReader.bind(bound.getConstants());
+			return construct(bound, constantReader, dependsOn);
 		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, invocation::end);
+			Try.runAfterFailure(e, constantReader::end);
 			throw e;
 		}
 	}
@@ -932,15 +943,15 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * invocation holds; the body of {@link #construct(PreparedArguments, Semaphore)}.
 	 *
 	 * @param prepared the argument snapshot to construct from
-	 * @param invocation the invocation begun with {@link CachedConstants#begin()} and bound to
-	 *                   the snapshot's constant values, which the details take ownership of,
-	 *                   or {@code null} when the snapshot binds no constant value
+	 * @param constantReader the reader begun with {@link SharedResources#begin()} and bound to
+	 *                       the snapshot's constant values, which the details take ownership of,
+	 *                       or {@code null} when the snapshot binds no constant value
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
 	 */
 	private AcceleratedProcessDetails construct(PreparedArguments prepared,
-												CachedConstants.Invocation invocation,
+												SharedResources<MemoryData>.Reader constantReader,
 												Semaphore dependsOn) {
 		Evaluable kernelArgEvaluables[] = prepared.kernelArgEvaluables;
 		MemoryData kernelArgs[] = new MemoryData[arguments.size()];
@@ -957,7 +968,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
 											outputArgIndex, outputOffset, replacements.get(), executor);
 
-		if (invocation != null) details.readConstants(invocation);
+		if (constantReader != null) details.readConstants(constantReader);
 
 		// First pass: determine which arguments are evaluated ahead of dispatch
 		boolean[] evaluateAhead = new boolean[arguments.size()];
@@ -1308,19 +1319,18 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Releases the values of constant arguments this factory evaluated and cached, so that the
+	 * Releases the values of constant arguments this factory evaluated and memoized, so that the
 	 * next invocation evaluates them again. The prepared snapshot is replaced by one that keeps
 	 * the {@link Evaluable} of every argument, so nothing is resolved or compiled again; only
-	 * the constant values are. The argument evaluables that are
-	 * {@link io.almostrealism.lifecycle.Memoizing}, constant or not, are asked to
-	 * {@link io.almostrealism.lifecycle.Memoizing#releaseCachedValues() release} what they
-	 * cached in turn, since this factory is what evaluated them. The output and the other arguments of
-	 * an invocation are not owned by this factory and are left alone.
+	 * the constant values are. The argument evaluables that are {@link Memoizing}, constant or
+	 * not, are asked to {@link Memoizing#releaseMemoized() release} what they memoized in turn,
+	 * since this factory is what evaluated them. The output and the other arguments of an
+	 * invocation are not owned by this factory and are left alone.
 	 *
 	 * <p>Called after a single evaluation of the owning operation (see
 	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}). It may run while another
 	 * invocation of the operation is in progress, on any thread: the values that invocation bound
-	 * are destroyed only once it has finished (see {@link CachedConstants}).</p>
+	 * are destroyed only once it has finished (see {@link SharedResources}).</p>
 	 */
 	public void releaseConstants() {
 		PreparedArguments current = prepared;

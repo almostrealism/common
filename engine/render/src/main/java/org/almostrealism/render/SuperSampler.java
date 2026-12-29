@@ -18,7 +18,7 @@ package org.almostrealism.render;
 
 import org.almostrealism.collect.CollectionFeatures;
 
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
@@ -108,32 +108,28 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 				ev[i][j] = samples[i][j].get();
 			}));
 
-		/** Averages the samples, and releases what their evaluables have cached. */
-		class SampleEvaluable implements Evaluable<PackedCollection>, Memoizing {
-			@Override
-			public PackedCollection evaluate(Object... args) {
-				Pair pos = (Pair) args[0];
+		return new CompositeEvaluable<>(args -> {
+			Pair pos = (Pair) args[0];
 
-				RGB c = new RGB(0.0, 0.0, 0.0);
+			RGB c = new RGB(0.0, 0.0, 0.0);
 
-				for (int i = 0; i < ev.length; i++) {
-					j:
-					for (int j = 0; j < ev[i].length; j++) {
-						double r = pos.getX() + ((double) i / (double) ev.length);
-						double q = pos.getY() + ((double) j / (double) ev[i].length);
+			for (int i = 0; i < ev.length; i++) {
+				j:
+				for (int j = 0; j < ev[i].length; j++) {
+					double r = pos.getX() + ((double) i / (double) ev.length);
+					double q = pos.getY() + ((double) j / (double) ev[i].length);
 
-						PackedCollection result = ev[i][j].evaluate(new Pair(r, q));
-						if (result == null) continue j;
+					PackedCollection result = ev[i][j].evaluate(new Pair(r, q));
+					if (result == null) continue j;
 
-						RGB rgb = RGB.of(result);
-						rgb.multiplyBy(scale);
-						c.addTo(rgb);
-					}
+					RGB rgb = RGB.of(result);
+					rgb.multiplyBy(scale);
+					c.addTo(rgb);
 				}
-
-				return c;
 			}
 
+			return c;
+		}, Stream.of(ev).flatMap(Stream::of).toArray()) {
 			@Override
 			public Evaluable into(Object destination) {
 				return args -> {
@@ -172,13 +168,6 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 					return destination;
 				};
 			}
-
-			@Override
-			public void releaseCachedValues() {
-				Stream.of(ev).flatMap(Stream::of).forEach(Memoizing::release);
-			}
-		}
-
-		return new SampleEvaluable();
+		};
 	}
 }

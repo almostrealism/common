@@ -17,7 +17,6 @@
 package io.almostrealism.relation;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Memoizing;
 
@@ -126,15 +125,15 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * guaranteed to be identical to the unoptimized path.</p>
 	 *
 	 * <p>This is a single evaluation: once the result has been produced, if the evaluable is
-	 * {@link Memoizing}, the {@link Memoizing#releaseCachedValues() values it cached} for later
-	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
-	 * would release them. The result itself is not released. For repeated evaluations, hold
+	 * {@link Memoizing}, what it {@link Memoizing#releaseMemoized() memoized} for later
+	 * evaluations, such as constant arguments it evaluated, is released, since nothing else
+	 * would release it. The result itself is not released. For repeated evaluations, hold
 	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
-	 * keeps those values and avoids optimizing on each call. That evaluable may be the same one
-	 * this method uses; an evaluation of it in progress on another thread keeps the values it
-	 * is reading until it finishes, and its next evaluation computes them again.</p>
+	 * keeps what it memoized and avoids optimizing on each call. That evaluable may be the same
+	 * one this method uses; an evaluation of it in progress on another thread keeps what it is
+	 * reading until it finishes, and its next evaluation computes it again.</p>
 	 *
-	 * <p>The cached values are also released when the evaluation fails. That failure is always
+	 * <p>What was memoized is also released when the evaluation fails. That failure is always
 	 * the one thrown; a failure of the release is attached to it as suppressed.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
@@ -144,19 +143,7 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * @see #evaluateExplicit(Object...)
 	 */
 	default T evaluate(Object... args) {
-		Evaluable<? extends T> evaluable = Process.optimized(this).get();
-
-		T result;
-
-		try {
-			result = evaluable.evaluate(args);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Memoizing.release(evaluable));
-			throw e;
-		}
-
-		Memoizing.release(evaluable);
-		return result;
+		return Memoizing.applyOnce(Process.optimized(this).get(), evaluable -> evaluable.evaluate(args));
 	}
 
 	/**

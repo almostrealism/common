@@ -17,7 +17,7 @@
 package org.almostrealism.audio.notes;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Weighted collection of {@link SourceAggregator} instances that enables dynamic
@@ -96,33 +97,21 @@ public class NoteAudioSourceAggregator implements CodeFeatures {
 					.map(Supplier::get)
 					.collect(Collectors.toUnmodifiableList());
 
-			/** Evaluates the selected aggregation, and releases what every candidate has cached. */
-			class SelectionEvaluable implements Evaluable<PackedCollection>, Memoizing {
-				@Override
-				public PackedCollection evaluate(Object... args) {
-					double pos = c.evaluate(args).toDouble() * getTotalWeight();
+			return new CompositeEvaluable<>(args -> {
+				double pos = c.evaluate(args).toDouble() * getTotalWeight();
 
-					double cutoff = 0.0;
+				double cutoff = 0.0;
 
-					for (int i = 0; i < evals.size(); i++) {
-						cutoff += aggregators.get(i).getWeight();
+				for (int i = 0; i < evals.size(); i++) {
+					cutoff += aggregators.get(i).getWeight();
 
-						if (pos < cutoff) {
-							return evals.get(i).evaluate(args);
-						}
+					if (pos < cutoff) {
+						return evals.get(i).evaluate(args);
 					}
-
-					throw new IllegalArgumentException();
 				}
 
-				@Override
-				public void releaseCachedValues() {
-					Memoizing.release(c);
-					evals.forEach(Memoizing::release);
-				}
-			}
-
-			return new SelectionEvaluable();
+				throw new IllegalArgumentException();
+			}, Stream.concat(Stream.of(c), evals.stream()).toArray());
 		};
 	}
 

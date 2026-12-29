@@ -194,9 +194,9 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	 * buffer, which holds a result, is left alone.</p>
 	 */
 	@Override
-	public synchronized void releaseCachedValues() {
-		Memoizing.release(stages);
-		Memoizing.release(copy);
+	public synchronized void releaseMemoized() {
+		Memoizing.releaseMemoized(stages);
+		Memoizing.releaseMemoized(copy);
 	}
 
 	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */

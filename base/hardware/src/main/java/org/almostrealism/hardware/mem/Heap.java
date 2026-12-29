@@ -18,6 +18,7 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.OperationAdapter;
+import io.almostrealism.error.ThrowingSupplier;
 import io.almostrealism.error.Try;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.lifecycle.Destroyable;
@@ -128,7 +129,7 @@ import java.util.stream.Stream;
  * <p>A stage also refers weakly to every {@link Memoizing} object registered through
  * {@link #addMemoizing(Memoizing)}, which includes each compiled evaluable created within it.
  * The stage does not own these: whoever holds one may keep using it after the stage exits. It
- * only {@link Memoizing#releaseCachedValues() releases} what they have cached, so that the
+ * only {@link Memoizing#releaseMemoized() releases} what they have memoized, so that the
  * constants of operations compiled for staged work do not outlive the stage.</p>
  *
  * <p>All of the static registration methods ({@link #addOperation}, {@link #addCompiled},
@@ -457,33 +458,15 @@ public class Heap {
 	 * @return the value produced by the work
 	 * @throws E if the work throws it
 	 */
-	private static <T, E extends Exception> T withDefault(Heap heap, DefaultHeapWork<T, E> work) throws E {
+	private static <T, E extends Exception> T withDefault(Heap heap, ThrowingSupplier<T, E> work) throws E {
 		Heap old = defaultHeap.get();
 		defaultHeap.set(heap);
 
 		try {
-			return work.call();
+			return work.get();
 		} finally {
 			defaultHeap.set(old);
 		}
-	}
-
-	/**
-	 * Work evaluated by {@link #withDefault}, which may throw the checked exception {@code E}:
-	 * {@link Supplier} work throws none, and {@link Callable} work throws {@link Exception}.
-	 *
-	 * @param <T> the return type of the work
-	 * @param <E> the checked exception the work may throw
-	 */
-	@FunctionalInterface
-	private interface DefaultHeapWork<T, E extends Exception> {
-		/**
-		 * Performs the work.
-		 *
-		 * @return the result
-		 * @throws E if the work fails with it
-		 */
-		T call() throws E;
 	}
 
 	/**
@@ -891,7 +874,7 @@ public class Heap {
 	 * </ul>
 	 *
 	 * <p>It also refers weakly to the {@link #memoizing} objects created within the stage, whose
-	 * cached results are released, before anything is destroyed, without ending their use.</p>
+	 * memoized results are released, before anything is destroyed, without ending their use.</p>
 	 *
 	 * <h3>Destruction Order</h3>
 	 *
@@ -974,15 +957,14 @@ public class Heap {
 		}
 
 		/**
-		 * Releases what the {@link #memoizing} objects have cached, then destroys the tracked
+		 * Releases what the {@link #memoizing} objects have memoized, then destroys the tracked
 		 * resources. A failure releasing one does not prevent the release of the others.
 		 */
 		@Override
 		public void destroy() {
-			List<Runnable> releases = new ArrayList<>();
-			memoizing.forEach(m -> releases.add(m::releaseCachedValues));
+			List<Memoizing> released = new ArrayList<>(memoizing);
 			memoizing.clear();
-			Try.runAll(releases, Destroyable.super::destroy);
+			Try.runAll(List.of(() -> Memoizing.releaseMemoized(released)), Destroyable.super::destroy);
 		}
 	}
 
@@ -1155,8 +1137,8 @@ public class Heap {
 	}
 
 	/**
-	 * Registers an object that caches results with the current heap stage, which releases what it
-	 * has cached when the stage is destroyed.
+	 * Registers an object that memoizes results with the current heap stage, which releases what
+	 * it has memoized when the stage is destroyed.
 	 *
 	 * <p>Unlike {@link #addCompiled(OperationAdapter)} and {@link #addCreatedMemory(MemoryData)},
 	 * this does not make the stage the owner of the object. It is referred to weakly, it is never
@@ -1172,7 +1154,7 @@ public class Heap {
 	 * this method is a no-op and simply returns the object unchanged.</p>
 	 *
 	 * @param <T> the type of the object
-	 * @param memoizing the object whose cached results to release
+	 * @param memoizing the object whose memoized results to release
 	 * @return the same object, for use in fluent/chaining patterns
 	 */
 	public static <T extends Memoizing> T addMemoizing(T memoizing) {

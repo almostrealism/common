@@ -16,8 +16,6 @@
 
 package io.almostrealism.relation;
 
-import io.almostrealism.lifecycle.Memoizing;
-
 import java.util.function.Function;
 
 /**
@@ -73,13 +71,23 @@ public class DynamicProducer<T> implements Producer<T> {
 	}
 
 	/**
-	 * Returns an {@link Evaluable} that applies the wrapped function. When the function is
-	 * {@link Memoizing}, releasing the evaluable releases what the function has cached.
+	 * Returns an {@link Evaluable} that applies the wrapped function.
 	 *
 	 * @return an evaluable that delegates to the wrapped function
 	 */
 	@Override
-	public Evaluable<T> get() { return new FunctionEvaluable<>(getFunction()); }
+	public Evaluable<T> get() { return getFunctionEvaluable(); }
+
+	/**
+	 * Returns an {@link Evaluable} that computes the value of this producer and does nothing
+	 * else, which {@link #get()} may extend with other capabilities. By default it applies the
+	 * {@link #getFunction() function}. A subclass that evaluates other producers to compute the
+	 * value overrides this to return a {@link CompositeEvaluable} of their evaluables, which a
+	 * function could not make known.
+	 *
+	 * @return an evaluable of this producer's value
+	 */
+	protected Evaluable<T> getFunctionEvaluable() { return getFunction()::apply; }
 
 	/**
 	 * Returns the wrapped function, or a throwing function if none was provided.
@@ -94,32 +102,5 @@ public class DynamicProducer<T> implements Producer<T> {
 		}
 
 		return function;
-	}
-
-	/**
-	 * Applies a function to the arguments of each evaluation. A subclass whose {@link #get()}
-	 * evaluates its {@link #getFunction() function} directly uses this rather than constructing
-	 * another producer to obtain one.
-	 *
-	 * @param <T> the type of the result
-	 */
-	protected static class FunctionEvaluable<T> implements Evaluable<T>, Memoizing {
-		/** The function to apply. */
-		private final Function<Object[], T> function;
-
-		/**
-		 * Creates an evaluable that applies {@code function}.
-		 *
-		 * @param function the function to apply
-		 */
-		public FunctionEvaluable(Function<Object[], T> function) {
-			this.function = function;
-		}
-
-		@Override
-		public T evaluate(Object... args) { return function.apply(args); }
-
-		@Override
-		public void releaseCachedValues() { Memoizing.release(function); }
 	}
 }

@@ -306,6 +306,27 @@ public interface Lifecycle {
 }
 ```
 
+### Memoizing
+
+```java
+public interface Memoizing {
+    // Release results kept only to skip later work; the object remains usable
+    void releaseMemoized();
+
+    // Release an object, or every element of a group, that may or may not memoize
+    static <T> T releaseMemoized(T target);
+    static <T> int releaseMemoized(Iterable<T> targets);
+
+    // Make one request of an object, then release what it memoized
+    static <T, R> R applyOnce(T target, Function<? super T, ? extends R> request);
+}
+```
+
+### SharedResources
+
+Holds `Destroyable` resources that readers on any thread may be using. `release()` retires them,
+and each is destroyed when the last `Reader` using it ends.
+
 ## Common Patterns
 
 ### Pattern 1: Resource Management with Destroyable

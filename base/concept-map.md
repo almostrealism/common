@@ -47,11 +47,11 @@ meta ──┤             ├─ code ─┬─ collect ── hardware
 
 - **`meta`** is the absolute floor — zero external dependencies. It names the contracts the
   rest of the framework leans on: identity and naming (`Named`, `Nameable`), lifecycle
-  (`Destroyable`, `Lifecycle`, `Setup`), signature-based identity (`Signature`), and indexed
+  (`Destroyable`, `Lifecycle`, `Setup`, `Memoizing`, `SharedResources`), signature-based identity (`Signature`), and indexed
   access (`Multiple`, `Plural`).
 - **`io`** adds diagnostics on top of `meta`: hierarchical `Console` logging, `TimingMetric`
-  and `DistributionMetric`, the alert system, and lazy initialization (`SuppliedValue`). Every
-  layer uses it for output.
+  and `DistributionMetric`, the alert system, and lazy initialization (`SuppliedValue`,
+  `SuppliedRunnable`). Every layer uses it for output.
 - **`relation`** adds the *computational model* on top of `meta` (not `io`): the `Producer`/`Evaluable`
   two-phase split, `Countable` for kernel sizing, the `Process` tree and its optimization
   (`ProcessContext`, `ParallelismTargetOptimization`, `IsolatedProcess`), and composition

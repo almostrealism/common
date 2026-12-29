@@ -19,6 +19,8 @@ package io.almostrealism.code;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 
+import java.util.stream.Stream;
+
 /**
  * The {@link AdaptEvaluable} provides a way for an {@link Evaluable}
  * to accept {@link Evaluable}s of its arguments instead of the arguments
@@ -27,8 +29,8 @@ import io.almostrealism.relation.Evaluable;
  * if all the supplied producers accept the exact same arguments in
  * the same order.
  *
- * <p>It keeps nothing itself, and releases what the {@link Evaluable}s it combines have cached
- * when it is asked to {@link #releaseCachedValues() release}.</p>
+ * <p>It memoizes nothing itself, and {@link #releaseMemoized() releasing} it releases what the
+ * {@link Evaluable}s it combines have memoized.</p>
  *
  * @author  Michael Murray
  */
@@ -66,8 +68,7 @@ public class AdaptEvaluable<T> implements Evaluable<T>, Memoizing {
 	 * <p>Applies to the primary evaluable and to every argument evaluable.</p>
 	 */
 	@Override
-	public void releaseCachedValues() {
-		Memoizing.release(p);
-		for (Evaluable arg : args) Memoizing.release(arg);
+	public void releaseMemoized() {
+		Memoizing.releaseMemoized(Stream.concat(Stream.of(p), Stream.of(args)).toList());
 	}
 }

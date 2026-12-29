@@ -24,7 +24,6 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
-import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
@@ -33,11 +32,11 @@ import org.almostrealism.hardware.AcceleratedComputationOperation;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.lifecycle.RepeatedRunnable;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.IntStream;
 
 /**
  * {@link OperationComputationAdapter} that generates a fixed-iteration for-loop in compiled code.
@@ -213,7 +212,7 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		OperationList op = new OperationList("Loop x" + iterations);
 		op.add(() -> {
 			Runnable r = (Runnable) children.get(0).get();
-			return new HostRepetition(r, iterations);
+			return new RepeatedRunnable(r, iterations);
 		});
 		return op;
 	}
@@ -242,7 +241,7 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		// and a nested Loop atom is compiled directly rather than through its own get().
 		AcceleratedComputationOperation<Void> step = compileRunnable((Computation<Void>) atom);
 		step.load();
-		return new HostRepetition(step, iterations);
+		return new RepeatedRunnable(step, iterations);
 	}
 
 	@Override
@@ -260,21 +259,5 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		scope.setCondition(i.ref().lessThan(e(iterations)));
 		scope.add(atom.getScope(context));
 		return scope;
-	}
-
-	/**
-	 * Runs a compiled operation a fixed number of times from Java, for an operation that cannot
-	 * be compiled together with its repetition into one kernel. It is {@link Memoizing}, so that
-	 * a holder of the repetition reaches what the operation has cached.
-	 *
-	 * @param operation  the compiled operation to repeat
-	 * @param iterations the number of times to run it
-	 */
-	public record HostRepetition(Runnable operation, int iterations) implements Runnable, Memoizing {
-		@Override
-		public void run() { IntStream.range(0, iterations).forEach(i -> operation.run()); }
-
-		@Override
-		public void releaseCachedValues() { Memoizing.release(operation); }
 	}
 }

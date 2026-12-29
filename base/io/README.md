@@ -193,6 +193,17 @@ handle.setClear(h -> h.close());  // Custom cleanup logic
 handle.clear();  // Calls custom cleanup
 ```
 
+#### SuppliedRunnable and RepeatedRunnable
+
+A `SuppliedRunnable` is a `SuppliedValue` that can be run directly, for an operation that is
+expensive to create and may never be needed. A `RepeatedRunnable` runs another operation a fixed
+number of times. Both are `Memoizing`, and releasing them reaches the operation they run:
+
+```java
+Runnable lazy = new SuppliedRunnable(() -> compileOperation());
+new RepeatedRunnable(lazy, 10).run();   // Compiled once, run ten times
+```
+
 #### ThreadLocalSuppliedValue
 
 Thread-local version for concurrent access:

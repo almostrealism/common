@@ -16,7 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
-import org.almostrealism.hardware.CachedConstants;
+import io.almostrealism.lifecycle.SharedResources;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
@@ -207,30 +207,40 @@ public class AcceleratedProcessDetailsCleanupTest {
 	}
 
 	/**
-	 * Begins an invocation of {@code constants} that binds {@code value}, which is then retired
-	 * by a release so that only the invocation keeps it from being destroyed.
+	 * Creates an empty set of memoized constants.
 	 *
-	 * @param constants the cached constants holding {@code value}
-	 * @param value     the value the invocation reads
-	 * @return the bound invocation
+	 * @return the constants
 	 */
-	private static CachedConstants.Invocation readRetired(CachedConstants constants, Bytes value) {
-		constants.add(value);
-		CachedConstants.Invocation invocation = constants.begin();
-		invocation.bind(List.of(value));
-		constants.release();
-		Assert.assertFalse("a value read by an invocation in flight is kept", value.isDestroyed());
-		return invocation;
+	private static SharedResources<MemoryData> sharedConstants() {
+		return new SharedResources<>(MemoryData::isDestroyed);
 	}
 
 	/**
-	 * The details own the reading of cached constants they are given: it counts as a resource
+	 * Begins a reader of {@code constants} that binds {@code value}, which is then retired
+	 * by a release so that only the reader keeps it from being destroyed.
+	 *
+	 * @param constants the memoized constants to add {@code value} to
+	 * @param value     the value the reader uses
+	 * @return the bound reader
+	 */
+	private static SharedResources<MemoryData>.Reader readRetired(SharedResources<MemoryData> constants,
+																  Bytes value) {
+		constants.add(value);
+		SharedResources<MemoryData>.Reader reader = constants.begin();
+		reader.bind(List.of(value));
+		constants.release();
+		Assert.assertFalse("a value read by an invocation in flight is kept", value.isDestroyed());
+		return reader;
+	}
+
+	/**
+	 * The details own the reading of memoized constants they are given: it counts as a resource
 	 * until {@code releaseResources} ends it, which lets the retired value be destroyed, and a
 	 * second {@code releaseResources} does not end it again.
 	 */
 	@Test(timeout = 30000)
 	public void releaseResourcesEndsConstantReads() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = sharedConstants();
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(0);
 
@@ -246,14 +256,14 @@ public class AcceleratedProcessDetailsCleanupTest {
 		Assert.assertFalse(details.hasResources());
 	}
 
-	/** The details hold at most one reading of cached constants; a second one is refused. */
+	/** The details hold at most one reading of memoized constants; a second one is refused. */
 	@Test(timeout = 30000)
 	public void readConstantsRejectsASecondReading() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = sharedConstants();
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(0);
-		CachedConstants.Invocation first = readRetired(constants, value);
-		CachedConstants.Invocation second = constants.begin();
+		SharedResources<MemoryData>.Reader first = readRetired(constants, value);
+		SharedResources<MemoryData>.Reader second = constants.begin();
 
 		details.readConstants(first);
 
@@ -272,12 +282,12 @@ public class AcceleratedProcessDetailsCleanupTest {
 
 	/**
 	 * When an argument request fails before it is delivered, the dispatch will never be issued
-	 * and its completion never settles, so the details end their reading of cached constants on
+	 * and its completion never settles, so the details end their reading of memoized constants on
 	 * that failure path rather than keeping the retired values forever.
 	 */
 	@Test(timeout = 30000)
 	public void failedArgumentRequestEndsConstantReads() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = sharedConstants();
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(1);
 		details.readConstants(readRetired(constants, value));
@@ -299,7 +309,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 	 */
 	@Test(timeout = 30000)
 	public void failedConstantCleanupStillReportsTheRequestFailure() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = sharedConstants();
 		Bytes value = new FailingDestroy(2, 1);
 		AcceleratedProcessDetails details = emptyDetails(1);
 		details.readConstants(readRetired(constants, value));

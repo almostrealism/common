@@ -48,7 +48,7 @@ import java.util.List;
  * the work to be complete.</p>
  *
  * <p>The runner is {@link Memoizing}: releasing it releases what each of its members has
- * cached (for example the constant arguments a compiled member evaluated once), so a holder
+ * memoized (for example the constant arguments a compiled member evaluated once), so a holder
  * that releases the runner reaches every operation of the list.</p>
  */
 public class OperationListRunner implements Runnable, Submittable, Destroyable, Memoizing,
@@ -189,12 +189,12 @@ public class OperationListRunner implements Runnable, Submittable, Destroyable, 
 	}
 
 	/**
-	 * Releases what each member operation has cached for later runs. Every member remains
+	 * Releases what each member operation has memoized for later runs. Every member remains
 	 * usable, and recomputes what it needs on its next run.
 	 */
 	@Override
-	public void releaseCachedValues() {
-		run.forEach(Memoizing::release);
+	public void releaseMemoized() {
+		Memoizing.releaseMemoized(run);
 	}
 
 	/**

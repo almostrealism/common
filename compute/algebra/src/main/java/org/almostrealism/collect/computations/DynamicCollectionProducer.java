@@ -17,7 +17,7 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -216,45 +216,30 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	public boolean isFixedCount() { return fixedCount; }
 
 	/**
-	 * Returns the function that will be used to generate output collections.
-	 * If this producer has input arguments, this method creates a composite function
-	 * that first evaluates the input producers and then applies the input function.
-	 * 
-	 * <p>The returned function workflow:
-	 * <ol>
-	 * <li>If args are present: evaluate all input producers to get PackedCollections</li>
-	 * <li>Pass these input collections to the inputFunction to get the final generator function</li>
-	 * <li>Apply the generator function to produce the output</li>
-	 * </ol></p>
-	 * 
-	 * <p>The composite function is {@link Memoizing}: releasing it releases what the evaluables of
-	 * the input producers have cached.</p>
+	 * Returns an {@link Evaluable} that generates the output collection. If this producer has
+	 * input arguments, it is composed of the evaluables of the input producers, and each
+	 * evaluation:
 	 *
-	 * @return A function that takes Object[] arguments and returns the output collection
+	 * <ol>
+	 * <li>Evaluates all input producers to get {@link PackedCollection}s</li>
+	 * <li>Passes these to the input function to get the final generator function</li>
+	 * <li>Applies the generator function to the arguments to produce the output</li>
+	 * </ol>
+	 *
+	 * @return an evaluable of the output collection
 	 */
 	@Override
-	protected Function<Object[], PackedCollection> getFunction() {
-		if (args != null && args.length > 0) {
-			Evaluable[] eval = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
+	protected Evaluable<PackedCollection> getFunctionEvaluable() {
+		if (args == null || args.length == 0) return super.getFunctionEvaluable();
 
-			/** Evaluates the inputs and applies the function they determine. */
-			class CompositeFunction implements Function<Object[], PackedCollection>, Memoizing {
-				@Override
-				public PackedCollection apply(Object[] args) {
-					PackedCollection[] inputs = Stream.of(eval)
-							.map(ev -> ev.evaluate(args))
-							.toArray(PackedCollection[]::new);
-					return inputFunction.apply(inputs).apply(args);
-				}
+		Evaluable<PackedCollection>[] inputs = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
 
-				@Override
-				public void releaseCachedValues() { Stream.of(eval).forEach(Memoizing::release); }
-			}
-
-			return new CompositeFunction();
-		}
-
-		return super.getFunction();
+		return new CompositeEvaluable<>(arguments -> {
+			PackedCollection[] values = Stream.of(inputs)
+					.map(input -> input.evaluate(arguments))
+					.toArray(PackedCollection[]::new);
+			return inputFunction.apply(values).apply(arguments);
+		}, (Object[]) inputs);
 	}
 
 	/**
@@ -313,7 +298,7 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 		if (kernel) {
 			return super.get();
 		} else {
-			return new FunctionEvaluable<>(getFunction());
+			return getFunctionEvaluable();
 		}
 	}
 }

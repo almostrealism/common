@@ -28,6 +28,10 @@
  *       {@code SuppliedValue} to maintain a separate instance per thread, backed by a
  *       {@link java.util.WeakHashMap} so thread-local values are reclaimed automatically
  *       when their associated threads are garbage collected.</li>
+ *   <li>{@link org.almostrealism.lifecycle.SuppliedRunnable} — a {@code SuppliedValue} that is
+ *       itself a {@link java.lang.Runnable}: the operation is created when it is first run.</li>
+ *   <li>{@link org.almostrealism.lifecycle.RepeatedRunnable} — runs another
+ *       {@link java.lang.Runnable} a fixed number of times.</li>
  *   <li>{@link org.almostrealism.lifecycle.WeakRunnable} — a {@link java.lang.Runnable}
  *       that holds a {@link java.lang.ref.WeakReference} to a target object and applies
  *       a consumer to it when executed, allowing the target to be garbage collected if no

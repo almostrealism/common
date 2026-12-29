@@ -17,6 +17,7 @@
 package org.almostrealism.hardware;
 
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.lifecycle.SharedResources;
 import io.almostrealism.relation.Evaluable;
 
 import java.util.Arrays;
@@ -151,8 +152,8 @@ class PreparedArguments {
 	 *
 	 * <p>The value is returned even when a release on another thread has destroyed it since
 	 * it was evaluated: {@link ProcessDetailsFactory#prepare} evaluates a value the factory no
-	 * longer {@link CachedConstants#holds holds} again instead of carrying it over, and an
-	 * invocation does not bind it (see {@link CachedConstants#holdsAll}).</p>
+	 * longer {@link SharedResources#holds holds} again instead of carrying it over, and an
+	 * invocation does not bind it (see {@link SharedResources#holdsAll}).</p>
 	 *
 	 * @param index the argument slot
 	 * @return the constant value, or null if this snapshot resolved the slot without
@@ -174,12 +175,12 @@ class PreparedArguments {
 	}
 
 	/**
-	 * Asks the evaluable of every slot to {@link Memoizing#releaseCachedValues() release} what
-	 * it cached while producing the slot's value, if it is {@link Memoizing}. This includes the
+	 * Asks the evaluable of every slot to {@link Memoizing#releaseMemoized() release} what it
+	 * memoized while producing the slot's value, if it is {@link Memoizing}. This includes the
 	 * slots evaluated anew for each invocation: such an argument is not constant itself, but
-	 * the operation that computes it may have cached constant arguments of its own.
+	 * the operation that computes it may have memoized constant arguments of its own.
 	 */
 	protected void releaseEvaluables() {
-		for (Evaluable evaluable : kernelArgEvaluables) Memoizing.release(evaluable);
+		Memoizing.releaseMemoized(Arrays.asList(kernelArgEvaluables));
 	}
 }

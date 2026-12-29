@@ -34,6 +34,11 @@
  *       ({@link io.almostrealism.concurrent.OperationSemaphore#all})</li>
  *   <li>{@link io.almostrealism.concurrent.DefaultLatchSemaphore} — a {@link java.util.concurrent.CountDownLatch}-based
  *       implementation of {@code OperationSemaphore}</li>
+ *   <li>{@link io.almostrealism.concurrent.Submittable} — an operation that can be issued
+ *       without waiting for it, ordered after an earlier completion</li>
+ *   <li>{@link io.almostrealism.concurrent.HostSubmittable} — makes any
+ *       {@link java.lang.Runnable} a {@code Submittable} by running it on the host once the
+ *       earlier completion has been waited for</li>
  * </ul>
  */
 package io.almostrealism.concurrent;

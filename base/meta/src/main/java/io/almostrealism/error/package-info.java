@@ -15,11 +15,15 @@
  */
 
 /**
- * Attribution of rejected steps to the operations that requested them, shared by every AR module.
+ * Attribution of rejected steps to the operations that requested them, and steps that may fail
+ * with a checked exception, shared by every AR module.
  *
  * <p>{@link io.almostrealism.error.Try} runs a step on behalf of a named operation, so that a
  * general-purpose check describes a rejection in its own terms and the caller attributes it to the
  * operation that asked for it, instead of every such check accepting an operation name only for its
  * error message.</p>
+ *
+ * <p>{@link io.almostrealism.error.ThrowingSupplier} is a {@link java.util.function.Supplier}
+ * that may throw a checked exception, which it declares as a type argument.</p>
  */
 package io.almostrealism.error;

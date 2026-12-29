@@ -270,7 +270,7 @@ Asks the active stage to release what the object has cached when the stage exits
 
 **Destruction order:** operations, then compiled, then memory. Each list is set to `null` after processing.
 
-It also keeps a weak set of `Memoizing` objects registered by `Heap.addMemoizing()`. These are not owned by the stage and are never destroyed by it: `releaseCachedValues()` is called on each one before the resources above are destroyed.
+It also keeps a weak set of `Memoizing` objects registered by `Heap.addMemoizing()`. These are not owned by the stage and are never destroyed by it: `releaseMemoized()` is called on each one before the resources above are destroyed.
 
 ---
 
@@ -457,7 +457,7 @@ Registered via `Heap.addCreatedMemory(MemoryData)`. Output buffers created durin
 
 ### Memoizing Objects
 
-Registered via `Heap.addMemoizing(Memoizing)`. Every `AcceleratedComputationEvaluable` registers itself when it is created. The values of its constant arguments are evaluated outside any stage, because the evaluable may be used again after the stage exits, so the stage does not own them. Instead, the exiting stage calls `releaseCachedValues()`, which frees those values once no invocation is reading them. An evaluable used again later evaluates them again. An evaluable compiled before the stage was entered keeps its constants across stages.
+Registered via `Heap.addMemoizing(Memoizing)`. Every `AcceleratedComputationEvaluable` registers itself when it is created. The values of its constant arguments are evaluated outside any stage, because the evaluable may be used again after the stage exits, so the stage does not own them. Instead, the exiting stage calls `releaseMemoized()`, which frees those values once no invocation is reading them. An evaluable used again later evaluates them again. An evaluable compiled before the stage was entered keeps its constants across stages.
 
 ### Relationship to Instruction Caching
 
