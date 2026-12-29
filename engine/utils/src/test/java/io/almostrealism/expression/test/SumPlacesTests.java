@@ -36,6 +36,7 @@ import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Method;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.IndexValues;
@@ -535,7 +536,8 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	/**
 	 * Tests that {@link Expression#isWide()} agrees with the width the generated code gives each kind
 	 * of expression, which is that of the operands of its result and not that of a condition, the
-	 * operand of a cast, the amount of a shift or the position of an array element.
+	 * operand of a cast, the amount of a shift, the position of an array element or the arguments
+	 * of a call.
 	 */
 	@Test(timeout = 30000)
 	public void wideExpressionsAreThoseOfGeneratedCode() {
@@ -573,6 +575,9 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 		ArrayVariable<Long> longs = new ArrayVariable<>(Long.class, "longs", e(8));
 		Assert.assertFalse(new InstanceReference<>(ints, k, k).isWide());
 		Assert.assertTrue(new InstanceReference<>(longs, j, j).isWide());
+
+		Assert.assertFalse(new Method<>(Integer.class, "count", k).isWide());
+		Assert.assertTrue(new Method<>(Long.class, "count", j).isWide());
 	}
 
 	/**
