@@ -64,16 +64,19 @@ public class PlaneGeometryTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void particleVerticesPerOrientation() {
 		// XY plane: all z == 0
-		for (double[] v : new Plane(Plane.XY).getParticleVertices()) {
-			Assert.assertEquals(0.0, v[2], 1e-12);
+		PackedCollection xy = new Plane(Plane.XY).getParticleVertices().evaluate();
+		for (int i = 0; i < 4; i++) {
+			Assert.assertEquals(0.0, xy.toDouble(3 * i + 2), 1e-12);
 		}
 		// XZ plane: all y == 0
-		for (double[] v : new Plane(Plane.XZ).getParticleVertices()) {
-			Assert.assertEquals(0.0, v[1], 1e-12);
+		PackedCollection xz = new Plane(Plane.XZ).getParticleVertices().evaluate();
+		for (int i = 0; i < 4; i++) {
+			Assert.assertEquals(0.0, xz.toDouble(3 * i + 1), 1e-12);
 		}
 		// YZ plane: all x == 0
-		for (double[] v : new Plane(Plane.YZ).getParticleVertices()) {
-			Assert.assertEquals(0.0, v[0], 1e-12);
+		PackedCollection yz = new Plane(Plane.YZ).getParticleVertices().evaluate();
+		for (int i = 0; i < 4; i++) {
+			Assert.assertEquals(0.0, yz.toDouble(3 * i), 1e-12);
 		}
 	}
 

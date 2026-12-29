@@ -41,7 +41,7 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 	 * @param plane the plane to configure
 	 */
 	protected void configure(Plane plane) {
-		plane.setOrientation(new double[] { 0.0, 1.0, 0.0 });
+		plane.setOrientation(vector(0.0, 1.0, 0.0));
 		plane.setSurfaceNormal(vector(0.0, 0.0, 1.0));
 	}
 
@@ -53,17 +53,17 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 		Plane plane = new Plane();
 		configure(plane);
 
-		double[] across = plane.getAcross();
+		double[] across = plane.getAcross().evaluate().toArray();
 		assertEquals(1.0, across[0]);
 		assertEquals(0.0, across[1]);
 		assertEquals(0.0, across[2]);
 	}
 
 	/**
-	 * The across axis is cached on first access but recomputed after either
-	 * {@link Plane#setOrientation(double[])} or
-	 * {@link Plane#setSurfaceNormal(io.almostrealism.relation.Producer)} invalidates
-	 * the cache. This invalidation is the contract every {@link Plane#getAcross()}
+	 * The across axis follows the current directions of the plane: a call to either
+	 * {@link Plane#setOrientation(io.almostrealism.relation.Producer)} or
+	 * {@link Plane#setSurfaceNormal(io.almostrealism.relation.Producer)} changes it for
+	 * later uses. That is the contract every {@link Plane#getAcross()}
 	 * call site depends on, so it is pinned here directly.
 	 */
 	@Test(timeout = 60000)
@@ -71,29 +71,29 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 		Plane plane = new Plane();
 		configure(plane);
 
-		double[] first = plane.getAcross();
+		double[] first = plane.getAcross().evaluate().toArray();
 		assertEquals(1.0, first[0]);
 		assertEquals(0.0, first[1]);
 		assertEquals(0.0, first[2]);
 
 		// Flip the up axis: across = up x normal = (0,-1,0) x (0,0,1) = (-1,0,0).
-		plane.setOrientation(new double[] { 0.0, -1.0, 0.0 });
-		double[] afterUp = plane.getAcross();
+		plane.setOrientation(vector(0.0, -1.0, 0.0));
+		double[] afterUp = plane.getAcross().evaluate().toArray();
 		assertEquals(-1.0, afterUp[0]);
 		assertEquals(0.0, afterUp[1]);
 		assertEquals(0.0, afterUp[2]);
 
 		// Flip the normal: across = up x normal = (0,-1,0) x (0,0,-1) = (1,0,0).
 		plane.setSurfaceNormal(vector(0.0, 0.0, -1.0));
-		double[] afterNormal = plane.getAcross();
+		double[] afterNormal = plane.getAcross().evaluate().toArray();
 		assertEquals(1.0, afterNormal[0]);
 		assertEquals(0.0, afterNormal[1]);
 		assertEquals(0.0, afterNormal[2]);
 	}
 
 	/**
-	 * {@link Plane#getSpatialCoords(double[])} maps unit-square coordinates onto
-	 * a point expressed along the across and up axes.
+	 * {@link Plane#spatialCoordinates(io.almostrealism.relation.Producer)} maps unit-square
+	 * coordinates onto a point expressed along the across and up axes.
 	 */
 	@Test(timeout = 60000)
 	public void spatialCoords() {
@@ -102,7 +102,7 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 		plane.setWidth(4.0);
 		plane.setHeight(2.0);
 
-		double[] xyz = plane.getSpatialCoords(new double[] { 1.0, 0.0 });
+		double[] xyz = plane.spatialCoordinates(pair(1.0, 0.0)).evaluate().toArray();
 		assertEquals(2.0, xyz[0]);
 		assertEquals(1.0, xyz[1]);
 		assertEquals(0.0, xyz[2]);
@@ -110,7 +110,7 @@ public class AbsorptionPlaneGeometryTest extends TestSuiteBase {
 
 	/**
 	 * {@link Plane#getSurfaceCoords(io.almostrealism.relation.Producer)} inverts
-	 * {@link Plane#getSpatialCoords(double[])}.
+	 * {@link Plane#spatialCoordinates(io.almostrealism.relation.Producer)}.
 	 */
 	@Test(timeout = 60000)
 	public void surfaceCoords() {

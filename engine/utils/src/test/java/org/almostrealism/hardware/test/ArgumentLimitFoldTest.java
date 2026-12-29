@@ -29,6 +29,7 @@ import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputableProcessContext;
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
@@ -381,7 +382,7 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		Assert.assertEquals(1, delta.getScopeArgumentCount(Integer.MAX_VALUE));
 
 		MaskedSumProbe probe = new MaskedSumProbe(new LimitedComputeContext(OptionalInt.empty()), delta);
-		Assert.assertEquals(1 + delta.countLeaves(Integer.MAX_VALUE - 1) + 1,
+		Assert.assertEquals(1 + delta.countLeaves(node -> true, Integer.MAX_VALUE - 1) + 1,
 				probe.getBound(Integer.MAX_VALUE - 1));
 	}
 
@@ -394,15 +395,54 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		PackedCollection a = new PackedCollection(SIZE).fill(1.0);
 		Process<?, ?> shared = (Process<?, ?>) cp(a).add(cp(a));
 
-		int nodes = shared.sumByPosition(node -> 1, 1000);
+		int nodes = shared.sumByPosition(node -> 1, node -> true, 1000);
 		Assert.assertTrue("nodes=" + nodes, nodes >= 3);
-		Assert.assertEquals(shared.countLeaves(1000), shared.sumByPosition(node ->
-				node.getChildren() == null || node.getChildren().isEmpty() ? 1 : 0, 1000));
-		Assert.assertEquals(0, shared.sumByPosition(node -> 0, 0));
+		Assert.assertEquals(shared.countLeaves(node -> true, 1000), shared.sumByPosition(node ->
+				node.getChildren() == null || node.getChildren().isEmpty() ? 1 : 0, node -> true, 1000));
+		Assert.assertEquals(0, shared.sumByPosition(node -> 0, node -> true, 0));
 
-		int capped = shared.sumByPosition(node -> 1, 1);
+		int capped = shared.sumByPosition(node -> 1, node -> true, 1);
 		Assert.assertTrue("capped=" + capped, capped > 1);
 		Assert.assertTrue("capped=" + capped + " nodes=" + nodes, capped < nodes);
+	}
+
+	/**
+	 * A node whose children are not visited counts as one leaf, and an isolated process, which
+	 * a kernel reads through the one argument holding its output, is bounded as one argument
+	 * however many leaves the process it wraps has. A kernel that reads an isolated sum of six
+	 * inputs, compiled for exactly that bound, folds nothing, binds no more arguments than the
+	 * bound, and computes the right values.
+	 */
+	@Test(timeout = 30000)
+	public void isolatedProcessIsBoundedAsOneArgument() {
+		PackedCollection a = new PackedCollection(SIZE).fill(1.0);
+		PackedCollection b = new PackedCollection(SIZE).fill(2.0);
+		Process<?, ?> sum = (Process<?, ?>) cp(a).add(cp(b));
+
+		Assert.assertFalse(sum instanceof Isolated);
+		Assert.assertEquals(1, sum.countLeaves(node -> false, 1000));
+		Assert.assertEquals(sum.sumByPosition(node ->
+				node.getChildren() == null || node.getChildren().isEmpty() ? 1 : 0, node -> true, 1000),
+				sum.countLeaves(node -> true, 1000));
+		Assert.assertTrue(Computation.getArgumentBound(sum, 1000) > 1);
+
+		Process<?, ?> isolated = sum.isolate();
+		Assert.assertTrue(isolated instanceof Isolated);
+		Assert.assertEquals(1, Computation.getArgumentBound(isolated, 1000));
+
+		PackedCollection out = new PackedCollection(SIZE);
+		Producer<PackedCollection> total =
+				(Producer<PackedCollection>) ((Process<?, ?>) sumOfInputs(inputs(INPUTS))).isolate();
+		Computation<Void> assignment = a(cp(out).each(), multiply(total, cp(b)).each());
+		int bound = new FoldProbe(new LimitedComputeContext(OptionalInt.empty()), assignment)
+				.getBound(Integer.MAX_VALUE - 1);
+		Assert.assertTrue("bound=" + bound, bound < INPUTS);
+
+		FoldProbe reader = run(new LimitedComputeContext(OptionalInt.of(bound)), out, assignment,
+				2.0 * INPUT_SUM);
+		Assert.assertEquals(0, reader.getFolded());
+		Assert.assertTrue("arguments=" + reader.getArgumentCount() + " bound=" + bound,
+				reader.getArgumentCount() <= bound);
 	}
 
 	/**
@@ -545,11 +585,11 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 
 		FoldProbe unknown = new FoldProbe(new LimitedComputeContext(OptionalInt.empty()), choice);
 		int bound = unknown.getBound(Integer.MAX_VALUE - 1);
-		Assert.assertEquals(1 + choice.countLeaves(Integer.MAX_VALUE - 1) + copyBound + twiceBound, bound);
+		Assert.assertEquals(1 + choice.countLeaves(node -> true, Integer.MAX_VALUE - 1) + copyBound + twiceBound, bound);
 		Assert.assertTrue("bound=" + bound, bound < MetalOperator.MAX_ARGUMENTS);
 
 		FoldProbe leavesOnly = new FoldProbe(
-				new LimitedComputeContext(OptionalInt.of(1 + choice.countLeaves(Integer.MAX_VALUE - 1))), choice);
+				new LimitedComputeContext(OptionalInt.of(1 + choice.countLeaves(node -> true, Integer.MAX_VALUE - 1))), choice);
 		Assert.assertEquals(Integer.MAX_VALUE, leavesOnly.getAllowance());
 
 		FoldProbe fits = new FoldProbe(new LimitedComputeContext(OptionalInt.of(bound)), choice);
@@ -855,11 +895,11 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		PackedCollection a = new PackedCollection(SIZE).fill(1.0);
 		PackedCollection b = new PackedCollection(SIZE).fill(2.0);
 		Process<?, ?> pair = (Process<?, ?>) cp(a).add(cp(b));
-		Assert.assertTrue(pair.countLeaves(100) >= 2);
+		Assert.assertTrue(pair.countLeaves(node -> true, 100) >= 2);
 
 		int half = Integer.MAX_VALUE / 2 + 1;
 		int sum = pair.sumByPosition(node ->
-				node.getChildren() == null || node.getChildren().isEmpty() ? half : 0, Integer.MAX_VALUE - 1);
+				node.getChildren() == null || node.getChildren().isEmpty() ? half : 0, node -> true, Integer.MAX_VALUE - 1);
 		Assert.assertEquals(Integer.MAX_VALUE, sum);
 	}
 
@@ -1240,11 +1280,11 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	 * Counts the leaves of the process tree of the given producer.
 	 *
 	 * @param producer the producer, which must be a {@link Process}
-	 * @param cap      the cap passed to {@link Process#countLeaves(int)}
+	 * @param cap      the cap passed to {@link Process#countLeaves(java.util.function.Predicate, int)}
 	 * @return the capped leaf count
 	 */
 	private static int leaves(CollectionProducer producer, int cap) {
-		return ((Process<?, ?>) producer).countLeaves(cap);
+		return ((Process<?, ?>) producer).countLeaves(node -> true, cap);
 	}
 
 	/**

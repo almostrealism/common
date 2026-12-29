@@ -791,6 +791,19 @@ public interface TriangleFeatures extends VectorFeatures {
 	}
 
 	/**
+	 * Gathers the corners of every triangle of an indexed mesh from its vertex positions through
+	 * its connectivity, in the layout the other operations over triangles take.
+	 *
+	 * @param vertices  the vertex positions, shaped {@code (V, 3)}
+	 * @param triangles the vertex indices of every triangle, shaped {@code (N, 3)}
+	 * @return the vertices organized by triangle, shaped {@code (N, 3, 3)}
+	 */
+	default CollectionProducer corners(Producer<PackedCollection> vertices,
+									   Producer<PackedCollection> triangles) {
+		return rows(shape(shape(triangles).length(0), 3, 3), vertices, triangles).traverse(1);
+	}
+
+	/**
 	 * Returns a singleton instance of TriangleFeatures.
 	 *
 	 * @return a TriangleFeatures instance

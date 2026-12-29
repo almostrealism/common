@@ -22,6 +22,7 @@ import org.almostrealism.physics.PhysicalConstants;
 import org.almostrealism.primitives.SpecularAbsorber;
 import org.almostrealism.primitives.SphericalVolume;
 import org.almostrealism.space.distribution.ReflectiveProbabilityDistribution;
+import org.almostrealism.space.distribution.RefractiveProbabilityDistribution;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -103,6 +104,26 @@ public class SpecularAbsorberTest extends TestSuiteBase {
 		Vector out = new Vector(a.emit().get().evaluate(), 0);
 		assertEquals(0.6, out.getX(), 1e-6);
 		assertEquals(0.8, out.getZ(), 1e-6);
+	}
+
+	/**
+	 * A photon leaving through the top of the ball meets the normal from behind, so the normal is
+	 * turned to face it before the BRDF is sampled: with a refractive index of 1.2 a sine of 0.6
+	 * becomes 0.5 and the photon carries on upwards, rather than being sent back down.
+	 */
+	@Test(timeout = 30000)
+	public void normalFacesPhotonArrivingFromInside() {
+		RefractiveProbabilityDistribution brdf = new RefractiveProbabilityDistribution();
+		brdf.setRefractiveIndex(1.2);
+
+		SpecularAbsorber a = absorber();
+		a.setBRDF(brdf);
+		a.absorb(new Vector(0.0, 0.0, 1.0), new Vector(0.6, 0.0, 0.8), 2.0);
+
+		Vector out = new Vector(a.emit().evaluate(), 0);
+		assertEquals(0.5, out.getX(), 1e-6);
+		assertEquals(0.0, out.getY(), 1e-6);
+		assertEquals(Math.sqrt(0.75), out.getZ(), 1e-6);
 	}
 
 	/** The colour range is in nanometres: photons outside it are absorbed but never re-emitted. */

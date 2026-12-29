@@ -16,14 +16,12 @@
 
 package org.almostrealism.primitives;
 
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.VectorMath;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.color.Colorable;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.Ray;
@@ -31,6 +29,7 @@ import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.projection.PinholeCamera;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 import org.almostrealism.utils.PriorityQueue;
 
 /**
@@ -44,7 +43,7 @@ import org.almostrealism.utils.PriorityQueue;
  *
  * @author  Michael Murray
  */
-public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray> {
+public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Volume<Ray>, VolumeFeatures {
 	/** The physics clock used to track simulation time. */
 	private Clock clock;
 
@@ -97,7 +96,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		this.pinhole = new Pinhole();
 		this.pinhole.setRadius(focalLength / (2.0 * fNum));
 		this.pinhole.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-		this.pinhole.setOrientation(orient);
+		this.pinhole.setOrientation(vector(orient));
 		
 		this.planePos = VectorMath.multiply(norm, -focalLength, true);
 	}
@@ -138,7 +137,7 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 		if (this.plane == null) {
 			this.plane = new AbsorptionPlane();
 			this.plane.setSurfaceNormal(vector(norm[0], norm[1], norm[2]));
-			this.plane.setOrientation(VectorMath.clone(orient));
+			this.plane.setOrientation(vector(orient));
 		}
 	}
 	
@@ -204,84 +203,80 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public void setUpDirection(Vector v) {
 		initPlane(new double[3], v.toArray());
-		this.plane.setOrientation(v.toArray());
+		this.plane.setOrientation(value(v));
 	}
 
 	@Override
 	public Vector getUpDirection() {
-		return new Vector(this.plane.getOrientation());
+		return new Vector(this.plane.getOrientation().evaluate(), 0);
 	}
 
 	/** Returns the f-number of this camera (focal length divided by aperture diameter). */
 	public double getFNumber() { return getFocalLength() / (2.0 * this.pinhole.getRadius()); }
 
+	/**
+	 * Returns the computation of the ray that leaves the film at the given position on the screen
+	 * and passes through the centre of the aperture, for the location and film plane this camera has
+	 * now. When there is a {@link #setColorable(Colorable) colour receiver}, each evaluation of the
+	 * ray also gives it the colour recorded on the film there.
+	 *
+	 * @param pos the position on the screen, shaped {@code (2)}
+	 * @param sd  the dimensions of the screen, shaped {@code (2)}
+	 * @return the ray, with a unit direction
+	 */
 	@Override
 	public CollectionProducer rayAt(Producer<?> pos, Producer<?> sd) {
-		return new DynamicCollectionProducer(new TraversalPolicy(6), args -> {
-				Pair ij = new Pair((PackedCollection) pos.get().evaluate(args), 0);
-				Pair screenDim = new Pair((PackedCollection) sd.get().evaluate(args), 0);
+		CollectionProducer uv = c((Producer<PackedCollection>) pos).divide((Producer<PackedCollection>) sd);
+		CollectionProducer film = plane.spatialCoordinates(uv).add(vector(planePos));
+		CollectionProducer ray = ray(film.add(cp(location)), normalize(film).minus());
+		if (colorable == null) return ray;
 
-				double u = ij.getX() / (screenDim.getX());
-				double v = (ij.getY() / screenDim.getY());
-				// v = 1.0 - v;
+		return func(shape(6), inputs -> args -> {
+			updateColor(new Pair(inputs[0], 0));
+			return inputs[1];
+		}, uv, ray);
+	}
 
-				if (colorable != null) {
-					int tot = 6;
-					RGB c = new RGB(0.0, 0.0, 0.0);
+	/**
+	 * Gives the {@link #setColorable(Colorable) colour receiver} the colour recorded on the film
+	 * near a position: the mean of the closest recorded pixels, weighted by the inverse of their
+	 * distances, or black when nothing has been recorded. A film without a display holds null
+	 * for each pixel that no photon has reached, and those are passed over like black ones.
+	 *
+	 * @param uv the position on the film, each coordinate in {@code [0, 1]}
+	 */
+	private void updateColor(Pair uv) {
+		int tot = 6;
+		RGB c = new RGB(0.0, 0.0, 0.0);
 
-					if (plane.imageAvailable()) {
-						RGB[][] im = plane.getImage();
-						int a = (int) (u * im.length);
-						if (a == im.length) a = im.length -1;
-						int b = (int) (v * im[a].length);
+		if (plane.imageAvailable()) {
+			RGB[][] im = plane.getImage();
+			int a = (int) (uv.getX() * im.length);
+			if (a == im.length) a = im.length - 1;
+			int b = (int) (uv.getY() * im[a].length);
 
-						int x0 = a - 4;
-						int y0 = b - 4;
-						int x1 = a + 4;
-						int y1 = b + 4;
+			PriorityQueue q = new PriorityQueue();
 
-						PriorityQueue q = new PriorityQueue();
+			for (int ai = Math.max(0, a - 4); ai < Math.min(im.length, a + 4); ai++) {
+				for (int aj = Math.max(0, b - 4); aj < Math.min(im[ai].length, b + 4); aj++) {
+					if (im[ai][aj] == null || c.equals(im[ai][aj])) continue;
 
-						i: for (int ai = x0; ai < x1; ai++) {
-							if (ai < 0 || ai >= im.length) continue i;
+					double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
+					d = d == 0 ? 1.0 : 1 / Math.sqrt(d);
 
-							j: for (int aj = y0; aj < y1; aj++) {
-								if (aj < 0 || aj >= im[ai].length) continue j;
-								if (c.equals(im[ai][aj])) continue j;
-
-								double d = (ai - a) * (ai - a) + (aj - b) * (aj - b);
-								if (d == 0)
-									d = 1.0;
-								else
-									d = 1 / Math.sqrt(d);
-
-								if (q.peek() < d || q.size() < tot) q.put(im[ai][aj], d);
-								if (q.size() > tot) q.next();
-							}
-						}
-
-						while (q.size() > 0) {
-							double p = q.peek();
-							RGB cl = (RGB) q.next();
-							c.addTo(cl.multiply(p / tot));
-						}
-
-						// c = im[a][b];
-					}
-
-					colorable.setColor(c.getRed(), c.getGreen(), c.getBlue());
+					if (q.peek() < d || q.size() < tot) q.put(im[ai][aj], d);
+					if (q.size() > tot) q.next();
 				}
+			}
 
-				double[] x = plane.getSpatialCoords(new double[] {u, v});
-				VectorMath.addTo(x, planePos);
-				double[] d = VectorMath.multiply(x, -1.0 / VectorMath.length(x), true);
+			while (q.size() > 0) {
+				double p = q.peek();
+				RGB cl = (RGB) q.next();
+				c.addTo(cl.multiply(p / tot));
+			}
+		}
 
-				Vector vx = new Vector(x[0], x[1], x[2]);
-				Vector vd = new Vector(d[0], d[1], d[2]);
-				vx.addTo(location);
-
-				return new Ray(vx, vd);
-			});
+		colorable.setColor(c.getRed(), c.getGreen(), c.getBlue());
 	}
 
 	/** Sets the physics clock used by this absorber. */
@@ -292,9 +287,11 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Clock getClock() { return this.clock; }
 
-	/** Returns {@code true} if the point is inside either the pinhole or the film plane volume. */
+	/** A point is inside when it is inside either the pinhole or the film plane volume. */
 	@Override
-	public boolean inside(Producer<PackedCollection> x) { return pinhole.inside(x) || plane.inside(x); }
+	public CollectionProducer containment(Producer<PackedCollection> x) {
+		return max(pinhole.containment(x), plane.containment(x));
+	}
 
 	/** Returns {@code null}: direct value evaluation is not supported. */
 	@Override
@@ -304,19 +301,23 @@ public class PinholeCameraAbsorber extends PinholeCamera implements Absorber, Vo
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return plane.getNormalAt(x); }
 
-	/** Returns the minimum intersection distance with either the pinhole or the film plane. */
+	/** Returns the nearer of the intersections with the pinhole and the film plane. */
 	@Override
-	public double intersect(Vector x, Vector p) {
-		return Math.min(pinhole.intersect(x, p), plane.intersect(x, p));
+	public CollectionProducer intersection(Producer<PackedCollection> x, Producer<PackedCollection> p) {
+		return nearest(pinhole.intersection(x, p), plane.intersection(x, p));
 	}
 
 	/** Delegates to the film plane's surface-coordinate mapping. */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> xyz) { return plane.getSurfaceCoords(xyz); }
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) {
+		return plane.surfaceCoordinates(xyz);
+	}
 
 	/** Delegates to the film plane's spatial-coordinate mapping. */
 	@Override
-	public double[] getSpatialCoords(double[] uv) { return plane.getSpatialCoords(uv); }
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) {
+		return plane.spatialCoordinates(uv);
+	}
 
 	/**
 	 * Attempts to absorb the photon: first at the pinhole, then (if not at pinhole) at the film plane.

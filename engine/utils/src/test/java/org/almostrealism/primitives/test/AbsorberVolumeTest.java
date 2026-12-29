@@ -60,7 +60,7 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 		plane.setWidth(4.0);
 		plane.setHeight(2.0);
 		plane.setThickness(0.1);
-		plane.setOrientation(new double[] {0.0, 1.0, 0.0});
+		plane.setOrientation(vector(0.0, 1.0, 0.0));
 		plane.setSurfaceNormal(v(new Vector(0.0, 0.0, 1.0)));
 		return plane;
 	}
@@ -86,7 +86,7 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 	 */
 	private void assertRoundTrip(Volume<?> volume, double[][] uvs) {
 		for (double[] uv : uvs) {
-			double[] xyz = volume.getSpatialCoords(uv);
+			double[] xyz = volume.spatialCoordinates(pair(uv[0], uv[1])).evaluate().toArray();
 			double[] back = volume.getSurfaceCoords(v(new Vector(xyz)));
 			assertEquals("u for " + uv[0] + ", " + uv[1], uv[0], back[0], TOLERANCE);
 			assertEquals("v for " + uv[0] + ", " + uv[1], uv[1], back[1], TOLERANCE);
@@ -129,7 +129,7 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 	public void sphereSurfaceCoordinatesRoundTrip() {
 		SphericalVolume ball = new SphericalVolume(2.0);
 		assertRoundTrip(ball, new double[][] { {0.5, 0.5}, {0.25, 0.1}, {0.9, 0.75}, {0.1, 0.99} });
-		assertEquals(2.0, new Vector(ball.getSpatialCoords(new double[] {0.3, 0.6})).length(), TOLERANCE);
+		assertEquals(2.0, new Vector(ball.spatialCoordinates(pair(0.3, 0.6)).evaluate(), 0).length(), TOLERANCE);
 	}
 
 	/** A slab is hit at the face nearest the starting point, from either side. */
@@ -217,5 +217,40 @@ public class AbsorberVolumeTest extends TestSuiteBase {
 		}
 
 		assertRoundTrip(box, uvs);
+	}
+
+	/** Changing a dimension after the box has been queried moves its walls. */
+	@Test(timeout = 30000)
+	public void boxWallsFollowChangedDimensions() {
+		BoxVolume box = box(new double[] {0.0, -1.0, 0.0}, new double[] {0.0, 0.0, 1.0});
+		assertTrue(inside(box, 2.0, 0.0, 0.0));
+
+		box.setWidth(8.0);
+		assertFalse("old side", inside(box, 2.0, 0.0, 0.0));
+		assertTrue("new side", inside(box, 4.0, 0.0, 0.0));
+	}
+
+	/** A box whose directions are missing or parallel cannot place its walls, and says so. */
+	@Test(timeout = 30000)
+	public void boxRejectsUnusableDirections() {
+		assertBoxRejected(box(null, new double[] {0.0, 0.0, 1.0}), "needs a surface normal");
+		assertBoxRejected(box(new double[] {0.0, -1.0, 0.0}, new double[] {0.0, 2.0, 0.0}), "parallel");
+	}
+
+	/**
+	 * Asserts that querying a box fails with {@link IllegalStateException}.
+	 *
+	 * @param box     the box
+	 * @param message text the exception message contains
+	 */
+	private void assertBoxRejected(BoxVolume box, String message) {
+		try {
+			inside(box, 0.0, 0.0, 0.0);
+		} catch (IllegalStateException e) {
+			assertTrue(e.getMessage().contains(message));
+			return;
+		}
+
+		throw new AssertionError("Expected the box to be rejected");
 	}
 }

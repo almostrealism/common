@@ -17,6 +17,8 @@
 package org.almostrealism.primitives.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.space.distribution.OverlayBRDF;
 import org.almostrealism.space.distribution.ReflectiveProbabilityDistribution;
 import org.almostrealism.space.distribution.RefractiveProbabilityDistribution;
@@ -24,6 +26,8 @@ import org.almostrealism.space.distribution.UniformHemisphericalDistribution;
 import org.almostrealism.stats.SphericalProbabilityDistribution;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.util.Random;
 
 /**
  * Tests the outgoing directions chosen by the distributions in
@@ -44,7 +48,7 @@ public class DirectionDistributionTest extends TestSuiteBase {
 	 * @return the sampled direction
 	 */
 	private Vector sample(SphericalProbabilityDistribution d, Vector in) {
-		return new Vector(d.getSample(in.toArray(), NORMAL.toArray()).get().evaluate(), 0);
+		return new Vector(d.getSample(cp(in), cp(NORMAL)).get().evaluate(), 0);
 	}
 
 	/**
@@ -128,5 +132,79 @@ public class DirectionDistributionTest extends TestSuiteBase {
 
 		overlay.setNormalizeResult(false);
 		assertDirection(new Vector(-1.2, 0.0, 1.6), sample(overlay, in));
+	}
+
+	/**
+	 * A batch of incoming directions is reflected by one computation, each about its own normal.
+	 * The tolerance is {@code 1e-6}: the reflection is a handful of single-precision operations on
+	 * unit vectors, whose rounding error is a few multiples of {@code 6e-8}.
+	 */
+	@Test(timeout = 30000)
+	public void reflectionOfBatch() {
+		PackedCollection in = pack(0.6, 0.0, 0.8, 0.0, 0.0, 1.0).reshape(shape(2, 3));
+		PackedCollection normals = pack(0.0, 0.0, 1.0, 1.0, 0.0, 0.0).reshape(shape(2, 3));
+
+		PackedCollection out = new PackedCollection(shape(2, 3));
+		((CollectionProducer) new ReflectiveProbabilityDistribution().getSample(cp(in), cp(normals)))
+				.into(out).evaluate();
+
+		double[] expected = { -0.6, 0.0, 0.8, 0.0, 0.0, -1.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], out.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * Hemispherical directions follow from the uniform values supplied: {@code u = 0.25} gives the
+	 * height {@code z = 1 - 2u = 0.5} and {@code v = 0} the azimuth zero, so the direction is
+	 * {@code (sqrt(0.75), 0, 0.5)}; {@code u = 0.75} gives {@code z = -0.5}, below the surface, so the
+	 * direction is negated to {@code (-sqrt(0.75), 0, 0.5)}. The tolerance is that of
+	 * {@link #reflectionOfBatch()}.
+	 */
+	@Test(timeout = 30000)
+	public void hemisphericalFollowsSuppliedValues() {
+		PackedCollection normals = pack(0.0, 0.0, 1.0, 0.0, 0.0, 1.0).reshape(shape(2, 3));
+		PackedCollection uniform = pack(0.25, 0.0, 0.75, 0.0).reshape(shape(2, 2));
+
+		PackedCollection out = hemisphericalDirection(cp(normals), cp(uniform)).evaluate();
+
+		double[] expected = { Math.sqrt(0.75), 0.0, 0.5, -Math.sqrt(0.75), 0.0, 0.5 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], out.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * Hemispherical samples drawn from equally seeded sources are identical, and a batch of them
+	 * covers the hemisphere uniformly: the mean height of a uniform hemisphere is {@code 1/2}, and
+	 * the standard error of the mean of 2000 heights (standard deviation {@code 1/sqrt(12)}) is
+	 * about {@code 0.0065}, so {@code 0.04} is six standard errors.
+	 */
+	@Test(timeout = 60000)
+	public void hemisphericalIsReproducibleFromSeed() {
+		int count = 2000;
+		CollectionProducer normals = repeat(count, vector(0.0, 0.0, 1.0)).reshape(count, 3);
+
+		PackedCollection first = ((CollectionProducer) new UniformHemisphericalDistribution(new Random(42))
+				.getSample(normals, normals)).evaluate();
+		PackedCollection second = ((CollectionProducer) new UniformHemisphericalDistribution(new Random(42))
+				.getSample(normals, normals)).evaluate();
+
+		double total = 0.0;
+		for (int k = 0; k < count; k++) {
+			double x = first.toDouble(3 * k);
+			double y = first.toDouble(3 * k + 1);
+			double z = first.toDouble(3 * k + 2);
+
+			assertTrue("Sample below the surface", z >= 0.0);
+			assertEquals(1.0, Math.sqrt(x * x + y * y + z * z), 1e-5);
+			for (int i = 0; i < 3; i++) {
+				assertEquals(first.toDouble(3 * k + i), second.toDouble(3 * k + i), 0.0);
+			}
+
+			total += z;
+		}
+
+		assertEquals(0.5, total / count, 0.04);
 	}
 }

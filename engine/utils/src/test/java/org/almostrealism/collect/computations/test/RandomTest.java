@@ -18,6 +18,7 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.Random;
 import org.almostrealism.hardware.Hardware;
@@ -153,5 +154,36 @@ public class RandomTest extends TestSuiteBase {
 			}
 		}
 		Assert.assertTrue("refresh() should regenerate the held values", changed);
+	}
+
+	/**
+	 * A graph that reads uniform values through a subset and through an expression evaluates to
+	 * the same values with {@code evaluate()}, which optimizes, as the held values give. The
+	 * optimizer rebuilds each computation over its operands, so {@link Random} must remain a
+	 * producer through it.
+	 */
+	@Test(timeout = 60000)
+	public void randomSurvivesOptimization() {
+		Random random = new Random(shape(4, 2), false, 11L);
+		PackedCollection held = random.get().evaluate();
+
+		PackedCollection column = slice(1, 1, 1, random).evaluate();
+		PackedCollection scaled = c(random).multiply(2.0).add(1.0).evaluate();
+
+		for (int i = 0; i < 4; i++) {
+			assertEquals(held.toDouble(2 * i + 1), column.toDouble(i), 1e-6);
+		}
+
+		for (int i = 0; i < 8; i++) {
+			assertEquals(2.0 * held.toDouble(i) + 1.0, scaled.toDouble(i), 1e-6);
+		}
+	}
+
+	/** Two readers of one uniform source in the same graph see the same values. */
+	@Test(timeout = 60000)
+	public void readersShareOneDraw() {
+		CollectionProducer uniform = rand(shape(16));
+		PackedCollection difference = uniform.multiply(3.0).subtract(uniform.add(uniform).add(uniform)).evaluate();
+		for (int i = 0; i < 16; i++) assertEquals(0.0, difference.toDouble(i), 1e-6);
 	}
 }

@@ -185,10 +185,8 @@ public class RatePopulation implements Temporal, LayerFeatures, Destroyable {
 	public Supplier<Runnable> tick() {
 		CollectionProducer target = activate(couplingInput().multiply(gain).add(cp(input)));
 
-		OperationList tick = new OperationList("Rate Population Step");
-		tick.add(a("rateUpdate", cp(next), cp(rates).multiply(decay).add(target.multiply(1.0 - decay))));
-		tick.add(a("rateCopyBack", cp(rates), cp(next)));
-		return tick;
+		return advance("Rate Population Step", cp(rates), cp(next),
+				cp(rates).multiply(decay).add(target.multiply(1.0 - decay)));
 	}
 
 	/** Returns the number of units. */

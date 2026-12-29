@@ -153,6 +153,30 @@ public class ImageTextureTest extends TextureTestBase {
 	}
 
 	/**
+	 * Verifies negative coordinates wrap with floor-mod semantics, so the texture repeats below
+	 * zero as it does above one: {@code -0.4} samples the pixel {@code 0.6} does, and
+	 * {@code -0.6}, whose Java remainder addressed a pixel before the start of the image,
+	 * samples the pixel {@code 0.4} does. Covers both {@code getColorAt} overloads and a planar
+	 * projection of a point with negative coordinates.
+	 */
+	@Test(timeout = 60000)
+	public void negativeCoordinatesWrapWithFloorMod() throws IOException {
+		ImageTexture texture = new ImageTexture(ImageTexture.XY_PLANAR_PROJECTION, distinctPixelImage());
+
+		assertColor(0.0, 1.0, 0.0, texture.getColorAt(-0.4, 0.0));
+		assertColor(0.0, 0.0, 1.0, texture.getColorAt(0.0, -0.4));
+		assertColor(1.0, 1.0, 1.0, texture.getColorAt(-0.4, -0.4));
+		assertColor(0.0, 1.0, 0.0, texture.getColorAt(-1.4, 0.0));
+		assertColor(1.0, 0.0, 0.0, texture.getColorAt(-0.6, -0.6));
+		assertColor(1.0, 0.0, 0.0, texture.getColorAt(-1.0, -2.0));
+
+		assertColor(0.0, 1.0, 0.0, texture.getColorAt(-0.2, 0.0, 2.0, 1.0, 0.0, 0.0));
+		assertColor(0.0, 0.0, 1.0, texture.getColorAt(0.0, -0.9, 1.0, 1.0, 0.0, 0.5));
+
+		assertColor(0.0, 0.0, 1.0, texture.operate(new Vector(-1.0, -0.4, 0.0)));
+	}
+
+	/**
 	 * Verifies an out-of-range projection type is rejected by the constructor.
 	 */
 	@Test(timeout = 30000)

@@ -87,13 +87,13 @@ public class DefaultTraversableExpressionComputation
 	private final Function<TraversableExpression[], CollectionExpression> expression;
 
 	/**
-	 * Flag indicating whether this computation should generate a signature for
-	 * program identification and reuse. When false, signature() returns null,
-	 * preventing caching of the generated program. This is useful when the
-	 * {@link CollectionExpression} contains details that wouldn't be captured
-	 * in a standard signature.
+	 * The details of the {@link CollectionExpression} that the standard signature (the name, the
+	 * output shape and the signatures of the inputs) does not capture, such as a position the
+	 * expression function reads, or null when this computation generates no signature. When null,
+	 * signature() returns null, preventing caching of the generated program. An empty string means
+	 * the standard signature determines the expression on its own.
 	 */
-	private boolean generateSignature;
+	private final String signatureDetail;
 
 	/**
 	 * Constructs a DefaultTraversableExpressionComputation.
@@ -128,9 +128,31 @@ public class DefaultTraversableExpressionComputation
 												   boolean generateSignature,
 												   Function<TraversableExpression[], CollectionExpression> expression,
 												   Producer<PackedCollection>... args) {
+		this(name, shape, generateSignature ? "" : null, expression, args);
+	}
+
+	/**
+	 * Constructs a DefaultTraversableExpressionComputation whose signature is the standard
+	 * signature extended by the details of its expression that the standard signature does not
+	 * capture. Two computations with the same name, output shape, inputs and details must
+	 * produce the same expression.
+	 *
+	 * @param name            The name of this computation for debugging and identification
+	 * @param shape           The {@link TraversalPolicy} defining the output shape and traversal pattern
+	 * @param signatureDetail The details of the expression the standard signature does not
+	 *                        capture, empty if there are none, or null to generate no signature
+	 * @param expression      A function that transforms input {@link TraversableExpression} arrays
+	 *                        into a {@link CollectionExpression} representing the computation logic
+	 * @param args            Variable number of {@link Producer}s providing input collections
+	 */
+	@SafeVarargs
+	public DefaultTraversableExpressionComputation(String name, TraversalPolicy shape,
+												   String signatureDetail,
+												   Function<TraversableExpression[], CollectionExpression> expression,
+												   Producer<PackedCollection>... args) {
 		super(name, shape, validateArgs(args));
 		this.expression = expression;
-		this.generateSignature = generateSignature;
+		this.signatureDetail = signatureDetail;
 		setMetadata(getMetadata().withSignature(signature()));
 	}
 
@@ -147,6 +169,7 @@ public class DefaultTraversableExpressionComputation
 												   CollectionExpression expression) {
 		super(name, shape);
 		this.expression = (arguments) -> expression;
+		this.signatureDetail = null;
 	}
 
 	/**
@@ -172,23 +195,24 @@ public class DefaultTraversableExpressionComputation
 	@Override
 	public CollectionProducerParallelProcess generate(List<Process<?, ?>> children) {
 		return copyConfigurationTo(new DefaultTraversableExpressionComputation(getName(), getShape(),
-						generateSignature, expression,
+						signatureDetail, expression,
 					children.stream().skip(1).toArray(Producer[]::new)));
 	}
 
 	/**
-	 * Delegates to {@link TraversableExpressionComputation#signature()}
-	 * if the computation is configured to generate a signature.
+	 * Delegates to {@link TraversableExpressionComputation#signature()}, extended by the
+	 * {@link #signatureDetail details} of the expression it does not capture, if the computation
+	 * is configured to generate a signature.
 	 *
 	 * @return The signature string, or null if signature is disabled
 	 */
 	@Override
 	public String signature() {
-		if (generateSignature) {
-			return super.signature();
-		} else {
-			return null;
-		}
+		if (signatureDetail == null) return null;
+
+		String signature = super.signature();
+		if (signature == null || signatureDetail.isEmpty()) return signature;
+		return signature + "{" + signatureDetail + "}";
 	}
 
 	/**

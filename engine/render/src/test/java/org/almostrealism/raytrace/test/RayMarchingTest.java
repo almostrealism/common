@@ -1,6 +1,7 @@
 package org.almostrealism.raytrace.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.color.DiffuseShader;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
@@ -61,32 +62,7 @@ public class RayMarchingTest extends TestSuiteBase {
 		ShaderSet s = new ShaderSet();
 		s.add(DiffuseShader.defaultDiffuseShader);
 
-		DistanceEstimator estimator = (ray) -> {
-			Vector z = ray.getOrigin();
-			double dr = 1.0;
-			double r = 0.0;
-
-			int steps;
-
-			for (steps = 0; steps < Iterations; steps++) {
-				r = z.length();
-
-				double theta = Math.acos(z.getZ() / r);
-				double phi = Math.atan2(z.getY(), z.getX());
-				dr = Math.pow(r, POWER - 1.0) * POWER * dr + 1.0;
-
-				double zr = Math.pow(r, POWER);
-				theta = theta * POWER;
-				phi = phi * POWER;
-
-				z = new Vector(Math.sin(theta) * Math.cos(phi),
-						Math.sin(phi) * Math.sin(theta),
-						Math.cos(theta)).multiply(zr);
-				z = z.add(ray.getOrigin());
-			}
-
-			return 0.5 * Math.log(r) * r / dr;
-		};
+		DistanceEstimator estimator = new RayMarchingTest().mandelbulb();
 
 		Light l = new PointLight(new Vector(10.0, 10.0, -10.0),
 				0.8, new RGB(0.8, 0.9, 0.7));
@@ -144,6 +120,37 @@ public class RayMarchingTest extends TestSuiteBase {
 		}
 
 		System.exit(0);
+	}
+
+	/**
+	 * Returns the distance estimator of a Mandelbulb of power {@link #POWER}, iterated
+	 * {@link #Iterations} times from the ray origin, as one graph.
+	 *
+	 * @return the Mandelbulb distance estimator
+	 */
+	public DistanceEstimator mandelbulb() {
+		return ray -> {
+			CollectionProducer start = origin(ray);
+			CollectionProducer zv = start;
+			CollectionProducer dr = c(1.0);
+			CollectionProducer r = c(0.0);
+
+			for (int i = 0; i < Iterations; i++) {
+				r = length(zv);
+
+				CollectionProducer theta = acos(z(zv).divide(r)).multiply(POWER);
+				CollectionProducer phi = atan2(y(zv), x(zv)).multiply(POWER);
+				dr = pow(r, c(POWER - 1.0)).multiply(POWER).multiply(dr).add(1.0);
+
+				CollectionProducer zr = pow(r, c(POWER));
+				zv = concat(shape(3),
+						sin(theta).multiply(cos(phi)),
+						sin(phi).multiply(sin(theta)),
+						cos(theta)).multiply(zr).add(start);
+			}
+
+			return log(r).multiply(r).divide(dr).multiply(0.5);
+		};
 	}
 
 	/**

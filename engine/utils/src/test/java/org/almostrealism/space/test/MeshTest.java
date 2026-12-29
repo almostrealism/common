@@ -17,6 +17,7 @@
 package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.ContinuousField;
@@ -27,6 +28,8 @@ import org.almostrealism.space.Vertex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.Iterator;
 
 /**
  * Behavioral tests for {@link Mesh}, covering vertex/triangle management, caching,
@@ -92,6 +95,38 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertEquals(3.0, v[2].getY(), 1e-9);
 		Assert.assertEquals(1.0, v[2].getZ(), 1e-9);
 		Assert.assertArrayEquals(new int[] {0, 1, 2}, m.getTriangleData()[0]);
+	}
+
+	/**
+	 * A position tensor with more rows than the smallest vertex bank is copied whole: all
+	 * forty rows land in order, and a vector added afterwards, which must move the full bank to
+	 * a larger one, takes index forty while every earlier vertex keeps its position.
+	 */
+	@Test(timeout = 30000)
+	public void positionTensorLargerThanBankThenGrows() {
+		int rows = 40;
+		CollectionProducer index = integers(0, rows).reshape(rows, 1);
+		PackedCollection points = vector(index, index.multiply(2.0), index.minus())
+				.evaluate().reshape(rows, 3);
+
+		Mesh m = new Mesh(points, new int[][] {{0, 1, 2}, {37, 38, 39}});
+		points.destroy();
+
+		Assert.assertEquals(rows, m.countNodes());
+		Assert.assertEquals(rows, m.addVector(new Vector(7.0, 8.0, 9.0)));
+
+		Vector[] v = m.getVectors();
+		Assert.assertEquals(rows + 1, v.length);
+		for (int i = 0; i < rows; i++) {
+			Assert.assertEquals(i, v[i].getX(), 0.0);
+			Assert.assertEquals(2.0 * i, v[i].getY(), 0.0);
+			Assert.assertEquals(-i, v[i].getZ(), 0.0);
+		}
+
+		Assert.assertEquals(7.0, v[rows].getX(), 0.0);
+		Assert.assertEquals(8.0, v[rows].getY(), 0.0);
+		Assert.assertEquals(9.0, v[rows].getZ(), 0.0);
+		Assert.assertArrayEquals(new int[] {37, 38, 39}, m.getTriangleData()[1]);
 	}
 
 	/** Triangle connectivity is retrievable as index triples. */
@@ -294,6 +329,20 @@ public class MeshTest extends TestSuiteBase {
 		Assert.assertEquals(0, m.getIndex(new Vector(0.0, 0.0, 0.0)));
 	}
 
+	/**
+	 * The vertices are iterated in index order, and cannot be removed through the iterator, which
+	 * would leave them out of step with the packed positions.
+	 */
+	@Test(timeout = 30000)
+	public void iterateVectorsIsOrderedAndReadOnly() {
+		Iterator<?> vertices = singleTriangle().iterateVectors();
+		Assert.assertEquals(0.0, ((Vertex) vertices.next()).length(), 0.0);
+		Assert.assertEquals(1.0, ((Vertex) vertices.next()).getX(), 0.0);
+		Assert.assertThrows(UnsupportedOperationException.class, vertices::remove);
+		Assert.assertEquals(1.0, ((Vertex) vertices.next()).getY(), 0.0);
+		Assert.assertFalse(vertices.hasNext());
+	}
+
 	/** setVectors and setTriangleData replace the mesh contents. */
 	@Test(timeout = 30000)
 	public void setVectorsAndTriangleData() {
@@ -337,6 +386,47 @@ public class MeshTest extends TestSuiteBase {
 			Assert.assertEquals("threshold " + thresholds[i], expected[i],
 					threeRightTriangles().downsample(thresholds[i], 1.0));
 		}
+	}
+
+	/**
+	 * The triangles read together have the vertices of the connectivity, the same instances that
+	 * are returned one at a time, and a triangle that was already cached is kept.
+	 */
+	@Test(timeout = 30000)
+	public void trianglesReadTogetherMatchSingleReads() {
+		Mesh m = threeRightTriangles();
+		m.clearTriangleCache();
+		Triangle cached = m.getTriangle(1);
+
+		Triangle[] all = m.getTriangles();
+		Assert.assertEquals(3, all.length);
+		Assert.assertSame(cached, all[1]);
+
+		for (int i = 0; i < all.length; i++) {
+			Assert.assertSame(all[i], m.getTriangle(i));
+			for (int j = 0; j < 3; j++) {
+				Assert.assertSame(m.getVectors()[3 * i + j], all[i].getVertices()[j]);
+			}
+		}
+	}
+
+
+	/** A mesh over a vertex data provider returns the triangles of the provider. */
+	@Test(timeout = 30000)
+	public void trianglesOfVertexData() {
+		DefaultVertexData data = new DefaultVertexData(4, 2);
+		data.getVertices().set(1, new Vector(1.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 1.0, 0.0));
+		data.getVertices().set(3, new Vector(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+		data.setTriangle(1, 3, 2, 1);
+		Assert.assertArrayEquals(new int[][] {{0, 1, 2}, {3, 2, 1}}, data.getTriangles());
+
+		Mesh m = new Mesh(data);
+		Triangle[] all = m.getTriangles();
+		Assert.assertEquals(2, all.length);
+		Assert.assertSame(all[1], m.getTriangle(1));
+		Assert.assertEquals(1.0, all[1].getVertices()[0].getZ(), 1e-6);
 	}
 
 	/**

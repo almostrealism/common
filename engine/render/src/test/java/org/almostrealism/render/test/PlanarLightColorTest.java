@@ -118,6 +118,72 @@ public class PlanarLightColorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Samples lie on the plane through the location of the light, and each holds a position of
+	 * its own: moving one moves neither the light nor the others.
+	 */
+	@Test(timeout = 5000)
+	public void samplesLieOnThePlane() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(1.0, 2.0, 3.0));
+
+		Light[] samples = light.getSamples(3);
+		((PointLight) samples[0]).getLocation().setZ(7.0);
+
+		Assert.assertEquals(3.0, ((PointLight) samples[1]).getLocation().getZ(), 1e-6);
+		Assert.assertEquals(3.0, ((PointLight) samples[2]).getLocation().getZ(), 1e-6);
+		PointLight later = (PointLight) light.getSamples(1)[0];
+		Assert.assertEquals(3.0, later.getLocation().getZ(), 1e-6);
+	}
+
+	/**
+	 * Asking for no samples gives an empty array without building a computation, and a single
+	 * sample still carries the whole intensity of the light.
+	 */
+	@Test(timeout = 5000)
+	public void sampleCountBoundaries() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(-1.0, 4.0, 2.0));
+
+		Assert.assertEquals(0, light.getSamples(0).length);
+
+		Light[] one = light.getSamples(1);
+		Assert.assertEquals(1, one.length);
+		Assert.assertEquals(1.0, one[0].getIntensity(), 1e-10);
+		Assert.assertEquals(2.0, ((PointLight) one[0]).getLocation().getZ(), 1e-6);
+	}
+
+	/**
+	 * Samples are spread over the rectangle of the light: for a light 4 wide and 2 high at
+	 * {@code (1, 2, 3)} whose across axis is x, every sample is within 2 of the location along x
+	 * and within 1 along y, and 200 of them reach into all four quadrants.
+	 */
+	@Test(timeout = 60000)
+	public void samplesSpreadOverTheSurface() {
+		PlanarLight light = createPlanarLight();
+		light.setLocation(new Vector(1.0, 2.0, 3.0));
+		light.setWidth(4.0);
+		light.setHeight(2.0);
+
+		int[] quadrants = new int[4];
+		boolean beyondHeight = false;
+
+		for (Light sample : light.getSamples(200)) {
+			Vector location = ((PointLight) sample).getLocation();
+			double x = location.getX() - 1.0;
+			double y = location.getY() - 2.0;
+			Assert.assertTrue(Math.abs(x) <= 2.0 + 1e-5);
+			Assert.assertTrue(Math.abs(y) <= 1.0 + 1e-5);
+			Assert.assertEquals(3.0, location.getZ(), 1e-5);
+			quadrants[(x > 0.0 ? 1 : 0) + (y > 0.0 ? 2 : 0)]++;
+			beyondHeight |= Math.abs(x) > 1.0;
+		}
+
+		for (int count : quadrants) Assert.assertTrue(count > 0);
+		Assert.assertTrue("The width is along the across axis", beyondHeight);
+	}
+
+
+	/**
 	 * Creates a minimally configured {@link PlanarLight} for testing.
 	 */
 	private PlanarLight createPlanarLight() {

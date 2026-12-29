@@ -324,6 +324,8 @@ public interface MatrixFeatures extends AlgebraFeatures {
 	 *   <li>Matrix-vector multiplication: (M x N) . (N) -> (M)</li>
 	 *   <li>Matrix-matrix multiplication: (M x N) . (N x P) -> (M x P)</li>
 	 *   <li>Batched multiplication with automatic shape inference</li>
+	 *   <li>A batch of matrices, each times its own vector: (B x M x N) . (B x N) -> (B x M x 1),
+	 *       the shape a single matrix times a batch of vectors gives</li>
 	 * </ul>
 	 * </p>
 	 *
@@ -378,6 +380,18 @@ public interface MatrixFeatures extends AlgebraFeatures {
 				&& mShape.getDimensions() == 2 && vShape.length(0) == mShape.length(1)) {
 			vShape = vShape.trim();
 			vector = reshape(vShape, vector);
+		}
+
+		// One matrix per vector: every row of matrix b is summed against vector b
+		if (mShape.getDimensions() == 3 && vShape.getDimensions() == 2
+				&& vShape.length(0) == mShape.length(0) && vShape.length(1) == mShape.length(2)) {
+			int batch = mShape.length(0);
+			int rows = mShape.length(1);
+			TraversalPolicy result = shape(batch, rows, 1);
+			if (Algebraic.isZero(vector) || Algebraic.isZero(matrix)) return zeros(result);
+
+			CollectionProducer vectors = repeat(rows, traverse(1, vector)).reshape(batch, rows, vShape.length(1));
+			return multiply(c(matrix).reshape(batch, rows, vShape.length(1)), vectors).sum(2).reshape(result);
 		}
 
  		if (Algebraic.isZero(vector) || Algebraic.isZero(matrix)) {

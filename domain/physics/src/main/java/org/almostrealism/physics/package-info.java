@@ -23,8 +23,9 @@
  *
  * <h3>Rigid Body Dynamics</h3>
  * <ul>
- *   <li><b>{@link org.almostrealism.physics.RigidBody}</b> - Classical mechanics state management
- *       (position, velocity, acceleration)</li>
+ *   <li><b>{@link org.almostrealism.physics.RigidBody}</b> - Classical mechanics state and collision surface</li>
+ *   <li><b>{@link org.almostrealism.physics.RigidBodySystem}</b> - A {@code Temporal} whose step integrates
+ *       every body and responds to every contact ({@link org.almostrealism.physics.RigidBodyFeatures})</li>
  *   <li><b>Inertia Tensors</b> - Moment of inertia calculations for rotational dynamics</li>
  *   <li><b>Force Application</b> - Apply forces, torques, and compute motion</li>
  * </ul>
@@ -64,16 +65,12 @@
  *
  * <h3>Rigid Body Dynamics</h3>
  * <pre>{@code
- * RigidBody body = new RigidBody();
- * body.setMass(10.0);
- * body.setPosition(new Vector(0, 5, 0));
+ * // Bodies whose states are advanced together; the runner owns the loop
+ * RigidBodySystem system = new RigidBodySystem(bodies, body -> vector(0.0, -9.8, 0.0));
+ * system.setTimeStep(0.016);  // 60 FPS
  *
- * // Apply gravity
- * body.addForce(new Vector(0, -9.8 * body.getMass(), 0));
- *
- * // Simulation step
- * double dt = 0.016;  // 60 FPS
- * body.step(dt);
+ * SimulationRunner runner = new SimulationRunner(system, 0.016);
+ * runner.run(steps);
  * }</pre>
  *
  * <h2>Integration with Other Modules</h2>

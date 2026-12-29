@@ -16,13 +16,16 @@
 
 package org.almostrealism.algebra;
 
+import org.almostrealism.collect.CollectionProducer;
+
 /**
  * Interface for objects that contain a collection of particle positions (vertices).
  *
  * <p>
- * {@link ParticleGroup} provides access to particle position data represented as a 2D array
- * where each row represents a single particle's 3D coordinates {x, y, z}. This interface is
- * typically used in:
+ * {@link ParticleGroup} provides the computation of the particle positions, shaped
+ * {@code (N, 3)}, where each row is a single particle's 3D coordinates {x, y, z}. The positions
+ * are a computation rather than an array so that a consumer can compose them with the rest of its
+ * graph; only the top of the call stack evaluates them. This interface is typically used in:
  * <ul>
  *   <li>Particle systems and simulations</li>
  *   <li>Point cloud representations</li>
@@ -32,28 +35,20 @@ package org.almostrealism.algebra;
  *
  * <h2>Usage Example</h2>
  * <pre>{@code
- * public class SimpleParticleSystem implements ParticleGroup {
- *     private double[][] particles;
+ * public class SimpleParticleSystem implements ParticleGroup, CollectionFeatures {
+ *     private final PackedCollection particles;
  *
  *     public SimpleParticleSystem(int count) {
- *         particles = new double[count][3];
- *         // Initialize particle positions...
+ *         particles = new PackedCollection(shape(count, 3));
  *     }
  *
- *     public double[][] getParticleVertices() {
- *         return particles;
+ *     public CollectionProducer getParticleVertices() {
+ *         return cp(particles);
  *     }
  * }
  *
- * // Usage
- * ParticleGroup group = new SimpleParticleSystem(100);
- * double[][] vertices = group.getParticleVertices();
- * for (double[] particle : vertices) {
- *     double x = particle[0];
- *     double y = particle[1];
- *     double z = particle[2];
- *     // Process particle position...
- * }
+ * // Usage: the positions compose with further computation
+ * CollectionProducer centred = group.getParticleVertices().subtract(cp(centre));
  * }</pre>
  *
  * @author  Michael Murray
@@ -61,14 +56,9 @@ package org.almostrealism.algebra;
  */
 public interface ParticleGroup {
 	/**
-	 * Returns the particle positions as a 2D array.
+	 * Returns the computation of the particle positions.
 	 *
-	 * <p>
-	 * The returned array has shape [N][3] where N is the number of particles.
-	 * Each row contains the {x, y, z} coordinates of a single particle.
-	 * </p>
-	 *
-	 * @return a 2D array of particle vertices, where each row is {x, y, z}
+	 * @return the particle vertices, shaped {@code (N, 3)}, where each row is {x, y, z}
 	 */
-	double[][] getParticleVertices();
+	CollectionProducer getParticleVertices();
 }

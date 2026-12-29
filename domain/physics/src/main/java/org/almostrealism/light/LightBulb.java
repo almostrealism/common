@@ -20,14 +20,16 @@ package org.almostrealism.light;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.algebra.ZeroVector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ProbabilityDistribution;
 import org.almostrealism.color.Transparent;
-import org.almostrealism.geometry.UniformSphericalRandom;
+import org.almostrealism.geometry.GeometryFeatures;
 import org.almostrealism.physics.Absorber;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.PhysicalConstants;
 import org.almostrealism.physics.Volume;
+import org.almostrealism.physics.VolumeFeatures;
 import org.almostrealism.stats.SphericalProbabilityDistribution;
 
 /**
@@ -36,7 +38,8 @@ import org.almostrealism.stats.SphericalProbabilityDistribution;
  * 
  * @author  Michael Murray
  */
-public class LightBulb implements Volume<Object>, Absorber, Transparent, PhysicalConstants {
+public class LightBulb implements Volume<Object>, Absorber, Transparent, PhysicalConstants,
+		VolumeFeatures, GeometryFeatures {
 	/** The simulation clock used to determine photon emission timing. */
 	protected Clock clock;
 
@@ -86,11 +89,24 @@ public class LightBulb implements Volume<Object>, Absorber, Transparent, Physica
 	@Override
 	public boolean absorb(Vector x, Vector p, double energy) { return false; }
 	
-	/** Returns a uniform spherical random vector. */
+	/**
+	 * Returns a direction uniform over the sphere, computed from new uniform values on each call
+	 * (see {@link #randomDirection()}).
+	 */
 	@Override
 	public Producer<PackedCollection> emit() {
 		this.last += this.delta;
-		return () -> args -> UniformSphericalRandom.getInstance().evaluate(args);
+		return randomDirection();
+	}
+
+	/**
+	 * Returns the computation of a direction uniform over the sphere from a pair of uniform values
+	 * drawn from the default random source, which a configured seed makes reproducible.
+	 *
+	 * @return the direction, shaped {@code (3)}
+	 */
+	protected CollectionProducer randomDirection() {
+		return sphericalDirection(rand(shape(2))).reshape(3);
 	}
 
 	/** Returns a random energy value in the visible spectrum. */
@@ -130,19 +146,25 @@ public class LightBulb implements Volume<Object>, Absorber, Transparent, Physica
 	@Override
 	public Producer getValueAt(Producer point) { return null; }
 
-	// TODO  This should use the brdf
+	/** Returns a random direction: a bulb has no surface to orient a normal by. */
 	@Override
-	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return () -> args -> UniformSphericalRandom.getInstance().evaluate(args); }
+	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> x) { return randomDirection(); }
 
+	/** A bulb contains no point. */
 	@Override
-	public boolean inside(Producer<PackedCollection> x) { return false; }
+	public CollectionProducer containment(Producer<PackedCollection> x) { return c(0.0); }
 
+	/** No line meets a bulb. */
 	@Override
-	public double intersect(Vector p, Vector d) { return Double.MAX_VALUE - 1.0; }
+	public CollectionProducer intersection(Producer<PackedCollection> p, Producer<PackedCollection> d) {
+		return intersectionAt(c(0.0), c(0.0));
+	}
 
+	/** A bulb has no surface, so every surface coordinate is the origin. */
 	@Override
-	public double[] getSpatialCoords(double[] uv) { return new double[3]; }
+	public CollectionProducer spatialCoordinates(Producer<PackedCollection> uv) { return zeros(shape(3)); }
 
+	/** A bulb has no surface, so every point has surface coordinates zero. */
 	@Override
-	public double[] getSurfaceCoords(Producer<PackedCollection> xyz) { return new double[2]; }
+	public CollectionProducer surfaceCoordinates(Producer<PackedCollection> xyz) { return zeros(shape(2)); }
 }

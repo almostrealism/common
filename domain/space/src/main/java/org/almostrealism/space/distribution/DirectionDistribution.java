@@ -18,8 +18,9 @@ package org.almostrealism.space.distribution;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.algebra.Vector;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.GeometryFeatures;
 import org.almostrealism.space.Length;
 import org.almostrealism.stats.SphericalProbabilityDistribution;
 
@@ -27,35 +28,39 @@ import org.almostrealism.stats.SphericalProbabilityDistribution;
  * A {@link SphericalProbabilityDistribution} that chooses an outgoing direction at a surface and
  * scales it by a multiplier.
  *
- * <p>Both arguments to {@link #getSample(double[], double[])} are unit vectors: {@code in} points
+ * <p>Both arguments to {@link #getSample(Producer, Producer)} are unit vectors: {@code in} points
  * from the surface back towards where the photon came from, and {@code orient} is the surface
- * normal on the same side as {@code in}.</p>
+ * normal on the same side as {@code in}. Each may be one vector, shaped {@code (3)}, or a batch of
+ * vectors, shaped {@code (N, 3)}: the outgoing direction is a computation over them
+ * ({@link #direction(Producer, Producer)}), so the directions of a whole batch of photons are
+ * chosen by one kernel and nothing is computed on the host.</p>
  */
-public abstract class DirectionDistribution implements SphericalProbabilityDistribution, Length, CodeFeatures {
+public abstract class DirectionDistribution implements SphericalProbabilityDistribution, Length,
+		CodeFeatures, GeometryFeatures {
 	/** The factor every sampled direction is scaled by. */
 	private double multiplier = 1.0;
 
 	/**
-	 * Chooses the outgoing direction, before it is scaled by the multiplier.
+	 * Returns the computation of the outgoing direction, before it is scaled by the multiplier.
 	 *
-	 * @param in     the unit vector from the surface towards the photon's origin
-	 * @param orient the unit surface normal on the same side as {@code in}
-	 * @return the outgoing direction
+	 * @param in     the unit vector from the surface towards the photon's origin, shaped
+	 *               {@code (3)} or {@code (N, 3)}
+	 * @param orient the unit surface normal on the same side as {@code in}, with the shape of
+	 *               {@code in}
+	 * @return the outgoing direction, with the shape of {@code orient}
 	 */
-	protected abstract Vector direction(Vector in, Vector orient);
+	public abstract CollectionProducer direction(Producer<PackedCollection> in, Producer<PackedCollection> orient);
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The sampled direction is returned by reference rather than as a constant computation:
-	 * every sample has a distinct value, and a constant computation would compile a new kernel
-	 * for each one.</p>
+	 * <p>This is the {@link #direction(Producer, Producer) direction} scaled by the
+	 * {@link #getMultiplier() multiplier}.</p>
 	 */
 	@Override
-	public Producer<PackedCollection> getSample(double[] in, double[] orient) {
-		Vector r = direction(new Vector(in), new Vector(orient));
-		if (multiplier != 1.0) r.multiplyBy(multiplier);
-		return p(r);
+	public Producer<PackedCollection> getSample(Producer<PackedCollection> in, Producer<PackedCollection> orient) {
+		CollectionProducer d = direction(in, orient);
+		return multiplier == 1.0 ? d : d.multiply(multiplier);
 	}
 
 	@Override

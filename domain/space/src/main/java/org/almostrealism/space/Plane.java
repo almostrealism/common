@@ -202,15 +202,15 @@ public class Plane extends AbstractSurface implements ParticleGroup, RayFeatures
 
 	/** @see ParticleGroup#getParticleVertices() */
 	@Override
-    public double[][] getParticleVertices() {
-        if (this.type == Plane.XY) {
-            return new double[][] {{10.0, 10.0, 0.0}, {10.0, -10.0, 0.0}, {-10.0, 10.0, 0.0}, {-10.0, -10.0, 0.0}};
-        } else if (this.type == Plane.XZ) {
-            return new double[][] {{10.0, 0.0, 10.0}, {10.0, 0.0, -10.0}, {-10.0, 0.0, 10.0}, {-10.0, 0.0, -10.0}};
-        } else if (this.type == Plane.YZ) {
-            return new double[][] {{0.0, 10.0, 10.0}, {0.0, 10.0, -10.0}, {0.0, -10.0, 10.0}, {0.0, -10.0, -10.0}};
-        } else {
-            return null;
-        }
-    }
+	public CollectionProducer getParticleVertices() {
+		if (this.type == Plane.XY) {
+			return c(shape(4, 3), 10.0, 10.0, 0.0, 10.0, -10.0, 0.0, -10.0, 10.0, 0.0, -10.0, -10.0, 0.0);
+		} else if (this.type == Plane.XZ) {
+			return c(shape(4, 3), 10.0, 0.0, 10.0, 10.0, 0.0, -10.0, -10.0, 0.0, 10.0, -10.0, 0.0, -10.0);
+		} else if (this.type == Plane.YZ) {
+			return c(shape(4, 3), 0.0, 10.0, 10.0, 0.0, 10.0, -10.0, 0.0, -10.0, 10.0, 0.0, -10.0, -10.0);
+		} else {
+			return null;
+		}
+	}
 }

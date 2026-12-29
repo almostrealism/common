@@ -49,7 +49,7 @@ public class RayMarchingEngineTest extends TestSuiteBase {
 	 */
 	private RayMarchingEngine engine(ShaderSet shaders) {
 		Light l = new PointLight(new Vector(1.0, 1.0, 1.0));
-		DistanceEstimator estimator = ray -> 0.0;
+		DistanceEstimator estimator = ray -> c(0.0);
 		return new RayMarchingEngine(new ArrayList<>(), new Light[] { l }, l, estimator, shaders);
 	}
 

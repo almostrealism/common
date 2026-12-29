@@ -16,14 +16,18 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Gradient;
-import org.almostrealism.algebra.Vector;
-import org.almostrealism.algebra.VectorFeatures;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.physics.Clock;
 import org.almostrealism.physics.RigidBody;
+import org.almostrealism.physics.RigidBodyFeatures;
+import org.almostrealism.physics.RigidBodySystem;
+import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.time.Temporal;
 
 import java.io.FileInputStream;
@@ -34,6 +38,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A physics-based animation engine that extends {@link Scene} to simulate rigid body
@@ -49,14 +54,15 @@ import java.util.function.Function;
  * executed per rendered frame.
  *
  * <p>If a velocity-dependent time step ({@code vdt}) is configured, the step size is
- * automatically adjusted each frame to keep the average object speed below a target value.
+ * the configured value divided by the average object speed, computed as part of each step for
+ * the one after it.
  *
  * @param <T> the type of surface objects in this animation, must extend {@link ShadableSurface}
  * @author Michael Murray
  * @see Scene
  * @see RigidBody
  */
-public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, VectorFeatures, ConsoleFeatures {
+public class Animation<T extends ShadableSurface> extends Scene<T> implements Runnable, RigidBodyFeatures, ConsoleFeatures {
 	/** Number of physics iterations to execute. */
 	private int itr;
 
@@ -92,6 +98,13 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 
 	/** Optional listener notified at each rendered frame tick. */
 	private Temporal listener;
+
+	/**
+	 * The system that holds the states of the rigid bodies of the most recent {@link #run()}, or
+	 * {@code null} before the first run with rigid bodies. It is reused while the rigid bodies of
+	 * the scene stay the same and replaced, releasing its banks, when they change.
+	 */
+	private RigidBodySystem system;
 
 	/**
 	 * Constructs a new {@link Animation} with an empty scene, an initialized physics clock,
@@ -254,22 +267,52 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	 * Non-{@link RigidBody} surfaces are excluded from both the sum and the divisor, so the result is
 	 * the mean speed of the rigid bodies alone and is unaffected by any static geometry sharing the scene.
 	 *
-	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains none
+	 * <p>The bodies are bound into the {@link RigidBodySystem} of this animation, the same one
+	 * {@link #run()} steps, and the computation is that system's
+	 * {@link RigidBodySystem#meanSpeed() mean speed}, which reads its single states bank.</p>
+	 *
+	 * @return the mean linear velocity magnitude of the rigid bodies, or 0.0 if the scene contains
+	 *         none, shaped {@code (1)}
 	 */
-	public double getAverageLinearVelocity() {
-		double total = 0.0;
-		int count = 0;
+	public CollectionProducer getAverageLinearVelocity() {
+		List<RigidBody> bodies = getRigidBodies();
+		if (bodies.isEmpty()) return c(0.0);
+
+		return rigidBodySystem(bodies).meanSpeed();
+	}
+
+	/**
+	 * Returns the surfaces of this scene that are {@link RigidBody rigid bodies}, in scene order.
+	 *
+	 * @return the rigid bodies of this scene
+	 */
+	public List<RigidBody> getRigidBodies() {
+		List<RigidBody> bodies = new ArrayList<>();
 
 		for (ShadableSurface s : this) {
-			if (s instanceof RigidBody) {
-				total += ((RigidBody) s).getState().getLinearVelocity().length();
-				count++;
-			}
+			if (s instanceof RigidBody) bodies.add((RigidBody) s);
 		}
 
-		if (count == 0) return 0.0;
+		return bodies;
+	}
 
-		return total / count;
+	/**
+	 * Returns the force on the given body: the sum of the normals of the gradients that the
+	 * {@link #addForce(Function) force functions} give for it, at the location of the body, or
+	 * zero when there are none.
+	 *
+	 * @param body the body
+	 * @return the force, shaped {@code (3)}
+	 */
+	protected Producer<PackedCollection> force(RigidBody body) {
+		List<Producer<?>> applied = new ArrayList<>();
+
+		for (Function<RigidBody, Gradient<?>> f : forces) {
+			Gradient<?> gradient = f.apply(body);
+			if (gradient != null) applied.add(gradient.getNormalAt(cp(body.getState().getLocation())));
+		}
+
+		return applied.isEmpty() ? zeros(shape(3)) : add(applied);
 	}
 
 	/**
@@ -301,13 +344,24 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 	public void setLogEachFrame(boolean log) { this.logState = log; }
 
 	/**
-	 * Sets a listener that is notified at each rendered frame during the animation.
+	 * Sets a listener that is ticked once per rendered frame during the animation, before the
+	 * first step of the frame (every step with a velocity time step).
 	 *
 	 * @param l the temporal listener to notify
 	 */
 	public void setListener(Temporal l) { this.listener = l; }
 
-	/** Runs the animation. */
+	/**
+	 * Runs the animation. The rigid bodies of the scene form a {@link RigidBodySystem}, or a system
+	 * with nothing to step when there are none, and a {@link SimulationRunner} owns the loop over
+	 * its {@link #step(RigidBodySystem) steps}. The host work of the animation is a boundary
+	 * listener of that runner, due at the first step of every frame: it
+	 * {@link #completeIterations completes} the iterations of the frame before it. The host waits
+	 * for the device only there, so the steps within a frame are submitted without a wait. With a
+	 * velocity time step every step is a frame.
+	 * The tick of the {@link #setListener(Temporal) listener} is an input of the runner, chained
+	 * with the steps, so it is dispatched before the first step of every frame.
+	 */
 	@Override
 	public void run() {
 		log("Starting simulation (" + this.itr + "): dt = " + this.dt + "  fdt = " + this.fdt);
@@ -324,130 +378,133 @@ public class Animation<T extends ShadableSurface> extends Scene<T> implements Ru
 			log("Error reading instance file. Zero will be used.");
 		}
 
-		int iterationsPerFrame = iterationsPerFrame();
+		int perFrame = this.vdt > 0.0 ? 1 : iterationsPerFrame();
+		String name = instance;
 
-		for (int i = 0; i < this.itr; i++) {
-			try {
-				if (getSleepEachFrame() && i * this.dt % this.fdt == 0) Thread.sleep((int)(this.fdt * 1000));
-			} catch (InterruptedException ie) {
-				warn(ie.getMessage(), ie);
+		RigidBodySystem system = rigidBodySystem(getRigidBodies());
+		if (system != null) system.setTimeStep(this.dt);
+		SimulationRunner runner = new SimulationRunner(() -> step(system), this.dt);
+
+		try {
+			runner.addBoundaryListener(perFrame, step -> {
+				if (step > 0) completeIterations((int) step, perFrame, perFrame, name, system);
+				awaitFrame();
+			});
+
+			if (this.listener != null) {
+				runner.addInput(perFrame, this.listener.tick());
 			}
 
-			for (ShadableSurface s : this)
-				if (s instanceof RigidBody) ((RigidBody) s).getState().update(dt);
+			runner.run(this.itr);
 
-			// TODO  Keep this array from iteration to iteration
-			boolean[][] intersected = new boolean[size()][size()];
-
-			s: for (ShadableSurface s : this) {
-				if (!(s instanceof RigidBody)) continue s;
-
-				Vector g = new Vector(0.0, 0.0, 0.0);
-
-				for (Function<RigidBody, Gradient<?>> f : forces) {
-					Gradient<?> grad = f.apply((RigidBody) s);
-
-					if (grad != null) {
-						g.addTo((Vector) grad.getNormalAt(v(((RigidBody) s).getState().getLocation())).get()
-								.evaluate(new Object[] { ((RigidBody) s).getState() }));
-					}
-				}
-
-				((RigidBody) s).getState().setForce(g);
+			if (this.itr > 0) {
+				completeIterations(this.itr, (this.itr - 1) % perFrame + 1, perFrame, name, system);
 			}
-
-			j: for (int j = 0; j < size(); j++) {
-				if (!(get(j) instanceof RigidBody)) continue j;
-
-				k: for (int k = 0; k < size(); k++) {
-					if (k == j) continue k;
-					if (intersected[j][k]) continue k;
-					if (!(get(k) instanceof RigidBody)) continue k;
-
-					RigidBody a = (RigidBody) get(j);
-					RigidBody b = (RigidBody) get(k);
-
-					Vector[] intersect = a.intersect(b);
-
-					if (intersect.length >= 2) {
-						intersected[j][k] = true;
-						intersected[k][j] = true;
-
-						Vector p = intersect[0];
-						Vector n = intersect[1];
-
-						// System.out.println(this.totalTime + ": Intersection (" + a + " / " +
-						//					b + "): " + p.toString() + " / " + n.toString());
-
-						Vector pa = a.getState().getLinearVelocity().add(a.getState().getAngularVelocity().crossProduct(p.subtract(a.getState().getLocation())));
-						Vector pb = b.getState().getLinearVelocity().add(b.getState().getAngularVelocity().crossProduct(p.subtract(b.getState().getLocation())));
-						double e = (a.getState().getRestitution() + b.getState().getRestitution()) / 2.0;
-						double vr = n.dotProduct(pa.subtract(pb));
-
-						if (vr >= 0) continue k;
-
-						Vector ra = p.subtract(a.getState().getLocation());
-						Vector rb = p.subtract(b.getState().getLocation());
-
-						TransformMatrix ita = a.getState().getInertia().getInverse();
-						TransformMatrix itb = b.getState().getInertia().getInverse();
-
-						double l = (-(1.0 + e) * vr) / (1 / a.getState().getMass() + 1 / b.getState().getMass() +
-								n.dotProduct(ita.transformAsOffset(ra.crossProduct(n)).crossProduct(ra)) +
-								n.dotProduct(itb.transformAsOffset(rb.crossProduct(n)).crossProduct(rb)));
-
-						Vector li = n.multiply(l);
-
-						a.getState().linearImpulse(li);
-						b.getState().linearImpulse(li.minus());
-
-						a.getState().angularImpulse(p.subtract(a.getState().getLocation()).crossProduct(li));
-						b.getState().angularImpulse(p.subtract(b.getState().getLocation()).crossProduct(li));
-					}
-				}
-			}
-
-			this.totalTime = this.totalTime + this.dt;
-
-			// Move clock forward until it reaches the total time elapsed
-//			while (clock.getTime() < totalTime * 1000 * 1000) {
-//				clock.tick().run();
-//			}
-
-			if ((i + 1) % iterationsPerFrame == 0 || this.vdt > 0.0) {
-				if (this.listener != null) this.listener.tick().get().run();
-
-				try {
-					long time = System.currentTimeMillis();
-					Properties p = this.generateProperties();
-
-					log("Writing simulation state: " + time);
-
-					String head = "Simulation state for instance " + instance + ": " + this.totalTime;
-
-					if (this.logState)
-						p.store(new FileOutputStream(dir == null ? (time + ".state") : (dir + time + ".state")), head);
-					p.store(new FileOutputStream(dir == null ? "latest.state" : (dir + "latest.state")), head);
-				} catch (IOException ioe) {
-					log("IO error writing state " + i * this.dt);
-				}
-
-				if (this.render) this.writeImage(i, instance);
-			}
-
-			if (this.vdt > 0.0) {
-				double a = this.getAverageLinearVelocity();
-
-				if (a == 0.0)
-					this.dt = this.vdt;
-				else
-					this.dt = this.vdt / this.getAverageLinearVelocity();
-
-				log("dt = " + this.dt);
-			}
+		} finally {
+			runner.destroy();
 		}
 
 		this.writeEncodeScript(instance);
+	}
+
+	/**
+	 * Returns one step of the animation: the step of the rigid bodies and, with a
+	 * {@link #setVDT(double) velocity time step}, the
+	 * {@link RigidBodySystem#adjustTimeStep(double) adjustment} of the time step of the next one.
+	 *
+	 * @param system the system of the rigid bodies, or {@code null} when there are none
+	 * @return the operations of the step, empty when there are no rigid bodies
+	 */
+	private Supplier<Runnable> step(RigidBodySystem system) {
+		OperationList step = new OperationList("Animation Step", false);
+		if (system == null) return step;
+
+		step.add(system.tick());
+		if (this.vdt > 0.0) step.add(system.adjustTimeStep(this.vdt));
+		return step;
+	}
+
+	/**
+	 * Returns the system that holds the states of the given bodies: the system of the previous
+	 * run when it holds exactly these bodies, otherwise a new one. A replaced system is destroyed
+	 * once the bodies have moved into the new one, so each set of bodies holds one set of banks;
+	 * a body that has left the scene {@link RigidBodySystem#destroy() keeps} its state in memory of
+	 * its own.
+	 *
+	 * @param bodies the rigid bodies of the scene, in scene order
+	 * @return the system, or {@code null} when there are no bodies
+	 */
+	private RigidBodySystem rigidBodySystem(List<RigidBody> bodies) {
+		if (system != null && system.getBodies().equals(bodies)) return system;
+
+		RigidBodySystem previous = system;
+		system = bodies.isEmpty() ? null : new RigidBodySystem(bodies, this::force);
+		if (previous != null) previous.destroy();
+		return system;
+	}
+
+	/**
+	 * Sleeps for the duration of a frame, at the start of one, when
+	 * {@link #setSleepEachFrame(boolean) sleeping} is enabled.
+	 */
+	private void awaitFrame() {
+		if (!getSleepEachFrame()) return;
+
+		try {
+			Thread.sleep((int) (this.fdt * 1000));
+		} catch (InterruptedException ie) {
+			warn(ie.getMessage(), ie);
+		}
+	}
+
+	/**
+	 * Does the host work that follows the iterations of a frame: advances the total time and writes
+	 * the frame, unless the run ended before the frame did. With a velocity time step a frame is one
+	 * iteration, and the time step that it computed for the next one is read here, because the
+	 * record of the next frame holds it.
+	 *
+	 * @param end      the number of iterations that have run
+	 * @param count    how many of them have run since the previous frame
+	 * @param perFrame the number of iterations per frame
+	 * @param instance the simulation instance identifier
+	 * @param system   the system of the rigid bodies, or null when there are none
+	 */
+	private void completeIterations(int end, int count, int perFrame,
+									String instance, RigidBodySystem system) {
+		this.totalTime = this.totalTime + count * this.dt;
+
+		if (count == perFrame) writeFrame(end - 1, instance);
+
+		if (this.vdt > 0.0) {
+			this.dt = system == null ? this.vdt : system.timeStep().evaluate().toDouble(0);
+			log("dt = " + this.dt);
+		}
+	}
+
+	/**
+	 * Writes a frame: stores the simulation state, and writes the image when
+	 * {@link #setRenderEachFrame(boolean) rendering} is enabled.
+	 *
+	 * @param i        the index of the iteration that ended the frame
+	 * @param instance the simulation instance identifier
+	 */
+	private void writeFrame(int i, String instance) {
+		try {
+			long time = System.currentTimeMillis();
+			Properties p = this.generateProperties();
+
+			log("Writing simulation state: " + time);
+
+			String head = "Simulation state for instance " + instance + ": " + this.totalTime;
+
+			if (this.logState)
+				p.store(new FileOutputStream(dir == null ? (time + ".state") : (dir + time + ".state")), head);
+			p.store(new FileOutputStream(dir == null ? "latest.state" : (dir + "latest.state")), head);
+		} catch (IOException ioe) {
+			log("IO error writing state " + i * this.dt);
+		}
+
+		if (this.render) this.writeImage(i, instance);
 	}
 
 	/**

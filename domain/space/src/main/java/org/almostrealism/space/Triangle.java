@@ -348,22 +348,12 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * @see  ParticleGroup#getParticleVertices()
 	 */
 	@Override
-	public double[][] getParticleVertices() {
-		if (this.vertexData == null) {
-		    return new double[][] {{this.p1.getX(), this.p1.getY(), this.p1.getZ()},
-		            				{this.p2.getX(), this.p2.getY(), this.p2.getZ()},
-		            				{this.p3.getX(), this.p3.getY(), this.p3.getZ()}};
-		} else {
-			return new double[][] {{this.vertexData.getX(ind1),
-									this.vertexData.getY(ind1),
-									this.vertexData.getZ(ind1)},
-								{this.vertexData.getX(ind2),
-									this.vertexData.getY(ind2),
-									this.vertexData.getZ(ind2)},
-								{this.vertexData.getX(ind3),
-									this.vertexData.getY(ind3),
-									this.vertexData.getZ(ind3)}};
-		}
+	public CollectionProducer getParticleVertices() {
+		Vector[] corners = this.vertexData == null ? new Vector[] { this.p1, this.p2, this.p3 }
+				: new Vector[] { this.vertexData.getPosition(ind1), this.vertexData.getPosition(ind2),
+						this.vertexData.getPosition(ind3) };
+		return points(cp(corners[0]).reshape(1, 3), cp(corners[1]).reshape(1, 3),
+				cp(corners[2]).reshape(1, 3));
 	}
 
 	/**

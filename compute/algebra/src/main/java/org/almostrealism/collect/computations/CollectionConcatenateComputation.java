@@ -187,21 +187,37 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 	 * is optimized in its place. The limit is known only here, once the graph is optimized for a
 	 * context, which is why the grouping is not decided when the concatenation is built.
 	 *
+	 * <p>The arguments of an input are counted from its structure, and optimizing an input can
+	 * reduce them a great deal: a long chain of computations, each of whose operands optimization
+	 * computes by a kernel of its own, is read through those kernels' outputs, one argument each,
+	 * rather than through every leaf of the chain. An input that seems too large for any group
+	 * before its own optimization may therefore fit one afterwards, so once the inputs are
+	 * optimized the arguments are counted again, and the concatenation of the optimized inputs is
+	 * grouped if a single kernel still cannot read them all.</p>
+	 *
 	 * @param ctx the context of the optimization
 	 * @return the optimized concatenation, grouped if one kernel cannot read every input
 	 */
 	@Override
 	public ComputationBase<PackedCollection, PackedCollection, Evaluable<? extends PackedCollection>> optimize(ProcessContext ctx) {
 		OptionalInt limit = ctx.getArgumentLimit(this);
-		if (limit.isPresent()) {
-			CollectionConcatenateComputation grouped = grouped(ctx, limit.getAsInt());
-			if (grouped != this) {
-				grouped.setComputeRequirements(getComputeRequirements());
-				return grouped.optimize(ctx);
-			}
+		if (limit.isEmpty()) return super.optimize(ctx);
+
+		CollectionConcatenateComputation grouped = grouped(ctx, limit.getAsInt());
+		if (grouped != this) {
+			grouped.setComputeRequirements(getComputeRequirements());
+			return grouped.optimize(ctx);
 		}
 
-		return super.optimize(ctx);
+		ComputationBase<PackedCollection, PackedCollection, Evaluable<? extends PackedCollection>> optimized =
+				super.optimize(ctx);
+		if (!(optimized instanceof CollectionConcatenateComputation concat)) return optimized;
+
+		CollectionConcatenateComputation regrouped = concat.grouped(ctx, limit.getAsInt());
+		if (regrouped == concat) return concat;
+
+		regrouped.setComputeRequirements(getComputeRequirements());
+		return regrouped.optimize(ctx);
 	}
 
 	/**

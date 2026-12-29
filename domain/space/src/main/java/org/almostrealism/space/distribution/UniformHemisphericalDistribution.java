@@ -16,19 +16,49 @@
 
 package org.almostrealism.space.distribution;
 
-import org.almostrealism.algebra.Vector;
-import org.almostrealism.geometry.UniformSphericalRandom;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+
+import java.util.Random;
 
 /**
  * Scatters uniformly over the hemisphere on the side of the surface normal, regardless of the
  * incoming direction.
+ *
+ * <p>A direction uniform over the sphere is computed from two uniform values in {@code [0, 1)}
+ * and negated when it is on the far side of the normal
+ * ({@link org.almostrealism.geometry.GeometryFeatures#hemisphericalDirection(Producer, Producer)}).
+ * The uniform values come from a {@link org.almostrealism.collect.computations.RandomProducer} drawn from the source given to
+ * the constructor, so a seeded source reproduces the same directions; whether the values are
+ * drawn on the host and supplied to the kernel as an input collection, or computed inside the
+ * kernel from the seed, is the application-wide choice of {@code AR_RANDOM}. Callers that have
+ * their own uniform values supply them to {@code hemisphericalDirection} directly.</p>
  */
 public class UniformHemisphericalDistribution extends DirectionDistribution {
+	/** The source the uniform values are drawn from, or {@code null} for the default source. */
+	private final Random source;
+
+	/** Creates a distribution that draws from the default random source. */
+	public UniformHemisphericalDistribution() { this(null); }
+
+	/**
+	 * Creates a distribution that draws from the given source.
+	 *
+	 * @param source the source the uniform values are drawn from, or {@code null} for the default
+	 *               source (unseeded unless configured)
+	 */
+	public UniformHemisphericalDistribution(Random source) { this.source = source; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Each call draws new uniform values, one pair per direction.</p>
+	 */
 	@Override
-	protected Vector direction(Vector in, Vector orient) {
-		Vector r = UniformSphericalRandom.getInstance().evaluate(new Object[0]);
-		if (orient.dotProduct(r) < 0) r.multiplyBy(-1.0);
-		return r;
+	public CollectionProducer direction(Producer<PackedCollection> in, Producer<PackedCollection> orient) {
+		long count = shape(orient).getTotalSizeLong() / 3;
+		return hemisphericalDirection(orient, rand(shape((int) count, 2), source));
 	}
 
 	@Override
