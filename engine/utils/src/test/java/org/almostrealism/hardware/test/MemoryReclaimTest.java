@@ -164,6 +164,46 @@ public class MemoryReclaimTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A Metal buffer whose length is not the reserved bytes is not the block that was asked for:
+	 * the allocation fails with a {@link HardwareException}, the buffer is released, and its
+	 * reservation is returned, so a following allocation of the whole ceiling still fits.
+	 */
+	@Test(timeout = 60000)
+	public void mismatchedMetalBufferLengthFailsAllocation() {
+		MetalDataContext context = dataContext(ComputeRequirement.MTL, MetalDataContext.class);
+		Assume.assumeTrue("requires the Metal backend", context != null);
+
+		AtomicReference<MTLBuffer> created = new AtomicReference<>();
+		AtomicBoolean oversize = new AtomicBoolean(true);
+		MetalMemoryProvider provider = new MetalMemoryProvider(context, 4, CEILING) {
+			@Override
+			protected MTLBuffer buffer(int len) {
+				MTLBuffer buffer = super.buffer(oversize.get() ? len + 1 : len);
+				created.set(buffer);
+				return buffer;
+			}
+		};
+
+		try {
+			provider.allocate(BLOCK_ELEMENTS);
+			Assert.fail("a buffer longer than the reservation was accepted");
+		} catch (HardwareException expected) {
+			Assert.assertTrue(expected.getMessage(),
+					expected.getMessage().contains(BLOCK_BYTES + " bytes")
+							&& expected.getMessage().contains("provided " + (BLOCK_BYTES + 4)));
+		}
+
+		Assert.assertTrue("the mismatched Metal buffer must be released", created.get().isReleased());
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+
+		oversize.set(false);
+		RAM whole = provider.allocate((int) (CEILING / 4));
+		Assert.assertEquals(CEILING, whole.getSize());
+		Assert.assertEquals(CEILING, provider.getAllocatedMemory());
+		provider.destroy();
+	}
+
+	/**
 	 * An OpenCL allocation whose native buffer is created just before the provider is destroyed
 	 * is refused at registration, and that refusal releases the {@code cl_mem} and returns its
 	 * reservation (the reservation is returned only after the release succeeds).
