@@ -39,7 +39,7 @@ public class Qwen3VocabProjectionTest extends TestSuiteBase implements LayerFeat
 	 * Test dense layer with Qwen3-sized output (151936) in isolation.
 	 *
 	 * <p>This test validates that large vocab projection uses efficient
-	 * MemoryDataCopy for layer output instead of generating unrolled code.</p>
+	 * assignments for layer output instead of generating unrolled code.</p>
 	 */
 	@Test(timeout = 60000)
 	public void testLargeVocabProjection() {

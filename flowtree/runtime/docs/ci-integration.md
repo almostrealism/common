@@ -268,8 +268,39 @@ keyed on the heads of those companion pull requests as well as its own
 unchanged head is tested again against the new companion revision, and a repeat
 for the same pair still starts nothing. With automated jobs off the workstream is
 only resolved, never registered, and a branch that resolves as a dependent
-repository is answered `matchedAsDependentRepo` instead, since its owner's
-submission starts the runs of both. The per-PR cap and an unreadable remediation
+repository is answered `matchedAsDependentRepo` instead while its owner's pull
+request is open, since that pull request's submission starts the runs of both.
+A pass that worked in another repository than the workstream's own starts that
+repository's run alone when it settles, whether its review was withheld or its job
+ended without a change (the repository is the one the controller recorded when it
+dispatched the job, `JobRecord.repoUrl`; when that record is missing or cannot be
+read, no run is started), and its `triggerCommit` is compared with that repository's head. The
+owner's run starts when the owner's own loop settles, or, when only the companion
+branch moved after that, when `companion-sync-run.yaml` restarts the owner's
+pipeline. With automated jobs on, a submission for
+such a companion branch, whether it was matched by the branch or names its owner,
+is decided by `CompanionDispatch`: a review whose gates passed
+(`RemediationSubmission.gatesPassed`: a remediation pass that sets
+`settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
+is skipped as covered while the owner's primary pull request is
+open, and answered with a 503 when that cannot be looked up (a queued one whose lookup fails when its turn comes is held, not closed); a
+job that commits and was resolved, without naming it, to a workstream that shares
+the branch with another live workstream is refused as an ambiguous owner; and
+everything else is dispatched on the owning workstream. A coding-agent job's
+primary checkout is the repository its submission names, with the workstream's
+others beside it (`Workstream.checkouts`); a shell command checks out only the
+repository it names. The companion pull request has its own remediation record
+(`RemediationTarget`; `RemediationStateStore` keys its tables by workstream and
+repository), so its passes neither count toward nor reset the cap of
+the owner's pull request, and a stopped pass is reported on the pull request it
+worked on. `BranchQueue` then holds the
+branch to one job at a time, as it does every branch: work in flight on the
+owner, or on any other workstream committing to the branch, refuses the
+submission (`refusal: collision`, see `BranchSubmissionGate`) unless it
+asked to queue (`queueOnBranch`) or to run beside that work
+(`concurrentOnBranch`). Registration never creates
+a workstream for a companion branch: it answers with the one live owner, and
+refuses with a 400 when there are several or only archived ones. The per-PR cap and an unreadable remediation
 record stop the loop for a person and never settle it, and so does a repeat of a
 pass that is still running or that failed: the remediation record remembers
 whether the last dispatched pass ended without a change to review
@@ -1017,7 +1048,7 @@ protected boolean validateChanges() throws Exception {
 }
 ```
 
-The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation, refused under `TestHidingAudit.RULE`; any other non-zero exit code (the script uses 3 when a tool it depends on fails) means the audit could not run, and is refused under the separate `TestHidingAudit.FAILURE_RULE` with a message saying no test hiding was found. Both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
 
 ### detect-test-hiding.sh
 

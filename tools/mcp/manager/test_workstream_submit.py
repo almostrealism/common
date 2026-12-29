@@ -583,6 +583,21 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         self.assertTrue(any("ws-x" in s for s in result["next_steps"]))
 
     @patch.object(server, "_controller_post")
+    def test_submit_reports_a_skipped_submission_as_no_job(self, mock_post):
+        """The controller answers a submission it declined with ok and skipped;
+        the tool must not describe that as a started job."""
+        _grant_all_scopes()
+        mock_post.return_value = {
+            "ok": True, "skipped": True, "matchedAsDependentRepo": True, "workstreamId": "ws-owner",
+            "reason": "Branch feature/x is covered by the open pull request of workstream ws-owner"}
+        result = server.workstream_submit_task(
+            prompt="Task", workstream_id="ws-x")
+        self.assertTrue(result["skipped"])
+        self.assertIn("No job was started", result["next_steps"][0])
+        self.assertIn("ws-owner", result["next_steps"][0])
+        self.assertFalse(any("push commits" in s for s in result["next_steps"]))
+
+    @patch.object(server, "_controller_post")
     def test_submit_controller_timeout(self, mock_post):
         """Simulate controller timeout — returns an error dict."""
         _grant_all_scopes()

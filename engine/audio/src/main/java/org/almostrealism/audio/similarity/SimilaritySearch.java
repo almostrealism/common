@@ -86,8 +86,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 	/**
 	 * Computes the similarity scores missing from the given details' similarity
 	 * map for each of the given targets. Each score is stored in both items'
-	 * maps. The details' own identifier is skipped. This fills in the map as far as it
-	 * can: a failure is logged, and the scores computed before it are kept.
+	 * maps. The details' own identifier is skipped. A failure is reported as a
+	 * warning, and leaves the map without the scores not yet computed.
 	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
@@ -98,7 +98,7 @@ public class SimilaritySearch implements ConsoleFeatures {
 			score(details, targetIds.stream()
 					.filter(id -> !details.getSimilarities().containsKey(id))
 					.toList());
-		} catch (RuntimeException e) {
+		} catch (Exception e) {
 			warn("Failed to load similarities for " + details.getIdentifier(), e);
 		}
 
@@ -183,6 +183,9 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * item is left out merely because it has not been indexed yet. Either way
 	 * the scores are computed afresh rather than read from the stored similarity
 	 * map, which may hold scores computed under an earlier definition.</p>
+	 *
+	 * <p>A failure to score is thrown to the caller, so an empty result always means
+	 * there was nothing to compare, never that the comparison failed.</p>
 	 *
 	 * <p>Excluded items are never scored, so they cost nothing to leave out;
 	 * {@code candidates} counts the items that remain.</p>

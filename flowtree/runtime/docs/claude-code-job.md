@@ -169,7 +169,7 @@ Each setter also calls `set(key, value)` to persist the value in the Factory's p
 
 #### Factory Task ID Persistence
 
-The Factory constructor generates a task ID via `KeyUtils.generateKey()` and stores it in the property map under the key `factoryTaskId`. The `getTaskId()` method checks the property map first, falling back to the superclass field. This is necessary because `AbstractJobFactory.encode()` does not serialize the `taskId` field, so without explicit persistence the deserialized factory would get a new random ID on the receiving node.
+The Factory constructor generates a task ID via `KeyUtils.generateKey()` and passes it to `AbstractJobFactory`, which keeps it in the property map under the key `factoryTaskId`. `encode()` writes it with the other properties, so the deserialized factory on the receiving node has the same task ID rather than a new random one.
 
 #### nextJob() and Prompt Distribution
 
@@ -340,8 +340,10 @@ When `protectTestFiles` is enabled, `validateChanges()` runs the `detect-test-hi
 
 The script's exit code determines the action:
 - Exit code 0: No violations, commit proceeds.
-- Exit code 2: Violations found. The commit is aborted, a warning is logged, and the job continues to event firing (which will report the validation failure).
-- Any other non-zero exit code: an infrastructure failure (an unresolvable merge-base, an undiffable branch). It is treated the same as a violation, since a check that could not run is not evidence of a clean audit (`TestHidingAudit`).
+- Exit code 2: Violations found. The commit is aborted, a warning is logged, and the job continues to event firing (which will report the validation failure). The refusal carries the rule `test-hiding audit (detect-test-hiding.sh)` and names the flagged files.
+- Any other non-zero exit code: the audit could not run — an unresolvable merge-base, an undiffable branch, or a tool the script uses failing (the script exits `3` for that and names the failing command). The commit is still stopped, since a check that could not run is not evidence of a clean audit, but the refusal carries the separate rule `test-hiding audit failure (detect-test-hiding.sh)` and says that the audit itself failed and no test hiding was found (`TestHidingAudit.FAILURE_RULE`).
+
+The script uses only POSIX extended regular expressions and tool options that GNU and BSD grep, sed and awk share, and runs under bash 3.2, so it detects the same patterns on the Linux CI runners and on macOS agent hosts.
 
 The script is the framework's, so a consumer repository that builds on the framework does not carry it. When dependent checkouts are configured, the audit uses only copies read at a merge-base, never a working-tree copy. It consults the working directory's own repository first, then each dependent checkout in turn, and runs the script from the first whose merge-base carries it (`AgentProtectionTooling`), never from a working tree or branch head, which sit on the job's own branch. Consulting the working directory first means a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are what supply the script to a consumer repository that does not carry it — a reusable QA round clones the framework beside a consumer's checkout as the workstream's dependent repository. Each merge-base is taken against that repository's copy of `origin/<baseBranch>`, or — when its default branch does not share the consumer's base-branch name — against its own default branch (`refs/remotes/origin/HEAD`). The copy is run from a temporary file against the job's working directory, and the audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working directory is the repository the agent is changing, so trusting its working-tree copy would let a consumer write a script that exits `0` and bypass the audit. Only a job with no dependent checkouts at all — the framework's own repository — runs its working-tree copy, which the CI-file lock holds and CI re-verifies.
 
@@ -1020,7 +1022,7 @@ The `set(String key, String value)` method handles incoming key-value pairs duri
 
 ### Factory Serialization
 
-The Factory class mirrors the same key names in its `set(String key, String value)` method, which handles both git-shared keys (`workDir`, `repoUrl`, `defaultWsPath`, `branch`, `baseBranch`, `push`, `workstreamUrl`, `gitUserName`, `gitUserEmail`, `protectTests`) and factory-specific keys (`tools`, `maxTurns`, `maxBudget`, `maxWallClockHours`, `centralMcp`, `pushedTools`, `wsEnv`, `planDoc`, `enforceChanges`, `maxEnforceRetries`, `dedupMode`, `bypassAgentPermissionPrompts`). Unlike the job encoding, the factory stores `bypassAgentPermissionPrompts` as `"true"` or `"false"` whenever its setter is called; `isBypassAgentPermissionPrompts()` treats anything other than `"true"` (including an absent key) as false. The factory also stores `factoryTaskId` for task ID persistence.
+The Factory class mirrors the same key names in its `set(String key, String value)` method, which handles both git-shared keys (`workDir`, `repoUrl`, `defaultWsPath`, `branch`, `baseBranch`, `push`, `workstreamUrl`, `gitUserName`, `gitUserEmail`, `protectTests`) and factory-specific keys (`tools`, `maxTurns`, `maxBudget`, `maxWallClockHours`, `centralMcp`, `pushedTools`, `wsEnv`, `planDoc`, `enforceChanges`, `maxEnforceRetries`, `dedupMode`, `bypassAgentPermissionPrompts`). Unlike the job encoding, the factory stores `bypassAgentPermissionPrompts` as `"true"` or `"false"` whenever its setter is called; `isBypassAgentPermissionPrompts()` treats anything other than `"true"` (including an absent key) as false. `AbstractJobFactory` also stores `factoryTaskId` for task ID persistence.
 
 Prompts are stored via `setPrompts(String... prompts)`, which joins them with `PROMPT_SEPARATOR` (`;;PROMPT;;`), Base64-encodes the result, and stores it under the key `prompts`. Retrieval via `getPrompts()` reverses this process.
 
