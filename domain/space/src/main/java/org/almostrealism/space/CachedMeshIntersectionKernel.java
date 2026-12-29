@@ -217,7 +217,7 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 	 * cannot be computed again from the arguments of those evaluations.</p>
 	 */
 	@Override
-	public void releaseCachedValues() { Memoizing.release(ray); }
+	public void releaseMemoized() { Memoizing.releaseMemoized(ray); }
 
 	/**
 	 * Returns an evaluable that computes the surface normal at the closest intersection point.

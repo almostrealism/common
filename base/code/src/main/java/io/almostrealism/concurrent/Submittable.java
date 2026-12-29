@@ -16,7 +16,6 @@
 
 package io.almostrealism.concurrent;
 
-import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationTimingListener;
@@ -111,44 +110,19 @@ public interface Submittable {
 
 	/**
 	 * Returns {@code operation} as a {@link Submittable}: the operation itself when it is one, and
-	 * otherwise its submission as an operation that can only run on the host.
+	 * otherwise its {@link HostSubmittable host submission}.
 	 *
-	 * <p>Running on the host requires everything ahead of the operation to be complete, so such a
-	 * submission waits for its dependency, runs the operation synchronously and returns
+	 * <p>A host submission waits for its dependency, runs the operation synchronously and returns
 	 * {@code null}, because nothing remains in flight. This is how a composite issues an
-	 * arbitrary sequence of operations while waiting only where a member actually requires it.
-	 * Its {@link #submit(OperationMetadata, Semaphore, OperationTimingListener) timed submission}
-	 * records the run of the operation itself, under the operation's own metadata, and not the
-	 * wait for the work ahead of it. The submission is {@link Memoizing}, and releasing it releases
-	 * what the operation has cached.</p>
+	 * arbitrary sequence of operations while waiting only where a member actually requires it.</p>
 	 *
 	 * @param operation the operation to submit
-	 * @return {@code operation} itself if it is {@link Submittable}, otherwise a submission that
-	 *         runs it on the host
+	 * @return {@code operation} itself if it is {@link Submittable}, otherwise a
+	 *         {@link HostSubmittable} that runs it on the host
 	 */
 	static Submittable of(Runnable operation) {
 		if (operation instanceof Submittable) return (Submittable) operation;
-
-		/** Runs the operation on the host, and releases what it has cached. */
-		class HostSubmission implements Submittable, Memoizing {
-			@Override
-			public Semaphore submit(Semaphore dependsOn) {
-				if (dependsOn != null) dependsOn.waitFor();
-				operation.run();
-				return null;
-			}
-
-			@Override
-			public Semaphore submit(OperationMetadata requester, Semaphore dependsOn,
-									OperationTimingListener timing) {
-				return Submittable.of(() -> timing.recordDuration(requester, operation)).submit(dependsOn);
-			}
-
-			@Override
-			public void releaseCachedValues() { Memoizing.release(operation); }
-		}
-
-		return new HostSubmission();
+		return new HostSubmittable(operation);
 	}
 
 	/**

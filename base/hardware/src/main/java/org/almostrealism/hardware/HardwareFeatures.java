@@ -23,6 +23,7 @@ import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
+import org.almostrealism.lifecycle.RepeatedRunnable;
 
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -190,7 +191,7 @@ public interface HardwareFeatures extends MemoryDataFeatures, ConsoleFeatures {
 		if (c instanceof OperationList && !((OperationList) c).isComputation()) {
 			return () -> {
 				Runnable r = ((OperationList) c).get();
-				return new Loop.HostRepetition(r, iterations);
+				return new RepeatedRunnable(r, iterations);
 			};
 		} else {
 			return new Loop(c, iterations);

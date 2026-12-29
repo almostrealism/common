@@ -18,7 +18,6 @@ package io.almostrealism.lifecycle;
 
 import io.almostrealism.error.Try;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -239,17 +238,6 @@ public interface Destroyable extends AutoCloseable {
 	 * @return the number of elements that were destroyed
 	 */
 	static <T> int destroy(Iterable<T> targets) {
-		if (targets == null) return 0;
-
-		List<Runnable> destroys = new ArrayList<>();
-
-		for (T target : targets) {
-			if (target instanceof Destroyable) {
-				destroys.add(((Destroyable) target)::destroy);
-			}
-		}
-
-		Try.runAll(destroys);
-		return destroys.size();
+		return Try.runForEach(targets, Destroyable.class, target -> target.destroy());
 	}
 }

@@ -35,6 +35,10 @@
  *       without ending their useful life (a weaker relative of {@code Destroyable}).</li>
  * </ul>
  *
+ * <p>{@link io.almostrealism.lifecycle.SharedResources} builds on {@code Destroyable}: it holds
+ * resources one owner keeps for reuse by concurrent readers, and destroys each one the owner
+ * gives up only once no reader that may be using it remains.</p>
+ *
  * <p>These interfaces have no external dependencies and form the absolute foundation of
  * the {@code base/meta} module, which itself has no transitive dependencies on other
  * AR modules.</p>

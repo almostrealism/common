@@ -128,7 +128,7 @@ import java.util.stream.Stream;
  * <p>A stage also refers weakly to every {@link Memoizing} object registered through
  * {@link #addMemoizing(Memoizing)}, which includes each compiled evaluable created within it.
  * The stage does not own these: whoever holds one may keep using it after the stage exits. It
- * only {@link Memoizing#releaseCachedValues() releases} what they have cached, so that the
+ * only {@link Memoizing#releaseMemoized() releases} what they have memoized, so that the
  * constants of operations compiled for staged work do not outlive the stage.</p>
  *
  * <p>All of the static registration methods ({@link #addOperation}, {@link #addCompiled},
@@ -372,7 +372,7 @@ public class Heap {
 	 * @return a new callable that activates this heap during execution
 	 */
 	public <T> Callable<T> wrap(Callable<T> r) {
-		return () -> withDefault(this, r::call);
+		return () -> withDefault(this, r);
 	}
 
 	/**
@@ -423,7 +423,7 @@ public class Heap {
 	 * @return the value produced by the supplier
 	 */
 	public <T> T use(Supplier<T> r) {
-		return withDefault(this, r::get);
+		return withDefault(this, r);
 	}
 
 	/**
@@ -441,7 +441,26 @@ public class Heap {
 	 * @return the value produced by the supplier
 	 */
 	public static <T> T unstaged(Supplier<T> r) {
-		return withDefault(null, r::get);
+		return withDefault(null, r);
+	}
+
+	/**
+	 * Evaluates a {@link Supplier} as {@link #withDefault(Heap, Callable)} does. A supplier
+	 * cannot throw a checked exception, so only unchecked failures reach the caller.
+	 *
+	 * @param <T>  the return type of the work
+	 * @param heap the heap to make the default, or {@code null} for none
+	 * @param work the work to evaluate
+	 * @return the value produced by the work
+	 */
+	private static <T> T withDefault(Heap heap, Supplier<T> work) {
+		try {
+			return withDefault(heap, (Callable<T>) work::get);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("A supplier threw a checked exception", e);
+		}
 	}
 
 	/**
@@ -451,13 +470,12 @@ public class Heap {
 	 * {@link #unstaged(Supplier)} and the callables returned by {@link #wrap(Callable)}.
 	 *
 	 * @param <T>  the return type of the work
-	 * @param <E>  the checked exception the work may throw
 	 * @param heap the heap to make the default, or {@code null} for none
 	 * @param work the work to evaluate
 	 * @return the value produced by the work
-	 * @throws E if the work throws it
+	 * @throws Exception if the work throws it
 	 */
-	private static <T, E extends Exception> T withDefault(Heap heap, DefaultHeapWork<T, E> work) throws E {
+	private static <T> T withDefault(Heap heap, Callable<T> work) throws Exception {
 		Heap old = defaultHeap.get();
 		defaultHeap.set(heap);
 
@@ -466,24 +484,6 @@ public class Heap {
 		} finally {
 			defaultHeap.set(old);
 		}
-	}
-
-	/**
-	 * Work evaluated by {@link #withDefault}, which may throw the checked exception {@code E}:
-	 * {@link Supplier} work throws none, and {@link Callable} work throws {@link Exception}.
-	 *
-	 * @param <T> the return type of the work
-	 * @param <E> the checked exception the work may throw
-	 */
-	@FunctionalInterface
-	private interface DefaultHeapWork<T, E extends Exception> {
-		/**
-		 * Performs the work.
-		 *
-		 * @return the result
-		 * @throws E if the work fails with it
-		 */
-		T call() throws E;
 	}
 
 	/**
@@ -891,7 +891,7 @@ public class Heap {
 	 * </ul>
 	 *
 	 * <p>It also refers weakly to the {@link #memoizing} objects created within the stage, whose
-	 * cached results are released, before anything is destroyed, without ending their use.</p>
+	 * memoized results are released, before anything is destroyed, without ending their use.</p>
 	 *
 	 * <h3>Destruction Order</h3>
 	 *
@@ -974,15 +974,15 @@ public class Heap {
 		}
 
 		/**
-		 * Releases what the {@link #memoizing} objects have cached, then destroys the tracked
-		 * resources. A failure releasing one does not prevent the release of the others.
+		 * Releases what the {@link #memoizing} objects have memoized, then destroys the tracked
+		 * resources. A failure releasing one does not prevent the release of the others, nor the
+		 * destruction of the resources.
 		 */
 		@Override
 		public void destroy() {
-			List<Runnable> releases = new ArrayList<>();
-			memoizing.forEach(m -> releases.add(m::releaseCachedValues));
+			List<Memoizing> released = new ArrayList<>(memoizing);
 			memoizing.clear();
-			Try.runAll(releases, Destroyable.super::destroy);
+			Try.runAll(List.of(() -> Memoizing.releaseMemoized(released)), Destroyable.super::destroy);
 		}
 	}
 
@@ -1155,8 +1155,8 @@ public class Heap {
 	}
 
 	/**
-	 * Registers an object that caches results with the current heap stage, which releases what it
-	 * has cached when the stage is destroyed.
+	 * Registers a {@link Memoizing} object with the current heap stage, which releases what it
+	 * has memoized when the stage is destroyed.
 	 *
 	 * <p>Unlike {@link #addCompiled(OperationAdapter)} and {@link #addCreatedMemory(MemoryData)},
 	 * this does not make the stage the owner of the object. It is referred to weakly, it is never
@@ -1172,7 +1172,7 @@ public class Heap {
 	 * this method is a no-op and simply returns the object unchanged.</p>
 	 *
 	 * @param <T> the type of the object
-	 * @param memoizing the object whose cached results to release
+	 * @param memoizing the object whose memoized results to release
 	 * @return the same object, for use in fluent/chaining patterns
 	 */
 	public static <T extends Memoizing> T addMemoizing(T memoizing) {

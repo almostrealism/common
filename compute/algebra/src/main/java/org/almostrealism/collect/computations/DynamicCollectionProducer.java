@@ -17,13 +17,15 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DynamicProducerForMemoryData;
 
+import java.util.List;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -216,45 +218,34 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	public boolean isFixedCount() { return fixedCount; }
 
 	/**
-	 * Returns the function that will be used to generate output collections.
-	 * If this producer has input arguments, this method creates a composite function
-	 * that first evaluates the input producers and then applies the input function.
-	 * 
-	 * <p>The returned function workflow:
+	 * Creates the evaluable that generates output collections. If this producer has input
+	 * arguments, it first evaluates the input producers and then applies the input function:
 	 * <ol>
-	 * <li>If args are present: evaluate all input producers to get PackedCollections</li>
-	 * <li>Pass these input collections to the inputFunction to get the final generator function</li>
-	 * <li>Apply the generator function to produce the output</li>
-	 * </ol></p>
-	 * 
-	 * <p>The composite function is {@link Memoizing}: releasing it releases what the evaluables of
-	 * the input producers have cached.</p>
+	 * <li>evaluate all input producers to get PackedCollections</li>
+	 * <li>pass these input collections to the inputFunction to get the final generator function</li>
+	 * <li>apply the generator function to produce the output</li>
+	 * </ol>
 	 *
-	 * @return A function that takes Object[] arguments and returns the output collection
+	 * <p>The evaluable is a {@link CompositeEvaluable} whose components are the evaluables of the
+	 * input producers, which nothing else refers to, so releasing it releases what they have
+	 * memoized. Each input producer is {@link Process#optimized optimized} before it is compiled,
+	 * so that {@link Process#optimize()} decides its kernel boundaries. Without input arguments, the {@link #getFunction() function} is applied directly.</p>
+	 *
+	 * @return a new evaluable of this producer
 	 */
 	@Override
-	protected Function<Object[], PackedCollection> getFunction() {
-		if (args != null && args.length > 0) {
-			Evaluable[] eval = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
+	protected Evaluable<PackedCollection> createEvaluable() {
+		if (args == null || args.length == 0) return super.createEvaluable();
 
-			/** Evaluates the inputs and applies the function they determine. */
-			class CompositeFunction implements Function<Object[], PackedCollection>, Memoizing {
-				@Override
-				public PackedCollection apply(Object[] args) {
-					PackedCollection[] inputs = Stream.of(eval)
-							.map(ev -> ev.evaluate(args))
-							.toArray(PackedCollection[]::new);
-					return inputFunction.apply(inputs).apply(args);
-				}
+		List<Evaluable<?>> inputs = Stream.of(args)
+				.<Evaluable<?>>map(arg -> (Evaluable<?>) Process.optimized(arg).get()).toList();
 
-				@Override
-				public void releaseCachedValues() { Stream.of(eval).forEach(Memoizing::release); }
-			}
-
-			return new CompositeFunction();
-		}
-
-		return super.getFunction();
+		return new CompositeEvaluable<>(arguments -> {
+			PackedCollection[] values = inputs.stream()
+					.map(ev -> ev.evaluate(arguments))
+					.toArray(PackedCollection[]::new);
+			return inputFunction.apply(values).apply(arguments);
+		}, inputs);
 	}
 
 	/**
@@ -302,10 +293,10 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	 * <ul>
 	 * <li><strong>Kernel mode (kernel=true):</strong> Uses the parent class implementation,
 	 *     which applies the function once to produce the entire output collection</li>
-	 * <li><strong>Function mode (kernel=false):</strong> Returns a direct function reference
-	 *     that executes multiple times (once per element) to build the output collection</li>
+	 * <li><strong>Function mode (kernel=false):</strong> Returns the evaluable from
+	 *     {@link #createEvaluable()} directly, without destination support</li>
 	 * </ul>
-	 * 
+	 *
 	 * @return An evaluable that produces collections of type T when executed
 	 */
 	@Override
@@ -313,7 +304,7 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 		if (kernel) {
 			return super.get();
 		} else {
-			return new FunctionEvaluable<>(getFunction());
+			return createEvaluable();
 		}
 	}
 }

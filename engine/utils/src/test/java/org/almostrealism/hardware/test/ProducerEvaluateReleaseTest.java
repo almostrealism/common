@@ -37,12 +37,13 @@ import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.DelegatedProducer;
-import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.lifecycle.RepeatedRunnable;
 import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -62,7 +63,7 @@ import java.util.function.Supplier;
  * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
  * an input-free sub-computation leaves nothing allocated but its result. The sub-computation
  * compiles to a constant argument of the outer kernel, which the outer operation evaluates once
- * and caches; the operation built for a single evaluation must release that cached value once
+ * and memoizes; the operation built for a single evaluation must release that memoized value once
  * the result has been produced, without help from the garbage collector.
  */
 public class ProducerEvaluateReleaseTest extends TestSuiteBase implements AllocationTestFeatures {
@@ -149,17 +150,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		TraversalPolicy shape = shape(1);
 		PackedCollection value = pack(3.0);
 		AtomicInteger releases = new AtomicInteger();
-
-		/** Returns a fixed value and counts how often it is released. */
-		class CountingEvaluable implements Evaluable<PackedCollection>, Memoizing {
-			@Override
-			public PackedCollection evaluate(Object... args) { return value; }
-
-			@Override
-			public void releaseCachedValues() { releases.incrementAndGet(); }
-		}
-
-		Producer<PackedCollection> input = CountingEvaluable::new;
+		Producer<PackedCollection> input = () -> ReleaseCountingEvaluable.returning(value, releases);
 		Function<PackedCollection[], Function<Object[], PackedCollection>> first = in -> args -> in[0];
 
 		List<Producer<PackedCollection>> combinations = List.of(
@@ -181,7 +172,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
-	 * A failed evaluation still releases what the evaluable cached, and is the failure the
+	 * A failed evaluation still releases what the evaluable memoized, and is the failure the
 	 * caller sees even when the release fails too, which it carries as suppressed.
 	 */
 	@Test(timeout = 10000)
@@ -190,10 +181,9 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
 		AtomicInteger releases = new AtomicInteger();
 
-		Producer<PackedCollection> producer = () -> new ReleaseTrackingEvaluable(releases, releaseFailure) {
-			@Override
-			public PackedCollection evaluate(Object... args) { throw failure; }
-		};
+		Producer<PackedCollection> producer = () -> new ReleaseCountingEvaluable<>(args -> {
+			throw failure;
+		}, releases, releaseFailure);
 
 		IllegalStateException thrown =
 				Assert.assertThrows(IllegalStateException.class, () -> producer.evaluate());
@@ -207,7 +197,8 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	public void failedReleaseAfterEvaluationIsReported() {
 		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
 		AtomicInteger releases = new AtomicInteger();
-		Producer<PackedCollection> producer = () -> new ReleaseTrackingEvaluable(releases, releaseFailure);
+		Producer<PackedCollection> producer =
+				() -> new ReleaseCountingEvaluable<>(args -> null, releases, releaseFailure);
 
 		Assert.assertSame(releaseFailure,
 				Assert.assertThrows(IllegalArgumentException.class, () -> producer.evaluate()));
@@ -303,19 +294,19 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		try {
 			Runnable staged = () -> heap.use(() -> Heap.stage(() -> assertExpectedAndDestroy(held.evaluate())));
 			staged.run();
-			Memoizing.release(held);
+			Memoizing.releaseMemoized(held);
 			Set<NativeRef<?>> baseline = allocatedBlocks();
 
 			assertExpectedAndDestroy(held.evaluate());
 			long cached = allocatedSince(baseline);
 			assertTrue("the operation must cache its constant", cached > 0);
-			Memoizing.release(held);
+			Memoizing.releaseMemoized(held);
 			assertEquals(0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
 
 			staged.run();
 			assertEquals("the stage must not destroy the constant",
 					cached, settledAllocatedSince(baseline, cached, SETTLE_MILLIS));
-			Memoizing.release(held);
+			Memoizing.releaseMemoized(held);
 			assertEquals("the constant must be destroyed by the release",
 					0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
 		} finally {
@@ -367,8 +358,8 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		assertTrue("a compiled evaluable must be Memoizing", held instanceof Memoizing);
 
 		assertExpectedAndDestroy(held.evaluate());
-		Assert.assertSame(held, Memoizing.release(held));
-		Memoizing.release(held);
+		Assert.assertSame(held, Memoizing.releaseMemoized(held));
+		Memoizing.releaseMemoized(held);
 		assertExpectedAndDestroy(held.evaluate());
 	}
 
@@ -376,31 +367,24 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 * The runner a non-uniform {@link org.almostrealism.hardware.OperationList} compiles to is
 	 * {@link Memoizing}, and releasing it releases every member that memoizes exactly once, so
 	 * a holder of the runner (such as the evaluable of a cell's resultant) reaches the constants
-	 * each member operation cached.
+	 * each member operation memoized.
 	 */
 	@Test(timeout = 10000)
 	public void operationListRunnerForwardsTheRelease() {
 		AtomicInteger runs = new AtomicInteger();
 		AtomicInteger releases = new AtomicInteger();
-
-		/** Counts how often it is run and how often it is released. */
-		class CountingRunnable implements Runnable, Memoizing {
-			@Override
-			public void run() { runs.incrementAndGet(); }
-
-			@Override
-			public void releaseCachedValues() { releases.incrementAndGet(); }
-		}
+		Evaluable<Integer> run = args -> runs.incrementAndGet();
 
 		Runnable plain = runs::incrementAndGet;
 		OperationListRunner runner = new OperationListRunner(
 				new OperationMetadata("release", "release forwarding"),
-				List.of(new CountingRunnable(), plain, new CountingRunnable()), null, null);
+				List.of(new ReleaseCountingEvaluable<>(run, releases), plain,
+						new ReleaseCountingEvaluable<>(run, releases)), null, null);
 
 		runner.run();
 		assertEquals(3, runs.get());
 
-		Assert.assertSame(runner, Memoizing.release(runner));
+		Assert.assertSame(runner, Memoizing.releaseMemoized(runner));
 		assertEquals("each memoizing member must be released once", 2, releases.get());
 
 		runner.run();
@@ -409,37 +393,37 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 
 	/**
 	 * Every wrapper that may stand between a holder and a compiled operation forwards the release
-	 * to it exactly once, since the holder has no other way to reach what the operation cached.
+	 * to it exactly once, since the holder has no other way to reach what the operation memoized.
 	 */
 	@Test(timeout = 30000)
 	public void operationWrappersForwardTheRelease() {
-		CountingOperation operation = new CountingOperation(pack(3.0));
+		ReleaseCountingEvaluable<PackedCollection> operation = ReleaseCountingEvaluable.returning(pack(3.0));
 		OperationMetadata metadata = new OperationMetadata("release", "release forwarding");
 
 		List<Object> wrappers = List.of(
 				new DestinationEvaluable<>(operation, new PackedCollection(1)),
 				OperationWithInfo.RunnableWithInfo.of(metadata, operation),
 				Submittable.of(operation),
-				new Loop.HostRepetition(operation, 2),
+				new RepeatedRunnable(operation, 2),
 				new Periodic.HostPeriod(operation, 2, new Bytes(1)),
 				new StagedCollectionEvaluable(operation, new PackedCollection(1)));
 
 		for (Object wrapper : wrappers) {
-			operation.releases.set(0);
-			Memoizing.release(wrapper);
+			operation.releases().set(0);
+			Memoizing.releaseMemoized(wrapper);
 			Assert.assertEquals(wrapper.getClass() + " must release its operation once",
-					1, operation.releases.get());
+					1, operation.releases().get());
 		}
 	}
 
 	/**
 	 * The output of a cell that pushes to its receptor only when its operation is compiled is
-	 * resolved for each evaluation, and what its evaluable cached is released each time, since
+	 * resolved for each evaluation, and what its evaluable memoized is released each time, since
 	 * nothing refers to that evaluable once the evaluation is over.
 	 */
 	@Test(timeout = 30000)
 	public void lateCellOutputIsReleasedAfterEachEvaluation() {
-		CountingOperation output = new CountingOperation(pack(3.0));
+		ReleaseCountingEvaluable<PackedCollection> output = ReleaseCountingEvaluable.returning(pack(3.0));
 
 		Cell<PackedCollection> late = new Cell<>() {
 			/** The receptor pushed to when the operation is compiled. */
@@ -462,12 +446,12 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 
 		for (int i = 1; i <= 2; i++) {
 			assertEquals(3.0, resultant.evaluate().toDouble(0));
-			Assert.assertEquals("each evaluation must release the output once", i, output.releases.get());
+			Assert.assertEquals("each evaluation must release the output once", i, output.releases().get());
 		}
 	}
 
 	/**
-	 * {@link Memoizing#release(Object)} releases a {@link Memoizing} object exactly once per call,
+	 * {@link Memoizing#releaseMemoized(Object)} releases a {@link Memoizing} object exactly once per call,
 	 * returns its argument unchanged, and ignores {@code null} and objects that do not memoize.
 	 */
 	@Test(timeout = 10000)
@@ -476,13 +460,13 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		Memoizing memoizing = releases::incrementAndGet;
 		Object other = new Object();
 
-		Assert.assertNull(Memoizing.release(null));
-		Assert.assertSame(other, Memoizing.release(other));
+		Assert.assertNull(Memoizing.releaseMemoized((Object) null));
+		Assert.assertSame(other, Memoizing.releaseMemoized(other));
 		assertEquals(0, releases.get());
 
-		Assert.assertSame(memoizing, Memoizing.release(memoizing));
+		Assert.assertSame(memoizing, Memoizing.releaseMemoized(memoizing));
 		assertEquals(1, releases.get());
-		Memoizing.release(memoizing);
+		Memoizing.releaseMemoized(memoizing);
 		assertEquals(2, releases.get());
 	}
 
@@ -518,59 +502,5 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 */
 	private static double expected(int index) {
 		return Math.cos(index * ANGLE_STEP) * 0.01;
-	}
-
-	/** An operation with a fixed result, which counts how often it is released. */
-	private static class CountingOperation implements Evaluable<PackedCollection>, Runnable, Memoizing {
-		/** The number of releases requested. */
-		private final AtomicInteger releases = new AtomicInteger();
-
-		/** The result of every evaluation. */
-		private final PackedCollection value;
-
-		/**
-		 * Creates the operation.
-		 *
-		 * @param value the result of every evaluation
-		 */
-		private CountingOperation(PackedCollection value) { this.value = value; }
-
-		@Override
-		public PackedCollection evaluate(Object... args) { return value; }
-
-		@Override
-		public void run() { evaluate(); }
-
-		@Override
-		public void releaseCachedValues() { releases.incrementAndGet(); }
-	}
-
-	/** Evaluates to {@code null}, and counts each release before failing it. */
-	private static class ReleaseTrackingEvaluable implements Evaluable<PackedCollection>, Memoizing {
-		/** The number of releases requested. */
-		private final AtomicInteger releases;
-
-		/** The failure every release reports. */
-		private final RuntimeException releaseFailure;
-
-		/**
-		 * Creates the evaluable.
-		 *
-		 * @param releases       counts the releases requested
-		 * @param releaseFailure the failure every release reports
-		 */
-		private ReleaseTrackingEvaluable(AtomicInteger releases, RuntimeException releaseFailure) {
-			this.releases = releases;
-			this.releaseFailure = releaseFailure;
-		}
-
-		@Override
-		public PackedCollection evaluate(Object... args) { return null; }
-
-		@Override
-		public void releaseCachedValues() {
-			releases.incrementAndGet();
-			throw releaseFailure;
-		}
 	}
 }

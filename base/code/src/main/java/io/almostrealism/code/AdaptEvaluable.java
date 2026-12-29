@@ -1,23 +1,25 @@
 /*
- * Copyright 2020 Michael Murray
+ * Copyright 2026 Michael Murray
  *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
  *
- *    http://www.apache.org/licenses/LICENSE-2.0
+ *     http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
  */
 
 package io.almostrealism.code;
 
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
+
+import java.util.stream.Stream;
 
 /**
  * The {@link AdaptEvaluable} provides a way for an {@link Evaluable}
@@ -27,18 +29,12 @@ import io.almostrealism.relation.Evaluable;
  * if all the supplied producers accept the exact same arguments in
  * the same order.
  *
- * <p>It keeps nothing itself, and releases what the {@link Evaluable}s it combines have cached
- * when it is asked to {@link #releaseCachedValues() release}.</p>
+ * <p>It is a {@link CompositeEvaluable} whose components are the primary evaluable and the
+ * argument evaluables, so releasing it releases what each of them has memoized.</p>
  *
  * @author  Michael Murray
  */
-public class AdaptEvaluable<T> implements Evaluable<T>, Memoizing {
-	/** The primary evaluable whose result type is produced. */
-	private Evaluable<T> p;
-
-	/** The evaluables that compute argument values for the primary evaluable. */
-	private Evaluable args[];
-
+public class AdaptEvaluable<T> extends CompositeEvaluable<T> {
 	/**
 	 * Creates an adapted evaluable that computes its arguments from other evaluables.
 	 *
@@ -46,28 +42,25 @@ public class AdaptEvaluable<T> implements Evaluable<T>, Memoizing {
 	 * @param args the evaluables that compute argument values for {@code p}
 	 */
 	public AdaptEvaluable(Evaluable<T> p, Evaluable... args) {
-		this.p = p;
-		this.args = args;
-	}
-
-	@Override
-	public T evaluate(Object... arguments) {
-		Object values[] = new Object[args.length];
-		for (int i = 0; i < args.length; i++) {
-			values[i] = args[i].evaluate(arguments);
-		}
-
-		return p.evaluate(values);
+		super(adapt(p, args), Stream.concat(Stream.of(p), Stream.of(args)).toList());
 	}
 
 	/**
-	 * {@inheritDoc}
+	 * Returns the evaluation of {@code p} applied to the values of {@code args}.
 	 *
-	 * <p>Applies to the primary evaluable and to every argument evaluable.</p>
+	 * @param p    the primary evaluable
+	 * @param args the evaluables that compute argument values for {@code p}
+	 * @param <T>  the type of the result
+	 * @return an evaluable that evaluates every argument and then {@code p}
 	 */
-	@Override
-	public void releaseCachedValues() {
-		Memoizing.release(p);
-		for (Evaluable arg : args) Memoizing.release(arg);
+	private static <T> Evaluable<T> adapt(Evaluable<T> p, Evaluable... args) {
+		return arguments -> {
+			Object values[] = new Object[args.length];
+			for (int i = 0; i < args.length; i++) {
+				values[i] = args[i].evaluate(arguments);
+			}
+
+			return p.evaluate(values);
+		};
 	}
 }

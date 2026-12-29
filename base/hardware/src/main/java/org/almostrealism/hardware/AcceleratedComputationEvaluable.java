@@ -213,7 +213,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * compilation. The evaluable will be ready to execute after compilation.</p>
 	 *
 	 * <p>If a {@link Heap} stage is active, it releases the constant values this evaluable has
-	 * cached when it exits (see {@link Heap#addMemoizing}). The evaluable remains usable.</p>
+	 * memoized when it exits (see {@link Heap#addMemoizing}). The evaluable remains usable.</p>
 	 *
 	 * @param context The {@link ComputeContext} to execute on (OpenCL, Metal, JNI, etc.)
 	 * @param c The {@link Computation} to evaluate

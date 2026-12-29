@@ -22,6 +22,7 @@ import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Computable;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -245,7 +246,8 @@ public class DelegatedProducer<T> implements
 	 *
 	 * <p>In direct mode, returns the original evaluable directly. In indirect mode,
 	 * wraps the original evaluable to hide the underlying implementation details; the
-	 * wrapper only evaluates it and forwards the {@link Memoizing} release to it.</p>
+	 * wrapper is a {@link CompositeEvaluable} that only evaluates it and forwards the
+	 * {@link Memoizing} release to it.</p>
 	 *
 	 * @return the evaluable for this producer
 	 */
@@ -257,17 +259,7 @@ public class DelegatedProducer<T> implements
 		} else {
 			// Hide any information about the original Evaluable
 			Evaluable<T> original = op.get();
-
-			/** Evaluates the original, and releases what it has cached. */
-			class IndirectEvaluable implements Evaluable<T>, Memoizing {
-				@Override
-				public T evaluate(Object... args) { return original.evaluate(args); }
-
-				@Override
-				public void releaseCachedValues() { Memoizing.release(original); }
-			}
-
-			return new IndirectEvaluable();
+			return new CompositeEvaluable<>(original::evaluate, original);
 		}
 	}
 

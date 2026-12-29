@@ -189,12 +189,13 @@ public class OperationListRunner implements Runnable, Submittable, Destroyable, 
 	}
 
 	/**
-	 * Releases what each member operation has cached for later runs. Every member remains
-	 * usable, and recomputes what it needs on its next run.
+	 * Releases what each member operation has memoized for later runs. Every member remains
+	 * usable, and recomputes what it needs on its next run. Every member is released even when
+	 * releasing an earlier one fails, as by {@link Memoizing#releaseMemoized(Iterable)}.
 	 */
 	@Override
-	public void releaseCachedValues() {
-		run.forEach(Memoizing::release);
+	public void releaseMemoized() {
+		Memoizing.releaseMemoized(run);
 	}
 
 	/**

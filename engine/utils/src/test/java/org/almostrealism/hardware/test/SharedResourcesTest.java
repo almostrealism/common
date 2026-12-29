@@ -17,24 +17,27 @@
 package org.almostrealism.hardware.test;
 
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.CachedConstants;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.SharedResources;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A release of the constant values an operation cached never destroys a value while an
- * invocation is in flight: the value is destroyed when the last such invocation ends, and a
- * value the release destroyed cannot be bound again; one destroyed by other code is reported.
+ * A release of {@link SharedResources}, such as the constant values an operation evaluated, never
+ * destroys a value while an invocation reading it is in flight: the value is destroyed when the
+ * last such invocation ends, and a value the release destroyed cannot be bound again; one
+ * destroyed by other code is reported.
  */
-public class CachedConstantsTest extends TestSuiteBase {
+public class SharedResourcesTest extends TestSuiteBase {
 	/** A release with no invocation in flight destroys every value at once. */
 	@Test(timeout = 30000)
 	public void releaseWithoutInvocationsDestroys() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
@@ -50,12 +53,12 @@ public class CachedConstantsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void releaseDestroysMemoryBehindRepeatedValue() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection allocated = new PackedCollection(4);
 		PackedCollection value = allocated.repeat(3);
 		constants.add(value, allocated);
 
-		CachedConstants.Invocation invocation = constants.begin();
+		SharedResources<PackedCollection>.Reader invocation = constants.begin();
 		invocation.bind(List.of(value));
 		constants.release();
 		assertFalse("memory an invocation reads through a view must survive the release",
@@ -72,14 +75,14 @@ public class CachedConstantsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void releaseWaitsForInvocationsInFlight() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
 		assertTrue(constants.holdsAll(List.of(value)));
-		CachedConstants.Invocation first = constants.begin();
+		SharedResources<PackedCollection>.Reader first = constants.begin();
 		first.bind(List.of(value));
-		CachedConstants.Invocation second = constants.begin();
+		SharedResources<PackedCollection>.Reader second = constants.begin();
 		second.bind(List.of(value));
 
 		constants.release();
@@ -93,7 +96,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 
 		assertTrue("a retired value that is not destroyed yet may still be bound",
 				constants.holdsAll(List.of(value)));
-		CachedConstants.Invocation third = constants.begin();
+		SharedResources<PackedCollection>.Reader third = constants.begin();
 		second.end();
 		assertFalse("an invocation that has not bound its values keeps every value",
 				value.isDestroyed());
@@ -108,11 +111,11 @@ public class CachedConstantsTest extends TestSuiteBase {
 	/** A value that was not released stays alive when the invocations that bound it end. */
 	@Test(timeout = 30000)
 	public void endingInvocationsKeepsLiveValues() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
-		CachedConstants.Invocation invocation = constants.begin();
+		SharedResources<PackedCollection>.Reader invocation = constants.begin();
 		invocation.bind(List.of(value));
 		invocation.end();
 		assertFalse("a value the snapshot can still carry over must not be destroyed",
@@ -128,8 +131,8 @@ public class CachedConstantsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void valueAddedDuringInvocationSurvivesRelease() {
-		CachedConstants constants = new CachedConstants();
-		CachedConstants.Invocation invocation = constants.begin();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
+		SharedResources<PackedCollection>.Reader invocation = constants.begin();
 
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
@@ -152,11 +155,11 @@ public class CachedConstantsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void overlappingInvocationsDoNotKeepValuesTheyDidNotBind() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection first = new PackedCollection(4);
 		constants.add(first);
 
-		CachedConstants.Invocation running = constants.begin();
+		SharedResources<PackedCollection>.Reader running = constants.begin();
 		running.bind(List.of(first));
 		constants.release();
 
@@ -167,7 +170,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 			later.add(value);
 			constants.add(value);
 
-			CachedConstants.Invocation invocation = constants.begin();
+			SharedResources<PackedCollection>.Reader invocation = constants.begin();
 			invocation.bind(List.of(value));
 			constants.release();
 			assertFalse("a value bound by an invocation in flight must survive the release",
@@ -191,7 +194,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void valueDestroyedElsewhereIsReported() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 		PackedCollection value = new PackedCollection(4);
 		constants.add(value);
 
@@ -209,7 +212,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void failedDestroyDoesNotKeepOtherValues() {
 		for (boolean inFlight : new boolean[] { false, true }) {
-			CachedConstants constants = new CachedConstants();
+			SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
 			PackedCollection failing = new PackedCollection(4) {
 				@Override
 				public void destroy() {
@@ -224,7 +227,7 @@ public class CachedConstantsTest extends TestSuiteBase {
 			Runnable destroying = constants::release;
 
 			if (inFlight) {
-				CachedConstants.Invocation invocation = constants.begin();
+				SharedResources<PackedCollection>.Reader invocation = constants.begin();
 				invocation.bind(List.of(failing, other));
 				constants.release();
 				assertFalse(other.isDestroyed());
@@ -235,5 +238,65 @@ public class CachedConstantsTest extends TestSuiteBase {
 			Assert.assertEquals("deallocation failed", failure.getMessage());
 			assertTrue("the value after the failing one must be destroyed", other.isDestroyed());
 		}
+	}
+
+	/**
+	 * Resources need not be memory: any {@link Destroyable} is shared the same way, and without a
+	 * way to tell whether a resource was destroyed elsewhere, a held resource is simply available.
+	 */
+	@Test(timeout = 30000)
+	public void anyDestroyableIsShared() {
+		AtomicInteger destroyed = new AtomicInteger();
+		Destroyable resource = new CountedResource(destroyed);
+		Destroyable allocation = new CountedResource(destroyed);
+
+		SharedResources<Destroyable> resources = new SharedResources<>();
+		resources.add(resource, allocation);
+		assertTrue(resources.holdsAll(List.of(resource)));
+
+		SharedResources<Destroyable>.Reader reader = resources.begin();
+		reader.bind(List.of(resource));
+		resources.release();
+		Assert.assertEquals("a resource in use must not be destroyed", 0, destroyed.get());
+
+		reader.end();
+		Assert.assertEquals("the resource and its allocation are destroyed once", 2, destroyed.get());
+		Assert.assertFalse(resources.holds(resource));
+	}
+
+	/** A reader that is bound twice is refused, and ending it after the refusal still works. */
+	@Test(timeout = 30000)
+	public void readerBindsOnce() {
+		SharedResources<PackedCollection> constants = new SharedResources<>(PackedCollection::isDestroyed);
+		PackedCollection value = new PackedCollection(4);
+		constants.add(value);
+
+		SharedResources<PackedCollection>.Reader reader = constants.begin();
+		reader.bind(List.of(value));
+		Assert.assertThrows(IllegalStateException.class, () -> reader.bind(List.of(value)));
+
+		constants.release();
+		assertFalse(value.isDestroyed());
+		reader.end();
+		assertTrue(value.isDestroyed());
+		Assert.assertThrows(IllegalStateException.class, () -> reader.bind(List.of(value)));
+	}
+
+	/** A resource that is not memory, which counts how often it is destroyed. */
+	private static final class CountedResource implements Destroyable {
+		/** Counts the destructions. */
+		private final AtomicInteger destroyed;
+
+		/**
+		 * Creates the resource.
+		 *
+		 * @param destroyed counts the destructions
+		 */
+		private CountedResource(AtomicInteger destroyed) {
+			this.destroyed = destroyed;
+		}
+
+		@Override
+		public void destroy() { destroyed.incrementAndGet(); }
 	}
 }

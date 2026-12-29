@@ -22,8 +22,8 @@ import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.lifecycle.SharedResources;
 import io.almostrealism.relation.Evaluable;
-import org.almostrealism.hardware.CachedConstants;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
@@ -301,11 +301,11 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 
 	/**
 	 * This invocation's reading of the cached constant argument values it binds (see
-	 * {@link CachedConstants}), which keeps them from being destroyed while it may still read
-	 * them. This instance owns it and {@link CachedConstants.Invocation#end() ends} it when its
+	 * {@link SharedResources}), which keeps them from being destroyed while it may still read
+	 * them. This instance owns it and {@link SharedResources.Reader#end() ends} it when its
 	 * resources are released, or when its dispatch will never be issued.
 	 */
-	private CachedConstants.Invocation constantReads;
+	private SharedResources<MemoryData>.Reader constantReads;
 
 	/**
 	 * The temporary destinations this invocation created for its arguments (see
@@ -480,10 +480,10 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * this instance ends once its completion chain has fired ({@link #releaseResources()}) or
 	 * once its dispatch will never be issued ({@link #whenReadyFailed(Consumer)}).
 	 *
-	 * @param invocation the reading, already {@link CachedConstants.Invocation#bind bound}
+	 * @param invocation the reading, already {@link SharedResources.Reader#bind bound}
 	 * @throws IllegalStateException if this instance already holds a reading
 	 */
-	public synchronized void readConstants(CachedConstants.Invocation invocation) {
+	public synchronized void readConstants(SharedResources<MemoryData>.Reader invocation) {
 		if (constantReads != null) {
 			throw new IllegalStateException("The invocation already reads cached constants");
 		}
@@ -496,7 +496,7 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	 * Safe to call only when nothing can still read those values.
 	 */
 	private void endConstantReads() {
-		CachedConstants.Invocation reads;
+		SharedResources<MemoryData>.Reader reads;
 
 		synchronized (this) {
 			reads = constantReads;

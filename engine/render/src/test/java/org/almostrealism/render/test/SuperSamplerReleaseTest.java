@@ -16,13 +16,13 @@
 
 package org.almostrealism.render.test;
 
-import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.render.SuperSampler;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -43,18 +43,7 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 	 * @return the sample
 	 */
 	private Producer<PackedCollection> sample(AtomicInteger releases, double brightness) {
-		/** Returns the color and counts how often it is released. */
-		class CountingEvaluable implements Evaluable<PackedCollection>, Memoizing {
-			@Override
-			public PackedCollection evaluate(Object... args) {
-				return new RGB(brightness, brightness, brightness);
-			}
-
-			@Override
-			public void releaseCachedValues() { releases.incrementAndGet(); }
-		}
-
-		return CountingEvaluable::new;
+		return () -> new ReleaseCountingEvaluable<>(args -> new RGB(brightness, brightness, brightness), releases);
 	}
 
 	/** Evaluating at a pixel averages the samples and releases each of them once. */
@@ -73,5 +62,48 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 		}
 
 		Assert.assertEquals(4, releases.get());
+	}
+
+	/**
+	 * Creates a sample of a single brightness that can also be evaluated into a bank of colors,
+	 * filling every color of the bank with that brightness.
+	 *
+	 * @param brightness the value of every channel
+	 * @return the sample
+	 */
+	private Producer<PackedCollection> batchSample(double brightness) {
+		return () -> new Evaluable<PackedCollection>() {
+			@Override
+			public PackedCollection evaluate(Object... args) {
+				return new RGB(brightness, brightness, brightness);
+			}
+
+			@Override
+			public Evaluable<PackedCollection> into(Object destination) {
+				return args -> ((PackedCollection) destination).fill(brightness);
+			}
+		};
+	}
+
+	/**
+	 * Evaluating into a bank of colors adds the average of the samples to every color of the
+	 * bank, for every pixel of the batch.
+	 */
+	@Test(timeout = 60000)
+	public void batchAddsAverageToEveryPixel() {
+		Producer<PackedCollection>[][] samples = new Producer[][] {
+				{ batchSample(0.2), batchSample(0.4) },
+				{ batchSample(0.6), batchSample(0.8) }
+		};
+
+		int pixels = 4;
+		PackedCollection positions = Pair.bank(pixels);
+		PackedCollection colors = RGB.bank(pixels).fill(1.0);
+
+		new SuperSampler(samples).get().into(colors).evaluate(positions);
+
+		for (int i = 0; i < pixels * 3; i++) {
+			assertEquals(1.5, colors.toDouble(i), 1e-5);
+		}
 	}
 }

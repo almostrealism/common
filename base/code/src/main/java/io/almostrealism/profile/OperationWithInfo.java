@@ -174,7 +174,7 @@ public class OperationWithInfo implements Operation, OperationInfo {
 
 		/** {@inheritDoc} Applies to the wrapped runnable. */
 		@Override
-		public void releaseCachedValues() { Memoizing.release(runnable); }
+		public void releaseMemoized() { Memoizing.releaseMemoized(runnable); }
 
 		/** {@inheritDoc} Returns the short description from the associated metadata. */
 		@Override

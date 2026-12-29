@@ -17,12 +17,14 @@
 package org.almostrealism.color.computations;
 
 import io.almostrealism.code.AdaptProducer;
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.hardware.MemoryBank;
+
+import java.util.List;
 
 /**
  * An {@link AdaptProducer} specialization that produces {@link RGB}-compatible memory banks.
@@ -50,28 +52,13 @@ public class AdaptProducerRGB extends AdaptProducer<PackedCollection> {
 
 	/**
 	 * Returns an {@link Evaluable} that delegates evaluation to the wrapped producer
-	 * but creates destinations using an {@link RGB} memory bank.
+	 * but creates destinations using an {@link RGB} memory bank. It is a
+	 * {@link CompositeEvaluable}, so releasing it releases what the adapted evaluable memoized.
 	 *
 	 * @return an {@link Evaluable} whose {@code createDestination} returns an RGB bank
 	 */
 	@Override
 	public Evaluable<PackedCollection> get() {
-		Evaluable<PackedCollection> e = super.get();
-
-		/** Evaluates the adapted producer, allocating destinations as {@link RGB} banks. */
-		class RGBEvaluable implements Evaluable<PackedCollection>, Memoizing {
-			@Override
-			public MemoryBank<PackedCollection> createDestination(int size) { return (MemoryBank) RGB.bank(size); }
-
-			@Override
-			public PackedCollection evaluate(Object... arguments) {
-				return e.evaluate(arguments);
-			}
-
-			@Override
-			public void releaseCachedValues() { Memoizing.release(e); }
-		}
-
-		return new RGBEvaluable();
+		return new CompositeEvaluable<>(super.get(), size -> (MemoryBank) RGB.bank(size), List.of());
 	}
 }

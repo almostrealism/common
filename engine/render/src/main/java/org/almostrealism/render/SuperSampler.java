@@ -18,15 +18,19 @@ package org.almostrealism.render;
 
 import org.almostrealism.collect.CollectionFeatures;
 
-import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -108,77 +112,107 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 				ev[i][j] = samples[i][j].get();
 			}));
 
-		/** Averages the samples, and releases what their evaluables have cached. */
-		class SampleEvaluable implements Evaluable<PackedCollection>, Memoizing {
-			@Override
-			public PackedCollection evaluate(Object... args) {
-				Pair pos = (Pair) args[0];
+		return new SampleEvaluable(ev);
+	}
 
-				RGB c = new RGB(0.0, 0.0, 0.0);
+	/**
+	 * Averages the samples at one pixel position.
+	 *
+	 * @param ev  the evaluables of the samples
+	 * @param pos the pixel position
+	 * @return the averaged color
+	 */
+	private PackedCollection average(Evaluable<PackedCollection> ev[][], Pair pos) {
+		List<Producer<?>> results = new ArrayList<>();
 
-				for (int i = 0; i < ev.length; i++) {
-					j:
-					for (int j = 0; j < ev[i].length; j++) {
-						double r = pos.getX() + ((double) i / (double) ev.length);
-						double q = pos.getY() + ((double) j / (double) ev[i].length);
+		for (int i = 0; i < ev.length; i++) {
+			for (int j = 0; j < ev[i].length; j++) {
+				double r = pos.getX() + ((double) i / (double) ev.length);
+				double q = pos.getY() + ((double) j / (double) ev[i].length);
 
-						PackedCollection result = ev[i][j].evaluate(new Pair(r, q));
-						if (result == null) continue j;
-
-						RGB rgb = RGB.of(result);
-						rgb.multiplyBy(scale);
-						c.addTo(rgb);
-					}
-				}
-
-				return c;
-			}
-
-			@Override
-			public Evaluable into(Object destination) {
-				return args -> {
-					int w = ev.length;
-					int h = ev[0].length;
-
-					PackedCollection allSamples = Pair.bank(((MemoryBank) args[0]).getCount());
-					PackedCollection out[][] = new PackedCollection[w][h];
-
-					SuperSampler.this.log("Evaluating sample kernels...");
-					for (int i = 0; i < ev.length; i++) {
-						for (int j = 0; j < ev[i].length; j++) {
-							// Offset every sample pair by this kernel's sub-pixel position
-							a(cp(allSamples.traverse(1)),
-									cp(((PackedCollection) args[0]).traverse(1)).add(c(
-											(double) i / (double) ev.length,
-											(double) j / (double) ev[i].length))).get().run();
-
-							out[i][j] = RGB.bank(allSamples.getCount());
-							ev[i][j].into(out[i][j]).evaluate(allSamples);
-						}
-					}
-
-					SuperSampler.this.log("Combining samples...");
-					for (int k = 0; k < ((MemoryBank) destination).getCount(); k++) {
-						for (int i = 0; i < ev.length; i++) {
-							j:
-							for (int j = 0; j < ev[i].length; j++) {
-								PackedCollection sample = out[i][j].range(RGB.shape(), k * 3);
-								RGB sampleRgb = new RGB(sample.toDouble(0) * scale, sample.toDouble(1) * scale, sample.toDouble(2) * scale);
-								((RGB) ((MemoryBank) destination).get(k)).addTo(sampleRgb);
-							}
-						}
-					}
-
-					return destination;
-				};
-			}
-
-			@Override
-			public void releaseCachedValues() {
-				Stream.of(ev).flatMap(Stream::of).forEach(Memoizing::release);
+				PackedCollection result = ev[i][j].evaluate(new Pair(r, q));
+				if (result != null) results.add(cp(result.range(RGB.shape())));
 			}
 		}
 
-		return new SampleEvaluable();
+		if (results.isEmpty()) return new RGB(0.0, 0.0, 0.0);
+		return scaledSum(results).evaluate();
+	}
+
+	/**
+	 * Returns the sum of the given sample colors, each scaled by {@link #scale}.
+	 *
+	 * @param results the sample colors, all of the same shape
+	 * @return the producer of their scaled sum
+	 */
+	private CollectionProducer scaledSum(List<Producer<?>> results) {
+		return add(results).multiply(scale);
+	}
+
+	/**
+	 * Averages the samples at every pixel position of a batch into {@code destination}.
+	 *
+	 * @param ev          the evaluables of the samples
+	 * @param destination the {@link MemoryBank} of colors to add the averages to
+	 * @param args        the arguments of the evaluation, the first of which is the bank of
+	 *                    pixel positions
+	 * @return {@code destination}
+	 */
+	private Object averageInto(Evaluable<PackedCollection> ev[][], Object destination, Object... args) {
+		int w = ev.length;
+		int h = ev[0].length;
+
+		PackedCollection allSamples = Pair.bank(((MemoryBank) args[0]).getCount());
+		PackedCollection out[][] = new PackedCollection[w][h];
+
+		log("Evaluating sample kernels...");
+		for (int i = 0; i < ev.length; i++) {
+			for (int j = 0; j < ev[i].length; j++) {
+				// Offset every sample pair by this kernel's sub-pixel position
+				Process.optimized(a(cp(allSamples.traverse(1)),
+						cp(((PackedCollection) args[0]).traverse(1)).add(c(
+								(double) i / (double) ev.length,
+								(double) j / (double) ev[i].length)))).get().run();
+
+				out[i][j] = RGB.bank(allSamples.getCount());
+				ev[i][j].into(out[i][j]).evaluate(allSamples);
+			}
+		}
+
+		log("Combining samples...");
+		PackedCollection colors = (PackedCollection) destination;
+		List<Producer<?>> results = Stream.of(out).flatMap(Stream::of)
+				.<Producer<?>>map(o -> cp(o.range(colors.getShape()).traverse(1))).toList();
+		Process.optimized(a(cp(colors.traverse(1)),
+				cp(colors.traverse(1)).add(scaledSum(results)))).get().run();
+
+		return destination;
+	}
+
+	/**
+	 * The evaluable of a {@link SuperSampler}: a {@link CompositeEvaluable} whose components are
+	 * the evaluables of the samples, which nothing else refers to, so that releasing it releases
+	 * what they have memoized. It adds batch evaluation {@link #into(Object) into} a bank of
+	 * colors, which is particular to supersampling.
+	 */
+	private class SampleEvaluable extends CompositeEvaluable<PackedCollection> {
+		/** The evaluables of the samples, indexed as {@link #samples}. */
+		private final Evaluable<PackedCollection> ev[][];
+
+		/**
+		 * Creates the evaluable of the given samples.
+		 *
+		 * @param ev the evaluables of the samples, indexed as {@link #samples}
+		 */
+		SampleEvaluable(Evaluable<PackedCollection> ev[][]) {
+			super(args -> average(ev, (Pair) args[0]), Stream.of(ev).flatMap(Stream::of).toList());
+			this.ev = ev;
+		}
+
+		/** {@inheritDoc} Averages the samples at every pixel of a batch. */
+		@Override
+		public Evaluable into(Object destination) {
+			return args -> averageInto(ev, destination, args);
+		}
 	}
 }

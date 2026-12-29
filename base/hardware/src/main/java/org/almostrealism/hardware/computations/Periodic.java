@@ -253,7 +253,7 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 	/**
 	 * Runs a compiled operation once every {@code period} invocations from Java, for an operation
 	 * that cannot be compiled together with its counter into one kernel. It is {@link Memoizing},
-	 * so that a holder of it reaches what the operation has cached.
+	 * so that a holder of it reaches what the operation has memoized.
 	 *
 	 * @param operation the compiled operation to run periodically
 	 * @param period    the number of invocations between runs
@@ -271,6 +271,6 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 		}
 
 		@Override
-		public void releaseCachedValues() { Memoizing.release(operation); }
+		public void releaseMemoized() { Memoizing.releaseMemoized(operation); }
 	}
 }

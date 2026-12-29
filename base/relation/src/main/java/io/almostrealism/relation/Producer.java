@@ -126,7 +126,7 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * guaranteed to be identical to the unoptimized path.</p>
 	 *
 	 * <p>This is a single evaluation: once the result has been produced, if the evaluable is
-	 * {@link Memoizing}, the {@link Memoizing#releaseCachedValues() values it cached} for later
+	 * {@link Memoizing}, the {@link Memoizing#releaseMemoized() values it memoized} for later
 	 * evaluations, such as constant arguments it evaluated, are released, since nothing else
 	 * would release them. The result itself is not released. For repeated evaluations, hold
 	 * the {@link Evaluable} returned by {@code Process.optimized(this).get()} instead, which
@@ -134,7 +134,7 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * this method uses; an evaluation of it in progress on another thread keeps the values it
 	 * is reading until it finishes, and its next evaluation computes them again.</p>
 	 *
-	 * <p>The cached values are also released when the evaluation fails. That failure is always
+	 * <p>The memoized values are also released when the evaluation fails. That failure is always
 	 * the one thrown; a failure of the release is attached to it as suppressed.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
@@ -151,11 +151,11 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 		try {
 			result = evaluable.evaluate(args);
 		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Memoizing.release(evaluable));
+			Try.runAfterFailure(e, () -> Memoizing.releaseMemoized(evaluable));
 			throw e;
 		}
 
-		Memoizing.release(evaluable);
+		Memoizing.releaseMemoized(evaluable);
 		return result;
 	}
 

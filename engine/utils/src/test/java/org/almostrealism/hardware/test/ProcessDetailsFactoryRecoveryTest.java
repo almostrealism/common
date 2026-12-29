@@ -206,7 +206,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			details.add(factory.construct());
 			int perConstruction = evaluations.get() - cached;
 
-			factory.releaseConstants();
+			factory.releaseMemoized();
 			int beforeRelease = evaluations.get();
 			details.add(factory.construct());
 
@@ -285,7 +285,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			factory.reset();
 			factory.init(output(outputs, size), new Object[0]);
 			List<MemoryData> replacements = new ArrayList<>(failing.subList(failing.size() / 2, failing.size()));
-			factory.releaseConstants();
+			factory.releaseMemoized();
 			replacements.forEach(value -> assertTrue("a released constant no invocation reads must be destroyed",
 					value.isDestroyed()));
 			failing.removeAll(replacements);
@@ -367,7 +367,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		} finally {
 			details.forEach(AcceleratedProcessDetails::destroy);
 			factory.setEvaluator(original);
-			factory.releaseConstants();
+			factory.releaseMemoized();
 			heap.destroy();
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
@@ -439,7 +439,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			assertEquals(destinations.size(), views.size());
 
 			details.add(factory.construct());
-			factory.releaseConstants();
+			factory.releaseMemoized();
 			destinations.forEach(destination -> Assert.assertFalse(
 					"a destination read through a view by an invocation in flight was destroyed",
 					destination.isDestroyed()));
@@ -452,7 +452,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		} finally {
 			details.forEach(AcceleratedProcessDetails::destroy);
 			factory.setEvaluator(original);
-			factory.releaseConstants();
+			factory.releaseMemoized();
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
 			b.destroy();

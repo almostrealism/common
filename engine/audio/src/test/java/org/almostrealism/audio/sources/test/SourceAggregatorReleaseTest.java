@@ -17,8 +17,6 @@
 package org.almostrealism.audio.sources.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Memoizing;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.notes.NoteAudioSourceAggregator;
@@ -26,6 +24,7 @@ import org.almostrealism.audio.sources.BufferDetails;
 import org.almostrealism.audio.sources.SummingSourceAggregator;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -41,32 +40,6 @@ public class SourceAggregatorReleaseTest extends TestSuiteBase {
 	/** The number of frames aggregated. */
 	private static final int FRAMES = 4;
 
-	/** Returns a fixed value and counts how often it is released. */
-	private static class CountingEvaluable implements Evaluable<PackedCollection>, Memoizing {
-		/** The value every evaluation returns. */
-		private final PackedCollection value;
-
-		/** The number of releases requested. */
-		private final AtomicInteger releases;
-
-		/**
-		 * Creates the evaluable.
-		 *
-		 * @param value    the value every evaluation returns
-		 * @param releases counts the releases requested
-		 */
-		private CountingEvaluable(PackedCollection value, AtomicInteger releases) {
-			this.value = value;
-			this.releases = releases;
-		}
-
-		@Override
-		public PackedCollection evaluate(Object... args) { return value; }
-
-		@Override
-		public void releaseCachedValues() { releases.incrementAndGet(); }
-	}
-
 	/**
 	 * Creates a source with a known shape and value.
 	 *
@@ -76,7 +49,7 @@ public class SourceAggregatorReleaseTest extends TestSuiteBase {
 	 */
 	private Producer<PackedCollection> source(AtomicInteger releases, PackedCollection value) {
 		TraversalPolicy shape = shape(value.getMemLength());
-		Producer<PackedCollection> input = () -> new CountingEvaluable(value, releases);
+		Producer<PackedCollection> input = () -> ReleaseCountingEvaluable.returning(value, releases);
 		Function<PackedCollection[], Function<Object[], PackedCollection>> first = in -> args -> in[0];
 		return new DynamicCollectionProducer(shape, first, false, true, input);
 	}

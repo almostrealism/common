@@ -611,11 +611,11 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Applies to the wrapped operation, which is what caches the values of its constant
+	 * <p>Applies to the wrapped operation, which is what memoizes the values of its constant
 	 * arguments. The destination holds a result and is left alone.</p>
 	 */
 	@Override
-	public void releaseCachedValues() { Memoizing.release(operation); }
+	public void releaseMemoized() { Memoizing.releaseMemoized(operation); }
 
 	/**
 	 * Destroys this evaluable and releases the wrapped operation if it's {@link Destroyable}.

@@ -32,6 +32,7 @@ import org.almostrealism.collect.computations.DefaultTraversableExpressionComput
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Loop;
+import org.almostrealism.lifecycle.RepeatedRunnable;
 import org.almostrealism.time.computations.FourierTransform;
 import org.almostrealism.time.computations.Interpolate;
 import org.almostrealism.time.computations.MultiOrderFilter;
@@ -314,7 +315,7 @@ public interface TemporalFeatures extends SpectrogramFeatures {
 
 		return () -> {
 			Runnable r = c.get();
-			return () -> IntStream.range(0, iterations).forEach(i -> r.run());
+			return new RepeatedRunnable(r, iterations);
 		};
 	}
 

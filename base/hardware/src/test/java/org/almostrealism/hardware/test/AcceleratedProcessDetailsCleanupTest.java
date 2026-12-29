@@ -16,7 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
-import org.almostrealism.hardware.CachedConstants;
+import io.almostrealism.lifecycle.SharedResources;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
@@ -214,9 +214,10 @@ public class AcceleratedProcessDetailsCleanupTest {
 	 * @param value     the value the invocation reads
 	 * @return the bound invocation
 	 */
-	private static CachedConstants.Invocation readRetired(CachedConstants constants, Bytes value) {
+	private static SharedResources<MemoryData>.Reader readRetired(SharedResources<MemoryData> constants,
+																  Bytes value) {
 		constants.add(value);
-		CachedConstants.Invocation invocation = constants.begin();
+		SharedResources<MemoryData>.Reader invocation = constants.begin();
 		invocation.bind(List.of(value));
 		constants.release();
 		Assert.assertFalse("a value read by an invocation in flight is kept", value.isDestroyed());
@@ -230,7 +231,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 	 */
 	@Test(timeout = 30000)
 	public void releaseResourcesEndsConstantReads() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = new SharedResources<>(MemoryData::isDestroyed);
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(0);
 
@@ -249,11 +250,11 @@ public class AcceleratedProcessDetailsCleanupTest {
 	/** The details hold at most one reading of cached constants; a second one is refused. */
 	@Test(timeout = 30000)
 	public void readConstantsRejectsASecondReading() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = new SharedResources<>(MemoryData::isDestroyed);
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(0);
-		CachedConstants.Invocation first = readRetired(constants, value);
-		CachedConstants.Invocation second = constants.begin();
+		SharedResources<MemoryData>.Reader first = readRetired(constants, value);
+		SharedResources<MemoryData>.Reader second = constants.begin();
 
 		details.readConstants(first);
 
@@ -277,7 +278,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 	 */
 	@Test(timeout = 30000)
 	public void failedArgumentRequestEndsConstantReads() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = new SharedResources<>(MemoryData::isDestroyed);
 		Bytes value = new Bytes(2);
 		AcceleratedProcessDetails details = emptyDetails(1);
 		details.readConstants(readRetired(constants, value));
@@ -299,7 +300,7 @@ public class AcceleratedProcessDetailsCleanupTest {
 	 */
 	@Test(timeout = 30000)
 	public void failedConstantCleanupStillReportsTheRequestFailure() {
-		CachedConstants constants = new CachedConstants();
+		SharedResources<MemoryData> constants = new SharedResources<>(MemoryData::isDestroyed);
 		Bytes value = new FailingDestroy(2, 1);
 		AcceleratedProcessDetails details = emptyDetails(1);
 		details.readConstants(readRetired(constants, value));
