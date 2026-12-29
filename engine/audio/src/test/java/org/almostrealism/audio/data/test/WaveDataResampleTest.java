@@ -378,8 +378,8 @@ public class WaveDataResampleTest extends TestSuiteBase {
 
 	/**
 	 * {@link WaveData#withFrameCount(int)} fits audio with more long channels than a kernel takes
-	 * arguments on a backend with a small argument limit, which requires its graph to be optimized,
-	 * and the result does not share memory with the source.
+	 * arguments on a backend with a small argument limit, since the samples are read as one input
+	 * whatever the channel count, and the result does not share memory with the source.
 	 */
 	@Test(timeout = 120000)
 	public void withFrameCountFitsMoreChannelsThanAKernelTakes() {

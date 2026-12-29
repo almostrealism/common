@@ -48,7 +48,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * Primary container for audio sample data with FFT analysis capabilities.
@@ -729,6 +728,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * result may read them in place, so a caller that needs its own copy evaluates into a
 	 * collection it owns.</p>
 	 *
+	 * <p>The samples are read as one input, whatever the channel count: the kept channels are a
+	 * subset of it and the duplicated last channel is a repetition of one row of it.</p>
+	 *
 	 * @param channels the target channel count
 	 * @param frames   the target frame count
 	 * @return a producer of the conformed samples, shape {@code [channels, frames]}
@@ -737,12 +739,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		int sourceChannels = getChannelCount();
 		int copy = Math.min(frames, getFrameCount());
 
-		Producer<PackedCollection>[] rows = IntStream.range(0, channels)
-				.mapToObj(c -> getChannelData(Math.min(c, sourceChannels - 1)).range(shape(copy), 0))
-				.map(row -> cp(row).reshape(1, copy))
-				.toArray(Producer[]::new);
+		CollectionProducer source = cp(getData()).reshape(sourceChannels, getFrameCount());
+		CollectionProducer rows = source.subset(shape(Math.min(channels, sourceChannels), copy), 0, 0);
 
-		return pad(shape(channels, frames), concat(0, rows), 0, 0);
+		if (channels > sourceChannels) {
+			CollectionProducer last = source.subset(shape(1, copy), sourceChannels - 1, 0);
+			int extra = channels - sourceChannels;
+			rows = concat(0, rows, repeat(0, extra, last).reshape(extra, copy));
+		}
+
+		return pad(shape(channels, frames), rows, 0, 0);
 	}
 
 	/**
