@@ -102,6 +102,41 @@ public class AudioLibraryIndexFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A path given new content after its identity was cached is indexed under the
+	 * content it holds now, with no forgetting by the caller, and the identifier of
+	 * the content that left the path no longer resolves to it. Once the path can no
+	 * longer be read, indexing it again drops it from the index.
+	 */
+	@Test(timeout = 60000)
+	public void aRewrittenPathIsIndexedUnderItsCurrentContent() throws IOException {
+		File root = Files.createTempDirectory("audio-library-index-test").toFile();
+		root.deleteOnExit();
+
+		AudioLibrary library = new AudioLibrary(root, 44100);
+
+		try {
+			File file = new File(root, "placed.wav");
+			Files.write(file.toPath(), "old-content".getBytes());
+			String old = library.indexFile(file);
+			Assert.assertEquals(old, new FileWaveDataProvider(file).getIdentifier());
+
+			Files.write(file.toPath(), "new-content".getBytes());
+			String current = library.indexFile(file);
+
+			Assert.assertEquals(FileWaveDataProvider.computeIdentifier(file), current);
+			Assert.assertNotEquals(old, current);
+			Assert.assertEquals(file, library.indexedFileFor(current));
+			Assert.assertNull("the old content left the path", library.indexedFileFor(old));
+
+			Assert.assertTrue(file.delete());
+			Assert.assertNull(library.indexFile(file));
+			Assert.assertNull("an unreadable path is not indexed", library.indexedFileFor(current));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A lookup limited to the files a caller accepts passes over a copy it does not
 	 * accept, whether the copies are indexed or found by searching the tree, and
 	 * resolves to nothing when no copy is accepted.

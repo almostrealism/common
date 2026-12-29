@@ -155,15 +155,27 @@ public class LibraryFiles {
 	}
 
 	/**
-	 * Indexes a single file under its content identifier, without walking the tree.
+	 * Indexes a single file under its content identifier, without walking the tree. The file
+	 * is identified by its current bytes: whatever was cached about its path is forgotten first,
+	 * because a file is indexed this way exactly when new content has just been placed there (a
+	 * sample added, moved or renamed onto the path), so an identity cached for the path describes
+	 * content that is no longer there. A file that cannot be read is forgotten by the index, so
+	 * no identifier resolves to content it no longer holds.
 	 *
 	 * @param file the file to index; {@code null} indexes nothing
 	 * @return the identifier it was indexed under, or {@code null} if none
 	 */
 	String indexFile(File file) {
 		if (file == null) return null;
+
+		FileWaveDataProvider.forgetFile(file);
 		String identifier = new FileWaveDataProvider(file).getIdentifier();
-		index.put(identifier, file);
+		if (identifier == null) {
+			index.forget(file);
+		} else {
+			index.put(identifier, file);
+		}
+
 		return identifier;
 	}
 

@@ -580,7 +580,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
-	 * for a large library is many minutes away. An unreadable file indexes nothing.
+	 * for a large library is many minutes away. The file is identified by its current
+	 * bytes, never by an identity cached for its path before it was given, so a caller
+	 * placing new content at a path that held other content need not forget the path
+	 * first. An unreadable file indexes nothing, and the index stops recording it.
 	 *
 	 * @param file the file just added to the library
 	 * @return the content identifier it was indexed under, or {@code null} if none

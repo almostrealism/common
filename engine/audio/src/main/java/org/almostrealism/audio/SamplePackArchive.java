@@ -296,8 +296,9 @@ public class SamplePackArchive extends Archive {
 		 * Resolves a content identifier to a library file already holding it. The
 		 * library index is built from {@link FileWaveDataProvider}'s path-keyed
 		 * identifier cache, which a file rewritten in place since it was cached
-		 * leaves stale, so an indexed hit is re-hashed from its current bytes (and
-		 * re-indexed under them) before it is trusted. The library tree canonicalizes
+		 * leaves stale, so an indexed hit is re-indexed from its current bytes
+		 * ({@link AudioLibrary#indexFile(File)} identifies a file by what it holds now)
+		 * before it is trusted. The library tree canonicalizes
 		 * links, so an index entry can name a file outside the library root; such a
 		 * file is never trusted as a dedup hit, and the entry is placed inside the
 		 * library instead.
@@ -309,7 +310,6 @@ public class SamplePackArchive extends Archive {
 		protected Path locateExisting(String identity) {
 			File indexed = library.indexedFileFor(identity);
 			if (indexed != null && indexed.isFile() && isWithinLibrary(indexed.toPath())) {
-				FileWaveDataProvider.forget(indexed.toString());
 				if (identity.equals(library.indexFile(indexed))) return indexed.toPath();
 			}
 			return null;
