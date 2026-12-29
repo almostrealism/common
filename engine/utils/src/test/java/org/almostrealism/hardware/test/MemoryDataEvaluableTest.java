@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.DynamicProducerForMemoryData;
 import org.almostrealism.hardware.MemoryDataEvaluable;
 import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
@@ -64,6 +65,19 @@ public class MemoryDataEvaluableTest extends TestSuiteBase {
 
 		Multiple<PackedCollection> destination = evaluable.createDestination(3);
 		Assert.assertEquals(6, ((PackedCollection) destination).getMemLength());
+	}
+
+	/**
+	 * A dynamic producer given no destination factory still refuses to create destinations, as it
+	 * did before its evaluable delegated destination creation to the evaluation it wraps.
+	 */
+	@Test(timeout = 10000)
+	public void dynamicProducerWithoutFactoryCreatesNoDestination() {
+		DynamicProducerForMemoryData<PackedCollection> producer =
+				new DynamicProducerForMemoryData<>(args -> new PackedCollection(1));
+
+		Assert.assertThrows(UnsupportedOperationException.class,
+				() -> producer.get().createDestination(3));
 	}
 
 	/** Releasing the evaluable releases what its evaluation has memoized, once per release. */

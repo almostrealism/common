@@ -39,10 +39,11 @@ import java.util.function.IntFunction;
  * graph. It serves an evaluable that is a host function by definition, such as that of a
  * {@link DynamicProducer}, or that adapts or selects between evaluables, such as one that
  * supplies the evaluation of one evaluable as the argument of another. Such an evaluable names
- * the evaluables it uses as components instead of declaring its own wrapper:</p>
+ * what it uses as components instead of declaring its own wrapper, as {@link DynamicProducer}
+ * does for the host function it applies:</p>
  * <pre>{@code
- * Evaluable<T> input = Process.optimized(producer).get();
- * return new CompositeEvaluable<>(args -> primary.evaluate(input.evaluate(args)), primary, input);
+ * Function<Object[], T> function = getFunction();
+ * return new CompositeEvaluable<>(function::apply, function);
  * }</pre>
  *
  * <p>Destinations are created by an optional destination factory and otherwise by the
