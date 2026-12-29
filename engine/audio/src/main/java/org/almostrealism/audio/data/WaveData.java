@@ -714,7 +714,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @param sampleRate the desired sample rate in Hz
 	 * @param maxFrames  the most frames to keep
 	 * @return the converted samples, shaped as this audio's ({@code [channels, frames]}, or
-	 *         {@code [frames]} for one-dimensional audio) with {@link #frameCountAt(int, int)} frames
+	 *         {@code [frames]} for one-dimensional audio), with the
+	 *         {@link #resampledFrameCount(int, int, int) resampled frame count} or {@code maxFrames}
+	 *         frames, whichever is fewer
 	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
 	 */
 	public CollectionProducer atRate(int sampleRate, int maxFrames) {
@@ -732,7 +734,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @return the frame count of this audio at {@code sampleRate}, at most {@code maxFrames}
 	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
 	 */
-	public int frameCountAt(int sampleRate, int maxFrames) {
+	private int frameCountAt(int sampleRate, int maxFrames) {
 		if (sampleRate <= 0 || getSampleRate() <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
 		} else if (maxFrames <= 0) {

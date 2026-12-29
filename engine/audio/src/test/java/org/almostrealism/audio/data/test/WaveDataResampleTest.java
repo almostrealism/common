@@ -493,7 +493,6 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		WaveData stereo = new WaveData(samples, 48000);
 
 		for (int rate : new int[] { 16000, 96000 }) {
-			Assert.assertEquals(150, stereo.frameCountAt(rate, 150));
 			PackedCollection converted = stereo.atRate(rate, 150).evaluate();
 			Assert.assertArrayEquals(new int[] { 2, 150 }, converted.getShape().extent());
 

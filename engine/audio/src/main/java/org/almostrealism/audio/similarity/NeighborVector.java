@@ -145,7 +145,7 @@ public final class NeighborVector {
 		CollectionProducer end = o.exp(range.multiply(Math.log(2.0) / RANGES_PER_OCTAVE));
 		// The first range starts at zero
 		CollectionProducer start = end.multiply(Math.pow(2.0, -1.0 / RANGES_PER_OCTAVE))
-				.multiply(o.bound(range, 0.0, 1.0));
+				.multiply(o.greaterThan(range, o.c(0.0), o.c(1.0), o.c(0.0)));
 		CollectionProducer length = frames.repeat(LENGTH_VALUES).reshape(o.shape(LENGTH_VALUES));
 		CollectionProducer reached = o.bound(length.subtract(start).divide(end.subtract(start)), 0.0, 1.0);
 		CollectionProducer weight = o.sqrt(end.multiply(end).subtract(start.multiply(start)));
