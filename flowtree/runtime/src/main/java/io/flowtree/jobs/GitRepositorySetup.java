@@ -35,9 +35,10 @@ import java.util.Map;
  * dependent one. This class holds them and answers questions about them by
  * repository.</p>
  *
- * <p>When a merge attempt produces conflicts, {@link #hasMergeConflicts()}
- * returns {@code true} and {@link #getConflictFiles()} returns the list of
- * conflicted paths.  The merge is intentionally left in progress so that
+ * <p>When a merge attempt produces conflicts, the repository's
+ * synchronization ({@link #primarySynchronization()} or
+ * {@link #dependentSynchronization(String)}) records the conflicted paths and
+ * the merge parent, and {@link #mergeConflictSummary()} reports them.  The merge is intentionally left in progress so that
  * the coding agent can resolve the conflict markers in place and produce a
  * proper two-parent merge commit via {@link GitCommitHandler}.</p>
  *
@@ -109,10 +110,11 @@ class GitRepositorySetup implements ConsoleFeatures {
     private DependentBranchStateResolver branchStateResolver;
 
     /**
-     * Reports the pull-request state of a dependent repo's target branch, so the
-     * setup can decide whether to reuse the branch or start it fresh from the
-     * base branch. Production resolves it from GitHub; a test supplies the state
-     * directly without a network call.
+     * Reports the pull-request state of a dependent repo's target branch, used
+     * only to describe an earlier round's commits in the agent's prompt
+     * ({@link DependentLeftoverWork}); whether the branch is reused is decided
+     * by {@link BranchSynchronization} from content alone. Production resolves
+     * it from GitHub; a test supplies the state directly without a network call.
      */
     @FunctionalInterface
     interface DependentBranchStateResolver {
@@ -209,35 +211,6 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Returns whether synchronizing the primary repository with the base branch
-     * left a conflicting merge in progress.
-     *
-     * @return true if a merge conflict was detected
-     */
-    boolean hasMergeConflicts() {
-        return primary != null && primary.hasConflict();
-    }
-
-    /**
-     * Returns the primary repository's conflicted files.
-     *
-     * @return the list of conflicted file paths, or an empty list if none
-     */
-    List<String> getConflictFiles() {
-        return primary == null ? new ArrayList<>() : primary.getConflictFiles();
-    }
-
-    /**
-     * Returns the base-branch commit of the merge left in progress in the
-     * primary repository; see {@link BranchSynchronization#getMergeParent()}.
-     *
-     * @return the merge parent's full SHA, or {@code null}
-     */
-    String getMergeParent() {
-        return primary == null ? null : primary.getMergeParent();
-    }
-
-    /**
      * Returns the dependent repositories whose base-branch synchronization
      * conflicted and was left in progress for the agent to resolve, each with
      * its conflicted files and the base-branch commit merged in.
@@ -264,7 +237,9 @@ class GitRepositorySetup implements ConsoleFeatures {
      * @return the recorded conflicts, with no primary conflict and no dependents when none occurred
      */
     MergeConflictSummary mergeConflictSummary() {
-        return new MergeConflictSummary(hasMergeConflicts(), getConflictFiles(),
+        boolean conflicted = primary != null && primary.hasConflict();
+        return new MergeConflictSummary(conflicted,
+                conflicted ? primary.getConflictFiles() : new ArrayList<>(),
                 getDependentMergeConflicts(), dependentLeftovers);
     }
 
@@ -357,8 +332,8 @@ class GitRepositorySetup implements ConsoleFeatures {
 
     /**
      * Overrides the resolver that reports a dependent-repo branch's pull-request
-     * state. Package-private; intended for tests that must decide reuse-or-fresh
-     * without reaching GitHub. Production uses {@link #branchStateResolver()},
+     * state. Package-private; intended for tests that must describe an earlier
+     * round without reaching GitHub. Production uses {@link #branchStateResolver()},
      * which queries the controller's GitHub proxy via {@link PullRequestDetector}.
      *
      * @param resolver the resolver to use, or {@code null} to restore the default

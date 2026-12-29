@@ -934,6 +934,21 @@ public class GitOperations implements ConsoleFeatures {
     }
 
     /**
+     * Returns the branch {@code refs/remotes/origin/HEAD} points at: the
+     * remote's default branch as recorded by the clone or {@code remote set-head}.
+     *
+     * @return its remote-tracking name, such as {@code origin/main}, or
+     *         {@code null} when {@code origin/HEAD} is not set or cannot be read
+     * @throws IOException          if git cannot be run
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public String originDefaultBranch() throws IOException, InterruptedException {
+        Result head = executeForStdout("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
+        String branch = head.output().trim();
+        return head.succeeded() && !branch.isEmpty() ? branch : null;
+    }
+
+    /**
      * Checks whether an {@code origin} remote is configured for this repository.
      * A repository with none has no remote refs to fetch or compare against, so
      * a caller can skip remote-dependent steps rather than treating the absence
@@ -1554,45 +1569,5 @@ public class GitOperations implements ConsoleFeatures {
             warn.accept("Failed to list files on " + ref + ": " + e.getMessage());
         }
         return files;
-    }
-
-    /**
-     * Reduces a repository URL to its canonical {@code owner/repo} slug;
-     * equivalent to {@link RepositoryUrl#getSlug()}.
-     *
-     * @param repoUrl the repository URL in SSH, HTTP(S), or {@code git://}
-     *                form; may be {@code null}
-     * @return the {@code owner/repo} slug with its original case, or
-     *         {@code null} when {@code repoUrl} is {@code null}, blank, or not
-     *         a recognised repository URL
-     */
-    public static String repositorySlug(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getSlug();
-    }
-
-    /**
-     * Extracts the host of a repository URL; equivalent to
-     * {@link RepositoryUrl#getHost()}.
-     *
-     * @param repoUrl the repository URL in SSH, HTTP(S), or {@code git://}
-     *                form; may be {@code null}
-     * @return the host with its original case, or {@code null} when
-     *         {@code repoUrl} is {@code null}, blank, or not a recognised
-     *         repository URL
-     */
-    public static String repositoryHost(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getHost();
-    }
-
-    /**
-     * Determines whether two repository URLs name the same repository;
-     * equivalent to {@link RepositoryUrl#isSameRepository(RepositoryUrl)}.
-     *
-     * @param repoUrl      the first repository URL; may be {@code null}
-     * @param otherRepoUrl the second repository URL; may be {@code null}
-     * @return {@code true} when both URLs name the same repository
-     */
-    public static boolean isSameRepository(String repoUrl, String otherRepoUrl) {
-        return new RepositoryUrl(repoUrl).isSameRepository(new RepositoryUrl(otherRepoUrl));
     }
 }

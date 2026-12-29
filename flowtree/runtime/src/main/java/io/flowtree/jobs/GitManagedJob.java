@@ -697,13 +697,14 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     /**
      * Returns the base-branch commit the harness merged into the target branch
      * and left in progress for the agent to resolve, or {@code null} when it
-     * left no merge in progress; see {@link GitRepositorySetup#getMergeParent()}.
+     * left no merge in progress; see {@link BranchSynchronization#getMergeParent()}.
      * Not {@code final} so tests can supply a merge they performed themselves.
      *
      * @return the recorded merge parent SHA, or {@code null}
      */
     String getHarnessMergeParent() {
-        return repoSetup != null ? repoSetup.getMergeParent() : null;
+        BranchSynchronization sync = repoSetup != null ? repoSetup.primarySynchronization() : null;
+        return sync != null ? sync.getMergeParent() : null;
     }
 
     /**

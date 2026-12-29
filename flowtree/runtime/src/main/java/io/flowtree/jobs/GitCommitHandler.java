@@ -843,7 +843,6 @@ class GitCommitHandler implements ConsoleFeatures {
             return;
         }
         BranchSynchronization sync = repoSetup.dependentSynchronization(depPath);
-        boolean onlyBaseContent = sync.hasOnlyBaseContent() && sync.isUnchanged();
         GitPushReconciler reconciler = reconciler(depPath);
         try {
             reconciler.push(job.getTargetBranch());
@@ -857,7 +856,7 @@ class GitCommitHandler implements ConsoleFeatures {
         String pushedHash = job.gitOperations(depPath).revision("HEAD");
         // A reconciliation merge moves HEAD off the sync and may add content of its own.
         dependentRepoPushes.add(new DependentRepoPush(repoSetup.getDependentRepoUrl(depPath),
-                job.getTargetBranch(), pushedHash, onlyBaseContent && sync.isUnchanged()));
+                job.getTargetBranch(), pushedHash, sync.hasOnlyBaseContent() && sync.isUnchanged()));
     }
 
     /**

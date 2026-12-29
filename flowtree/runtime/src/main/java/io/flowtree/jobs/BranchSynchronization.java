@@ -466,10 +466,8 @@ class BranchSynchronization implements ConsoleFeatures {
     private String resolveRemoteBase() throws IOException, InterruptedException {
         String named = "origin/" + job.getBaseBranch();
         if (primary || git().refExists("refs/remotes/" + named)) return named;
-        GitOperations.Result head = git().executeForStdout(
-                "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
-        String defaultBranch = head.output().trim();
-        return head.succeeded() && git().refExists("refs/remotes/" + defaultBranch) ? defaultBranch : named;
+        String defaultBranch = git().originDefaultBranch();
+        return defaultBranch != null && git().refExists("refs/remotes/" + defaultBranch) ? defaultBranch : named;
     }
 
     /**
@@ -546,8 +544,9 @@ class BranchSynchronization implements ConsoleFeatures {
      * The old tip stays in the branch's history, so it needs no ref of its own,
      * the content is exactly the base's, and publishing it is a fast-forward of
      * {@code origin/<target>}.
-     * Resetting only the local branch would leave the old remote head in place,
-     * and the push reconciliation would merge it back in.
+     * A push is never forced, so a branch merely reset to the base could not
+     * replace the remote head: its push would be rejected, and reconciling a
+     * rejected push rightly merges the remote head back in.
      *
      * @throws IOException          if a git command fails
      * @throws InterruptedException if a command is interrupted

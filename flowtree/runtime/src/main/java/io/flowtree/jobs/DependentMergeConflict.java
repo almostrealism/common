@@ -20,9 +20,9 @@ import java.util.List;
 
 /**
  * A dependent repository's base-branch synchronization that conflicted and was
- * left in progress for the agent to resolve, mirroring the primary repository's
- * {@link GitRepositorySetup#getConflictFiles()} and
- * {@link GitRepositorySetup#getMergeParent()}.
+ * left in progress for the agent to resolve: a value read from that
+ * repository's {@link BranchSynchronization#getConflictFiles()} and
+ * {@link BranchSynchronization#getMergeParent()} for the agent's prompt.
  *
  * <p>{@link GitRepositorySetup} records one of these when merging
  * {@code origin/<base>} into a dependent repository's target branch conflicts,
