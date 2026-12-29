@@ -759,4 +759,39 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
                 store.recordJobCompletedUnlessCancelled("ws-1",
                         JobCompletionEvent.success("job-x", "job")));
     }
+
+    /**
+     * A completion for a job the store has no row for — a node that runs
+     * without this controller having seen it start — is recorded with the
+     * start and finish the job itself reported, not with a start equal to
+     * the moment the completion arrived. A reported start later than the
+     * finish is not believed, and the finish stands in for it.
+     */
+    @Test(timeout = 30000)
+    public void completionWithoutAStartRowKeepsTheReportedStart() throws Exception {
+        File dir = Files.createTempDirectory("lifecycle-reported-start").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = newStore(dir);
+        try {
+            Instant started = Instant.parse("2026-08-22T12:00:00Z");
+            Instant finished = started.plusSeconds(2000);
+            JobCompletionEvent event = JobCompletionEvent.failed("job-1", "job", "the review session failed", null);
+            event.setStartedAt(started);
+            event.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", event);
+
+            JobCompletionEvent recorded = store.getJob("job-1");
+            Assert.assertEquals("the job's own start is recorded", started, recorded.getStartedAt());
+            Assert.assertEquals(JobCompletionEvent.Status.FAILED, recorded.getStatus());
+
+            JobCompletionEvent backwards = JobCompletionEvent.success("job-2", "job");
+            backwards.setStartedAt(finished.plusSeconds(60));
+            backwards.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", backwards);
+            Assert.assertEquals("a start after the finish is not recorded",
+                    finished, store.getJob("job-2").getStartedAt());
+        } finally {
+            store.close();
+        }
+    }
 }

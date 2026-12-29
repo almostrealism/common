@@ -1,0 +1,243 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.jobs;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Verifies, against real git repositories, that a {@link GitManagedJob} is
+ * finalised exactly once, at the end of its own execution, and that the
+ * failure it records always names its cause.
+ *
+ * <p>The regression these tests guard against: a review session failed with
+ * an {@link Error} rather than an exception. The job's failure handler caught
+ * only exceptions, so the job was finalised as if nothing had gone wrong
+ * except that its work was not committed — "Nothing was committed or pushed,
+ * but the job produced work", with no cause — and its recorded start and
+ * finish were both the moment the controller received the completion.</p>
+ */
+public class GitManagedJobLifecycleTest extends TestSuiteBase {
+
+    /** The branch every job works on. */
+    private static final String TARGET = "feature/test";
+
+    /** What a job's work does to the working tree after the harness prepared it. */
+    @FunctionalInterface
+    private interface Work {
+        /**
+         * Changes the working tree as an agent would.
+         *
+         * @param job  the job doing the work
+         * @param repo the job's working copy
+         * @throws Exception to fail the job's work
+         */
+        void perform(LifecycleJob job, GitTestRepository repo) throws Exception;
+    }
+
+    /** A job whose work the test supplies, and which records every status it posts. */
+    private static final class LifecycleJob extends GitManagedJob {
+        /** The job's working copy. */
+        private final GitTestRepository repo;
+
+        /** What the job's work does. */
+        private final Work work;
+
+        /** Whether {@link #validateChanges()} accepts the work. */
+        private final boolean valid;
+
+        /** Whether the job reports that its agent authored a commit message. */
+        private volatile boolean authored;
+
+        /** Every status event the job posted. */
+        private final List<JsonNode> events = new CopyOnWriteArrayList<>();
+
+        /**
+         * Creates a job that performs {@code work} on {@code repo}.
+         *
+         * @param taskId the task id
+         * @param repo   the working copy
+         * @param valid  whether the job's validation accepts its changes
+         * @param work   the work
+         */
+        LifecycleJob(String taskId, GitTestRepository repo, boolean valid, Work work) {
+            super(taskId);
+            this.repo = repo;
+            this.valid = valid;
+            this.work = work;
+        }
+
+        @Override
+        protected void doWork() {
+            try {
+                work.perform(this, repo);
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        @Override
+        protected boolean validateChanges() {
+            return valid;
+        }
+
+        @Override
+        protected boolean hasAuthoredCommitMessage() {
+            return authored;
+        }
+
+        @Override
+        public String getTaskString() {
+            return getTaskId();
+        }
+
+        @Override
+        protected void postJson(String url, String json) {
+            try {
+                JsonNode node = new ObjectMapper().readTree(json);
+                if (node.has("status")) events.add(node);
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    /** The stand-in for the remote. */
+    private GitTestRepository origin;
+
+    /** The jobs' working copy. */
+    private GitTestRepository work;
+
+    /** Builds a remote and a working copy on {@code feature/test}. */
+    @Before
+    public void setUp() throws Exception {
+        origin = GitTestRepository.create("lifecycle-origin", true);
+        work = GitTestRepository.create("lifecycle-work", false);
+        work.git("remote", "add", "origin", origin.dir().toString());
+        work.write("shared.txt", "base\n");
+        work.commitAll("initial");
+        work.git("push", "--quiet", "origin", "master");
+        work.git("checkout", "--quiet", "-b", TARGET);
+        work.git("push", "--quiet", "origin", TARGET);
+    }
+
+    /** Deletes both repositories. */
+    @After
+    public void tearDown() throws IOException {
+        if (work != null) work.close();
+        if (origin != null) origin.close();
+    }
+
+    /**
+     * The incident's shape: a phase after the work was made fails with an
+     * {@link Error}. The job reports one completion, FAILED, naming the error
+     * and the session it ended — not the cause-less "nothing was committed" —
+     * with a start before its finish, and its work is rescued. The error is
+     * then rethrown, so the worker thread still sees it.
+     */
+    @Test(timeout = 120000)
+    public void errorDuringALaterPhaseIsRecordedWithItsCause() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-error", work, true, (j, repo) -> {
+            repo.write("work.txt", "the primary session's work\n");
+            repo.write("commit.txt", "Do the work\n");
+            j.execution().enter("running the review session");
+            Thread.sleep(20L);
+            throw new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        }));
+        try {
+            job.run();
+            Assert.fail("the error must reach the worker thread once the job is finalised");
+        } catch (NoClassDefFoundError e) {
+            assertEquals("io/flowtree/jobs/Missing", e.getMessage());
+        }
+
+        assertEquals("the job is finalised exactly once", 1, job.events.size());
+        JsonNode event = job.events.get(0);
+        assertEquals("FAILED", event.get("status").asText());
+        String message = event.get("errorMessage").asText();
+        assertTrue(message, message.contains("java.lang.NoClassDefFoundError: io/flowtree/jobs/Missing"));
+        assertTrue(message, message.contains("ended the job while running the review session"));
+        assertFalse(message, message.startsWith("Nothing was committed"));
+
+        Instant started = Instant.parse(event.get("startedAt").asText());
+        Instant finished = Instant.parse(event.get("finishedAt").asText());
+        assertTrue("the job started before it finished: " + started + " / " + finished,
+                started.isBefore(finished));
+
+        String rescue = WorkingTreeRescue.BRANCH_PREFIX + "job-error";
+        Assert.assertEquals("the work is rescued", "the primary session's work\n", origin.show(rescue, "work.txt"));
+        assertTrue("the run returned only after its completion was settled",
+                job.getCompletableFuture().isDone());
+    }
+
+    /**
+     * A job whose agent wrote a commit message but left no change behind is
+     * told what the commit step found, not only that nothing was committed.
+     */
+    @Test(timeout = 120000)
+    public void unpublishedWorkCarriesTheCommitStepsAccount() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-empty", work, true,
+                (j, repo) -> j.authored = true));
+        job.run();
+
+        assertEquals(1, job.events.size());
+        JsonNode event = job.events.get(0);
+        assertEquals("FAILED", event.get("status").asText());
+        String message = event.get("errorMessage").asText();
+        assertTrue(message, message.contains("Nothing was committed or pushed"));
+        assertTrue(message, message.contains("The commit step ran: git status listed no changed file in "));
+    }
+
+    /**
+     * Even a job that never started has a stated reason for not having
+     * committed: where its execution stood.
+     */
+    @Test(timeout = 30000)
+    public void reasonBeforeTheJobRunsSaysTheCommitStepNeverRan() {
+        LifecycleJob job = configure(new LifecycleJob("job-account", work, true, (j, repo) -> { }));
+        String reason = job.workOutcome().describeWhyNotCommitted();
+        assertEquals("The commit step never ran. The job ended while waiting to start.", reason);
+    }
+
+    /** Points {@code job} at the working copy and a status URL whose posts it records. */
+    private LifecycleJob configure(LifecycleJob job) {
+        job.setWorkingDirectory(work.dir().toString());
+        job.setTargetBranch(TARGET);
+        job.setBaseBranch("master");
+        job.setPushToOrigin(true);
+        job.setGitUserName(GitTestRepository.USER);
+        job.setGitUserEmail(GitTestRepository.EMAIL);
+        job.setWorkstreamUrl("http://127.0.0.1:9/api/workstreams/ws-lifecycle/jobs/" + job.getTaskId());
+        return job;
+    }
+}

@@ -311,8 +311,7 @@ class PostCompletionCommandRule implements EnforcementRule {
 
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
+                new ProcessTree(process).end("post-completion command timed out");
                 lastTimedOut = true;
                 lastExitCode = 1;
                 lastOutput = readOutputFile(outputFile);

@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -104,6 +105,29 @@ public class JobCompletionEventTest extends TestSuiteBase {
 
 		assertTrue("the auto-publish marker must survive reconstruction",
 				rebuilt.isAutoPublishWhenDegraded());
+	}
+
+	/**
+	 * The start and finish a job reports for its own execution survive a
+	 * {@code toJson()} -> {@link JobCompletionEvent#fromStatusBody} round trip,
+	 * so the receiver records when the job actually ran; an event that reports
+	 * neither reconstructs with neither.
+	 */
+	@Test(timeout = 30000)
+	public void reportedStartAndFinishSurviveRoundTrip() {
+		JobCompletionEvent original = JobCompletionEvent.failed("job-t", "timed", "the review session failed", null);
+		original.setStartedAt(Instant.parse("2026-08-22T12:00:00Z"));
+		original.setFinishedAt(Instant.parse("2026-08-22T12:33:20Z"));
+
+		JobCompletionEvent rebuilt = JobCompletionEvent.fromStatusBody(
+				"job-t", JobCompletionEvent.Status.FAILED, "timed", original.toJson());
+		assertEquals(original.getStartedAt(), rebuilt.getStartedAt());
+		assertEquals(original.getFinishedAt(), rebuilt.getFinishedAt());
+
+		JobCompletionEvent untimed = JobCompletionEvent.fromStatusBody("job-u", JobCompletionEvent.Status.SUCCESS,
+				"untimed", JobCompletionEvent.success("job-u", "untimed").toJson());
+		Assert.assertNull(untimed.getStartedAt());
+		Assert.assertNull(untimed.getFinishedAt());
 	}
 
 	/**

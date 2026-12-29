@@ -16,18 +16,15 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.jobs.ProcessTree;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.stream.Collectors;
 
 /**
  * One of CI's agent-prompt builder scripts in {@code tools/ci/prompts} (for
@@ -55,7 +52,7 @@ public final class CiPromptScript {
     /** How long a builder may run before it is abandoned. */
     private static final long TIMEOUT_SECONDS = 30;
 
-    /** How long an abandoned builder is given to exit once it has been killed. */
+    /** How long {@link #GROUP_RUNNER} waits for the builder's process group to empty once it is killed. */
     private static final long TERMINATION_WAIT_SECONDS = 5;
 
     /**
@@ -171,40 +168,15 @@ public final class CiPromptScript {
 
     /**
      * Kills {@code process} and every process it started, if any is still
-     * running, and waits briefly for each of them to exit, so that none can
-     * recreate a temporary file after the caller deletes it. Forcible
-     * destruction is asynchronous, so the descendants are awaited as well as
-     * the builder; all of them share one {@link #TERMINATION_WAIT_SECONDS}
-     * deadline. A pending interrupt of the calling thread does not cut the
-     * wait short and is preserved. A process that has already exited needs
-     * nothing here: {@link #GROUP_RUNNER} kills what its builder left running
-     * before it exits.
+     * running, and waits for each of them to exit ({@link ProcessTree#end(String)}),
+     * so that none can recreate a temporary file after the caller deletes it.
+     * A process that has already exited needs nothing here: {@link #GROUP_RUNNER}
+     * kills what its builder left running before it exits.
      *
      * @param process the builder process
      */
-    private static void terminate(Process process) {
-        if (!process.isAlive()) return;
-        List<ProcessHandle> tree = new ArrayList<>(process.descendants().collect(Collectors.toList()));
-        tree.add(process.toHandle());
-        tree.forEach(ProcessHandle::destroyForcibly);
-
-        boolean interrupted = Thread.interrupted();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TERMINATION_WAIT_SECONDS);
-        try {
-            for (ProcessHandle handle : tree) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) break;
-                try {
-                    handle.onExit().get(remaining, TimeUnit.NANOSECONDS);
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                } catch (ExecutionException | TimeoutException e) {
-                    break;
-                }
-            }
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
-        }
+    private void terminate(Process process) {
+        new ProcessTree(process).end("prompt builder " + script.getFileName() + " finished or was abandoned");
     }
 
     /**

@@ -235,7 +235,17 @@ public final class AgentProcessRunner {
                 loopSignatureExtractor, activityTracker, stdinConsumer, logger);
     }
 
-    /** Runs the command directly as a child {@link Process}. */
+    /**
+     * Runs the command directly as a child {@link Process}.
+     *
+     * <p>Returns, or throws, only once the session's whole process tree has
+     * ended (see {@link ProcessTree}): a read loop that fails, a wait that
+     * is interrupted, or an unexpected exception ends the tree first, and so
+     * does a launched process that exits leaving a background descendant
+     * running. The caller treats this method's return as the end of the phase,
+     * so it must never return while the agent can still change the working
+     * tree.</p>
+     */
     private static Result runInProcess(ProcessBuilder pb,
                                        long inactivityTimeoutMillis,
                                        String taskId,
@@ -250,17 +260,18 @@ public final class AgentProcessRunner {
         Thread monitor = null;
         long startNanos = 0L;
         boolean started = false;
+        ProcessTree tree = null;
+        String ending = "the session's output ended and it exited";
         try {
             Process process = pb.start();
             startNanos = System.nanoTime();
             started = true;
+            ProcessTree session = new ProcessTree(process);
+            tree = session;
             long pid = process.pid();
             logger.log("Process started (PID: " + pid + ")");
 
-            Runnable killAction = () -> {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
-            };
+            Runnable killAction = () -> session.end("the runner stopped the session");
 
             if (stdinConsumer != null) {
                 try {
@@ -287,28 +298,35 @@ public final class AgentProcessRunner {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, killAction, loopKilled, logger);
+                        activityTracker, tree, killAction, loopKilled, logger);
             }
 
             logger.log("Process output stream closed, waiting for exit...");
             exitCode = process.waitFor();
             logger.log("Completed with exit code: " + exitCode);
-        } catch (IOException e) {
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
-        } catch (InterruptedException e) {
-            // Preserve interrupt status so upstream callers can react.
-            Thread.currentThread().interrupt();
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            ending = "the runner's read loop ended with " + e;
+            accountFor(e, killed.get() || loopKilled.get(), logger);
         } finally {
             if (monitor != null) {
                 monitor.interrupt();
             }
+            // Whatever ended the read, the session is over only once its whole tree is.
+            if (tree != null) tree.end(ending);
         }
         long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
         return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
     }
 
-    /** Runs the command inside a {@link TmuxSession} so the child has a real tty. */
+    /**
+     * Runs the command inside a {@link TmuxSession} so the child has a real tty.
+     *
+     * <p>Like {@link #runInProcess}, returns only once the session's whole
+     * process tree has ended: the tree is rooted at the pane's process and
+     * ended, after the tmux session is closed, by {@link ProcessTree#end(String)}.
+     * When the pane's process id could not be determined there is no tree to
+     * observe, and a warning says so.</p>
+     */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,
                                     String taskId,
@@ -323,6 +341,8 @@ public final class AgentProcessRunner {
         String sessionName = "agent-" + sanitizeSessionName(taskId);
         long startNanos = 0L;
         boolean started = false;
+        ProcessTree tree = null;
+        String ending = "the session's output ended and it exited";
         try (TmuxSession session = TmuxSession.create(sessionName)) {
             Map<String, String> env = pb.environment();
             // Defensive defaults: the child sees a real tty under tmux. Many CLIs
@@ -337,6 +357,11 @@ public final class AgentProcessRunner {
             started = true;
             long pid = session.getPid();
             logger.log("Process started (PID: " + pid + ") in tmux session " + session.getName());
+            tree = ProcessHandle.of(pid).map(ProcessTree::new).orElse(null);
+            if (tree == null) {
+                logger.warn("The pane process of tmux session " + session.getName()
+                        + " is unknown; processes it leaves running are not ended with it");
+            }
 
             Runnable killAction = session::close;
 
@@ -357,21 +382,21 @@ public final class AgentProcessRunner {
 
             try (BufferedReader reader = session.captureOutput()) {
                 pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, killAction, loopKilled, logger);
+                        activityTracker, tree, killAction, loopKilled, logger);
             }
 
             logger.log("Process output stream closed, waiting for exit...");
             exitCode = session.waitFor(-1);
             logger.log("Completed with exit code: " + exitCode);
-        } catch (IOException e) {
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            ending = "the runner's read loop ended with " + e;
+            accountFor(e, killed.get() || loopKilled.get(), logger);
         } finally {
             if (monitor != null) {
                 monitor.interrupt();
             }
+            // The tmux session is closed by now; anything its pane left running ends here.
+            if (tree != null) tree.end(ending);
         }
         long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
         return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
@@ -390,6 +415,9 @@ public final class AgentProcessRunner {
      * @param lastOutputAt            inactivity clock updated on every line
      * @param loopSignatureExtractor  maps a line to an action signature, or null to disable detection
      * @param activityTracker         receives every line, or null when no tool boundaries are tracked
+     * @param tree                    observed after every line, so a background process the session
+     *                                starts is remembered (see {@link ProcessTree#observe()});
+     *                                null when the session's tree is not tracked
      * @param killAction              terminates the subprocess tree when a loop is detected
      * @param loopKilled              set to {@code true} when a loop kill is triggered
      * @param logger                  target for {@code log}/{@code warn} messages
@@ -400,6 +428,7 @@ public final class AgentProcessRunner {
                                    AtomicLong lastOutputAt,
                                    Function<String, String> loopSignatureExtractor,
                                    AgentActivityTracker activityTracker,
+                                   ProcessTree tree,
                                    Runnable killAction,
                                    AtomicBoolean loopKilled,
                                    ConsoleFeatures logger) throws IOException {
@@ -411,6 +440,7 @@ public final class AgentProcessRunner {
             out.append(line).append("\n");
             logger.log(line);
             if (activityTracker != null) activityTracker.observe(line);
+            if (tree != null) tree.observe();
             if (progress != null) {
                 String signature;
                 try {
@@ -525,8 +555,21 @@ public final class AgentProcessRunner {
         }
     }
 
-    /** Logs the read-loop exception either as a benign post-kill notice or a real error, per {@code killed}. */
-    private static void logIoOrKill(Exception e, boolean killed, ConsoleFeatures logger) {
+    /**
+     * Accounts for what ended a session's read loop. An unchecked exception or
+     * an error is rethrown unchanged, for the caller's {@code finally} to end
+     * the session's tree on the way out. An interrupt is preserved so upstream
+     * callers can react. An I/O failure or interrupt is logged either as a
+     * benign post-kill notice or as a real error, per {@code killed}.
+     *
+     * @param e      what ended the read loop
+     * @param killed whether the session had been killed by a watchdog
+     * @param logger target for the notice or error
+     */
+    private static void accountFor(Throwable e, boolean killed, ConsoleFeatures logger) {
+        if (e instanceof RuntimeException) throw (RuntimeException) e;
+        if (e instanceof Error) throw (Error) e;
+        if (e instanceof InterruptedException) Thread.currentThread().interrupt();
         if (killed) {
             logger.log("Read loop ended after process termination: " + e.getMessage());
         } else {

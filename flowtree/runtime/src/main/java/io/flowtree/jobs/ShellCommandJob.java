@@ -254,8 +254,7 @@ public class ShellCommandJob extends GitManagedJob {
 				stderr = readCapped(errFile);
 				log("Command completed with exit code " + exitCode);
 			} else {
-				process.descendants().forEach(ProcessHandle::destroyForcibly);
-				process.destroyForcibly();
+				new ProcessTree(process).end("command timed out");
 				exitCode = -1;
 				stderr = "Command timed out after " + DEFAULT_TIMEOUT_SECONDS
 						+ " seconds (process killed).\n" + readCapped(errFile);

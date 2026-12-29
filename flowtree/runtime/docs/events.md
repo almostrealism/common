@@ -52,8 +52,8 @@ These fields distinguish "when the event was constructed in memory" from "when t
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `eventTime` | `Instant` | mirrors `timestamp` | Set alongside `timestamp` in the constructor and again by `setTimestamp()`. `getEventTime()` returns this field, falling back to `timestamp` if unset. |
-| `startedAt` | `Instant` | `null` | Persisted `started_at` from the `job_timing` row, set by `JobStatsStore.rowToEvent` via `setStartedAt()`. `null` for an event that was never reconstructed from a row. |
-| `finishedAt` | `Instant` | `null` | Persisted `completed_at` from the `job_timing` row, set by `JobStatsStore.rowToEvent` via `setFinishedAt()`. `null` when the row has no `completed_at` (e.g. a `STARTED` row). |
+| `startedAt` | `Instant` | `null` | When the job's execution began. Set on the node by `GitManagedJob.fireJobCompleted` from the job's `JobRun` and sent as `startedAt`; on the controller, the persisted `started_at` from the `job_timing` row (`JobStatsStore.rowToEvent`). `JobStatsStore.recordJobCompleted` records it through `recordJobStarted`, so a job whose row is missing or still `SUBMITTED` keeps its own start. |
+| `finishedAt` | `Instant` | `null` | When the job's execution finished, after its last phase ended and its outcome was captured. Set on the node by `GitManagedJob.fireJobCompleted` from the job's `JobRun` and sent as `finishedAt`; on the controller, the persisted `completed_at` (`null` for a `STARTED` row). |
 
 ### Git Fields
 
@@ -212,7 +212,7 @@ The lifecycle of a job completion event spans four stages: construction, populat
 
 ### Stage 1: Construction
 
-Events are created by `GitManagedJob.fireJobCompleted(Exception error)`, which delegates to `createEvent(Exception error)`. The base `GitManagedJob.createEvent()` decides the status in this order:
+Events are created by `GitManagedJob.fireJobCompleted(Exception error)`, which calls `createEvent(Exception error)`. `GitManagedJob.run()` records any `Throwable` its phases end with, an `Error` included, as the failure, wrapped by `JobRun.failure` with the stage it ended when it carries no message of its own; a job never reaches this point with its failure unrecorded. An `Error` is rethrown once the job is finalised, so the worker thread still sees it. The base `GitManagedJob.createEvent()` decides the status in this order:
 
 ```java
 // GitManagedJob.createEvent()
@@ -241,7 +241,7 @@ A thrown error that is (or was caused by) a `TransientGitException` — a fetch,
 
 ### Stage 2: Population
 
-After construction, `fireJobCompleted()` populates the event in three steps:
+After construction, `fireJobCompleted()` populates the event in these steps, then stamps the `startedAt` and `finishedAt` its `JobRun` recorded:
 
 1. **Git info**: `event.withGitInfo(targetBranch, commitHash, stagedFiles, skippedFiles, pushed)` -- the `pushed` flag is `true` only when the job actually pushed the primary repository's branch.
 
@@ -254,7 +254,7 @@ After construction, `fireJobCompleted()` populates the event in three steps:
 
 ### Stage 3: Serialization
 
-`GitManagedJob.postStatusEvent(event)` calls `buildEventJson(event)`, which uses Jackson `ObjectNode` to construct a flat JSON object. The serialization calls the getter methods on the event, which means the polymorphism model is active: for `ClaudeCodeJobEvent` instances, the real values are serialized; for base `JobCompletionEvent` instances, the zero/null defaults are serialized.
+`fireJobCompleted()` calls `event.toJson()`, which uses Jackson `ObjectNode` to construct a flat JSON object. The serialization calls the getter methods on the event, which means the polymorphism model is active: for `ClaudeCodeJobEvent` instances, the real values are serialized; for base `JobCompletionEvent` instances, the zero/null defaults are serialized.
 
 ### Stage 4: Delivery
 

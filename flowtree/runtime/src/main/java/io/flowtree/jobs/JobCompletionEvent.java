@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -121,9 +122,16 @@ public class JobCompletionEvent {
      * constructor stamp continue to use {@link #getTimestamp()} directly.
      */
     private Instant eventTime;
-    /** Persisted {@code started_at} from the {@code job_timing} row, when reconstructed by the store. */
+    /**
+     * When the job started: reported by the job itself on its completion event
+     * (see {@link GitManagedJob#fireJobCompleted(Exception)}), or the persisted {@code started_at}
+     * when the store reconstructs the event.
+     */
     private Instant startedAt;
-    /** Persisted {@code completed_at} from the {@code job_timing} row, when reconstructed by the store. */
+    /**
+     * When the job finished: reported by the job itself on its completion
+     * event, or the persisted {@code completed_at} when the store reconstructs it.
+     */
     private Instant finishedAt;
 
     /** Name of the git branch targeted by this job. */
@@ -350,6 +358,24 @@ public class JobCompletionEvent {
         withValidationRefusal(ValidationRefusal.fromJson(body));
         withDependentRepoPushes(DependentRepoPush.listFromJson(body));
         withAutoPublishWhenDegraded(JsonFieldExtractor.extractBoolean(body, "autoPublishWhenDegraded"));
+        setStartedAt(parseInstant(JsonFieldExtractor.extractString(body, "startedAt")));
+        setFinishedAt(parseInstant(JsonFieldExtractor.extractString(body, "finishedAt")));
+    }
+
+    /**
+     * Parses an ISO-8601 instant from a status post, as {@link #toJson()}
+     * writes {@link #startedAt} and {@link #finishedAt}.
+     *
+     * @param text the instant's text, or {@code null}
+     * @return the instant, or {@code null} when absent or unreadable
+     */
+    private static Instant parseInstant(String text) {
+        if (text == null || text.isEmpty()) return null;
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     /**
@@ -493,37 +519,37 @@ public class JobCompletionEvent {
     public Instant getEventTime() { return eventTime != null ? eventTime : timestamp; }
 
     /**
-     * Returns the persisted start time for this event, or {@code null} when
-     * the event was never persisted through the {@code job_timing} row
-     * reconstruction path. Set by {@link JobStatsStore#rowToEvent} from the
-     * row's {@code started_at} column.
+     * Returns when the job started: the instant the job itself reported on its
+     * completion event, or, for an event reconstructed by
+     * {@link JobStatsStore#rowToEvent}, the row's {@code started_at} column.
      *
-     * @return the persisted start time, or {@code null}
+     * @return the start time, or {@code null} when neither is known
      */
     public Instant getStartedAt() { return startedAt; }
 
     /**
-     * Sets the persisted start time. Called by
-     * {@link JobStatsStore#rowToEvent}; ignored when {@code null}.
+     * Sets the start time: by the job when it reports its completion, by the
+     * controller when it reads a status post, and by {@link JobStatsStore#rowToEvent}.
      *
-     * @param startedAt the persisted start time
+     * @param startedAt the start time, or {@code null} when unknown
      */
     public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }
 
     /**
-     * Returns the persisted finish time for this event, or {@code null} when
-     * the row had no {@code completed_at} (e.g. a {@code STARTED} status that
-     * never completed). Set by {@link JobStatsStore#rowToEvent}.
+     * Returns when the job finished: the instant the job itself reported on its
+     * completion event, or, for an event reconstructed by
+     * {@link JobStatsStore#rowToEvent}, the row's {@code completed_at} (absent
+     * for a {@code STARTED} row that never completed).
      *
-     * @return the persisted finish time, or {@code null}
+     * @return the finish time, or {@code null} when neither is known
      */
     public Instant getFinishedAt() { return finishedAt; }
 
     /**
-     * Sets the persisted finish time. Called by
-     * {@link JobStatsStore#rowToEvent}; ignored when {@code null}.
+     * Sets the finish time: by the job when it reports its completion, by the
+     * controller when it reads a status post, and by {@link JobStatsStore#rowToEvent}.
      *
-     * @param finishedAt the persisted finish time
+     * @param finishedAt the finish time, or {@code null} when unknown
      */
     public void setFinishedAt(Instant finishedAt) { this.finishedAt = finishedAt; }
 
@@ -1207,6 +1233,8 @@ public class JobCompletionEvent {
 
         root.put("selfNotify", selfNotify);
         root.put("errorMessage", errorMessage);
+        if (startedAt != null) root.put("startedAt", startedAt.toString());
+        if (finishedAt != null) root.put("finishedAt", finishedAt.toString());
 
         root.put("prompt", getPrompt());
         root.put("sessionId", getSessionId());
