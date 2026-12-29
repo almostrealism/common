@@ -816,7 +816,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		PackedCollection result = new PackedCollection(getChannelData(channel).getShape());
 		sampling(getSampleRate(), getDuration(),
 					() -> processor.get().getResultant(c(p(getChannelData(channel)), frame())))
-				.get().into(result).evaluate();
+				.into(result).evaluate();
 		return new WaveData(result, getSampleRate());
 	}
 

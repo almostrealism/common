@@ -754,4 +754,28 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		Assert.assertNotEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
 				new WaveData(second, TEST_SAMPLE_RATE).signature());
 	}
+
+	/**
+	 * Tests that {@link WaveData#sample(int, io.almostrealism.relation.Factor)} applies the
+	 * factor to every frame of the chosen channel, writing a new collection and leaving the
+	 * source samples unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void sampleAppliesFactorToEveryFrameOfChannel() {
+		int frames = 64;
+		WaveData source = new WaveData(
+				integers(0, 2 * frames).reshape(2, frames).evaluate(), TEST_SAMPLE_RATE);
+
+		WaveData scaled = source.sample(1, in -> multiply(in, c(2.0)));
+		Assert.assertEquals(frames, scaled.getFrameCount());
+
+		double[] values = scaled.getData().toArray();
+		for (int i = 0; i < frames; i++) {
+			Assert.assertEquals("frame " + i, 2.0 * (frames + i), values[i], 0.0);
+			Assert.assertEquals(frames + i, source.getChannelData(1).toDouble(i), 0.0);
+		}
+
+		scaled.destroy();
+		source.destroy();
+	}
 }
