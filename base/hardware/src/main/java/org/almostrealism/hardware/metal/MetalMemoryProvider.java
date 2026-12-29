@@ -159,26 +159,35 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 * elements (each {@code numberSize} bytes). Records its size in metrics and
 	 * logs large allocations if enabled.</p>
 	 *
-	 * <p>The device sizes the buffer from the element count and the precision of its context, so
-	 * the memory reports the {@linkplain MTLBuffer#length() length} the buffer really has rather
-	 * than {@code bytes}, and {@link #allocate(int)} refuses it when the two differ.</p>
+	 * <p>The device sizes the buffer from the element count and the precision of its context, and
+	 * reports the {@linkplain MTLBuffer#length() length} it really provided. A buffer whose length
+	 * is not {@code bytes} is not the block that was asked for: it is released and the allocation
+	 * fails here, so the block returned always occupies exactly the bytes reserved for it.</p>
 	 *
 	 * <p>A device that cannot provide a buffer returns none, whose length the device API reports
 	 * as zero bytes. A block of no elements therefore occupies exactly the zero bytes reserved for
-	 * it, while a non-empty buffer the device could not provide is refused rather than counted
-	 * as memory that does not exist.</p>
+	 * it, while a non-empty buffer the device could not provide fails as a
+	 * {@link HardwareException}, like an allocation failure of any other backend.</p>
 	 *
 	 * @param size  Number of elements to allocate
 	 * @param bytes Size of the buffer in bytes
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
+	 * @throws HardwareException if the device does not provide a buffer of {@code bytes}
 	 */
 	@Override
 	protected MetalMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
 		MTLBuffer buffer = buffer(size);
-		// TODO(review): a device that cannot provide a non-empty buffer surfaces as IllegalStateException, not HardwareException
-		MetalMemory mem = new MetalMemory(this, buffer, buffer.length());
+		long length = buffer.length();
+
+		if (length != bytes) {
+			buffer.release();
+			throw new HardwareException("Unable to allocate " + bytes +
+					" bytes of Metal memory (the device provided " + length + ")");
+		}
+
+		MetalMemory mem = new MetalMemory(this, buffer, length);
 		allocationSizes.addEntry(bytes);
 		return mem;
 	}
