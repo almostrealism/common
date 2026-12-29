@@ -163,40 +163,34 @@ quantities on the same computation, not a contradiction.
 
 ### Which providers enforce it, and the failure mode
 
-All four hardware-backed memory providers guard the byte ceiling:
-
-| Provider | Method | Exception message |
-|---|---|---|
-| `MetalMemoryProvider` | `buffer` | `HardwareException: "Memory Max Reached"` |
-| `CLMemoryProvider` | `buffer` | `HardwareException: "Memory Max Reached"` |
-| `NativeMemoryProvider` | `allocate` | `HardwareException: "Memory max reached"` |
-| `CudaMemoryProvider` | `buffer` | `HardwareException: "Memory Max Reached"` |
+All four hardware-backed memory providers (`MetalMemoryProvider`, `CLMemoryProvider`,
+`CudaMemoryProvider` and `NativeMemoryProvider`) guard the byte ceiling in the same place:
+`HardwareMemoryProvider.allocate`, the one method through which any of them allocates. A request that
+does not fit is rejected with `HardwareException: "Memory Max Reached"`.
 
 The ceiling does **not** cover the Java-heap fallback. Unless a custom provider supply is installed,
 `MetalDataContext.getMemoryProvider(int)` and `CLDataContext.getMemoryProvider(int)` route any
 allocation smaller than the context's `offHeapSize` to a `JVMMemoryProvider`, which has no
 `memoryMax` check. Those small allocations are bounded only by the JVM heap (`-Xmx`), not by
-`AR_HARDWARE_MEMORY_SCALE`, and they do not count toward the hardware provider's `memoryUsed`.
+`AR_HARDWARE_MEMORY_SCALE`, and they do not count toward the hardware
+provider's allocated total.
 
-Each performs the same **pre-allocation check** — the request must fit under `memoryMax` — and
-charges `memoryUsed` *before* its backend allocation call, so bytes are reserved up front rather
-than counted after the fact. The check-and-increment is atomic on all four providers, so concurrent
-allocations can neither lose each other's updates nor together push the total past `memoryMax`.
-`NativeMemoryProvider.allocate` and `CudaMemoryProvider.buffer` hold `synchronized` over their
-check-and-increment around the backend `calloc`/`cuMemAlloc`. `CLMemoryProvider.buffer` and
-`MetalMemoryProvider.buffer` reserve through `HardwareMemoryProvider.allocateReserved`, whose
-`reserve(...)` increments `memoryUsed` with a compare-and-set loop (reclaiming unreachable
-allocations and retrying when the reservation does not fit) before the backend
-`clCreateBuffer`/`newBuffer*` call.
+`HardwareMemoryProvider` holds the allocated total and its peak together in one `MemoryBudget`; the
+providers keep no total of their own. `allocate` reserves the bytes of the request *before* asking
+the provider for the block (`createMemory`), so they are counted up front rather than after the fact,
+and the release path returns them once the provider has freed the block. A reservation is a single
+atomic update of the total and the peak, so concurrent allocations can neither lose each other's
+updates nor together push the total past the ceiling. When a reservation does not fit, unreachable
+allocations are first reclaimed by requesting a collection, and the reservation is retried; a request
+larger than the whole ceiling is rejected at once.
 
-The providers differ in **how completely they roll the charge back when the backend call throws**.
-`NativeMemoryProvider` (via `allocateBackend`) and the `allocateReserved` path used by
-`CLMemoryProvider`/`MetalMemoryProvider` both catch `RuntimeException | Error` and subtract the
-reservation, so a failed allocation never stays counted against the ceiling. `CudaMemoryProvider.buffer`
-subtracts the charge only in a `catch (RuntimeException)`: if the `cuMemAlloc` path throws an `Error`
-such as `OutOfMemoryError`, the reservation remains charged to `memoryUsed`. Treat the check as a
-guard against a single over-budget request: it bounds the tracked ceiling, not the OS limit (see the
-raw-allocation-failure mode below).
+The total is the size in bytes of every block handed out and not yet released. It leaves out memory
+that a provider only wraps, and native memory that outlives its block (a buffer kept for reuse by an
+`AllocationCache`, or a direct buffer waiting for the JVM to free it).
+
+When the backend call throws, whether an exception or an `Error` such as `OutOfMemoryError`, the
+reservation is returned, so a failed allocation never stays counted against the ceiling. The check
+bounds the tracked ceiling, not the OS limit (see the raw-allocation-failure mode below).
 
 Distinguish two separate failure modes, because they surface differently:
 
@@ -206,16 +200,15 @@ Distinguish two separate failure modes, because they surface differently:
   triage below is about.
 - **A raw backend allocation fails after passing the check.** The tracked ceiling is not the OS
   limit. `NativeMemoryProvider`'s calloc path allocates through JNI `Malloc.apply`, which is
-  implemented with `calloc` and returns `0` when the OS allocation fails; `allocate` wraps that
+  implemented with `calloc` and returns `0` when the OS allocation fails; `createMemory` wraps that
   return in a `NativeMemory` **without checking it against zero**. So a request that passes the
-  `memoryMax` check can still yield a zero content pointer when the OS itself is out of memory. That
+  ceiling check can still yield a zero content pointer when the OS itself is out of memory. That
   zero is caught downstream at dispatch — `NativeInstructionSet.apply` validates every content
   pointer against zero before the JNI call and throws a `NullPointerException` naming the argument
   (see §5) — but it is a genuine zero pointer produced by the allocator, not something the tracked
   ceiling would have thrown on.
 
-When you see a `HardwareException` whose message is `Memory Max Reached` (from `MetalMemoryProvider`
-or `CLMemoryProvider`) or `Memory max reached` (from `NativeMemoryProvider`), raise
+When you see a `HardwareException` whose message is `Memory Max Reached`, raise
 `AR_HARDWARE_MEMORY_SCALE` (exponential — increase by one step at a time) or reduce the working set;
 see the [hardware README](../../base/hardware/README.md) Memory Configuration section.
 
@@ -529,8 +522,7 @@ For a native crash whose Java stack ends in `GeneratedOperationN.apply` / `Nativ
    A `0x0` inside the kernel came from the JNI boundary or from arithmetic — start at the Java
    caller.
 3. **Separate the two allocation-failure modes (§2).** The *tracked* ceiling throws a
-   `HardwareException` (`Memory Max Reached` from the GPU providers, `Memory max reached` from
-   `NativeMemoryProvider` — see the §2 table) rather than fabricating a pointer, so if you did not see
+   `HardwareException` (`Memory Max Reached`, from every provider) rather than fabricating a pointer, so if you did not see
    that exception, exhaustion of the tracked ceiling is not your cause. That is not the same as "no
    allocator can produce a zero pointer": `NativeMemoryProvider`'s calloc path can pass the tracked
    check and still get `0` back from `Malloc.apply` when the OS is genuinely out of memory. That zero

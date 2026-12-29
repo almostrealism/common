@@ -35,7 +35,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Supplier;
 
 /**
  * Memory provider for CPU-side native memory, backed by either NIO direct buffers or JNI malloc.
@@ -123,7 +122,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	/** Registered custom writers for adapting foreign memory types. */
 	private static final Map<Class, NativeBufferWriter> writeAdapters = new HashMap<>();
 
-	/** Allocations larger than this many bytes are logged when enabled; see {@link #allocate(int)}. */
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int)}. */
 	public static long largeAllocationSize = 20L * 1024 * 1024;
 
 	/** Timing metric tracking native memory I/O operations. */
@@ -155,8 +154,6 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 
 	/** Numeric precision for element storage in this provider's memory. */
 	private final Precision precision;
-	/** Maximum number of bytes that may be allocated by this provider at any one time. */
-	private final long memoryMax;
 	/** If true, new direct allocations use named shared memory when a memory name is available. */
 	private final boolean shared;
 	/** If true, allocate NIO direct buffers; if false, allocate via JNI malloc. */
@@ -186,9 +183,6 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	private SharedMemorySync syncOp;
 	/** Native operation unmapping a shared-memory region (direct mode). */
 	private SharedMemoryUnmap unmapOp;
-
-	/** Total bytes currently allocated across all active memory in this provider. */
-	private long memoryUsed;
 
 	/**
 	 * Bytes of private direct buffers released since this provider last requested a collection,
@@ -232,8 +226,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 */
 	public NativeMemoryProvider(Precision precision, long memoryMax, boolean shared,
 								NativeCompiler compiler, boolean direct) {
+		super(memoryMax);
 		this.precision = precision;
-		this.memoryMax = memoryMax;
 		this.shared = shared;
 		this.compiler = compiler;
 		this.direct = direct;
@@ -279,28 +273,6 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>{@code memoryUsed} is incremented before the backend allocation call, so that a
-	 * rejection after the backend has already produced a block (provider destroyed) is
-	 * unwound by the matching subtraction in {@link #deallocate(NativeRef)}. If the backend
-	 * call itself throws before producing a block — including the lazy {@link Malloc}/compiler
-	 * initialization the calloc path performs on first use — there is no {@link NativeRef} for
-	 * that path to unwind through, so {@link #allocateBackend(long, Supplier)} rolls back the
-	 * increment directly in that case.</p>
-	 *
-	 * <p>In direct mode, released buffers whose memory still awaits the JVM's cleaner are first
-	 * {@link #collectReleasedDirectMemory() collected} when enough of them have built up. That
-	 * happens before this provider's monitor is taken, since the collection waits for releases
-	 * that may need it.</p>
-	 */
-	@Override
-	public RAM allocate(int size) {
-		if (direct) collectReleasedDirectMemory();
-		return allocateNow(size);
-	}
-
-	/**
 	 * Requests a collection once the bytes of released direct buffers reach
 	 * {@link #getDirectCollectionThreshold()}, so that their committed memory is returned to the
 	 * operating system instead of accumulating until {@code -XX:MaxDirectMemorySize} forces a
@@ -314,13 +286,12 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * The hard limit remains the JVM's own handling of {@code -XX:MaxDirectMemorySize}, which
 	 * collects and waits for the cleaner before it fails an allocation.</p>
 	 *
-	 * <p>Only one thread requests a collection at a time. {@link #reclaim(java.util.function.BooleanSupplier)}
-	 * shares a collection pass with a concurrent reclaimer rather than starting its own, so a second
-	 * caller that joined an in-flight pass could clear its released bytes against a collection that
-	 * had already run before those buffers were released, leaving them committed but no longer
-	 * counted. With a single collector in this path the pass {@code reclaim} runs always follows the
-	 * releases it is clearing, and a caller that cannot take the collection leaves its bytes for the
-	 * next one.</p>
+	 * <p>Only one thread requests a collection here at a time, and a caller that cannot take the
+	 * collection leaves its bytes for the next one. The collection must follow the releases it is
+	 * clearing: had it already run before those buffers were released, they would stay committed
+	 * but no longer be counted. An allocation at the memory ceiling may be running a pass of its
+	 * own, so this asks for one that {@link #collectReleased() starts afterwards} rather than
+	 * joining whichever is in flight.</p>
 	 *
 	 * <p>The released bytes are taken off the count only by the caller that runs the collection,
 	 * and are restored when that collection does not complete (because the thread was
@@ -348,7 +319,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 				if (released < getDirectCollectionThreshold()) return false;
 			} while (!releasedDirectBytes.compareAndSet(released, 0));
 
-			if (reclaim(() -> true)) return true;
+			if (collectReleased()) return true;
 
 			releasedDirectBytes.addAndGet(released);
 			return false;
@@ -373,63 +344,46 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * @return the released direct bytes at which a collection is requested
 	 */
 	public long getDirectCollectionThreshold() {
-		return Math.min(directCollectionThreshold, memoryMax);
+		return Math.min(directCollectionThreshold, getMemoryMax());
 	}
 
 	/**
-	 * Allocates a block under this provider's monitor; see {@link #allocate(int)}.
+	 * Creates a block, as a {@link NativeBuffer} in direct mode and a {@link NativeMemory} in
+	 * calloc mode.
+	 *
+	 * <p>In direct mode, released buffers whose memory still awaits the JVM's cleaner are first
+	 * {@link #collectReleasedDirectMemory() collected} when enough of them have built up. That
+	 * happens before this provider's monitor is taken, since the collection waits for releases
+	 * that may need it. The operation that resolves a buffer's address is also compiled before
+	 * the buffer is created, so that a failure to compile it cannot leave behind a buffer, and
+	 * its shared-memory mapping, with no address to be tracked by.</p>
 	 *
 	 * @param size the number of elements to allocate
-	 * @return the allocated memory
+	 * @return the new block
+	 * @throws ArithmeticException if a calloc block would exceed {@link Integer#MAX_VALUE} bytes,
+	 *                             the most {@link Malloc} can be asked for
 	 */
-	private synchronized RAM allocateNow(int size) {
-		if (memoryUsed + (long) getNumberSize() * size > memoryMax) {
-			throw memoryMaxReached("Memory max reached", (long) getNumberSize() * size, memoryUsed, memoryMax);
-		}
+	@Override
+	protected RAM createMemory(int size) {
+		if (direct) collectReleasedDirectMemory();
 
-		logLargeAllocation(size, largeAllocationSize);
+		synchronized (this) {
+			logLargeAllocation(size, largeAllocationSize);
 
-		// Accounted for before registration, so allocated()'s rejection path can unwind it.
-		long added = (long) getNumberSize() * size;
-		memoryUsed += added;
-		recordAllocatedTotal(memoryUsed);
+			long bytes = getAllocationSize(size);
+			RAM mem;
 
-		RAM mem;
-		if (direct) {
-			NativeBuffer buffer = allocateBackend(added, () -> NativeBuffer.create(this, size,
-					shared && getMemoryName() != null ? getMemoryName().apply(size) : null));
-			mem = allocated(buffer);
-		} else {
-			long bytes = getNumberSize() * (long) size;
-			long pointer = allocateBackend(added, () -> {
+			if (direct) {
+				initPointerOp();
+				mem = NativeBuffer.create(this, size,
+						shared && getMemoryName() != null ? getMemoryName().apply(size) : null);
+			} else {
 				if (malloc == null) malloc = new Malloc(compiler());
-				return malloc.apply(getNumberSize() * size);
-			});
+				mem = new NativeMemory(this, malloc.apply(Math.toIntExact(bytes)), bytes);
+			}
 
-			mem = allocated(new NativeMemory(this, pointer, bytes));
-		}
-
-		allocationSizes.addEntry(getNumberSize() * (long) size);
-		return mem;
-	}
-
-	/**
-	 * Runs a backend allocation call that produces a block for a reservation already
-	 * added to {@link #memoryUsed}. {@link #allocated(RAM)}'s own rejection path unwinds
-	 * that reservation once a block exists, via the matching subtraction in
-	 * {@link #deallocate(NativeRef)}; this method covers the earlier failure where the
-	 * backend call itself throws and never produces a block for that path to unwind.
-	 *
-	 * @param reserved the amount already added to {@link #memoryUsed} for this allocation
-	 * @param backendCall the backend allocation call to run
-	 * @return the value produced by {@code backendCall}
-	 */
-	private <T> T allocateBackend(long reserved, Supplier<T> backendCall) {
-		try {
-			return backendCall.get();
-		} catch (RuntimeException | Error e) {
-			memoryUsed -= reserved;
-			throw e;
+			allocationSizes.addEntry(bytes);
+			return mem;
 		}
 	}
 
@@ -462,7 +416,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * allocation is freed explicitly via JNI {@link Free}.</p>
 	 */
 	@Override
-	public synchronized void deallocate(NativeRef<RAM> ref) {
+	protected synchronized void deallocate(NativeRef<RAM> ref) {
 		NativeRef<?> tracked = ref;
 		if (tracked instanceof NativeBufferRef bufferRef) {
 			if (bufferRef.getSharedLocation() != null && bufferRef.getRootBuffer() != null) {
@@ -481,7 +435,6 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 			free.apply(ref.getAddress());
 		}
 
-		memoryUsed -= ref.getSize();
 		deallocationSizes.addEntry(ref.getSize());
 	}
 

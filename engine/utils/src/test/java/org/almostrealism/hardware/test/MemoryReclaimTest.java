@@ -16,17 +16,18 @@
 
 package org.almostrealism.hardware.test;
 
-import io.almostrealism.code.Precision;
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.hardware.metal.MTLBuffer;
 import org.almostrealism.hardware.metal.MetalDataContext;
 import org.almostrealism.hardware.metal.MetalMemoryProvider;
-import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.jocl.cl_mem;
 import org.junit.Assert;
@@ -42,11 +43,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import java.util.function.LongSupplier;
-import java.util.function.Supplier;
 
 /**
  * Tests that a GPU memory provider reclaims unreachable allocations when an allocation would
@@ -213,16 +212,14 @@ public class MemoryReclaimTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void allocationBeyondCeilingSkipsBackend() {
 		ReservingProvider provider = new ReservingProvider();
-		AtomicLong used = new AtomicLong(CEILING - BLOCK_BYTES + 1);
+		provider.allocate((int) (CEILING - BLOCK_BYTES + 1));
 		AtomicBoolean called = new AtomicBoolean();
+		provider.onCreate = () -> called.set(true);
 		long waitMs = HardwareMemoryProvider.reclaimWaitMs;
 		HardwareMemoryProvider.reclaimWaitMs = 1;
 
 		try {
-			provider.allocate(used, BLOCK_BYTES, () -> {
-				called.set(true);
-				return BLOCK_BYTES;
-			});
+			provider.allocate((int) BLOCK_BYTES);
 			Assert.fail("an allocation beyond the ceiling was accepted");
 		} catch (HardwareException expected) {
 			Assert.assertEquals("Memory Max Reached", expected.getMessage());
@@ -231,7 +228,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		}
 
 		Assert.assertFalse(called.get());
-		Assert.assertEquals(CEILING - BLOCK_BYTES + 1, used.get());
+		Assert.assertEquals(CEILING - BLOCK_BYTES + 1, provider.getAllocatedMemory());
 	}
 
 	/**
@@ -244,7 +241,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void concurrentReclaimSharesCollections() throws InterruptedException {
 		ReservingProvider provider = new ReservingProvider();
-		AtomicLong used = new AtomicLong(CEILING);
+		provider.allocate((int) CEILING);
 		int threads = 2 * BLOCKS_PER_CEILING;
 		List<HardwareException> rejected = Collections.synchronizedList(new ArrayList<>());
 		CountDownLatch start = new CountDownLatch(1);
@@ -257,7 +254,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 				executor.execute(() -> {
 					try {
 						start.await();
-						provider.allocate(used, BLOCK_BYTES, () -> BLOCK_BYTES);
+						provider.allocate((int) BLOCK_BYTES);
 					} catch (HardwareException e) {
 						rejected.add(e);
 					} catch (InterruptedException e) {
@@ -276,35 +273,36 @@ public class MemoryReclaimTest extends TestSuiteBase {
 
 		log("collections=" + provider.collections.get() + " contenders=" + threads);
 		Assert.assertEquals(threads, rejected.size());
-		Assert.assertEquals(CEILING, used.get());
+		Assert.assertEquals(CEILING, provider.getAllocatedMemory());
 		Assert.assertTrue("collections=" + provider.collections.get(),
 				provider.collections.get() <= HardwareMemoryProvider.reclaimAttempts + threads);
 	}
 
 	/**
 	 * Makes a block-sized backend allocation fail with the given throwable and checks that the
-	 * same throwable reaches the caller, the usage counter is restored to zero, and a following
+	 * same throwable reaches the caller, the allocated total returns to zero, and a following
 	 * allocation of the whole ceiling succeeds and is charged in full.
 	 *
 	 * @param failure the throwable the backend allocation fails with
 	 */
 	private void assertFailureReleasesReservation(Throwable failure) {
 		ReservingProvider provider = new ReservingProvider();
-		AtomicLong used = new AtomicLong();
+		provider.onCreate = () -> {
+			if (failure instanceof Error) throw (Error) failure;
+			throw (RuntimeException) failure;
+		};
 
 		try {
-			provider.allocate(used, BLOCK_BYTES, () -> {
-				if (failure instanceof Error) throw (Error) failure;
-				throw (RuntimeException) failure;
-			});
+			provider.allocate((int) BLOCK_BYTES);
 			Assert.fail("the backend failure was not propagated");
 		} catch (RuntimeException | Error e) {
 			Assert.assertSame(failure, e);
 		}
 
-		Assert.assertEquals(0, used.get());
-		Assert.assertEquals(Long.valueOf(CEILING), provider.allocate(used, CEILING, () -> CEILING));
-		Assert.assertEquals(CEILING, used.get());
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+		provider.onCreate = () -> { };
+		Assert.assertEquals(CEILING, provider.allocate((int) CEILING).getSize());
+		Assert.assertEquals(CEILING, provider.getAllocatedMemory());
 	}
 
 	/**
@@ -430,8 +428,9 @@ public class MemoryReclaimTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Returns the data context of the given type for a compute requirement, or null when no such
-	 * backend is available.
+	 * Returns the data context of the given type among those this host started, or null when it
+	 * started none, which is the only case the tests may be skipped in. A context that was started
+	 * but does not work is returned, so that using it fails the test.
 	 *
 	 * @param requirement the backend to look up
 	 * @param type        the expected data context type
@@ -439,44 +438,66 @@ public class MemoryReclaimTest extends TestSuiteBase {
 	 * @return the data context, or null
 	 */
 	private <D> D dataContext(ComputeRequirement requirement, Class<D> type) {
-		try {
-			return Hardware.getLocalHardware()
-					.getComputeContexts(false, true, requirement).stream()
-					.map(c -> c.getDataContext())
-					.filter(type::isInstance)
-					.map(type::cast)
-					.findFirst().orElse(null);
-		} catch (RuntimeException e) {
-			return null;
-		}
+		return Hardware.getLocalHardware().getAllDataContexts().stream()
+				.filter(type::isInstance)
+				.filter(c -> c.supports(requirement))
+				.map(type::cast)
+				.findFirst().orElse(null);
 	}
 
 	/**
-	 * A provider with the test ceiling that exposes
-	 * {@link HardwareMemoryProvider#allocateReserved(AtomicLong, long, long, Supplier)} against a
-	 * caller-supplied usage counter, so its reservation accounting can be checked on any machine.
+	 * A provider of one-byte elements with the test ceiling, whose blocks have no memory behind
+	 * them, so its reservation accounting can be checked on any machine. It keeps every block
+	 * it creates reachable, so none is released by a collection the test did not ask for.
 	 */
-	private static class ReservingProvider extends NativeMemoryProvider {
+	private static class ReservingProvider extends HardwareMemoryProvider<RAM> {
 		/** How many garbage collections reclaiming has requested. */
 		private final AtomicInteger collections = new AtomicInteger();
 
-		/** Creates a direct-buffer provider with the test ceiling. */
+		/** Every block created, in order; the position of a block gives its address. */
+		private final List<RAM> blocks = Collections.synchronizedList(new ArrayList<>());
+
+		/** Run in place of the backend allocation, and may throw to fail it. */
+		private volatile Runnable onCreate = () -> { };
+
+		/** Creates a provider with the test ceiling. */
 		ReservingProvider() {
-			super(Precision.FP32, CEILING, false, null, true);
+			super(CEILING);
 		}
 
-		/**
-		 * Reserves {@code size} bytes against {@code used} and runs {@code allocation}.
-		 *
-		 * @param used       the usage counter
-		 * @param size       the bytes to reserve
-		 * @param allocation the simulated backend allocation
-		 * @param <B>        the type the allocation produces
-		 * @return the value produced by {@code allocation}
-		 */
-		<B> B allocate(AtomicLong used, long size, Supplier<B> allocation) {
-			return allocateReserved(used, CEILING, size, allocation);
+		@Override
+		protected RAM createMemory(int size) {
+			onCreate.run();
+
+			long address = CEILING * (blocks.size() + 1);
+			RAM block = new RAM() {
+				@Override
+				public long getContentPointer() { return address; }
+
+				@Override
+				public long getSize() { return size; }
+
+				@Override
+				public MemoryProvider getProvider() { return ReservingProvider.this; }
+			};
+
+			blocks.add(block);
+			return block;
 		}
+
+		@Override
+		protected void deallocate(NativeRef<RAM> ref) { }
+
+		@Override
+		public void getMem(RAM mem, int sOffset, double[] out, int oOffset, int length) {
+			throw new UnsupportedOperationException();
+		}
+
+		@Override
+		public int getNumberSize() { return 1; }
+
+		@Override
+		public String getName() { return "reserving-test"; }
 
 		/** Counts the collection instead of requesting one; nothing here is garbage. */
 		@Override

@@ -57,23 +57,14 @@ import java.lang.ref.ReferenceQueue;
  *
  * <pre>{@code
  * public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
- *     private Map<Long, NativeRef<CLMemory>> allocated = new HashMap<>();
- *     private ReferenceQueue<CLMemory> queue = new ReferenceQueue<>();
- *
- *     public CLMemory allocate(int size) {
- *         CLMemory memory = clCreateBuffer(...);
- *         NativeRef<CLMemory> ref = new NativeRef<>(memory, queue);
- *         allocated.put(ref.getAddress(), ref);
- *         return memory;
+ *     // The parent creates and tracks a NativeRef for the block returned here
+ *     protected CLMemory createMemory(int size) {
+ *         return new CLMemory(this, clCreateBuffer(...), getAllocationSize(size));
  *     }
  *
- *     // Background thread
- *     void deallocationThread() {
- *         while (true) {
- *             NativeRef<CLMemory> ref = (NativeRef<CLMemory>) queue.remove();
- *             clReleaseMemObject(ref.getAddress());  // Free using cached address
- *             allocated.remove(ref.getAddress());
- *         }
+ *     // The parent calls this once the block is released, or found unreachable
+ *     protected void deallocate(NativeRef<CLMemory> ref) {
+ *         clReleaseMemObject(ref.getAddress());  // Free using cached address
  *     }
  * }
  * }</pre>

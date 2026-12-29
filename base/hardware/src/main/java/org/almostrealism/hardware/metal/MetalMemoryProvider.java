@@ -29,7 +29,6 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * {@link io.almostrealism.code.MemoryProvider} for Metal GPU memory management.
@@ -87,12 +86,8 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	private final MetalDataContext context;
 	/** Byte size of each numeric element (e.g., 4 for FP32, 2 for FP16). */
 	private final int numberSize;
-	/** Maximum total bytes that may be allocated before allocation fails. */
-	private final long memoryMax;
 	/** True if Metal shared storage mode is used; false for managed (private GPU) storage. */
 	private final boolean shared;
-	/** Cumulative bytes currently allocated and not yet released. */
-	private final AtomicLong memoryUsed = new AtomicLong();
 
 	/**
 	 * Creates a Metal memory provider with shared storage mode.
@@ -117,9 +112,9 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 * @param shared If true, uses shared storage mode; if false, uses managed mode
 	 */
 	protected MetalMemoryProvider(MetalDataContext context, int numberSize, long memoryMax, boolean shared) {
+		super(memoryMax);
 		this.context = context;
 		this.numberSize = numberSize;
-		this.memoryMax = memoryMax;
 		this.shared = shared;
 	}
 
@@ -140,23 +135,6 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	public int getNumberSize() { return numberSize; }
 
 	/**
-	 * Returns the total amount of memory currently allocated.
-	 *
-	 * @return Allocated memory in bytes
-	 */
-	@Override
-	public long getAllocatedMemory() { return memoryUsed.get(); }
-
-	/**
-	 * Returns the fraction of maximum memory currently in use.
-	 *
-	 * @return Value from 0.0 to 1.0 representing memory usage ratio
-	 */
-	public double getMemoryUsed() {
-		return getAllocatedMemory() / (double) memoryMax;
-	}
-
-	/**
 	 * Returns the Metal data context for this provider.
 	 *
 	 * @return The {@link MetalDataContext} providing device access
@@ -175,42 +153,31 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	}
 
 	/**
-	 * Allocates a new Metal buffer with the specified number of elements.
+	 * Creates a new Metal buffer with the specified number of elements.
 	 *
 	 * <p>Creates an {@link MTLBuffer} with capacity for the requested number of
-	 * elements (each {@code numberSize} bytes). Tracks allocation in metrics and
+	 * elements (each {@code numberSize} bytes). Records its size in metrics and
 	 * logs large allocations if enabled.</p>
-	 *
-	 * <p>Reserves a {@link #beginAllocation()} lease before {@link #buffer(int)} creates
-	 * the backend Metal buffer, so a concurrent {@link #destroy()} cannot release the
-	 * Metal device this call depends on until the buffer has been created and either
-	 * registered via {@link #allocated(RAM)} or released again.</p>
 	 *
 	 * @param size Number of elements to allocate
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
-	 * @throws HardwareException if allocation would exceed memory limit
 	 */
 	@Override
-	public MetalMemory allocate(int size) {
+	protected MetalMemory createMemory(int size) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		beginAllocation();
-
-		try {
-			MetalMemory mem = allocated(new MetalMemory(this, buffer(size), numberSize * (long) size));
-			allocationSizes.addEntry(numberSize * (long) size);
-			return mem;
-		} finally {
-			endAllocation();
-		}
+		long bytes = getAllocationSize(size);
+		MetalMemory mem = new MetalMemory(this, buffer(size), bytes);
+		allocationSizes.addEntry(bytes);
+		return mem;
 	}
 
 	/**
 	 * Releases Metal buffer resources when the memory is garbage collected.
 	 *
 	 * <p>Called automatically by the reference queue when the {@link MetalMemory}
-	 * becomes unreachable. Releases the underlying {@link MTLBuffer} and updates
-	 * memory usage tracking.</p>
+	 * becomes unreachable. Releases the underlying {@link MTLBuffer}, unless something
+	 * has released it already.</p>
 	 *
 	 * @param ref The {@link MetalMemoryRef} to deallocate
 	 */
@@ -223,7 +190,6 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 			synchronized (buf) {
 				if (!buf.isReleased()) {
 					buf.release();
-					memoryUsed.addAndGet(-ref.getSize());
 				}
 			}
 		} finally {
@@ -240,25 +206,20 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 *
 	 * @param len Number of elements (not bytes)
 	 * @return New {@link MTLBuffer} with requested capacity
-	 * @throws HardwareException if allocation would exceed memory limit
 	 * @throws HardwareException if shared mode requested with non-FP32 precision
 	 */
 	protected MTLBuffer buffer(int len) {
-		long sizeOf = (long) len * getNumberSize();
-
-		if (shared && getContext().getPrecision() != Precision.FP32) {
-			throw new HardwareException("Shared memory must be " + Precision.FP32);
-		}
-
-		return allocateReserved(memoryUsed, memoryMax, sizeOf, () -> {
-			if (shared) {
-				return getContext().getDevice().newSharedBuffer32(getMemoryName().apply(len), len);
+		if (shared) {
+			if (getContext().getPrecision() != Precision.FP32) {
+				throw new HardwareException("Shared memory must be " + Precision.FP32);
 			}
 
-			return getContext().getPrecision() == Precision.FP16 ?
-					getContext().getDevice().newBuffer16(len) :
-					getContext().getDevice().newBuffer32(len);
-		});
+			return getContext().getDevice().newSharedBuffer32(getMemoryName().apply(len), len);
+		}
+
+		return getContext().getPrecision() == Precision.FP16 ?
+				getContext().getDevice().newBuffer16(len) :
+				getContext().getDevice().newBuffer32(len);
 	}
 
 	/**

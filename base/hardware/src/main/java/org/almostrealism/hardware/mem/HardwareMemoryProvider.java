@@ -37,9 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -116,15 +114,44 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // Allocation tracking
  * RAM memory = allocate(1000);
- * // tracked.put(memory.getContainerPointer(), new NativeRef(memory))
+ * // Bytes reserved, then tracked.put(memory.getContainerPointer(), new NativeRef(memory))
  *
  * // Deallocation tracking
  * deallocate(1000, memory);
- * // tracked.remove(memory.getContainerPointer())
+ * // Bytes returned, then tracked.remove(memory.getContainerPointer())
  * }</pre>
  *
  * <p>On {@link #destroy()}, any remaining allocations are retained and reported with stack traces to identify
  * memory leaks.</p>
+ *
+ * <h2>Memory Accounting</h2>
+ *
+ * <p>This class alone counts the memory a provider holds, both the bytes allocated now
+ * ({@link #getAllocatedMemory()}) and the most allocated at once
+ * ({@link #getPeakAllocatedMemory()}), and it alone enforces the ceiling the provider was
+ * created with. Subclasses keep no total of their own. Every block is created by
+ * {@link #allocate(int)}, which reserves its bytes before asking the subclass for it, and freed
+ * through this class's release path, which returns them once the subclass has freed it.</p>
+ *
+ * <p>Every provider counts the same thing: <b>the {@linkplain RAM#getSize() size in bytes} of each
+ * block it has handed out and not yet released</b>. It follows that:</p>
+ * <ul>
+ *   <li>the bytes counted are those the backend is asked to provide
+ *       ({@link #getAllocationSize(int)}), including any minimum the provider applies to a
+ *       request, but not alignment or granularity the backend adds without reporting it;</li>
+ *   <li>a block the provider allocates in shared (named) memory counts like any other, while
+ *       memory it only wraps, and did not allocate, does not count;</li>
+ *   <li>native memory that outlives its block does not count: a buffer kept for reuse in an
+ *       {@link AllocationCache}, or one waiting for the JVM to free it, is no longer allocated
+ *       to anyone, though the process may still occupy that much more memory;</li>
+ *   <li>a block whose release is held back or queued still counts, until it is freed;</li>
+ *   <li>bytes reserved for a block that is still being created count, so they appear in the
+ *       peak even if creating the block then fails.</li>
+ * </ul>
+ *
+ * <p>Allocations and releases may run on any threads at once. No update is lost, allocations
+ * never exceed the ceiling together, and the peak is the exact maximum of the current total
+ * rather than a sampled one, so it is never below that total.</p>
  *
  * <h2>Deallocation Modes</h2>
  *
@@ -178,14 +205,17 @@ import java.util.stream.Stream;
  *
  * <p>Concrete providers must implement:</p>
  * <ul>
- *   <li>{@link #allocate(int)}: Allocate native memory and return {@link RAM} instance</li>
+ *   <li>{@link #createMemory(int)}: Create a block of native memory and return its {@link RAM}</li>
  *   <li>{@link #deallocate(NativeRef)}: Free native resources for the given reference</li>
  * </ul>
+ * <p>A provider whose backend occupies something other than the element count times
+ * {@link #getNumberSize()} also overrides {@link #getAllocationSize(int)}.</p>
  *
  * <h2>Common Subclasses</h2>
  * <ul>
  *   <li>CLMemoryProvider: OpenCL memory allocation (cl_mem)</li>
  *   <li>MetalMemoryProvider: Metal buffer allocation (MTLBuffer)</li>
+ *   <li>CudaMemoryProvider: CUDA device or managed allocation (CUDeviceBuffer)</li>
  *   <li>NativeMemoryProvider: JNI direct buffer allocation (ByteBuffer)</li>
  * </ul>
  *
@@ -230,16 +260,16 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	private static final long DEFERRED_SWEEP_INTERVAL_MS = 100;
 
 	/**
-	 * How many garbage collections {@link #reclaim(BooleanSupplier)} requests before an
+	 * How many garbage collections {@link #reclaim(long)} requests before an
 	 * allocation that would exceed the memory ceiling is rejected.
 	 */
 	public static int reclaimAttempts = 10;
 
-	/** How long {@link #reclaim(BooleanSupplier)} waits after each collection for releases to complete. */
+	/** How long {@link #reclaim(long)} waits after each collection for releases to complete. */
 	public static long reclaimWaitMs = 100;
 
 	/**
-	 * How many allocation sites {@link #memoryMaxReached(String, long, long, long)} lists
+	 * How many allocation sites {@link #memoryMaxReached(long)} lists
 	 * when an allocation is rejected at the memory ceiling, taken from
 	 * {@code AR_HARDWARE_ALLOCATION_REPORT_SITES} when it is set.
 	 */
@@ -293,18 +323,16 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	private int pendingAllocations;
 
-	/**
-	 * The largest value the provider's tracked allocated total has reached since the provider
-	 * was created or since the last {@link #resetPeakAllocatedMemory()}. Raised by
-	 * {@link #recordAllocatedTotal(long)} with a compare-and-set loop, never under a lock, so
-	 * concurrent allocations do not serialize on it.
-	 */
-	private final AtomicLong peakAllocatedMemory = new AtomicLong();
+	/** The bytes of every live block, their peak, and the ceiling they are held under. */
+	private final MemoryBudget budget;
 
 	/**
 	 * Initializes allocation tracking and starts the background deallocation threads.
+	 *
+	 * @param memoryMax the most bytes this provider may have allocated at once
 	 */
-	public HardwareMemoryProvider() {
+	public HardwareMemoryProvider(long memoryMax) {
+		this.budget = new MemoryBudget(memoryMax);
 		this.allocated = new ConcurrentHashMap<>();
 		this.deallocationQueue = new PriorityBlockingQueue<>(100,
 				Comparator.comparing((PendingRelease<T> pending) -> pending.ref().getSize()).reversed());
@@ -364,13 +392,11 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * collection before the native ceiling is reached; a workload that discards gigabytes of
 	 * temporary device memory per iteration would then fail although almost all of that memory is
 	 * garbage. This method requests a collection and waits briefly for the resulting releases,
-	 * repeating up to {@link #reclaimAttempts} times, until {@code fits} reports that the
-	 * allocation fits.
+	 * repeating up to {@link #reclaimAttempts} times, until the bytes can be reserved.
 	 *
-	 * <p>{@code fits} is evaluated exactly once after each collection, and never again once it
-	 * has returned {@code true}, so it may claim the room it finds (as
-	 * {@link #reserve(AtomicLong, long, long)} does) rather than only test for it. The caller is
-	 * expected to have tried {@code fits} itself before calling this method.</p>
+	 * <p>The reservation is attempted once after each collection, so the room a collection makes
+	 * is claimed as it is found. The caller is expected to have attempted it before calling this
+	 * method.</p>
 	 *
 	 * <p>Each attempt waits for one {@link #collectionPass() collection pass}, and passes are
 	 * shared: when several allocations reach the ceiling together, one of them requests the
@@ -380,13 +406,13 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * <p>It must be called without holding this provider's monitor, which the deallocation path
 	 * may need.</p>
 	 *
-	 * @param fits reports whether the pending allocation now fits under the ceiling
-	 * @return whether the allocation fits after reclaiming
+	 * @param bytes the bytes to reserve
+	 * @return whether the bytes were reserved after reclaiming
 	 */
-	protected boolean reclaim(BooleanSupplier fits) {
+	private boolean reclaim(long bytes) {
 		for (int i = 0; i < reclaimAttempts; i++) {
 			if (!collectionPass()) return false;
-			if (fits.getAsBoolean()) return true;
+			if (budget.tryReserve(bytes)) return true;
 		}
 
 		return false;
@@ -402,21 +428,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	private boolean collectionPass() {
 		synchronized (collectionLock) {
-			if (collecting) {
-				long pass = collectionPasses;
-
-				try {
-					while (collectionPasses == pass) {
-						collectionLock.wait();
-					}
-				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-					return false;
-				}
-
-				return true;
-			}
-
+			if (collecting) return awaitCollectionPass();
 			collecting = true;
 		}
 
@@ -437,6 +449,40 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
+	 * Waits for the collection pass that is running now, if there is one, to complete.
+	 *
+	 * @return {@code false} if the thread was interrupted while waiting
+	 */
+	private boolean awaitCollectionPass() {
+		synchronized (collectionLock) {
+			long pass = collectionPasses;
+
+			try {
+				while (collecting && collectionPasses == pass) {
+					collectionLock.wait();
+				}
+
+				return true;
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return false;
+			}
+		}
+	}
+
+	/**
+	 * Waits for one collection pass that starts after this call. A pass that is already running
+	 * may have collected before memory released just now became unreachable, so unlike
+	 * {@link #reclaim(long)} this lets such a pass finish and then runs, or joins,
+	 * the next one.
+	 *
+	 * @return {@code false} if the thread was interrupted while waiting
+	 */
+	protected boolean collectReleased() {
+		return awaitCollectionPass() && collectionPass();
+	}
+
+	/**
 	 * Requests a garbage collection, so that unreachable {@link RAM} is found and its native
 	 * memory released. Called once per {@link #collectionPass() collection pass}.
 	 */
@@ -445,65 +491,109 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Atomically reserves {@code size} bytes against a usage counter, so that concurrent
-	 * allocations can neither exceed {@code max} together nor lose each other's updates. When the
-	 * reservation does not fit, unreachable allocations are first {@link #reclaim(BooleanSupplier)
-	 * reclaimed} and the reservation is retried after each collection. A successful reservation
-	 * must be returned to {@code used} (by subtracting {@code size}) when the memory is released or
-	 * when the native allocation it was made for fails. A {@code size} larger than {@code max}
-	 * can never fit, so it is rejected at once without reclaiming anything.
+	 * Allocates a block of {@code size} elements.
 	 *
-	 * @param used the bytes currently allocated by the provider
-	 * @param max  the provider's memory ceiling in bytes
-	 * @param size the bytes to reserve
-	 * @return whether the bytes were reserved
+	 * <p>This is the only way a block of this provider comes to exist, so none can be allocated
+	 * without being counted (see "Memory Accounting" above). The block's
+	 * {@link #getAllocationSize(int) bytes} are reserved first, reclaiming unreachable
+	 * allocations if they do not fit; the backend is then asked for the block through
+	 * {@link #createMemory(int)}; and the block is registered. If creating or registering it
+	 * fails, the bytes are returned before the failure is rethrown.</p>
+	 *
+	 * <p>A {@link #beginAllocation() lease} is held throughout, so a concurrent
+	 * {@link #destroy()} cannot cause the backend resources this depends on to be released until
+	 * the block has either been registered or freed again. No monitor is held while memory is
+	 * reclaimed, since the releases being waited for may need it.</p>
+	 *
+	 * @param size the number of elements to allocate
+	 * @return the allocated block
+	 * @throws HardwareException     if the block does not fit under the memory ceiling
+	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
-	protected boolean reserve(AtomicLong used, long max, long size) {
-		if (size > max) return false;
+	@Override
+	public final T allocate(int size) {
+		long bytes = getAllocationSize(size);
+		beginAllocation();
 
-		BooleanSupplier tryReserve = () -> {
-			long current = used.get();
-
-			while (current + size <= max) {
-				if (used.compareAndSet(current, current + size)) {
-					recordAllocatedTotal(current + size);
-					return true;
-				}
-				current = used.get();
-			}
-
-			return false;
-		};
-
-		return tryReserve.getAsBoolean() || reclaim(tryReserve);
+		try {
+			reserve(bytes);
+			return createReserved(size, bytes);
+		} finally {
+			endAllocation();
+		}
 	}
 
 	/**
-	 * {@link #reserve(AtomicLong, long, long) Reserves} {@code size} bytes against {@code used}
-	 * and then runs the backend allocation the reservation was made for. When the backend call
-	 * fails, with either a {@link RuntimeException} or an {@link Error} such as
-	 * {@link OutOfMemoryError}, the reservation is returned to {@code used} before the failure is
-	 * rethrown, so bytes that were never allocated do not stay charged against the ceiling and
-	 * cause later allocations to be rejected.
+	 * Returns the bytes a block of {@code size} elements occupies, which is what is counted for
+	 * it. The block {@link #createMemory(int)} returns must report the same
+	 * {@linkplain RAM#getSize() size}. A provider that grants more than was asked for returns
+	 * what it grants, and one whose backend cannot hold a block of this size may reject it here,
+	 * before anything is reserved.
 	 *
-	 * @param used       the bytes currently allocated by the provider
-	 * @param max        the provider's memory ceiling in bytes
-	 * @param size       the bytes the backend call allocates
-	 * @param allocation the backend allocation call
-	 * @param <B>        the type of the backend buffer
-	 * @return the buffer produced by {@code allocation}
-	 * @throws HardwareException if the reservation does not fit under {@code max}
+	 * @param size the number of elements to allocate
+	 * @return the bytes the block will occupy
 	 */
-	protected <B> B allocateReserved(AtomicLong used, long max, long size, Supplier<B> allocation) {
-		if (!reserve(used, max, size)) {
-			throw memoryMaxReached("Memory Max Reached", size, used.get(), max);
-		}
+	protected long getAllocationSize(int size) {
+		return (long) getNumberSize() * size;
+	}
+
+	/**
+	 * Creates a block of native memory, for which {@link #allocate(int)} has already reserved the
+	 * bytes. An implementation only obtains the block from its backend: the caller counts it,
+	 * registers it, and returns the reservation if this method throws. It is called without this
+	 * provider's monitor held.
+	 *
+	 * @param size the number of elements the block holds
+	 * @return the new block, reporting a size of {@link #getAllocationSize(int)} bytes
+	 */
+	protected abstract T createMemory(int size);
+
+	/**
+	 * Creates and registers a block whose bytes have been reserved, returning the reservation
+	 * if the block cannot be created or is refused.
+	 *
+	 * @param size  the number of elements the block holds
+	 * @param bytes the bytes reserved for it
+	 * @return the registered block
+	 * @throws IllegalStateException if the block does not occupy the reserved bytes, or the
+	 *                               provider is being destroyed or has been destroyed
+	 */
+	private T createReserved(int size, long bytes) {
+		T mem;
+		NativeRef<T> ref;
 
 		try {
-			return allocation.get();
+			mem = createMemory(size);
+			ref = nativeRef(mem);
 		} catch (RuntimeException | Error e) {
-			used.addAndGet(-size);
+			budget.release(bytes);
 			throw e;
+		}
+
+		if (ref.getSize() != bytes) {
+			budget.revise(bytes, ref.getSize());
+			discard(ref);
+			throw new IllegalStateException(mem + " does not occupy the " + bytes + " bytes reserved for it");
+		}
+
+		register(mem, ref);
+		return mem;
+	}
+
+	/**
+	 * Reserves {@code bytes} against this provider's ceiling. When they do not fit, unreachable
+	 * allocations are first {@link #reclaim(long) reclaimed} and the reservation is
+	 * retried after each collection. A request larger than the whole ceiling can never fit, so
+	 * it is rejected at once without reclaiming anything.
+	 *
+	 * @param bytes the bytes to reserve
+	 * @throws HardwareException if the bytes do not fit
+	 */
+	private void reserve(long bytes) {
+		if (budget.tryReserve(bytes)) return;
+
+		if (bytes > getMemoryMax() || !reclaim(bytes)) {
+			throw memoryMaxReached(bytes);
 		}
 	}
 
@@ -514,16 +604,13 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * {@link #describeAllocations(int)}), so that the memory holding the ceiling can be
 	 * attributed when the failure happens rather than only at shutdown.
 	 *
-	 * @param message   the exception message
 	 * @param requested the bytes the rejected allocation asked for
-	 * @param used      the bytes in use when it was rejected
-	 * @param max       the provider's memory ceiling in bytes
 	 * @return the exception to throw
 	 */
-	protected HardwareException memoryMaxReached(String message, long requested, long used, long max) {
-		warn("Allocation of " + requested + " bytes rejected with " + used + " of " + max +
-				" bytes in use\n" + describeAllocations(reportedAllocationSites));
-		return new HardwareException(message);
+	private HardwareException memoryMaxReached(long requested) {
+		warn("Allocation of " + requested + " bytes rejected with " + getAllocatedMemory() + " of " +
+				getMemoryMax() + " bytes in use\n" + describeAllocations(reportedAllocationSites));
+		return new HardwareException("Memory Max Reached");
 	}
 
 	/**
@@ -531,9 +618,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * set and its size in bytes is larger than {@code thresholdBytes}, as a whole number of
 	 * megabytes.
 	 *
-	 * <p>The element count is converted to bytes here, with this provider's
-	 * {@link #getNumberSize()}, so every caller passes the same element count its backend
-	 * allocates and the byte comparison is made in one place. A threshold of
+	 * <p>The element count is converted to bytes here, with {@link #getAllocationSize(int)}, so
+	 * the size logged is the size counted for the block, every caller passes the same element
+	 * count its backend allocates, and the byte comparison is made in one place. A threshold of
 	 * {@code n * 1024 * 1024} therefore means "larger than n MB" whatever the size of one
 	 * element. Comparing the element count directly against a byte threshold instead would make
 	 * the effective size at which an allocation is logged depend on the precision in use, which
@@ -545,7 +632,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * @return whether the allocation was logged
 	 */
 	protected boolean logLargeAllocation(int size, long thresholdBytes) {
-		long bytes = (long) getNumberSize() * size;
+		long bytes = getAllocationSize(size);
 		if (!enableLargeAllocationLogging || bytes <= thresholdBytes) return false;
 
 		log("Allocating " + bytes / 1024 / 1024 + "mb");
@@ -553,61 +640,32 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Returns the bytes held by the blocks this provider currently has allocated and not yet
-	 * released: the same blocks {@link #describeAllocations(int)} reports. Providers that keep
-	 * a running counter of their reservations report that counter instead, which agrees with
-	 * this total once every release has been processed.
+	 * Returns the bytes this provider has allocated and not yet released, as defined under
+	 * "Memory Accounting" in the documentation of this class.
 	 *
 	 * @return the allocated bytes
 	 */
-	public long getAllocatedMemory() {
-		return allocated.values().stream().mapToLong(NativeRef::getSize).sum();
-	}
+	public final long getAllocatedMemory() { return budget.getReserved(); }
 
 	/**
-	 * Raises the {@link #getPeakAllocatedMemory() peak} to {@code total} when it is larger.
-	 * A provider that keeps a running counter of its allocated bytes calls this with the
-	 * counter's new value each time it increments it; {@link #reserve(AtomicLong, long, long)}
-	 * does so for every reservation it makes. Lock-free: concurrent callers retry a
-	 * compare-and-set only while their total is still above the recorded peak, so the peak
-	 * ends at the largest total any of them reported.
-	 *
-	 * @param total the provider's allocated bytes just after an increment
-	 */
-	protected void recordAllocatedTotal(long total) {
-		long peak = peakAllocatedMemory.get();
-		while (total > peak && !peakAllocatedMemory.compareAndSet(peak, total)) {
-			peak = peakAllocatedMemory.get();
-		}
-	}
-
-	/**
-	 * Returns the high-water mark of the tracked allocated bytes: the largest value the
-	 * provider's running counter of allocated bytes (the total {@link #getAllocatedMemory()}
-	 * reports or agrees with) has reached since this provider was created or since the last
-	 * {@link #resetPeakAllocatedMemory()}. Unlike sampling
-	 * {@link #getAllocatedMemory()} from another thread, it cannot miss a short spike. A
-	 * reservation whose backend allocation then fails still counts, since the bytes were
-	 * charged against the ceiling while it was attempted. A provider that keeps no running
-	 * counter, and so never calls {@link #recordAllocatedTotal(long)}, reports only what was
-	 * allocated when the peak was last reset.
+	 * Returns the largest value {@link #getAllocatedMemory()} has had since this provider was
+	 * created or since the last {@link #resetPeakAllocatedMemory()}. Releasing memory does not
+	 * lower it. Unlike sampling {@link #getAllocatedMemory()} from another thread, it cannot miss
+	 * a short spike.
 	 *
 	 * @return the peak allocated bytes
 	 */
-	public long getPeakAllocatedMemory() {
-		return peakAllocatedMemory.get();
-	}
+	public final long getPeakAllocatedMemory() { return budget.getPeak(); }
 
 	/**
 	 * Starts a new measurement of {@link #getPeakAllocatedMemory()}: the peak becomes the
-	 * bytes allocated now, and rises from there as allocations are made. An allocation that
-	 * races with the reset is never lost, because the current total is folded in with the same
-	 * maximum the allocations use.
+	 * bytes allocated now, and rises from there as allocations are made. Nothing else lowers the
+	 * peak. An allocation that races with the reset is counted wholly before or wholly after it.
 	 */
-	public void resetPeakAllocatedMemory() {
-		peakAllocatedMemory.set(0);
-		recordAllocatedTotal(getAllocatedMemory());
-	}
+	public final void resetPeakAllocatedMemory() { budget.resetPeak(); }
+
+	/** Returns the most bytes this provider may have allocated at once. */
+	public final long getMemoryMax() { return budget.getMax(); }
 
 	/**
 	 * Describes the blocks this provider currently holds, grouped by the stack trace
@@ -786,7 +844,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * <p>The block is freed before its entry is removed, so that nothing observes this
 	 * provider as fully released while a native free is still in progress. In the
 	 * interval between the two, the allocator may already have handed the same address
-	 * to a new allocation, which {@link #allocated(RAM)} registers under the same key.
+	 * to a new allocation, which {@link #allocate(int)} registers under the same key.
 	 * The removal therefore takes out this reference's own entry only, compared by
 	 * identity, since {@link NativeRef} equality is by address and size and would
 	 * match the new allocation's entry as well. A held-back release of this same
@@ -808,6 +866,10 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * {@code refersTo}, and a reference cleared while still tracked would make a
 	 * concurrent lookup report the block as untracked instead of losing the claim.</p>
 	 *
+	 * <p>This is the only place an existing block's bytes are returned. The claim makes that
+	 * happen once per block, and only after the backend has freed it: when that fails, the block
+	 * stays tracked and counted, and its release can be attempted again.</p>
+	 *
 	 * @param ref    Native reference to the memory block to free
 	 * @param origin where the release request came from
 	 */
@@ -826,6 +888,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			released = true;
 		} finally {
 			if (released) {
+				budget.release(ref.getSize());
 				allocated.computeIfPresent(ref.getAddress(), (address, current) -> current == ref ? null : current);
 				deferred.computeIfPresent(ref.getAddress(), (address, current) -> current.ref() == ref ? null : current);
 				if (origin == ReleaseOrigin.EXPLICIT) ref.clear();
@@ -880,7 +943,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * (e.g. an OpenCL buffer or Metal buffer) outside of any lock this provider holds.
 	 * While the lease is held, {@link #onFullyReleased(Runnable)}'s callback cannot fire,
 	 * so a backend resource (an OpenCL context, a Metal device) that this allocation's
-	 * backend call or subsequent {@link #allocated(RAM)} registration depends on
+	 * backend call or subsequent registration depends on
 	 * cannot be released underneath it — even if {@link #destroy()} runs concurrently.
 	 *
 	 * <p>Must be paired with {@link #endAllocation()} once the backend call and any
@@ -1273,24 +1336,22 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Registers the given memory block as allocated and returns it.
+	 * Registers the given memory block as allocated.
 	 *
-	 * <p>Creates a {@link NativeRef} and stores it in the allocation map. Warns if the block
+	 * <p>Stores its {@link NativeRef} in the allocation map. Warns if the block
 	 * is already tracked (duplicate allocation). An entry whose reference has already been
 	 * claimed for release is not a duplicate: the backend frees a block before its entry is
 	 * removed, so it may reuse the address for this allocation in between, and that stale
 	 * entry is simply replaced.</p>
 	 *
 	 * @param ram The newly allocated memory block to register
-	 * @return The same {@code ram} instance
+	 * @param ref The reference tracking it
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
-	protected synchronized T allocated(T ram) {
-		NativeRef<T> ref = nativeRef(ram);
-
+	private synchronized void register(T ram, NativeRef<T> ref) {
 		if (destroying || destroyed) {
 			// The backend has already produced the block; release it, since nothing will track it
-			release(ref);
+			discard(ref);
 			throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
 					(destroying ? "is being destroyed" : "has been destroyed"));
 		}
@@ -1305,20 +1366,24 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		} catch (ClassCastException e) {
 			warn("Unable to record allocation", e);
 		}
-
-		return ram;
 	}
 
 	/**
-	 * Frees a block that was never registered, because it was produced after this
-	 * provider stopped accepting allocations. Best effort: the refusal that follows
-	 * is the failure the caller sees.
+	 * Frees a block that was created but is refused, through the same
+	 * {@linkplain #releaseNow(NativeRef, ReleaseOrigin) release path} as any other. It is tracked
+	 * while that happens, so a block the backend fails to free is neither forgotten nor
+	 * uncounted: its release is attempted again once the collector finds it unreachable. The
+	 * failure is only logged, since the refusal that follows is the one the caller sees.
+	 *
+	 * @param ref the reference to the block, whose size is what is reserved for it
 	 */
-	private void release(NativeRef<T> ref) {
+	private void discard(NativeRef<T> ref) {
+		allocated.put(ref.getAddress(), ref);
+
 		try {
-			if (ref.tryClaimFreed()) deallocate(ref);
+			releaseNow(ref, ReleaseOrigin.EXPLICIT);
 		} catch (RuntimeException e) {
-			warn("Unable to release " + ref + " allocated after destroy", e);
+			warn("Unable to release " + ref + " after refusing its allocation", e);
 		}
 	}
 
@@ -1326,7 +1391,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * Frees the native resources associated with the given native reference.
 	 *
 	 * <p>Concrete subclasses implement this to release backend-specific resources
-	 * (e.g., OpenCL buffers, Metal allocations, or JNI direct buffers).</p>
+	 * (e.g., OpenCL buffers, Metal allocations, or JNI direct buffers). An implementation only
+	 * frees the block: the caller returns its bytes once this method has completed normally.</p>
 	 *
 	 * @param ref Native reference identifying the memory block to free
 	 */
