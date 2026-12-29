@@ -92,6 +92,7 @@ public class RepeatingTerms {
 			int groupTerms = period * Math.max(1, EXTENDED_GROUP_TERMS / period);
 			int runStart = 0;
 
+			// TODO(review): uncapped period makes a regular run followed by >maxOther irregular terms scan ~n^2/16 triples
 			for (int i = 2 * period; i <= terms.size() && runStart <= maxOther; i++) {
 				if (i < terms.size() && isProgression(
 						terms.get(i - 2 * period), terms.get(i - period), terms.get(i))) {
