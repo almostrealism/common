@@ -230,7 +230,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 		JobCompletionEvent dependentOnly = JobCompletionEvent.success("j", "dependent")
 				.withGitInfo("feature/x", null, null, null, false)
 				.withDependentRepoPushes(List.of(new DependentRepoPush(
-						"https://github.com/acme/lib.git", "feature/x", "abc123")));
+						"https://github.com/acme/lib.git", "feature/x", "abc123", false)));
 		assertFalse("no primary staged files means no primary push", dependentOnly.isPrimaryPushed());
 		assertTrue("a dependent push is still pushed work", dependentOnly.hasPushedWork());
 
@@ -281,7 +281,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void dependentRepoPushesRoundTripThroughJson() {
 		DependentRepoPush push = new DependentRepoPush(
-				"https://github.com/acme/lib.git", "feature/x", "abc123def456");
+				"https://github.com/acme/lib.git", "feature/x", "abc123def456", false);
 		JobCompletionEvent event = JobCompletionEvent.success("job-dep", "Dependent push")
 				.withDependentRepoPushes(List.of(push));
 

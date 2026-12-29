@@ -373,8 +373,8 @@ itself: the hold only stops agents being sent to rediscover the verdict.
 
 **Already done.** When an agent blocks with `already_done` and committed
 nothing, the harness pushes its own clean merge of the base branch if `HEAD` is
-still exactly that merge (`GitRepositorySetup.wasBaseSynced`,
-`GitManagedJob.publishesBaseSync`), so CI runs on a head that carries the fix.
+still exactly that merge (`GitCommitHandler.publishesSyncAlone`, which for the
+primary repository asks `GitManagedJob.publishesBaseSync`), so CI runs on a head that carries the fix.
 When there was no such merge, the controller re-runs the failed jobs of the
 head's newest failed workflow run (`GitHubProxyHandler.rerunFailedJobs`) and
 comments that it did, instead of marking the pull request as needing attention.
@@ -1114,34 +1114,13 @@ Only one auto-resolve job can be active for a given branch at any time. This is 
 
 **At the controller level:** The `SlackNotifier` tracks active jobs per workstream. When a new submission arrives for a branch that already has an active job, the controller can either queue it or reject it depending on configuration.
 
-**At the git level:** The `prepareWorkingDirectory()` method in `GitManagedJob` ensures that the working directory is in a clean, up-to-date state before the agent starts work. If a previous job left uncommitted changes, they are discarded (with a warning log):
-
-```java
-private void prepareWorkingDirectory() {
-    // 1. Check for uncommitted changes
-    List<String> dirtyFiles = checkForUncommittedChanges();
-    if (!dirtyFiles.isEmpty()) {
-        warn("Uncommitted changes found: " + fileList + " -- resetting");
-        executeGit("checkout", ".");
-        executeGit("clean", "-fd");
-    }
-
-    // 2. Fetch latest from origin
-    executeGit("fetch", "origin");
-
-    // 3. Checkout target branch
-    ensureOnTargetBranch();
-
-    // 4. Pull latest (fast-forward only, reset if diverged)
-    // 5. Synchronize with base branch
-}
-```
+**At the git level:** `BranchSynchronization.prepare()` brings the working directory of the primary repository and of each dependent one to a clean, up-to-date state before the agent starts work. Uncommitted changes a previous job left are stashed, with a warning in the log. See [git-operations.md](git-operations.md) for each step.
 
 ### Base Branch Synchronization
 
-Before each job starts, the `synchronizeWithBaseBranch()` method merges the latest remote base branch into the working branch. This ensures the agent works on code that includes all recent changes to the base branch, reducing merge conflicts at PR time.
+Before each job starts, the working branch is brought up to date with the latest remote base branch, in the primary repository and in each dependent one (`BranchSynchronization`). A dependent branch brought up to date this way is pushed even when the agent changes nothing in that repository, because the primary repository's build checks it out from the remote. This ensures the agent works on code that includes all recent changes to the base branch, reducing merge conflicts at PR time.
 
-If the merge produces conflicts, they are recorded and the merge is aborted. The agent's prompt is augmented with conflict resolution instructions, and the agent is expected to resolve the conflicts as part of its work.
+If the merge produces conflicts, they are recorded and the merge is left in progress. The agent's prompt is augmented with conflict resolution instructions, and the agent is expected to resolve the conflicts as part of its work.
 
 ### Push Semantics
 

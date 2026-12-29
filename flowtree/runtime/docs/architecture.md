@@ -502,41 +502,42 @@ headless environments.
 
 ### Phase 2: Working Directory Preparation
 
-`prepareWorkingDirectory()` ensures the repository is in a clean, up-to-date state before the
-agent starts work:
+`BranchSynchronization.prepare()` brings a repository's target branch up to date before the
+agent starts work. The primary repository and every dependent repository each have one, and go
+through the same steps:
 
 ```
-prepareWorkingDirectory()
+BranchSynchronization.prepare()
     |
-    +-- 1. Check for uncommitted changes
-    |       - Get git status --porcelain
-    |       - Filter out files matching excluded patterns
-    |       - If dirty files remain: git checkout . && git clean -fd
+    +-- 1. Stash uncommitted residue
+    |       - git stash push --include-untracked
+    |       - If the stash fails: abort any merge, git reset --hard, git clean -fd
     |
     +-- 2. Fetch latest from origin
-    |       - git fetch origin
+    |       - git fetch --prune origin
     |
     +-- 3. Checkout target branch
     |       - If branch exists locally or on origin: git checkout <branch>
-    |       - If branch does not exist and createBranchIfMissing:
+    |       - If branch does not exist (and, for the primary, createBranchIfMissing):
     |           git checkout -b <targetBranch> --no-track origin/<baseBranch>
     |
     +-- 4. Sync with remote target branch (if it exists)
     |       - git pull --ff-only origin <targetBranch>
-    |       - If ff-only fails (diverged): git reset --hard origin/<targetBranch>
+    |       - If origin lacks local commits: record the local tip, then
+    |           git reset --hard origin/<targetBranch>
+    |         (kept instead: a synchronization the harness recorded, and the
+    |         commits of a job that does not push)
     |
     +-- 5. Synchronize with base branch
-            - Merge origin/<baseBranch> into current branch
-            - If merge conflicts:
-                - Record conflicted files in mergeConflictFiles
-                - git merge --abort
-                - Set mergeConflictsDetected = true
-                - Agent will be instructed to resolve conflicts in its prompt
+            - Already merged into the base: fast-forward to it
+            - Content already in the base (squash merge): restart from the base's content
+            - Otherwise: merge origin/<baseBranch>; a conflict is left in progress and
+              the agent is instructed to resolve it in its prompt
 ```
 
-The cleaning behavior in step 1 is intentional: agent workers should never have manual edits,
-so any uncommitted changes are residue from a prior (likely failed) job run and can be safely
-discarded.
+Uncommitted changes are residue from a prior (likely failed) job run, because agent workers
+never have manual edits. See `git-operations.md` for each step, and for when a synchronization
+the agent added nothing to is published.
 
 The `--no-track` flag in step 3 is critical: it prevents the new branch from inheriting
 `origin/<baseBranch>` as its upstream. The `pushToOrigin()` method later sets the upstream
@@ -1167,7 +1168,7 @@ configuration:
 | GitHub instructions | ar-manager allowlist is granted (always true for controller-dispatched jobs) |
 | Test Integrity Policy | protectTestFiles is enabled |
 | Git commit instructions | targetBranch is set |
-| Merge Conflicts | mergeConflictsDetected is true |
+| Merge Conflicts | `getMergeConflicts()` is not empty |
 | Branch Context | always included |
 | Branch Awareness and Continuity | targetBranch is set |
 | Budget and turn limits | maxBudgetUsd > 0 or maxTurns > 0 |

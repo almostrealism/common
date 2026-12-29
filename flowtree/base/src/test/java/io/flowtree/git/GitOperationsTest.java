@@ -829,6 +829,31 @@ public class GitOperationsTest extends TestSuiteBase {
                 git.hasOriginRemote());
     }
 
+    /**
+     * The revision, ancestry and ref-existence queries answer from the
+     * repository's refs, and report an unknown name as absent rather than failing.
+     */
+    @Test(timeout = 30000)
+    public void revisionQueriesAnswerFromTheRepositorysRefs() throws Exception {
+        Path repo = initRepo();
+        GitOperations git = new GitOperations(repo.toString(), "test");
+        gitRun(repo, "commit", "-q", "--allow-empty", "-m", "first");
+        String first = requireGit(git, "rev-parse", "HEAD").trim();
+        gitRun(repo, "branch", "older");
+        gitRun(repo, "commit", "-q", "--allow-empty", "-m", "second");
+
+        Assert.assertEquals(first, git.revision("older"));
+        Assert.assertEquals("an unknown revision has no hash", "", git.revision("no-such-branch"));
+        assertTrue(git.isAncestor("older", "HEAD"));
+        assertTrue("a commit counts as its own ancestor", git.isAncestor("HEAD", "HEAD"));
+        assertFalse(git.isAncestor("HEAD", "older"));
+        assertFalse("an unknown revision is no ancestor", git.isAncestor("no-such-branch", "HEAD"));
+        assertTrue(git.refExists("refs/heads/older"));
+        assertFalse("only the fully qualified ref counts", git.refExists("older"));
+        assertTrue(git.branchExists("older"));
+        assertFalse(git.branchExists("no-such-branch"));
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

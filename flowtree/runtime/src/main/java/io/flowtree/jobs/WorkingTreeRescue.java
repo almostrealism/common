@@ -75,9 +75,9 @@ import java.util.Set;
  * — which never includes a git command a person must run for the workstream to
  * continue: the next job starts from each dependent repository's
  * {@code origin} branch and keeps any local commit it moves past under
- * {@code refs/flowtree/replaced/} (see {@link GitRepositorySetup}). The
- * primary repository's working branch is not described that way, because the
- * next job does not keep its local tip under that ref.</p>
+ * {@code refs/flowtree/replaced/} (see {@link BranchSynchronization}). The
+ * primary repository's working branch is not described that way: its rescue
+ * branch and how to accept it are what its owner needs.</p>
  *
  * <h2>When it runs</h2>
  * <p>Only for a job whose work changed something: the working-tree fingerprint
@@ -211,9 +211,8 @@ class WorkingTreeRescue implements ConsoleFeatures {
     /**
      * Describes a repository whose work could not be rescued. Its work stays
      * in that checkout. Only for a dependent repository does the description
-     * say the next job keeps the local tip under {@code refs/flowtree/replaced/}:
-     * {@link GitRepositorySetup} records a moved-past tip there only for
-     * dependent repositories, so the claim would be false for the primary one.
+     * say the next job keeps the local tip under {@code refs/flowtree/replaced/};
+     * see {@link BranchSynchronization}.
      *
      * @param repoPath the repository's working directory
      * @param reason   why the rescue failed
@@ -564,8 +563,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
         if (remoteHead.succeeded()) {
             String unpublished = git.executeForResult("rev-list", "--count", remote + "..HEAD")
                     .output().trim();
-            boolean fastForward = git.executeForResult("merge-base", "--is-ancestor",
-                    remote, commit).succeeded();
+            boolean fastForward = git.isAncestor(remote, commit);
             text.append(remote).append(" is at ")
                     .append(TestMethodProtection.shortSha(remoteHead.output().trim()))
                     .append(", the checkout's HEAD is at ").append(head).append(" with ")

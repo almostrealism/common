@@ -331,7 +331,7 @@ public class GitOperations implements ConsoleFeatures {
      * @return the changed file paths, in the order git reported them
      */
     public static List<String> getChangedFiles(String workingDirectory) {
-        return StatusEntry.paths(queryChangedFiles(workingDirectory).getEntries());
+        return StatusEntry.paths(queryChangedFiles(workingDirectory).entries());
     }
 
     /**
@@ -375,11 +375,11 @@ public class GitOperations implements ConsoleFeatures {
     public static List<String> requireChangedFilesIgnoringSubmoduleDirt(String workingDirectory)
             throws IOException {
         ChangedFilesResult result = queryChangedFiles(workingDirectory, true);
-        if (!result.isQuerySucceeded()) {
+        if (!result.querySucceeded()) {
             throw new IOException("git status query failed in "
                     + (workingDirectory != null ? workingDirectory : "."));
         }
-        return StatusEntry.paths(result.getEntries());
+        return StatusEntry.paths(result.entries());
     }
 
     /**
@@ -441,11 +441,11 @@ public class GitOperations implements ConsoleFeatures {
      */
     public static List<StatusEntry> requireStatusEntries(String workingDirectory) throws IOException {
         ChangedFilesResult result = queryChangedFiles(workingDirectory);
-        if (!result.isQuerySucceeded()) {
+        if (!result.querySucceeded()) {
             throw new IOException("git status query failed in "
                     + (workingDirectory != null ? workingDirectory : "."));
         }
-        return result.getEntries();
+        return result.entries();
     }
 
     /**
@@ -595,40 +595,11 @@ public class GitOperations implements ConsoleFeatures {
      * query always carries an empty file list, but an empty file list does
      * not by itself mean the query failed — the two are tracked separately
      * so callers can tell a clean tree from a query that never ran.
+     *
+     * @param entries        the status entries found; empty when the query failed
+     * @param querySucceeded whether the underlying query ran and exited zero
      */
-    private static final class ChangedFilesResult {
-        /** The status entries the query found; empty when the query failed. */
-        private final List<StatusEntry> entries;
-        /** Whether the underlying {@code git status} process ran and exited zero. */
-        private final boolean querySucceeded;
-
-        /**
-         * @param entries        the status entries found, if any
-         * @param querySucceeded whether the underlying query completed successfully
-         */
-        private ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) {
-            this.entries = entries;
-            this.querySucceeded = querySucceeded;
-        }
-
-        /**
-         * Returns the status entries found by this query.
-         *
-         * @return the status entries found by this query
-         */
-        List<StatusEntry> getEntries() {
-            return entries;
-        }
-
-        /**
-         * Returns whether the underlying {@code git status} query succeeded.
-         *
-         * @return whether the underlying {@code git status} query succeeded
-         */
-        boolean isQuerySucceeded() {
-            return querySucceeded;
-        }
-    }
+    private record ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) { }
 
     /**
      * Executes a git command and returns the process exit code.
@@ -913,13 +884,46 @@ public class GitOperations implements ConsoleFeatures {
      * @throws InterruptedException if the current thread is interrupted
      */
     public boolean branchExists(String branch) throws IOException, InterruptedException {
-        int result = execute("show-ref", "--verify", "--quiet",
-                "refs/heads/" + branch);
-        if (result == 0) return true;
+        return refExists("refs/heads/" + branch) || refExists("refs/remotes/origin/" + branch);
+    }
 
-        result = execute("show-ref", "--verify", "--quiet",
-                "refs/remotes/origin/" + branch);
-        return result == 0;
+    /**
+     * Returns whether a ref exists in this repository.
+     *
+     * @param ref the fully qualified ref, such as {@code refs/remotes/origin/master}
+     * @return {@code true} when the ref exists
+     * @throws IOException          if the git process cannot be started
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public boolean refExists(String ref) throws IOException, InterruptedException {
+        return executeForResult("show-ref", "--verify", "--quiet", ref).succeeded();
+    }
+
+    /**
+     * Returns whether {@code ancestor} is an ancestor of, or the same commit as,
+     * {@code descendant}. An unknown revision is reported as {@code false}.
+     *
+     * @param ancestor   the possible ancestor
+     * @param descendant the possible descendant
+     * @return {@code true} when {@code descendant} contains {@code ancestor}
+     * @throws IOException          if the git process cannot be started
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public boolean isAncestor(String ancestor, String descendant) throws IOException, InterruptedException {
+        return executeForResult("merge-base", "--is-ancestor", ancestor, descendant).succeeded();
+    }
+
+    /**
+     * Returns the full hash a revision resolves to.
+     *
+     * @param name the revision, such as {@code HEAD} or {@code origin/master}
+     * @return the hash, or an empty string when the revision does not exist
+     * @throws IOException          if the git process cannot be started
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public String revision(String name) throws IOException, InterruptedException {
+        Result result = executeForStdout("rev-parse", "--verify", "--quiet", name);
+        return result.succeeded() ? result.output().trim() : "";
     }
 
     /**

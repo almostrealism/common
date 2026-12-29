@@ -577,7 +577,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // lives on the handler (GitCommitHandler.describe). A job that never ran
         // git operations has no handler and reports only its target branch.
         if (commitHandler != null) {
-            commitHandler.describe(event, targetBranch, pushToOrigin);
+            commitHandler.describe(event, targetBranch);
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
@@ -624,7 +624,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
 
-    /** Whether the harness's clean base-branch merge is published when nothing else is committed. */
+    /** Whether the primary repository's base synchronization is published when nothing else is committed. */
     protected boolean publishesBaseSync() { return false; }
 
     /**
