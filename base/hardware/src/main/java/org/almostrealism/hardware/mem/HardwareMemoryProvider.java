@@ -1317,13 +1317,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
-	 * Registers the given memory block as allocated.
-	 *
-	 * <p>Stores its {@link NativeRef} in the allocation map. Warns if the block
-	 * is already tracked (duplicate allocation). An entry whose reference has already been
-	 * claimed for release is not a duplicate: the backend frees a block before its entry is
-	 * removed, so it may reuse the address for this allocation in between, and that stale
-	 * entry is simply replaced.</p>
+	 * Registers the given memory block as allocated, unless this provider no longer accepts
+	 * allocations, in which case the block is discarded.
 	 *
 	 * @param ram The newly allocated memory block to register
 	 * @param ref The reference tracking it
@@ -1336,6 +1331,18 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 					(destroying ? "is being destroyed" : "has been destroyed")));
 		}
 
+		track(ref);
+	}
+
+	/**
+	 * Stores the reference to a block in the allocation map. Warns if a live block is already
+	 * tracked at its address (duplicate allocation). An entry whose reference has already been
+	 * claimed for release is not a duplicate: the backend frees a block before its entry is
+	 * removed, so it may reuse the address in between, and that stale entry is simply replaced.
+	 *
+	 * @param ref the reference to the block
+	 */
+	private void track(NativeRef<T> ref) {
 		NativeRef<T> existing = allocated.get(ref.getAddress());
 		if (existing != null && !existing.isFreed()) {
 			warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
@@ -1357,7 +1364,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * @return {@code refusal}, for the caller to throw
 	 */
 	private IllegalStateException discard(NativeRef<T> ref, IllegalStateException refusal) {
-		allocated.put(ref.getAddress(), ref);
+		track(ref);
 
 		try {
 			releaseNow(ref, ReleaseOrigin.EXPLICIT);

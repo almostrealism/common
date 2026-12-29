@@ -24,12 +24,15 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.cl.CLDataContext;
+import org.almostrealism.hardware.cl.CLMemory;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.cuda.CudaDataContext;
+import org.almostrealism.hardware.cuda.CudaMemory;
 import org.almostrealism.hardware.cuda.CudaMemoryProvider;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.hardware.metal.MetalDataContext;
+import org.almostrealism.hardware.metal.MetalMemory;
 import org.almostrealism.hardware.metal.MetalMemoryProvider;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.nio.NativeMemoryProvider;
@@ -48,7 +51,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.function.LongFunction;
+import java.util.function.BiFunction;
+import java.util.function.IntSupplier;
 
 /**
  * The memory accounting every {@link HardwareMemoryProvider} promises, checked against real
@@ -70,16 +74,24 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 	/** The providers created by the current test. */
 	private final List<HardwareMemoryProvider<RAM>> providers = new ArrayList<>();
 
-	/** Creates the provider under test, given its memory ceiling in bytes. */
-	private final LongFunction<HardwareMemoryProvider> createProvider;
+	/**
+	 * Creates the provider under test, given its memory ceiling in bytes and how many elements
+	 * more than requested its backend is to grant.
+	 */
+	private final BiFunction<Long, IntSupplier, HardwareMemoryProvider> createProvider;
+
+	/** How many elements more than requested the backend of the provider under test grants. */
+	private volatile int excess;
 
 	/**
 	 * Creates the tests of one provider.
 	 *
 	 * @param name           the name of the provider, for reporting
 	 * @param createProvider creates the provider, with 4-byte elements, given its ceiling in bytes
+	 *                       and the excess elements its backend grants
 	 */
-	public BackendMemoryAccountingTest(String name, LongFunction<HardwareMemoryProvider> createProvider) {
+	public BackendMemoryAccountingTest(String name,
+									   BiFunction<Long, IntSupplier, HardwareMemoryProvider> createProvider) {
 		this.createProvider = createProvider;
 	}
 
@@ -92,19 +104,34 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 	@Parameterized.Parameters(name = "{0}")
 	public static List<Object[]> backends() {
 		List<Object[]> backends = new ArrayList<>();
-		backends.add(backend("native direct",
-				max -> new NativeMemoryProvider(Precision.FP32, max, false, null, true)));
-		backends.add(backend("native calloc",
-				max -> new NativeMemoryProvider(Precision.FP32, max, false, null, false)));
+		backends.add(backend("native direct", (max, excess) -> nativeProvider(max, true, excess)));
+		backends.add(backend("native calloc", (max, excess) -> nativeProvider(max, false, excess)));
 
 		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
 			if (context instanceof CLDataContext cl) {
-				backends.add(backend("OpenCL",
-						max -> new CLMemoryProvider(cl, null, 4, max, CLMemoryProvider.Location.DEVICE)));
+				backends.add(backend("OpenCL", (max, excess) ->
+						new CLMemoryProvider(cl, null, 4, max, CLMemoryProvider.Location.DEVICE) {
+							@Override
+							protected CLMemory createMemory(int size, long bytes) {
+								return super.createMemory(size + excess.getAsInt(), bytes + 4L * excess.getAsInt());
+							}
+						}));
 			} else if (context instanceof MetalDataContext metal) {
-				backends.add(backend("Metal", max -> new MetalMemoryProvider(metal, 4, max)));
+				backends.add(backend("Metal", (max, excess) ->
+						new MetalMemoryProvider(metal, 4, max) {
+							@Override
+							protected MetalMemory createMemory(int size, long bytes) {
+								return super.createMemory(size + excess.getAsInt(), bytes + 4L * excess.getAsInt());
+							}
+						}));
 			} else if (context instanceof CudaDataContext cuda) {
-				backends.add(backend("CUDA", max -> new CudaMemoryProvider(cuda, 4, max, false)));
+				backends.add(backend("CUDA", (max, excess) ->
+						new CudaMemoryProvider(cuda, 4, max, false) {
+							@Override
+							protected CudaMemory createMemory(int size, long bytes) {
+								return super.createMemory(size + excess.getAsInt(), bytes + 4L * excess.getAsInt());
+							}
+						}));
 			}
 		}
 
@@ -115,11 +142,30 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 	 * Returns the parameters for the tests of one provider.
 	 *
 	 * @param name           the name of the provider
-	 * @param createProvider creates the provider, given its ceiling in bytes
+	 * @param createProvider creates the provider, given its ceiling in bytes and the excess
+	 *                       elements its backend grants
 	 * @return the parameters
 	 */
-	private static Object[] backend(String name, LongFunction<HardwareMemoryProvider> createProvider) {
+	private static Object[] backend(String name,
+									BiFunction<Long, IntSupplier, HardwareMemoryProvider> createProvider) {
 		return new Object[] { name, createProvider };
+	}
+
+	/**
+	 * Creates a native provider.
+	 *
+	 * @param max    its ceiling in bytes
+	 * @param direct whether it allocates direct buffers rather than calloc blocks
+	 * @param excess the excess elements its backend grants
+	 * @return the provider
+	 */
+	private static NativeMemoryProvider nativeProvider(long max, boolean direct, IntSupplier excess) {
+		return new NativeMemoryProvider(Precision.FP32, max, false, null, direct) {
+			@Override
+			protected RAM createMemory(int size, long bytes) {
+				return super.createMemory(size + excess.getAsInt(), bytes + 4L * excess.getAsInt());
+			}
+		};
 	}
 
 	/** Destroys the providers the test created. */
@@ -273,6 +319,33 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 		Assert.assertEquals(0, provider.getAllocatedMemory());
 	}
 
+	/**
+	 * A block whose backend granted another size than the one reserved for it is refused and
+	 * freed, and leaves nothing counted, so an allocation of the whole ceiling still fits.
+	 */
+	@Test(timeout = 120000)
+	public void blockOfAnotherSizeIsRefused() {
+		HardwareMemoryProvider<RAM> provider = provider(4);
+		excess = 1;
+
+		IllegalStateException refusal = Assert.assertThrows(
+				"A block larger than the reservation was accepted",
+				IllegalStateException.class, () -> provider.allocate(BLOCK_ELEMENTS));
+		Assert.assertTrue(refusal.getMessage(),
+				refusal.getMessage().contains("does not occupy the " + BLOCK_BYTES + " bytes"));
+		Assert.assertEquals("The block could not be freed", 0, refusal.getSuppressed().length);
+		Assert.assertEquals(0, provider.getAllocatedCount());
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+
+		excess = 0;
+		RAM whole = provider.allocate(4 * BLOCK_ELEMENTS);
+		Assert.assertEquals(4 * BLOCK_BYTES, whole.getSize());
+		Assert.assertEquals(4 * BLOCK_BYTES, provider.getAllocatedMemory());
+
+		provider.deallocate(4 * BLOCK_ELEMENTS, whole);
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+	}
+
 	/** Blocks that are dropped without being released are reclaimed when the ceiling is reached. */
 	@Test(timeout = 120000)
 	public void discardedBlocksAreReclaimed() {
@@ -381,7 +454,7 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 	 * @return the provider
 	 */
 	private HardwareMemoryProvider<RAM> provider(int blocks) {
-		HardwareMemoryProvider<RAM> provider = createProvider.apply(blocks * BLOCK_BYTES);
+		HardwareMemoryProvider<RAM> provider = createProvider.apply(blocks * BLOCK_BYTES, () -> excess);
 		Assert.assertEquals(4, provider.getNumberSize());
 		Assert.assertEquals(blocks * BLOCK_BYTES, provider.getMemoryMax());
 		providers.add(provider);
