@@ -101,11 +101,16 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * <p>This method enables in-place computation, avoiding allocation of
 	 * new result objects when the destination is pre-allocated.</p>
 	 *
+	 * <p>Like {@link #evaluate(Object...)}, this optimizes the computation first (see
+	 * {@link Process#optimized(Supplier)}), so evaluating into a destination compiles the same
+	 * kernels as evaluating without one. To reach the unoptimized path, call
+	 * {@code get().into(destination)} instead.</p>
+	 *
 	 * @param destination the object to receive computation results
 	 * @return an {@link Evaluable} that writes to the destination
 	 */
 	default Evaluable<T> into(Object destination) {
-		return get().into(destination);
+		return (Evaluable<T>) Process.optimized(this).get().into(destination);
 	}
 
 	/**
