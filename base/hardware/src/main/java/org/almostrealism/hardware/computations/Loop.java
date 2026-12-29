@@ -229,10 +229,23 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 	 * stale value without any error. Dispatching the atom once per iteration computes its
 	 * arguments for each iteration instead, which is correct whatever the atom writes.</p>
 	 *
+	 * <p>An atom that cannot be compiled is run and repeated from Java, as
+	 * {@link HardwareFeatures#loop(Computation, int)} repeats one. That is an
+	 * {@link OperationList} with a member that cannot be compiled: a list is a
+	 * {@link Computation} whatever its members, and optimization can make one that could be
+	 * compiled into one that cannot, by isolating its members so that each is dispatched on
+	 * its own.</p>
+	 *
 	 * @return the runnable that performs every iteration of this loop
 	 */
 	@Override
 	public Runnable get() {
+		// TODO(review): shares the Java repeat fallback with HardwareFeatures.loop; extract one helper
+		if (atom instanceof OperationList && !((OperationList) atom).isComputation()) {
+			Runnable each = ((OperationList) atom).get();
+			return () -> IntStream.range(0, iterations).forEach(i -> each.run());
+		}
+
 		AcceleratedComputationOperation<Void> operation = compileRunnable(this);
 		operation.load();
 		if (!operation.getDetailsFactory().hasComputedArguments()) return operation;
