@@ -244,14 +244,16 @@ Runnable compiled = op.get();  // May cause timeouts/failures!
 
 This applies just as much when the graph is a `Producer` rather than an
 `OperationList`. The convenience methods on `Producer` reach `get()` implicitly.
-`evaluate(args)` optimizes on the way; the lower-level entry points do not:
+`evaluate(args)` and `into(destination)` optimize on the way; the lower-level entry
+points do not:
 
 | Call | Optimizes? |
 |---|---|
 | `producer.get()` | No |
 | `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
 | `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
-| `producer.into(destination)` | No — `get().into(destination)` |
+| `producer.into(destination)` | **Yes** — `Process.optimized(this).get().into(destination)` |
+| `producer.get().into(destination)` | No |
 | `Process.optimized(producer).get()` | **Yes** |
 
 `evaluate(...)` is the default: it optimizes, so a composite graph containing a
@@ -263,16 +265,15 @@ cached optimized `Evaluable` once the producer has already been optimized (for
 example by a prior `evaluate(...)` call). A guaranteed-unoptimized evaluation
 therefore requires a producer that has not yet been optimized.
 
-`into(...)` has no optimizing counterpart, so writing into a pre-allocated
-destination with optimization means combining the two:
+`into(destination)` optimizes the same way `evaluate(...)` does, so writing into a
+pre-allocated destination compiles the same kernels as evaluating without one:
 
 ```java
 // CORRECT: isolation is consulted, then the result is written to the destination
-Evaluable scale = Process.optimized(producer).get();
-scale.into(destination).evaluate();
-
-// INCORRECT: nothing on this path optimizes
 producer.into(destination).evaluate();
+
+// Unoptimized: only for a graph the caller knows needs no isolation
+producer.get().into(destination).evaluate();
 ```
 
 ### Optimization Strategies
@@ -325,7 +326,7 @@ have been isolated was embedded instead.
 
 Check:
 1. Is `optimize()` being called before `get()`? Note that `Producer.evaluateExplicit(...)`
-   and `Producer.into(...)` reach `get()` without optimizing — see the table under
+   and `Producer.get().into(...)` reach `get()` without optimizing — see the table under
    [When optimize() MUST Be Called](#when-optimize-must-be-called).
 2. Does the problematic computation override `isIsolationTarget()` correctly?
 3. Is the parent process calling `optimize(ctx, child)` on its children?

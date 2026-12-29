@@ -109,7 +109,6 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * @param destination the object to receive computation results
 	 * @return an {@link Evaluable} that writes to the destination
 	 */
-	// TODO(review): relation README and two internals docs still say into() does not optimize
 	default Evaluable<T> into(Object destination) {
 		return (Evaluable<T>) Process.optimized(this).get().into(destination);
 	}
