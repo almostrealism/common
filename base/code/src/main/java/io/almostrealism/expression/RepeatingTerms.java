@@ -84,19 +84,24 @@ public class RepeatingTerms {
 	 * not repeat are rejected after only their first few are examined at each length.</p>
 	 *
 	 * <p>Before that search, a length is rejected if the terms fail to repeat with it anywhere in
-	 * the {@link #holdsThroughout(List, int, int, int) middle} that every repetition of it must
-	 * cover. That check proceeds from both ends of the middle, so terms that repeat for a long
-	 * stretch and then stop, with too many terms left after the stretch, are rejected after a few
-	 * comparisons at each length rather than after the whole stretch is examined again.</p>
+	 * the {@link #findBreak(List, int, int, int, int[]) middle} that every repetition of it must
+	 * cover. That check begins with the terms at which the previous length was rejected, and then
+	 * proceeds from both ends of the middle. Terms that repeat for a long stretch and then stop,
+	 * or whose repetition is broken at one place, are therefore rejected after a few comparisons
+	 * at most lengths rather than after the whole stretch is examined again.</p>
 	 *
 	 * @param terms    the terms, in the order they are added
 	 * @param maxOther the most terms allowed outside the repetition, before and after it together
 	 * @return the repetition, or empty if no group repeats throughout the rest of the terms
 	 */
 	public static Optional<RepeatingTerms> of(List<Expression<?>> terms, int maxOther) {
+		int[] suspects = new int[0];
+
 		for (int period = 1; 3 * period <= terms.size(); period++) {
-			// TODO(review): two regular runs meeting mid-sum still cost ~n/2 checks for each of n/3 periods
-			if (!holdsThroughout(terms, period, maxOther + 2 * period, terms.size() - maxOther)) {
+			int position = findBreak(terms, period,
+					maxOther + 2 * period, terms.size() - maxOther, suspects);
+			if (position >= 0) {
+				suspects = new int[] { position - 2 * period, position - period, position };
 				continue;
 			}
 
@@ -104,10 +109,7 @@ public class RepeatingTerms {
 			int runStart = 0;
 
 			for (int i = 2 * period; i <= terms.size() && runStart <= maxOther; i++) {
-				if (i < terms.size() && isProgression(
-						terms.get(i - 2 * period), terms.get(i - period), terms.get(i))) {
-					continue;
-				}
+				if (i < terms.size() && isContinued(terms, period, i)) continue;
 
 				int count = (i - runStart) / groupTerms;
 				if (count > 2 && terms.size() - count * groupTerms <= maxOther) {
@@ -161,35 +163,55 @@ public class RepeatingTerms {
 	}
 
 	/**
-	 * Returns whether every term at a position from {@code from} up to but excluding {@code to}
-	 * continues the {@link #isProgression(Expression, Expression, Expression) progression} of the
-	 * terms one and two periods before it. A repetition with the given period, whose leading and
-	 * trailing terms together number at most {@code maxOther}, begins at a position no greater than
+	 * Finds a term, at a position from {@code from} up to but excluding {@code to}, that does not
+	 * {@link #isContinued(List, int, int) continue} the progression of the terms one and two
+	 * periods before it. A repetition with the given period, whose leading and trailing terms
+	 * together number at most {@code maxOther}, begins at a position no greater than
 	 * {@code maxOther} and ends at a position no less than the number of terms less
 	 * {@code maxOther}, so every term from {@code maxOther} plus two periods up to that end continues
-	 * such a progression. The positions are examined alternately from either end of the range, so
-	 * that a range whose terms stop repeating near either of its ends is rejected quickly.
+	 * such a progression, and there is no such repetition if this finds a term that does not.
 	 *
-	 * @param terms  the terms
-	 * @param period the number of terms between the members of each progression
-	 * @param from   the first position to examine, no less than two periods
-	 * @param to     the position after the last to examine, no greater than the number of terms
-	 * @return true if every position in the range continues its progression, including when the
-	 *         range is empty
+	 * <p>The progressions that contain a suspect are examined first. When a repetition is broken at
+	 * one place, by an irregular term or by a second run of terms that begins there, the terms that
+	 * showed it for one period nearly always show it for the next as well. The rest of the positions
+	 * are then examined alternately from either end of the range, so that a range whose terms stop
+	 * repeating near either of its ends is rejected quickly.</p>
+	 *
+	 * @param terms    the terms
+	 * @param period   the number of terms between the members of each progression
+	 * @param from     the first position to examine, no less than two periods
+	 * @param to       the position after the last to examine, no greater than the number of terms
+	 * @param suspects the positions of terms likely not to belong to a progression, possibly none
+	 * @return the position of a term that does not continue its progression, or -1 if every term in
+	 *         the range does, including when the range is empty
 	 */
-	private static boolean holdsThroughout(List<Expression<?>> terms, int period, int from, int to) {
-		for (int low = from, high = to - 1; low <= high; low++, high--) {
-			if (!isProgression(terms.get(low - 2 * period), terms.get(low - period), terms.get(low))) {
-				return false;
-			}
-
-			if (high != low && !isProgression(
-					terms.get(high - 2 * period), terms.get(high - period), terms.get(high))) {
-				return false;
+	private static int findBreak(List<Expression<?>> terms, int period, int from, int to, int[] suspects) {
+		for (int suspect : suspects) {
+			for (int i = suspect; i <= suspect + 2 * period; i += period) {
+				if (i >= from && i < to && !isContinued(terms, period, i)) return i;
 			}
 		}
 
-		return true;
+		for (int low = from, high = to - 1; low <= high; low++, high--) {
+			if (!isContinued(terms, period, low)) return low;
+			if (high != low && !isContinued(terms, period, high)) return high;
+		}
+
+		return -1;
+	}
+
+	/**
+	 * Returns whether the term at a position continues the
+	 * {@link #isProgression(Expression, Expression, Expression) progression} of the terms one and
+	 * two periods before it.
+	 *
+	 * @param terms    the terms
+	 * @param period   the number of terms between the members of the progression
+	 * @param position the position of the term, no less than two periods
+	 * @return true if the three terms are consecutive members of a progression
+	 */
+	private static boolean isContinued(List<Expression<?>> terms, int period, int position) {
+		return isProgression(terms.get(position - 2 * period), terms.get(position - period), terms.get(position));
 	}
 
 	/**

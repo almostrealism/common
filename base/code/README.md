@@ -370,8 +370,9 @@ When a `Scope` is simplified, `Scope.processReplacements` hands its simplified s
 `CommonSubexpressions`, offering `ExpressionCache.getCurrentFrequentExpressions()` (the ranking
 of the active cache) as candidates. Each candidate that a statement computes, and that no
 statement declares already, is declared once as a variable of the scope ahead of the
-statements, which then obtain its value from that variable. The statements answer for
-themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
+statements, which then obtain its value from that variable. A candidate that reads a local
+variable is left alone if a statement assigns that variable (`Statement.getAssignedLocalName()`)
+before another computes the candidate. The statements answer for themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
 `Statement.replaceComputed(target, replacement)`: an `ExpressionAssignment` computes its
 expression and keeps its destination, and a statement of any other kind is left as it is.
 

@@ -24,6 +24,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -43,8 +44,9 @@ import java.util.function.Supplier;
  * expression cache. The replacement proceeds in rounds:</p>
  * <ol>
  *   <li>Each candidate that has not been reviewed before is declared if a statement
- *       {@link Statement#computes(Expression) computes} it and no statement
- *       {@link Statement#isDeclarationOf(Expression) declares} it already, until
+ *       {@link Statement#computes(Expression) computes} it, no statement
+ *       {@link Statement#isDeclarationOf(Expression) declares} it already, and it reads no local
+ *       variable that a statement assigns before another computes it, until
  *       {@link ScopeSettings#getMaximumReplacements()} have been declared.</li>
  *   <li>If any was declared, every statement
  *       {@link Statement#replaceComputed(Expression, Expression) obtains} every value declared
@@ -91,6 +93,13 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	private List<Statement<?>> statements;
 
 	/**
+	 * The name of the local variable each statement assigns or declares, in the order of the
+	 * statements, or {@code null} for one that assigns no local variable. Rewriting a statement
+	 * leaves the variable it assigns as it is, so the names hold for every round.
+	 */
+	private final List<String> assignedLocals;
+
+	/**
 	 * Prepares the replacement of the common sub-expressions of the given statements by
 	 * variables of the given scope.
 	 *
@@ -101,6 +110,8 @@ public class CommonSubexpressions implements ConsoleFeatures {
 		this.scope = scope;
 		this.declarations = new ArrayList<>();
 		this.statements = statements;
+		this.assignedLocals = new ArrayList<>(statements.size());
+		statements.forEach(statement -> assignedLocals.add(statement.getAssignedLocalName()));
 	}
 
 	/**
@@ -185,7 +196,8 @@ public class CommonSubexpressions implements ConsoleFeatures {
 
 	/**
 	 * Returns whether some statement {@link Statement#computes(Expression) computes}
-	 * {@code e} and none {@link Statement#isDeclarationOf(Expression) declares} it already.
+	 * {@code e}, none {@link Statement#isDeclarationOf(Expression) declares} it already, and no
+	 * local variable it reads is {@link #isReassigned(Expression) assigned} before it is computed.
 	 *
 	 * @param e the candidate
 	 * @return {@code true} if declaring a variable for {@code e} lets a statement use it
@@ -198,7 +210,35 @@ public class CommonSubexpressions implements ConsoleFeatures {
 			computed = computed || statement.computes(e);
 		}
 
-		return computed;
+		return computed && !isReassigned(e);
+	}
+
+	/**
+	 * Returns whether a statement that computes {@code e} follows one that assigns or declares a
+	 * local variable {@code e} reads. A variable for {@code e} is declared ahead of all the
+	 * statements, so it would hold a value from before that assignment, or refer to a local
+	 * variable that is not declared yet.
+	 *
+	 * <p>Only local variables are considered, not the elements of arrays. The statements of an
+	 * assignment that updates several elements of an array in place, each from a value computed
+	 * from all of them, depend on that value being declared before the first is written.</p>
+	 *
+	 * @param e the candidate
+	 * @return {@code true} if the value of {@code e} may change before a statement computes it
+	 */
+	private boolean isReassigned(Expression<?> e) {
+		Set<String> names = new HashSet<>();
+		e.appendReferencedNames(names);
+		if (Collections.disjoint(assignedLocals, names)) return false;
+
+		boolean assigned = false;
+
+		for (int i = 0; i < statements.size(); i++) {
+			if (assigned && statements.get(i).computes(e)) return true;
+			assigned = assigned || names.contains(assignedLocals.get(i));
+		}
+
+		return false;
 	}
 
 	/**

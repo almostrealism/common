@@ -224,6 +224,46 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
+	 * Two long runs that repeat on their own but not together, because they read different arrays
+	 * or because the positions jump or advance at a different rate from one to the other, are not a
+	 * repetition. They are rejected without examining the terms up to where the runs meet again for
+	 * every period, which the timeout tells apart.
+	 */
+	@Test(timeout = 5000)
+	public void runsMeetingInTheMiddleDoNotRepeat() {
+		int run = 16384;
+		ArrayVariable<Double> other = new ArrayVariable<>(Double.class, "other", new IntegerConstant(100000));
+		List<Expression<?>> first = terms(run, i -> element(i + 1));
+
+		List<List<Expression<?>>> seconds = List.of(
+				terms(run, i -> other.reference(position.add(i + 1))),
+				terms(run, i -> element(i + 50000)),
+				terms(run, i -> element(run + 3 * i + 1)));
+
+		for (List<Expression<?>> second : seconds) {
+			List<Expression<?>> terms = new ArrayList<>(first);
+			terms.addAll(second);
+			assertTrue(RepeatingTerms.of(terms, MAX_OTHER).isEmpty());
+		}
+	}
+
+	/**
+	 * One irregular term with more regular terms on either side of it than may be left out prevents
+	 * a repetition, wherever it is, and is not searched for again for every period.
+	 */
+	@Test(timeout = 5000)
+	public void irregularTermWithinRunDoesNotRepeat() {
+		int count = 16384;
+		List<Expression<?>> regular = terms(count, i -> element(i + 1));
+
+		for (int irregular : new int[] { MAX_OTHER + 1, 7000, count / 2, 9000, count - MAX_OTHER - 2 }) {
+			List<Expression<?>> terms = new ArrayList<>(regular);
+			terms.set(irregular, element(irregular + 1).multiply(new DoubleConstant(0.3)));
+			assertTrue(RepeatingTerms.of(terms, MAX_OTHER).isEmpty());
+		}
+	}
+
+	/**
 	 * Positions that advance by a long constant repeat as positions that advance by an integer
 	 * constant do, and every occurrence of the group is the terms it stands for.
 	 */

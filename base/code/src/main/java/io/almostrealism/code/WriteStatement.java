@@ -153,6 +153,17 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>It is the variable the destination {@link Expression#getDeclaredName() names}, which is
+	 * none when the destination is an element of an array.</p>
+	 */
+	@Override
+	public String getAssignedLocalName() {
+		return destination == null ? null : destination.getDeclaredName();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>A write adds its destination, when it has one, and then its value. This holds for every
 	 * kind of write, so an atomic accumulation contributes its expressions exactly as an ordinary
 	 * assignment does.</p>
@@ -215,7 +226,9 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	 * <p>The destination is written last, by a write of the same kind whose value has the sum
 	 * replaced by the variable. A sum that reads its own destination therefore reads the value from
 	 * before the write, and an atomic accumulation is still one indivisible update. If that value
-	 * contains another wide sum, the final write simplifies into a scope of its own in turn.</p>
+	 * contains another wide sum, the final write simplifies into a scope of its own in turn. The
+	 * write has a scope to itself, in which the total no longer changes, so that an expression of
+	 * the total that the value uses several times can be declared once.</p>
 	 *
 	 * <p>Every name the scope introduces into the kernel is formed from one
 	 * {@link OperationAdapter#functionName(Class) unique name}, the name of the scope, by appending
@@ -233,15 +246,20 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 
 		Scope<R> scope = new Scope<>(name);
 		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
-		appendAdditions(name + "_leading", total, repeating == null ? terms : repeating.getLeading(), scope);
+		appendAdditions(total, repeating == null ? terms : repeating.getLeading(), scope);
 
 		if (repeating != null) {
 			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
 			Repeated<R> loop = new Repeated<>(name + "_loop",
 					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
-			appendAdditions(name + "_body", total, repeating.getTerms(iteration), loop);
+			Scope<R> body = new Scope<>(name + "_body");
+			appendAdditions(total, repeating.getTerms(iteration), body);
+			loop.add(body);
 			scope.add(loop);
-			appendAdditions(name + "_trailing", total, repeating.getTrailing(), scope);
+
+			Scope<R> trailing = new Scope<>(name + "_trailing");
+			appendAdditions(total, repeating.getTrailing(), trailing);
+			if (!trailing.getStatements().isEmpty()) scope.add(trailing);
 		}
 
 		Scope<R> store = new Scope<>(name + "_store");
@@ -251,32 +269,22 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	}
 
 	/**
-	 * Appends children to a scope that add terms to a total, in order, none of them with a sum of
+	 * Appends statements to a scope that add terms to a total, in order, none of them with a sum of
 	 * more than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
 	 *
-	 * <p>Each child holds one statement, because the common sub-expressions of a scope are declared
-	 * ahead of all of its statements ({@link io.almostrealism.scope.CommonSubexpressions}), so one that
-	 * reads the total can be declared only where no statement of the same scope changes it first.</p>
-	 *
-	 * @param name  the prefix of the names of the children, itself unique within the kernel
 	 * @param total the variable the terms are added to
 	 * @param terms the terms, possibly none
-	 * @param scope the scope the children are appended to
-	 * @param <R>   the return type of the scope
+	 * @param scope the scope the statements are appended to
 	 */
-	private static <R> void appendAdditions(String name, StaticReference<?> total,
-											List<Expression<?>> terms, Scope<R> scope) {
+	private static void appendAdditions(StaticReference<?> total, List<Expression<?>> terms, Scope<?> scope) {
 		int step = ScopeSettings.maxSumTerms - 1;
 
 		for (int i = 0; i < terms.size(); i += step) {
 			List<Expression<?>> operands = new ArrayList<>();
 			operands.add(total);
 			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
-
-			Scope<R> addition = new Scope<>(name + "_" + (i / step));
-			addition.getStatements().add(
+			scope.getStatements().add(
 					new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
-			scope.add(addition);
 		}
 	}
 
