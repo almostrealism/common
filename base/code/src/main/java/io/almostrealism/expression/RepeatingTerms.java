@@ -95,6 +95,7 @@ public class RepeatingTerms {
 	 */
 	public static Optional<RepeatingTerms> of(List<Expression<?>> terms, int maxOther) {
 		for (int period = 1; 3 * period <= terms.size(); period++) {
+			// TODO(review): two regular runs meeting mid-sum still cost ~n/2 checks for each of n/3 periods
 			if (!holdsThroughout(terms, period, maxOther + 2 * period, terms.size() - maxOther)) {
 				continue;
 			}
