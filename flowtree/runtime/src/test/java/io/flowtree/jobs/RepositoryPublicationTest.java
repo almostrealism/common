@@ -179,8 +179,8 @@ public class RepositoryPublicationTest extends TestSuiteBase {
 
     /**
      * A job stopped after preparing the repository leaves the synchronization
-     * unpublished in the checkout. The next job has nothing left to
-     * synchronize, and still publishes it.
+     * unpublished in the checkout. The next job starts again from origin,
+     * arrives at the same commit and publishes it.
      */
     @Test(timeout = 120000)
     public void synchronizationLeftByAStoppedJobIsPublishedByTheNext()
@@ -190,10 +190,12 @@ public class RepositoryPublicationTest extends TestSuiteBase {
         repos.preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN).prepareDependentReposBranches();
         String synchronizedHead = repos.head(repos.depClone);
         Assert.assertEquals("the stopped job published nothing", oldTip, remoteHead());
+        // Commit dates have one-second resolution: the next job must run in a later second
+        Thread.sleep(1100);
 
         new PublishingJob("next", repos).run();
 
-        Assert.assertEquals("the merge already made must be published, not made again",
+        Assert.assertEquals("the merge already made must be published, not a second one",
                 synchronizedHead, remoteHead());
         assertRemoteContains("master", oldTip);
     }
@@ -285,21 +287,50 @@ public class RepositoryPublicationTest extends TestSuiteBase {
     }
 
     /**
-     * A synchronization whose record was never written, as when the earlier job
-     * was killed between the two, is made again and published.
+     * No ref an agent writes in the checkout vouches for its commit: a later job
+     * does not publish it, whatever harness ref names it.
      */
     @Test(timeout = 120000)
-    public void unrecordedSynchronizationIsMadeAgainAndPublished() throws IOException, InterruptedException {
+    public void unvettedCommitNamedByAHarnessRefIsNotPublished() throws IOException, InterruptedException {
         String oldTip = pushEarlierRound("own.txt");
         advanceBase("from-base.txt");
         repos.preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN).prepareDependentReposBranches();
-        repos.git(repos.depClone, "update-ref", "-d", "refs/flowtree/synced/" + TARGET);
+        repos.commitFile(repos.depClone, "unvetted.txt", "never reviewed\n", "agent's own commit");
+        String unvetted = repos.head(repos.depClone);
+        repos.git(repos.depClone, "update-ref", "refs/flowtree/synced/" + TARGET, unvetted);
 
-        PublishingJob job = new PublishingJob("unrecorded", repos);
+        PublishingJob job = new PublishingJob("forged-ref", repos);
         job.run();
 
         assertRemoteContains("master", oldTip);
         Assert.assertEquals(remoteHead(), job.onlyDependentPush().get("commitHash").asText());
+        assertKeptOnlyInCheckout(unvetted);
+    }
+
+    /**
+     * A dry run does not publish, so it discards no local commit, and it leaves
+     * the primary repository's checked-out branch alone when that is not the
+     * job's branch.
+     */
+    @Test(timeout = 120000)
+    public void dryRunMovesNoBranchItWouldNotPublish() throws IOException, InterruptedException {
+        String oldTip = pushEarlierRound("own.txt");
+        repos.commitFile(repos.depClone, "local.txt", "local work\n", "an earlier job's commit");
+        String local = repos.head(repos.depClone);
+        repos.git(repos.working, "push", "-q", "origin", "origin/master:refs/heads/" + TARGET);
+        repos.commitFile(repos.working, "other.txt", "another branch's work\n", "work on another branch");
+        String checkedOut = repos.head(repos.working);
+
+        PublishingJob job = new PublishingJob("dry-run", repos);
+        job.setDryRun(true);
+        GitRepositorySetup setup = new GitRepositorySetup(job);
+        setup.prepareDependentRepos();
+        setup.prepare();
+        setup.prepareDependentReposBranches();
+
+        Assert.assertEquals("the checked-out branch is not the job's to move", checkedOut, repos.head(repos.working));
+        Assert.assertEquals("the local commit must stay on the branch", local, repos.head(repos.depClone));
+        Assert.assertEquals(oldTip, remoteHead());
     }
 
     /** A job that does not push leaves its commits in the checkout, so the next such job continues from them. */
@@ -318,8 +349,13 @@ public class RepositoryPublicationTest extends TestSuiteBase {
         Assert.assertTrue(repos.isAncestor(repos.depClone, local, "HEAD"));
         Assert.assertTrue(repos.isAncestor(repos.depClone, "origin/master", "HEAD"));
         Assert.assertEquals(oldTip, remoteHead());
-        Assert.assertNotEquals("local commits lie under this merge, so it is not recorded as publishable", 0,
-                repos.run(repos.depClone, "rev-parse", "--verify", "refs/flowtree/synced/" + TARGET).exitCode());
+
+        PublishingJob pushing = new PublishingJob("pushing-after", repos);
+        pushing.run();
+
+        assertRemoteContains("master", oldTip);
+        Assert.assertEquals(remoteHead(), pushing.onlyDependentPush().get("commitHash").asText());
+        assertKeptOnlyInCheckout(local);
     }
 
     /**
@@ -334,6 +370,11 @@ public class RepositoryPublicationTest extends TestSuiteBase {
         repos.git(repos.depBare, "symbolic-ref", "HEAD", "refs/heads/main");
         repos.git(repos.depClone, "fetch", "-q", "--prune", "origin");
         repos.git(repos.depClone, "remote", "set-head", "origin", "main");
+
+        GitRepositorySetup setup = repos.preparedSetup(PullRequestDetector.BranchPullRequestState.CLOSED);
+        setup.prepareDependentReposBranches();
+        Assert.assertEquals("the agent must be told the base this repository really has", "origin/main",
+                setup.mergeConflictSummary().dependentLeftovers().get(0).remoteBase());
 
         PublishingJob job = new PublishingJob("other-default", repos);
         job.run();

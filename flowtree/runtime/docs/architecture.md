@@ -522,11 +522,9 @@ BranchSynchronization.prepare()
     |           git checkout -b <targetBranch> --no-track origin/<baseBranch>
     |
     +-- 4. Sync with remote target branch (if it exists)
-    |       - git pull --ff-only origin <targetBranch>
-    |       - If origin lacks local commits: record the local tip, then
-    |           git reset --hard origin/<targetBranch>
-    |         (kept instead: a synchronization the harness recorded, and the
-    |         commits of a job that does not push)
+    |       - If origin lacks local commits: record the local tip first
+    |         (a job that does not push keeps them and skips the reset)
+    |       - git reset --hard origin/<targetBranch>
     |
     +-- 5. Synchronize with base branch
             - Already merged into the base: fast-forward to it
@@ -633,7 +631,7 @@ run()
  |       checkForUncommittedChanges()
  |       git fetch origin
  |       ensureOnTargetBranch()
- |       git pull --ff-only || git reset --hard
+ |       git reset --hard origin/<targetBranch>
  |       synchronizeWithBaseBranch()
  |
  +-- doWork()                              <-- subclass implements

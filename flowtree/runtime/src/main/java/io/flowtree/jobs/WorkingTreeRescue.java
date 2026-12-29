@@ -75,7 +75,7 @@ import java.util.Set;
  * — which never includes a git command a person must run for the workstream to
  * continue: the next job starts from each dependent repository's
  * {@code origin} branch and keeps any local commit it moves past under
- * {@code refs/flowtree/replaced/} (see {@link BranchSynchronization}). The
+ * {@link BranchSynchronization#REPLACED_REFS}. The
  * primary repository's working branch is not described that way: its rescue
  * branch and how to accept it are what its owner needs.</p>
  *
@@ -201,7 +201,8 @@ class WorkingTreeRescue implements ConsoleFeatures {
         if (!described.isEmpty() && repositories.size() > 1) {
             instructions = "No git step by a person is needed for the next job on this workstream:"
                     + " it starts from each repository's origin branch, and any local commit it"
-                    + " moves past in a dependent repository stays under refs/flowtree/replaced/."
+                    + " moves past in a dependent repository stays under "
+                    + BranchSynchronization.REPLACED_REFS + "."
                     + " This job's unpublished work, per repository:\n- " + String.join("\n- ", described);
         } else if (!described.isEmpty()) {
             instructions = described.get(0);
@@ -210,9 +211,9 @@ class WorkingTreeRescue implements ConsoleFeatures {
 
     /**
      * Describes a repository whose work could not be rescued. Its work stays
-     * in that checkout. Only for a dependent repository does the description
-     * say the next job keeps the local tip under {@code refs/flowtree/replaced/};
-     * see {@link BranchSynchronization}.
+     * in that checkout. The next job keeps the local tip of any repository under
+     * {@link BranchSynchronization#REPLACED_REFS}; the description says so for a
+     * dependent one, whose branch nobody is asked to act on.
      *
      * @param repoPath the repository's working directory
      * @param reason   why the rescue failed
@@ -222,7 +223,7 @@ class WorkingTreeRescue implements ConsoleFeatures {
         boolean primary = repoPath.equals(job.getWorkingDirectory());
         return repoPath + ": its work could not be rescued (" + reason + "); it remains in that checkout"
                 + (primary ? "." : " until the next job moves its branch, which keeps the local tip"
-                        + " under refs/flowtree/replaced/.");
+                        + " under " + BranchSynchronization.REPLACED_REFS + ".");
     }
 
     /**
@@ -576,8 +577,8 @@ class WorkingTreeRescue implements ConsoleFeatures {
                     .append(merging ? " with a merge in progress." : ".");
         }
         return text.append(" Next step: none is needed for the workstream; the next job starts from ")
-                .append(remote).append(" and keeps this checkout's tip under refs/flowtree/replaced/.")
-                .toString();
+                .append(remote).append(" and keeps this checkout's tip under ")
+                .append(BranchSynchronization.REPLACED_REFS).append(".").toString();
     }
 
     @Override

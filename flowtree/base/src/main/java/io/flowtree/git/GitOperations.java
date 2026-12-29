@@ -183,6 +183,16 @@ public class GitOperations implements ConsoleFeatures {
             }
             return this;
         }
+
+        /**
+         * Reads the result of a yes-or-no query, which exits 0 for yes and 1 for no.
+         *
+         * @return whether git answered yes
+         * @throws IOException for any other exit code: git failed and answered nothing
+         */
+        public boolean isYes() throws IOException {
+            return exitCode != 1 && requireSuccess().succeeded();
+        }
     }
 
     /**
@@ -374,12 +384,7 @@ public class GitOperations implements ConsoleFeatures {
      */
     public static List<String> requireChangedFilesIgnoringSubmoduleDirt(String workingDirectory)
             throws IOException {
-        ChangedFilesResult result = queryChangedFiles(workingDirectory, true);
-        if (!result.querySucceeded()) {
-            throw new IOException("git status query failed in "
-                    + (workingDirectory != null ? workingDirectory : "."));
-        }
-        return StatusEntry.paths(result.entries());
+        return StatusEntry.paths(queryChangedFiles(workingDirectory, true).require(workingDirectory));
     }
 
     /**
@@ -440,12 +445,7 @@ public class GitOperations implements ConsoleFeatures {
      *                      or exited with a non-zero code
      */
     public static List<StatusEntry> requireStatusEntries(String workingDirectory) throws IOException {
-        ChangedFilesResult result = queryChangedFiles(workingDirectory);
-        if (!result.querySucceeded()) {
-            throw new IOException("git status query failed in "
-                    + (workingDirectory != null ? workingDirectory : "."));
-        }
-        return result.entries();
+        return queryChangedFiles(workingDirectory).require(workingDirectory);
     }
 
     /**
@@ -599,7 +599,14 @@ public class GitOperations implements ConsoleFeatures {
      * @param entries        the status entries found; empty when the query failed
      * @param querySucceeded whether the underlying query ran and exited zero
      */
-    private record ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) { }
+    private record ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) {
+        /** Returns the entries, or throws when the query of {@code workingDirectory} failed. */
+        List<StatusEntry> require(String workingDirectory) throws IOException {
+            if (querySucceeded) return entries;
+            throw new IOException("git status query failed in "
+                    + (workingDirectory != null ? workingDirectory : "."));
+        }
+    }
 
     /**
      * Executes a git command and returns the process exit code.
@@ -892,25 +899,25 @@ public class GitOperations implements ConsoleFeatures {
      *
      * @param ref the fully qualified ref, such as {@code refs/remotes/origin/master}
      * @return {@code true} when the ref exists
-     * @throws IOException          if the git process cannot be started
+     * @throws IOException          if git cannot be run or fails
      * @throws InterruptedException if the current thread is interrupted
      */
     public boolean refExists(String ref) throws IOException, InterruptedException {
-        return executeForResult("show-ref", "--verify", "--quiet", ref).succeeded();
+        return executeForResult("show-ref", "--verify", "--quiet", ref).isYes();
     }
 
     /**
      * Returns whether {@code ancestor} is an ancestor of, or the same commit as,
-     * {@code descendant}. An unknown revision is reported as {@code false}.
+     * {@code descendant}. An unknown revision is a failure, not a {@code false}.
      *
      * @param ancestor   the possible ancestor
      * @param descendant the possible descendant
      * @return {@code true} when {@code descendant} contains {@code ancestor}
-     * @throws IOException          if the git process cannot be started
+     * @throws IOException          if git cannot be run or fails
      * @throws InterruptedException if the current thread is interrupted
      */
     public boolean isAncestor(String ancestor, String descendant) throws IOException, InterruptedException {
-        return executeForResult("merge-base", "--is-ancestor", ancestor, descendant).succeeded();
+        return executeForResult("merge-base", "--is-ancestor", ancestor, descendant).isYes();
     }
 
     /**
@@ -918,12 +925,12 @@ public class GitOperations implements ConsoleFeatures {
      *
      * @param name the revision, such as {@code HEAD} or {@code origin/master}
      * @return the hash, or an empty string when the revision does not exist
-     * @throws IOException          if the git process cannot be started
+     * @throws IOException          if git cannot be run or fails
      * @throws InterruptedException if the current thread is interrupted
      */
     public String revision(String name) throws IOException, InterruptedException {
         Result result = executeForStdout("rev-parse", "--verify", "--quiet", name);
-        return result.succeeded() ? result.output().trim() : "";
+        return result.isYes() ? result.output().trim() : "";
     }
 
     /**

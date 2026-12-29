@@ -1015,6 +1015,13 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
+     * Returns whether this job publishes what it commits.
+     *
+     * @return {@code false} for a dry run or a job that does not push to origin
+     */
+    boolean pushes() { return pushToOrigin && !dryRun; }
+
+    /**
      * Sets dry run mode. When true, git operations are logged but not executed.
      *
      * @param dryRun true to enable dry run mode

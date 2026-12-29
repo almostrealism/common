@@ -558,16 +558,10 @@ attempt fails, preparation fails with a `TransientGitException` (see
 The target branch is checked out (see [Branch Management](#branch-management)
 below for the full creation/checkout logic).
 
-### Step 5: Fast-Forward Sync with Remote
+### Step 5: Sync with Remote
 
-If a remote tracking branch `origin/<targetBranch>` exists:
-
-```
-git pull --ff-only origin <targetBranch>
-```
-
-If fast-forward fails (e.g., the local branch has diverged due to a
-force-push or rebase on the remote), the job falls back to a hard reset:
+If a remote tracking branch `origin/<targetBranch>` exists, the branch is put at the
+commit just fetched:
 
 ```
 git reset --hard origin/<targetBranch>
@@ -577,28 +571,25 @@ A local commit `origin` does not have was left by an earlier job that did not
 publish it, possibly because the harness refused it. Building on it would publish
 it, so the branch is reset to `origin` even when it is only ahead, and the local
 tip is first recorded under `refs/flowtree/replaced/<jobId>/<branch>`. A branch
-ahead of `origin` is kept in two cases: its head is a synchronization the harness
-recorded (`refs/flowtree/synced/<branch>`, see
-[below](#publishing-a-synchronization-the-agent-added-nothing-to)), or the job does
-not push, so its commits are meant to stay in this checkout.
+ahead of `origin` is kept only when the job does not push (`pushToOrigin` is off, or
+it is a dry run), because its commits are meant to stay in this checkout.
 
-Both the pull and the reset are retried with bounded backoff, because each
-races with a target branch that advances while the job runs. If the reset still
-fails after its retries, preparation fails with a `TransientGitException`
-naming the branch and the repository.
+The reset is retried with bounded backoff, because a lock held by a concurrent
+process clears on its own. If it still fails, preparation fails with a
+`TransientGitException` naming the branch and the repository.
+
+A dry run only logs the checkout of Step 4 in the primary repository. When another
+branch is checked out there, preparation stops before this step, since the remaining
+steps move whichever branch is checked out.
 
 This ensures tool server files (MCP Python scripts, configuration, etc.) are
 always up to date with the remote.
 
 If no remote tracking branch exists (the branch was just created locally),
-the pull step is skipped entirely.
+this step is skipped entirely.
 
-After a successful sync, the current HEAD hash is logged at the short (7-char)
-level to provide a traceable reference in the job logs:
-
-```
-Working directory is up to date with origin/feature/task-42 at a1b2c3d
-```
+After a successful sync, the current HEAD hash is logged to provide a traceable
+reference in the job logs.
 
 ### Step 6: Base Branch Synchronization
 
@@ -646,12 +637,12 @@ It does so only when:
   loop, and the primary repository's build consumes it.
 
 A synchronization that an earlier job made in the same checkout and never
-published, for instance because that job was stopped, is taken over by the next
-job and published the same way. It is recognized only by the local ref
-`refs/flowtree/synced/<branch>`, which the harness writes when it synchronizes a
-branch `origin` has; a failed write fails the preparation. Any other local commit is
-not published, even one that leaves the branch with exactly the base's content,
-because content does not show who made the commit.
+published, for instance because that job was stopped, is made again by the next job
+and published the same way. The next job starts from `origin`, not from the local
+commit, because nothing in a checkout the agent can write proves who made a commit.
+The commit is dated by the newer of its two parents rather than by the clock
+(`BranchSynchronization.reproducibleGit`), so while neither branch has moved the
+repeated synchronization is the same commit.
 
 Each dependent push is reported on the completion event. One that left the branch
 with exactly the base's content is marked `onlyBaseContent`: it is not the job's
@@ -1101,8 +1092,8 @@ branch of the same name, regardless of any upstream configuration.
 ### Setting the Upstream
 
 The `-u` flag (`--set-upstream`) configures `origin/<targetBranch>` as the
-upstream for the local branch after the push succeeds. This means subsequent
-operations (like `git pull --ff-only` in a later job run) work correctly
+upstream for the local branch after the push succeeds. This means a manual
+`git pull` or `git status` in the checkout works against the right branch
 without needing an explicit remote/branch argument.
 
 ### Push Conditions

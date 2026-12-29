@@ -281,7 +281,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void dependentRepoPushesRoundTripThroughJson() {
 		DependentRepoPush push = new DependentRepoPush(
-				"https://github.com/acme/lib.git", "feature/x", "abc123def456", false);
+				"https://github.com/acme/lib.git", "feature/x", "0123456789ab", false);
 		JobCompletionEvent event = JobCompletionEvent.success("job-dep", "Dependent push")
 				.withDependentRepoPushes(List.of(push));
 
@@ -290,7 +290,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 		assertEquals(1, parsed.size());
 		assertEquals("https://github.com/acme/lib.git", parsed.get(0).repoUrl());
 		assertEquals("feature/x", parsed.get(0).branch());
-		assertEquals("abc123def456", parsed.get(0).commitHash());
+		assertEquals("0123456789ab", parsed.get(0).commitHash());
 	}
 
 	/** A body with no pushes yields an empty list rather than null. */

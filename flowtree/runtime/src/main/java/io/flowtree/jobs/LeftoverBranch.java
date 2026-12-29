@@ -111,20 +111,16 @@ class LeftoverBranch {
      * contains the base and has exactly the base's tree. Such a branch is
      * neither behind its base nor carrying anything the base lacks — the shape
      * a branch has right after {@link BranchSynchronization} continued it from the
-     * base, including when that job ended before publishing it — so continuing
-     * it from the base again would only stack another commit with the same
-     * content on top of it.
+     * base — so continuing it from the base again would only stack another
+     * commit with the same content on top of it.
      *
      * @return {@code true} when {@code HEAD} contains the base and has its tree
-     * @throws IOException if git cannot be run
+     * @throws IOException if git fails
      * @throws InterruptedException if a git command is interrupted
      */
     boolean continuesBase() throws IOException, InterruptedException {
-        if (!git.isAncestor(base, "HEAD")) return false;
-        GitOperations.Result head = git.executeForStdout("rev-parse", "HEAD^{tree}");
-        GitOperations.Result baseTree = git.executeForStdout("rev-parse", base + "^{tree}");
-        return head.succeeded() && baseTree.succeeded()
-                && head.output().trim().equals(baseTree.output().trim());
+        return git.isAncestor(base, "HEAD")
+                && git.revision("HEAD^{tree}").equals(git.revision(base + "^{tree}"));
     }
 
     /**

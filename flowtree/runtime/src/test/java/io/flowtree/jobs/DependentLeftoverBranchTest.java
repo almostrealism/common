@@ -145,10 +145,10 @@ public class DependentLeftoverBranchTest extends TestSuiteBase {
 
     /**
      * A job that ends after preparing the dependent repository and before
-     * publishing leaves the restart commit local. The next job finds the branch
-     * already continuing from the base and keeps it exactly as it is: no second
-     * restart commit is stacked on the first, and that job still publishes its
-     * work as a fast-forward.
+     * publishing leaves the restart commit local. The next job starts
+     * again from origin and arrives at the same restart commit: no second one is
+     * stacked on the first, and that job still publishes its work as a
+     * fast-forward.
      */
     @Test(timeout = 120000)
     public void unpublishedRestartIsNotRestartedAgain() throws IOException, InterruptedException {

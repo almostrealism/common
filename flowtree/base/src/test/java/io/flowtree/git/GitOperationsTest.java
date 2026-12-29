@@ -847,11 +847,31 @@ public class GitOperationsTest extends TestSuiteBase {
         assertTrue(git.isAncestor("older", "HEAD"));
         assertTrue("a commit counts as its own ancestor", git.isAncestor("HEAD", "HEAD"));
         assertFalse(git.isAncestor("HEAD", "older"));
-        assertFalse("an unknown revision is no ancestor", git.isAncestor("no-such-branch", "HEAD"));
         assertTrue(git.refExists("refs/heads/older"));
         assertFalse("only the fully qualified ref counts", git.refExists("older"));
+        assertFalse("an absent ref is an answer", git.refExists("refs/heads/no-such-branch"));
         assertTrue(git.branchExists("older"));
         assertFalse(git.branchExists("no-such-branch"));
+    }
+
+    /**
+     * A query git could not answer throws. Read as "no", it would let a caller
+     * reset or publish a branch on the strength of a failure.
+     */
+    @Test(timeout = 30000)
+    public void failedRevisionQueriesAreNotAnswers() throws Exception {
+        GitOperations git = new GitOperations(initRepo().toString(), "test");
+        Assert.assertThrows("an unknown revision", IOException.class,
+                () -> git.isAncestor("no-such-branch", "HEAD"));
+
+        Path plain = Files.createTempDirectory("not-a-repository");
+        try {
+            GitOperations outside = new GitOperations(plain.toString(), "test");
+            Assert.assertThrows(IOException.class, () -> outside.revision("HEAD"));
+            Assert.assertThrows(IOException.class, () -> outside.refExists("refs/heads/master"));
+        } finally {
+            Files.delete(plain);
+        }
     }
 
     // -------------------------------------------------------------------------

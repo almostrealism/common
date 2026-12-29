@@ -34,16 +34,20 @@ import java.util.List;
  * staging guardrails can tell the merge is the harness's own.</p>
  *
  * @param repoPath      the dependent repository's working directory
+ * @param remoteBase    the base merged in, such as {@code origin/main}, which need
+ *                      not have the name of the job's own base branch
  * @param conflictFiles the files left with conflict markers, in status order
  * @param mergeParent   the base-branch commit merged in (the merge's second parent)
  */
-public record DependentMergeConflict(String repoPath, List<String> conflictFiles, String mergeParent) {
+public record DependentMergeConflict(String repoPath, String remoteBase, List<String> conflictFiles,
+                                     String mergeParent) {
     /**
      * Makes the conflict record genuinely immutable by taking an unmodifiable
      * copy of the caller-supplied file list, so a caller cannot mutate it through
      * the accessor after construction. A {@code null} list is treated as empty.
      *
      * @param repoPath      the dependent repository's working directory
+     * @param remoteBase    the base merged in
      * @param conflictFiles the files left with conflict markers
      * @param mergeParent   the base-branch commit merged in
      */

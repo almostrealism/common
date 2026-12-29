@@ -248,7 +248,8 @@ class GitRepositorySetup implements ConsoleFeatures {
         List<DependentMergeConflict> conflicts = new ArrayList<>();
         dependents.forEach((path, sync) -> {
             if (sync.hasConflict()) {
-                conflicts.add(new DependentMergeConflict(path, sync.getConflictFiles(), sync.getMergeParent()));
+                conflicts.add(new DependentMergeConflict(path, sync.getRemoteBase(),
+                        sync.getConflictFiles(), sync.getMergeParent()));
             }
         });
         return conflicts;
@@ -422,7 +423,8 @@ class GitRepositorySetup implements ConsoleFeatures {
             return;
         }
         List<String> commits = sync.commitsNotInBase();
-        dependentLeftovers.add(new DependentLeftoverWork(depPath, state.name(), commits));
+        dependentLeftovers.add(new DependentLeftoverWork(depPath, sync.getRemoteBase(),
+                state.name(), commits));
         log("Dependent repo branch " + targetBranch + " in " + depPath + " carries " + commits.size()
                 + " commit(s) not in the base (pull request " + state + "); kept, and named to the agent");
     }

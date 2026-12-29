@@ -233,7 +233,7 @@ class GitCommitHandler implements ConsoleFeatures {
         }
 
         // Step 3: Push if enabled.
-        if (pushes()) {
+        if (job.pushes()) {
             GitPushReconciler reconciler = reconciler(job.getWorkingDirectory());
             try {
                 reconciler.push(job.getTargetBranch());
@@ -274,17 +274,8 @@ class GitCommitHandler implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     private boolean publishesSyncAlone(BranchSynchronization sync) throws IOException, InterruptedException {
-        return pushes() && (!sync.isPrimary() || job.publishesBaseSync())
+        return job.pushes() && (!sync.isPrimary() || job.publishesBaseSync())
                 && sync.isUnchanged() && sync.isUnpublished();
-    }
-
-    /**
-     * Returns whether this job pushes what it commits.
-     *
-     * @return {@code false} for a dry run or a job that does not push to origin
-     */
-    private boolean pushes() {
-        return job.isPushToOrigin() && !job.isDryRun();
     }
 
     /**
@@ -848,7 +839,7 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     private void publishDependent(GitRepositorySetup repoSetup, String depPath)
             throws IOException, InterruptedException {
-        if (!pushes()) {
+        if (!job.pushes()) {
             return;
         }
         BranchSynchronization sync = repoSetup.dependentSynchronization(depPath);

@@ -50,8 +50,8 @@ import java.util.Set;
  * </ul>
  *
  * <p>A branch that exists on {@code origin} starts from there. A local commit
- * {@code origin} lacks is kept only when it is a synchronization the harness
- * itself recorded ({@link #syncRef()}); see {@link #advanceToRemote()}.</p>
+ * {@code origin} lacks is kept only for a job that does not push; see
+ * {@link #advanceToRemote()}.</p>
  *
  * <p>No step rewrites the remote branch: every resulting head descends from
  * {@code origin/<target>}, so publishing it is a fast-forward. No step discards
@@ -59,8 +59,11 @@ import java.util.Set;
  */
 class BranchSynchronization implements ConsoleFeatures {
 
+    /** The local refs that keep a branch tip a job moved past, by task id and branch. */
+    static final String REPLACED_REFS = "refs/flowtree/replaced/";
+
     /**
-     * Attempts for a transient git sync step (fetch, pull, reset) before it is
+     * Attempts for a transient git sync step (fetch, reset) before it is
      * reported as an infrastructure failure. A non-fast-forward sync or a lock
      * held by a concurrent process usually clears within a couple of tries.
      */
@@ -108,9 +111,9 @@ class BranchSynchronization implements ConsoleFeatures {
 
     /**
      * The synchronization with the base that {@code HEAD} was left at: the
-     * base's head, a restart, or a clean merge, made by this job or by an
-     * earlier one that never published it. It holds no commit of an agent's, so
-     * it may be published by itself. {@code null} when the branch needed none.
+     * base's head, a restart, or a clean merge. For a job that pushes it holds
+     * no unpublished commit of an agent's, so it may be published by itself.
+     * {@code null} when the branch needed none.
      */
     private String syncCommit;
 
@@ -147,7 +150,9 @@ class BranchSynchronization implements ConsoleFeatures {
      *       local one with no {@code origin} at all, and then skips this; the
      *       job's own repository is published to {@code origin}, so one that
      *       cannot be fetched ends the job.</li>
-     *   <li>Check out the target branch.</li>
+     *   <li>Check out the target branch. In the job's own repository a dry run
+     *       only logs that, and the preparation ends here if another branch is
+     *       checked out: every later step would move that branch instead.</li>
      *   <li>Advance it to {@code origin/<target>} when that exists.</li>
      *   <li>Synchronize it with the base; see the class documentation.</li>
      * </ol>
@@ -172,10 +177,16 @@ class BranchSynchronization implements ConsoleFeatures {
 
         remoteBase = resolveRemoteBase();
         checkOutTargetBranch();
+        String checkedOut = git().getCurrentBranch();
+        if (!job.getTargetBranch().equals(checkedOut)) {
+            log("Dry run: leaving " + checkedOut + " as it is in " + repoPath);
+            preparedHead = head();
+            return;
+        }
         if (remoteTargetExists()) {
             advanceToRemote();
         } else {
-            log("No remote branch " + remoteTarget() + " in " + repoPath + " -- skipping pull");
+            log("No remote branch " + remoteTarget() + " in " + repoPath + " to start from");
         }
         if (hasRemoteBase()) {
             synchronizeWithBase();
@@ -223,6 +234,14 @@ class BranchSynchronization implements ConsoleFeatures {
      * @return the merge's first parent, or {@code null} when none was left in progress
      */
     String getMergeTarget() { return mergeTarget; }
+
+    /**
+     * Returns the base the branch is synchronized with, by its remote-tracking
+     * name, which in a dependent repository may differ from the job's base.
+     *
+     * @return that name, or {@code null} before {@link #prepare()}
+     */
+    String getRemoteBase() { return remoteBase; }
 
     /**
      * Returns the commit {@code HEAD} must still contain for the branch not to
@@ -281,7 +300,7 @@ class BranchSynchronization implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     boolean isUnchanged() throws IOException, InterruptedException {
-        return syncCommit != null && !GitOperations.isMergeInProgress(repoPath) && syncCommit.equals(head());
+        return syncCommit != null && !git().isMergeInProgress() && syncCommit.equals(head());
     }
 
     /**
@@ -308,7 +327,7 @@ class BranchSynchronization implements ConsoleFeatures {
      */
     boolean isAbandoned() throws IOException, InterruptedException {
         String base = syncedBaseCommit();
-        return base != null && !GitOperations.isMergeInProgress(repoPath) && !git().isAncestor(base, "HEAD");
+        return base != null && !git().isMergeInProgress() && !git().isAncestor(base, "HEAD");
     }
 
     /**
@@ -321,7 +340,7 @@ class BranchSynchronization implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     boolean isMergeCommittedByAgent() throws IOException, InterruptedException {
-        return mergeParent != null && !GitOperations.isMergeInProgress(repoPath)
+        return mergeParent != null && !git().isMergeInProgress()
                 && git().isAncestor(mergeParent, "HEAD");
     }
 
@@ -337,7 +356,7 @@ class BranchSynchronization implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     boolean isCommittedOnByAgent() throws IOException, InterruptedException {
-        return preparedHead != null && mergeParent == null && !GitOperations.isMergeInProgress(repoPath)
+        return preparedHead != null && mergeParent == null && !git().isMergeInProgress()
                 && !preparedHead.equals(head()) && git().isAncestor(preparedHead, "HEAD");
     }
 
@@ -400,7 +419,7 @@ class BranchSynchronization implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     private void wipeWorkingTree() throws IOException, InterruptedException {
-        if (GitOperations.isMergeInProgress(repoPath)) {
+        if (git().isMergeInProgress()) {
             git().execute("merge", "--abort");
         }
         git().executeForResult("reset", "--hard", "HEAD").requireSuccess();
@@ -454,17 +473,19 @@ class BranchSynchronization implements ConsoleFeatures {
     }
 
     /**
-     * Puts the branch at {@code origin/<target>}: by fast-forward when possible,
-     * otherwise by a hard reset. Both race with a remote branch that moves
-     * meanwhile, so each is retried.
+     * Puts the branch at {@code origin/<target>}, as just fetched. The reset is
+     * retried, because a lock held by a concurrent process clears on its own.
      *
      * <p>A local commit {@code origin} lacks was left by an earlier job that did
      * not publish it, and may be one the harness refused because an agent made
      * it outside the staging guardrails. Anything built on it would publish it,
-     * so the branch is reset to {@code origin} and the commit stays reachable
-     * ({@link #preserveTip}). Two heads ahead of {@code origin} are kept: a
-     * synchronization the harness recorded, and any head of a job that does not
-     * push, whose commits are meant to stay in this checkout.</p>
+     * and nothing in a checkout the agent can write proves who made it, so the
+     * branch starts again from {@code origin} and the commit stays reachable
+     * ({@link #preserveTip}). A synchronization an earlier job never published
+     * is not lost by this: {@link #synchronizeWithBase()} arrives at the same
+     * commit again; see {@link #reproducibleGit()}. Only a job that does not
+     * push keeps a head ahead of {@code origin}, because its commits are meant
+     * to stay in this checkout.</p>
      *
      * @throws TransientGitException if the branch cannot be put there
      * @throws IOException           if a git command fails
@@ -473,23 +494,19 @@ class BranchSynchronization implements ConsoleFeatures {
     private void advanceToRemote() throws IOException, InterruptedException {
         String remote = remoteTarget();
         if (isUnpublished()) {
-            if (git().isAncestor(remote, "HEAD") && (!job.isPushToOrigin() || isRecordedSync())) {
+            if (!job.pushes() && git().isAncestor(remote, "HEAD")) {
                 log("Keeping " + head() + ", ahead of " + remote + ", in " + repoPath);
                 return;
             }
             warn("Local commits on " + job.getTargetBranch() + " in " + repoPath + " are not on "
-                    + remote + "; resetting to it");
+                    + remote + "; starting again from it");
             preserveTip(head());
-        } else if (GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
-                () -> git().execute("pull", "--ff-only", "origin", job.getTargetBranch())) == 0) {
-            log("Up to date with " + remote + " at " + head() + " in " + repoPath);
-            return;
         }
         if (GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
                 () -> git().execute("reset", "--hard", remote)) != 0) {
             throw new TransientGitException("Failed to sync with " + remote + " in " + repoPath);
         }
-        log("Reset to " + remote + " at " + head() + " in " + repoPath);
+        log("Up to date with " + remote + " at " + head() + " in " + repoPath);
     }
 
     // ==================== Synchronization with the base ====================
@@ -504,7 +521,7 @@ class BranchSynchronization implements ConsoleFeatures {
     private void synchronizeWithBase() throws IOException, InterruptedException {
         LeftoverBranch branch = leftoverBranch();
         if (branch.continuesBase()) {
-            resumeUnpublished(true);
+            log("Already continues from " + remoteBase + " in " + repoPath);
         } else if (git().isAncestor("HEAD", remoteBase)) {
             fastForwardTo(remoteBase);
             recordSync(true);
@@ -514,7 +531,7 @@ class BranchSynchronization implements ConsoleFeatures {
         } else {
             keepsOwnWork = true;
             if (git().isAncestor(remoteBase, "HEAD")) {
-                resumeUnpublished(false);
+                log("Already up to date with " + remoteBase + " in " + repoPath);
             } else {
                 mergeBase();
             }
@@ -543,7 +560,7 @@ class BranchSynchronization implements ConsoleFeatures {
                 + "Every change on " + target + " at " + oldTip + " is already in "
                 + remoteBase + " at " + baseHead + ", so the branch continues from the base's"
                 + " content. The earlier tip is this commit's first parent.\n";
-        fastForwardTo(git().executeForResult("commit-tree", remoteBase + "^{tree}",
+        fastForwardTo(reproducibleGit().executeForStdout("commit-tree", remoteBase + "^{tree}",
                 "-p", oldTip, "-p", baseHead, "-m", message).requireSuccess().output().trim());
     }
 
@@ -574,13 +591,13 @@ class BranchSynchronization implements ConsoleFeatures {
         String target = head();
         String baseHead = git().revision(remoteBase);
         log("Merging " + remoteBase + " at " + baseHead + " into " + target + " in " + repoPath);
-        int exitCode = git().execute("merge", remoteBase, "--no-edit", "-m",
+        int exitCode = reproducibleGit().execute("merge", remoteBase, "--no-edit", "-m",
                 "Merge " + remoteBase + " into " + job.getTargetBranch());
         if (exitCode == 0) {
             recordSync(false);
             return;
         }
-        if (!GitOperations.isMergeInProgress(repoPath)) {
+        if (!git().isMergeInProgress()) {
             throw new IOException("git merge " + remoteBase + " failed (exit " + exitCode + ") in " + repoPath
                     + " without starting a merge; " + job.getTargetBranch()
                     + " cannot be synchronized with its base");
@@ -597,48 +614,22 @@ class BranchSynchronization implements ConsoleFeatures {
 
     /**
      * Records that the synchronization moved the branch to the current
-     * {@code HEAD}, also under {@link #syncRef()} so that a later job can tell
-     * this commit from one an agent made. Only a head made from what
-     * {@code origin} has is recorded there: a job that does not push, or a
-     * branch {@code origin} does not have, may carry local commits underneath.
+     * {@code HEAD}.
      *
      * @param baseContentOnly whether that commit has exactly the base's content
-     * @throws IOException          if a git command fails or the ref cannot be written
+     * @throws IOException          if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     private void recordSync(boolean baseContentOnly) throws IOException, InterruptedException {
         this.syncCommit = head();
         this.baseContentOnly = baseContentOnly;
-        if (job.isPushToOrigin() && remoteTargetExists()) {
-            git().executeForResult("update-ref", syncRef(), syncCommit).requireSuccess();
-        }
         log("Synchronized " + job.getTargetBranch() + " with " + remoteBase + " in " + repoPath
                 + " (now at " + syncCommit + ")");
     }
 
     /**
-     * Takes over a synchronization an earlier job recorded in this checkout and
-     * never published, because it failed or was stopped first. The branch
-     * already contains the base, so this job has nothing to synchronize, yet
-     * {@code origin} is still behind. Any other head is left alone: having the
-     * base's content does not show who made the commits that led to it.
-     *
-     * @param baseContentOnly whether {@code HEAD} has exactly the base's content
-     * @throws IOException          if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private void resumeUnpublished(boolean baseContentOnly) throws IOException, InterruptedException {
-        log("Already up to date with " + remoteBase + " in " + repoPath);
-        if (isRecordedSync() && isUnpublished()) {
-            this.syncCommit = head();
-            this.baseContentOnly = baseContentOnly;
-            log("The synchronization at " + syncCommit + " in " + repoPath + " was never published");
-        }
-    }
-
-    /**
      * Keeps {@code tip} reachable under
-     * {@code refs/flowtree/replaced/<taskId>/<branch>} before the branch moves
+     * {@link #REPLACED_REFS}{@code <taskId>/<branch>} before the branch moves
      * away from it. The move is refused when the ref cannot be written, so
      * nothing is discarded unrecorded.
      *
@@ -647,7 +638,7 @@ class BranchSynchronization implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     private void preserveTip(String tip) throws IOException, InterruptedException {
-        String ref = "refs/flowtree/replaced/" + job.getTaskId() + "/" + job.getTargetBranch();
+        String ref = REPLACED_REFS + job.getTaskId() + "/" + job.getTargetBranch();
         git().executeForResult("update-ref", ref, tip).requireSuccess();
         log("Recorded the previous tip of " + job.getTargetBranch() + " (" + tip + ") as " + ref);
     }
@@ -657,19 +648,31 @@ class BranchSynchronization implements ConsoleFeatures {
     /** Returns git operations bound to the repository, under the job's current identity. */
     private GitOperations git() { return job.gitOperations(repoPath); }
 
+    /**
+     * Returns git operations under which the commit made from {@code HEAD} and
+     * the base is the same one whenever it is made: it is dated by the newer of
+     * the two rather than by the clock. A job that repeats a synchronization an
+     * earlier one never published therefore arrives at the same head.
+     *
+     * @return git operations bound to the repository, with a fixed commit date
+     * @throws IOException          if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private GitOperations reproducibleGit() throws IOException, InterruptedException {
+        long newest = git().executeForStdout("show", "--no-patch", "--format=%ct", "HEAD", remoteBase)
+                .requireSuccess().output().lines().mapToLong(Long::parseLong).max().orElseThrow();
+        String date = "@" + newest + " +0000";
+        GitOperations git = git();
+        git.setEnvironmentVariable("GIT_AUTHOR_DATE", date);
+        git.setEnvironmentVariable("GIT_COMMITTER_DATE", date);
+        return git;
+    }
+
     /** Returns the comparison, by content, of the checked-out branch with its base. */
     private LeftoverBranch leftoverBranch() { return new LeftoverBranch(git(), repoPath, remoteBase); }
 
     /** Returns the remote-tracking name of the target branch. */
     private String remoteTarget() { return "origin/" + job.getTargetBranch(); }
-
-    /** Returns the local ref naming the last synchronization the harness made on the published target branch. */
-    private String syncRef() { return "refs/flowtree/synced/" + job.getTargetBranch(); }
-
-    /** Returns whether {@code HEAD} is the synchronization recorded under {@link #syncRef()}. */
-    private boolean isRecordedSync() throws IOException, InterruptedException {
-        return head().equals(git().revision(syncRef()));
-    }
 
     /** Returns the full hash of {@code HEAD}. */
     private String head() throws IOException, InterruptedException { return git().revision("HEAD"); }
