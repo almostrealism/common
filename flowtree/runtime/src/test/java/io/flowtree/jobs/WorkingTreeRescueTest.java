@@ -234,9 +234,8 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
     /**
      * A failed job with only a primary repository is told how to inspect and
      * accept its rescue branch, and is not told the dependent-repository story:
-     * the next job does not keep the primary checkout's local tip under
-     * {@code refs/flowtree/replaced/}, so no working-branch state or "no next
-     * step needed" sentence may be claimed for it.
+     * no working-branch state, {@code refs/flowtree/replaced/} ref or "no next
+     * step needed" sentence.
      */
     @Test(timeout = 120000)
     public void primaryRescueMessageOmitsDependentBranchState() throws Exception {
@@ -257,8 +256,7 @@ public class WorkingTreeRescueTest extends TestSuiteBase {
     /**
      * A repository whose rescue failed is described as keeping its work in its
      * checkout. Only a dependent repository is told the next job keeps its local
-     * tip under {@code refs/flowtree/replaced/}; the primary one's tip is never
-     * recorded there, so that claim may not be made for it.
+     * tip under {@code refs/flowtree/replaced/}.
      */
     @Test(timeout = 30000)
     public void unrescuedRepositoryClaimsReplacedRefOnlyForDependents() {
