@@ -29,7 +29,6 @@ import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightedBlock;
@@ -891,10 +890,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 												   int seqLen, Producer<PackedCollection> position,
 												   double epsilon) {
 		int dim = rmsAttWeight.getShape().length(0);
-		PackedCollection keyCache = new PackedCollection(shape(seqLen, dim));
-		PackedCollection valueCache = new PackedCollection(shape(seqLen, dim));
-		keyCache.clear();
-		valueCache.clear();
+		PackedCollection keyCache = keyValueCache(shape(seqLen, dim));
+		PackedCollection valueCache = keyValueCache(shape(seqLen, dim));
 		return attentionArguments(heads, kvHeads, rmsAttWeight, wk, wv, wq, wo,
 				seqLen, position, epsilon, keyCache, valueCache);
 	}
@@ -1528,7 +1525,7 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			PackedCollection toOut = attention.weight(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
 			PackedCollection toOutBias = attention.weight(shape(dim), b -> randnInit(b, 1.0 / hidden));
 			PackedCollection normWeight = attention.weight(shape(dim, rows, cols), w -> a(p(w.each()), c(1.0)));
-			PackedCollection normBias = attention.weight(shape(dim, rows, cols), b -> new OperationList());
+			PackedCollection normBias = attention.weight(shape(dim, rows, cols), b -> a(p(b.each()), c(0.0)));
 
 			args.put("batch", batchSize);
 			args.put("heads", heads);

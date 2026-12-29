@@ -16,6 +16,7 @@
 
 package org.almostrealism.stats;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -186,7 +187,7 @@ public class PrincipalComponents implements MatrixFeatures, Destroyable {
 			}
 		} catch (RuntimeException | Error e) {
 			// The caller never receives this object, so it releases what it owns here
-			destroy();
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		} finally {
 			if (start != null) start.destroy();

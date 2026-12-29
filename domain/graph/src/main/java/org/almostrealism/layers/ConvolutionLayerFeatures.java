@@ -18,8 +18,8 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
@@ -210,7 +210,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 
 	/**
 	 * Creates a dilated 1D convolution block: {@link #convolution1d(Producer, PackedCollection,
-	 * PackedCollection, int, int, int)} as a layer that owns its weights. A dilation of one is
+	 * PackedCollection, int, int, int)} as a layer over weights that belong to the caller. A dilation of one is
 	 * the ordinary convolution and is delegated to the existing
 	 * {@link #convolution1d(int, int, int, int, int, int, int, PackedCollection, PackedCollection,
 	 * ComputeRequirement...)} block.
@@ -908,7 +908,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 						   int kernelSize, int stride, int padding,
 						   PackedCollection weightG, PackedCollection weightV,
 						   PackedCollection bias, ComputeRequirement... requirements) {
-		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
+		return Try.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
 			ConvolutionWeights conv = new ConvolutionWeights(
 					block.weight(shape(outChannels, inChannels, kernelSize), w -> weightNorm(weightG, weightV, w)),
 					bias);
@@ -997,7 +997,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 									PackedCollection bias, ComputeRequirement... requirements) {
 		// For transposed conv, weight shape is (inChannels, outChannels, kernelSize)
 		// Normalize over outChannels * kernelSize per input channel
-		return Destroyable.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
+		return Try.initialize(new WeightedBlock(shape(batchSize, inChannels, seqLength)), block -> {
 			PackedCollection filters = block.weight(shape(inChannels, outChannels, kernelSize),
 					w -> weightNorm(weightG, weightV, w));
 			block.add(convTranspose1d(batchSize, inChannels, outChannels, seqLength, kernelSize, stride,

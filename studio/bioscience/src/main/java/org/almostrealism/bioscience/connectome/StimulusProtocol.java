@@ -16,6 +16,7 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
@@ -199,7 +200,7 @@ public class StimulusProtocol {
 	 * @throws IllegalStateException    if the network has been built or is already stimulated per replica
 	 */
 	public Draw stimulate(ConnectomeNetwork network) {
-		return Destroyable.initialize(new Draw(network.getConnectome(), network.getReplicas()), draw ->
+		return Try.initialize(new Draw(network.getConnectome(), network.getReplicas()), draw ->
 				network.stimulateReplicas(draw.neuronRates(), draw.neuronOnsets()));
 	}
 

@@ -363,10 +363,8 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 		Model model = new Model(tokenShape);
 
 		for (int i = 0; i < config.layerCount; i++) {
-			PackedCollection keyCache = new PackedCollection(shape(config.seqLen, config.dim));
-			PackedCollection valueCache = new PackedCollection(shape(config.seqLen, config.dim));
-			keyCache.clear();
-			valueCache.clear();
+			PackedCollection keyCache = keyValueCache(shape(config.seqLen, config.dim));
+			PackedCollection valueCache = keyValueCache(shape(config.seqLen, config.dim));
 			keyCaches.add(keyCache);
 			valueCaches.add(valueCache);
 

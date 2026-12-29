@@ -18,7 +18,7 @@ package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.ConvolutionWeights;
@@ -204,7 +204,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	private void addHalf(String half, int width, int[] stageWidths, int[] strides, StageBuilder stage,
 						 int outputWidth, ProjectionBuilder output) {
-		Destroyable.initialize(this, codec -> {
+		Try.initialize(this, codec -> {
 			codec.add(buildInputProjection(codec.getOutputShape(), width, half + ".layers.0"));
 			for (int i = 0; i < strides.length; i++) {
 				codec.add(stage.build(codec.getOutputShape(), stageWidths[i], strides[i],
@@ -294,10 +294,8 @@ public abstract class OobleckCodec extends SequentialBlock {
 		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_decoder_block", inputShape, (block, args) -> {
 			putSnake(args, "snake", prefix + ".layers.0");
 			String upPrefix = prefix + ".layers.1";
-			ConvolutionWeights up = ConvolutionWeights.transposed(block, stateDict, upPrefix);
-			args.put("up_weight", Shape.requireShape(upPrefix, up.getWeight(),
-					shape(channels, outChannels, stride)));
-			args.put("up_bias", up.getBias());
+			putConvolution(args, "up", upPrefix, ConvolutionWeights.transposed(block, stateDict, upPrefix),
+					shape(channels, outChannels, stride));
 			args.put("stride", stride);
 			putResidualUnits(block, args, outChannels, prefix, 2);
 		});
@@ -370,9 +368,24 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	private void putConvolution(WeightedBlock block, Map<String, Object> args, String name, String prefix,
 								int outChannels, int inChannels, int kernel) {
-		ConvolutionWeights conv = new ConvolutionWeights(block, stateDict, prefix);
-		args.put(name + "_weight", Shape.requireShape(prefix, conv.getWeight(),
-				shape(outChannels, inChannels, kernel)));
+		putConvolution(args, name, prefix, new ConvolutionWeights(block, stateDict, prefix),
+				shape(outChannels, inChannels, kernel));
+	}
+
+	/**
+	 * Binds the weight and bias of a convolution, or of a transposed one, as {@code <name>_weight}
+	 * and {@code <name>_bias}.
+	 *
+	 * @param args   the bindings to add to
+	 * @param name   the parameter name prefix
+	 * @param prefix weight key prefix of the convolution, which a rejection names
+	 * @param conv   the convolution's parameters
+	 * @param shape  the shape the weight must have
+	 * @throws IllegalArgumentException if the weight does not have the given shape
+	 */
+	private void putConvolution(Map<String, Object> args, String name, String prefix,
+								ConvolutionWeights conv, TraversalPolicy shape) {
+		args.put(name + "_weight", Shape.requireShape(prefix, conv.getWeight(), shape));
 		args.put(name + "_bias", conv.getBias());
 	}
 

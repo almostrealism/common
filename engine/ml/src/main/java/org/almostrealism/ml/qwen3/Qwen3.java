@@ -362,10 +362,8 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		this.position = new PackedCollection(1);
 
 		try {
-			this.keyCaches = new PackedCollection(config.keyValueCacheShape());
-			this.valueCaches = new PackedCollection(config.keyValueCacheShape());
-			keyCaches.clear();
-			valueCaches.clear();
+			this.keyCaches = keyValueCache(config.keyValueCacheShape());
+			this.valueCaches = keyValueCache(config.keyValueCacheShape());
 
 			Map<String, Object> args = new HashMap<>();
 			args.put("settings", config.toPdslSettings());

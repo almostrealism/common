@@ -18,7 +18,7 @@ package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
@@ -288,7 +288,7 @@ public class PdslLoader {
 	 */
 	public Block buildLayer(PdslNode.Program program, String layerName, TraversalPolicy inputShape,
 							BiConsumer<WeightedBlock, Map<String, Object>> bindings) {
-		return Destroyable.initialize(new WeightedBlock(inputShape), block -> {
+		return Try.initialize(new WeightedBlock(inputShape), block -> {
 			Map<String, Object> args = new HashMap<>();
 			bindings.accept(block, args);
 			block.add(buildLayer(program, layerName, inputShape, args));

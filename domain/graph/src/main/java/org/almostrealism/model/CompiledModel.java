@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.streams.Semaphore;
@@ -38,6 +39,7 @@ import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -501,10 +503,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {
-			if (memorySharing != null) memorySharing.destroy();
-			if (retainedMemory != null) retainedMemory.destroy();
-			Destroyable.destroy(output);
-			Destroyable.destroy(gradOut);
+			List<Destroyable> partial = Arrays.asList(memorySharing, retainedMemory, output, gradOut);
+			partial.forEach(created -> Try.runAfterFailure(e, () -> Destroyable.destroy(created)));
 			throw e;
 		} finally {
 			lastForward.setReceptor(existingReceptor);

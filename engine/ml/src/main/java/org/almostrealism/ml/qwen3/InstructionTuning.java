@@ -243,7 +243,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                                  positions, or the captioner refuses one of its clips
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
-		return Destroyable.initialize(new InstructionCache(), cache -> {
+		return Try.initialize(new InstructionCache(), cache -> {
 			for (InstructionExample example : examples) {
 				try {
 					append(cache, example);
@@ -285,7 +285,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 				lower.getInputShape(), labelTargets.getShape(), labelVerdicts.getShape());
 		List<PackedCollection> encodings = captioner.encode(example.getClips());
 		try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
-			Destroyable.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
+			Try.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
 				PackedCollection hidden = cached.get(0);
 				PackedCollection targets = cached.get(1);
 				PackedCollection verdict = cached.get(2);

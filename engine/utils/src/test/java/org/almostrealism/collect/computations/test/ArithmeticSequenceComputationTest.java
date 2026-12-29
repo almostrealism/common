@@ -32,6 +32,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -569,6 +570,32 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase implements 
 		PackedCollectionRepeat repeated = new PackedCollectionRepeat(repeat, table.traverse(0));
 		Assert.assertTrue(repeated.isConstant());
 		Assert.assertTrue(repeated.isIsolationTarget(ProcessContext.base()));
+	}
+
+	/**
+	 * Being constant and being worth storing are different properties. A sequence, a fill and a
+	 * zeros are constant but not materializable, the sine of a sequence is both, and a value read
+	 * from a caller's collection is neither, since only a constant can be materializable.
+	 */
+	@Test(timeout = 30000)
+	public void materializableIsNarrowerThanConstant() {
+		int size = 8;
+		List<CollectionProducer> cheap = List.of(integers(0, size), c(2.0), zeros(shape(size)));
+
+		for (CollectionProducer producer : cheap) {
+			Assert.assertTrue(producer.isConstant());
+			Assert.assertFalse(producer.isMaterializableConstant());
+		}
+
+		CollectionProducer table = sin(integers(0, size));
+		Assert.assertTrue(table.isConstant());
+		Assert.assertTrue(table.isMaterializableConstant());
+
+		try (PackedCollection values = new PackedCollection(shape(size))) {
+			CollectionProducer variable = sin(cp(values));
+			Assert.assertFalse(variable.isConstant());
+			Assert.assertFalse(variable.isMaterializableConstant());
+		}
 	}
 
 	/**

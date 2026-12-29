@@ -18,12 +18,11 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
@@ -220,13 +219,13 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @return MLP block for timestep embedding projection, which owns its weights
 	 */
 	default Block timestepEmbeddings(int inputCount, int timeLen, int outLen) {
-		return Destroyable.initialize(new WeightedBlock(shape(inputCount)), mlp -> {
+		return Try.initialize(new WeightedBlock(shape(inputCount)), mlp -> {
 			// As dense(int, int) does, the block's setup draws the weights from a scaled random normal
 			// (randn / inputSize) and the biases start from zero; the silu_mlp asset defines the structure.
 			PackedCollection weightIn = mlp.weight(shape(timeLen, inputCount), w -> randnInit(w, 1.0 / inputCount));
-			PackedCollection biasIn = mlp.weight(shape(timeLen), b -> new OperationList());
+			PackedCollection biasIn = mlp.weight(shape(timeLen), b -> a(p(b.each()), c(0.0)));
 			PackedCollection weightOut = mlp.weight(shape(outLen, timeLen), w -> randnInit(w, 1.0 / timeLen));
-			PackedCollection biasOut = mlp.weight(shape(outLen), b -> new OperationList());
+			PackedCollection biasOut = mlp.weight(shape(outLen), b -> a(p(b.each()), c(0.0)));
 
 			mlp.add(siluMlp(shape(inputCount), weightIn, biasIn, weightOut, biasOut));
 		});
@@ -369,7 +368,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 */
 	private Block resamplingStage(String layer, TraversalPolicy inputShape,
 								  int convChannels, int outChannels, int kernel) {
-		return Destroyable.initialize(new WeightedBlock(inputShape), stage -> {
+		return Try.initialize(new WeightedBlock(inputShape), stage -> {
 			double scale = 1.0 / (convChannels * kernel * kernel);
 			PackedCollection weight = stage.weight(shape(outChannels, convChannels, kernel, kernel),
 					w -> randnInit(w, scale));

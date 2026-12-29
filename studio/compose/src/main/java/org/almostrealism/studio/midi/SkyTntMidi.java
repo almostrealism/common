@@ -109,11 +109,11 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
  * a step computes is compiled before the first step, with the token IDs as an argument, so
  * generation compiles nothing per token: the transformers and embeddings when the model is built,
- * and the filter of the logits, which is built for one top-k limit, when a generation starts, as
- * are the flags of the tokens that the event and track filters permit, computed once. The
- * validity mask and the top-k limit are applied on the device. A greedy token is selected there
- * too, and only its ID is read back; at a positive temperature the logits are read back once per
- * token, which is then drawn on the host.</p>
+ * and the filter of the logits, which is built for one top-k limit and one set of event and track
+ * filters, when a generation starts. The validity mask, those filters and the top-k limit are
+ * applied on the device. A greedy token is selected there too, and only its ID is read back; at a
+ * positive temperature the logits are read back once per token, which is then drawn on the
+ * host.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
@@ -283,7 +283,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			throws IOException {
 		this(config, random);
 		this.loadedWeights = new StateDictionary(weightsDirectory);
-		Destroyable.initialize(this, model -> model.build(loadedWeights));
+		Try.initialize(this, model -> model.build(loadedWeights));
 	}
 
 	/**
@@ -300,7 +300,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	 */
 	public SkyTntMidi(SkyTntConfig config, StateDictionary weights, Random random) {
 		this(config, random);
-		Destroyable.initialize(this, model -> model.build(weights));
+		Try.initialize(this, model -> model.build(weights));
 	}
 
 	/**
@@ -328,10 +328,10 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		this.netInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.netTokenInput = new PackedCollection(shape(1, config.hiddenSize));
 		this.permittedLogits = new PackedCollection(config.vocabSize);
-		this.netKeyCaches = keyValueCaches(config.netLayers);
-		this.netValueCaches = keyValueCaches(config.netLayers);
-		this.netTokenKeyCaches = keyValueCaches(config.netTokenLayers);
-		this.netTokenValueCaches = keyValueCaches(config.netTokenLayers);
+		this.netKeyCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
+		this.netValueCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
+		this.netTokenKeyCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
+		this.netTokenValueCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
@@ -541,7 +541,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 			super(netPosition, temperature);
 			this.allowedTrackTokens = allowedTrackTokens;
 			this.disablePatchChange = disablePatchChange;
-			Destroyable.initialize(this, generator ->
+			Try.initialize(this, generator ->
 					generator.logitsFilter = logitsFilter(topK, generator.excludedTokens()));
 		}
 
@@ -809,19 +809,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	// -----------------------------------------------------------------------
 
 	/**
-	 * Allocates the zero-filled key or value caches of a transformer of {@code layers} layers,
-	 * shaped by {@link SkyTntConfig#keyValueCacheShape}.
-	 *
-	 * @param layers the number of layers of the transformer
-	 * @return the caches, which the caller owns
-	 */
-	private PackedCollection keyValueCaches(int layers) {
-		PackedCollection caches = new PackedCollection(config.keyValueCacheShape(layers));
-		caches.clear();
-		return caches;
-	}
-
-	/**
 	 * Build a LLaMA-style transformer, for the caller to compile, using PDSL block definitions.
 	 *
 	 * <p>Each block is assembled via {@link PdslLoader#buildLayer} with layer-specific
@@ -882,7 +869,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		Shape.requireShape("keyCaches", keyCaches, cacheShape.prependDimension(numLayers));
 		Shape.requireShape("valueCaches", valueCaches, cacheShape.prependDimension(numLayers));
 
-		return Destroyable.initialize(new Model(inputShape), model -> {
+		return Try.initialize(new Model(inputShape), model -> {
 			for (int i = 0; i < numLayers; i++) {
 				String layerKey = prefix + ".layers." + i;
 

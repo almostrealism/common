@@ -17,6 +17,7 @@
 package org.almostrealism.bioscience.connectome;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
@@ -312,12 +313,7 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 			this.block = stepBlock(synapseWeight, delaySteps, count);
 		} catch (RuntimeException | Error e) {
-			try {
-				destroy();
-			} catch (RuntimeException | Error releaseFailure) {
-				e.addSuppressed(releaseFailure);
-			}
-
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		}
 	}

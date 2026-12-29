@@ -411,7 +411,8 @@ public class ReshapeProducer
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>A reshape computes nothing, so the answer is that of the producer it reshapes.</p>
+	 * <p>A reshape computes nothing, so the answer is that of the producer it reshapes. As for that
+	 * producer, {@code false} does not mean the reshape is not {@link #isConstant() constant}.</p>
 	 */
 	@Override
 	public boolean isMaterializableConstant() {

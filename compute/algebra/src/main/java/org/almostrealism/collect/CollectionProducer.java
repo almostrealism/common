@@ -167,18 +167,43 @@ public interface CollectionProducer extends
 		MatrixFeatures {
 
 	/**
-	 * Indicates whether this producer is a {@link #isConstant() constant} whose value is worth
-	 * evaluating once into a buffer when it is large, so that consumers read the buffer instead of
-	 * inlining the closed-form expression per element.
+	 * Indicates whether the value of this producer, once it is large, should be computed one time
+	 * into a buffer that its consumers read, instead of being recomputed from the index by each
+	 * consumer for each element it reads.
 	 *
-	 * <p>Producers whose expression is already trivial to inline everywhere (a uniform fill such as
-	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
-	 * that value is never cheaper to read than the value itself. A bare arithmetic sequence opts
-	 * out as well, so that its integer values are never rounded by a buffer's precision, and a
-	 * projection or reshape of any of these answers as its input does, as does a comparison all of
-	 * whose inputs are such constants. A producer that is
-	 * {@link Algebraic#isZero(Object) zero} (for example a repeat of a zeros) is never
-	 * materializable, because isolating it would isolate the zeros it is built on.</p>
+	 * <p><b>How this differs from {@link #isConstant()}.</b> The two methods answer different
+	 * questions. {@link #isConstant()} states a <em>fact about the value</em>: it depends on no
+	 * runtime input, so every evaluation gives the same result. This method makes a <em>judgement
+	 * of cost</em> about a value already known to be constant: whether a stored copy is better than
+	 * the formula. It is therefore never {@code true} for a producer that is not constant, but it
+	 * is {@code false} for some that are:</p>
+	 * <ul>
+	 *   <li><b>Not constant</b> (this is {@code false} too): the value can change between
+	 *       evaluations, so a stored copy could be out of date.</li>
+	 *   <li><b>Constant and materializable:</b> the formula costs more than a memory read, as the
+	 *       sine of a sequence, {@code sin(integers(0, n))}, does. A large instance is computed
+	 *       once.</li>
+	 *   <li><b>Constant but not materializable:</b> the formula is as cheap as a memory read, or
+	 *       cheaper, so a buffer would only use memory. A uniform fill such as {@code zeros(shape)}
+	 *       or a repeated {@code c(2.0)}, and the sequence {@code integers(0, n)}, are of this
+	 *       kind.</li>
+	 * </ul>
+	 *
+	 * <p>In the last case, where the two methods disagree, the value is no less constant, and
+	 * everything that relies on {@link #isConstant()} still applies: it may be folded into the
+	 * operation that uses it, and a compiled operation that receives it as an argument evaluates
+	 * it once and keeps the result. The only thing the {@code false} answer changes is
+	 * {@link Process#optimize() optimization}: the producer is not made an isolation target
+	 * <em>because of its size</em>, and remains an expression inside the kernel that reads it.
+	 * Deciding that from {@link #isConstant()} alone would allocate a buffer for every large fill
+	 * of zeros.</p>
+	 *
+	 * <p>The default is {@code true} for every constant that is not
+	 * {@link Algebraic#isZero(Object) zero}; isolating a zero (for example a repeat of a zeros)
+	 * would isolate the zeros it is built on. A producer whose own formula is trivial overrides this
+	 * to return {@code false}. A producer that only selects from its inputs (a projection, a
+	 * reshape, a comparison) is as cheap as they are, so it answers from what its inputs answer;
+	 * this method is public so that it can ask them.</p>
 	 *
 	 * <p>Known limitation: a large composite built on an arithmetic sequence (for example
 	 * {@code integers(0, n).multiply(2)}) is still materializable, so when its buffer is single
@@ -186,8 +211,8 @@ public interface CollectionProducer extends
 	 * would also stop real-valued tables derived from {@code integers()} from isolating, which
 	 * is what the rule exists for; telling the two apart is a separate design decision.</p>
 	 *
-	 * @return {@code true} if a large instance should be isolated during
-	 *         {@link Process#optimize() optimization}
+	 * @return {@code true} if this producer is constant and a large instance of it should be
+	 *         isolated during {@link Process#optimize() optimization}
 	 */
 	default boolean isMaterializableConstant() {
 		return isConstant() && !Algebraic.isZero(this);

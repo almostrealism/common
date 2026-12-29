@@ -544,7 +544,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private List<Model> features(List<PackedCollection> waveforms) {
 		List<Model> features = new ArrayList<>();
-		Destroyable.initialize(waveforms.size(),
+		Try.initialize(waveforms.size(),
 				i -> features(waveforms.get(i).getShape().getTotalSize()), features::addAll);
 		return features;
 	}
@@ -560,7 +560,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private List<PackedCollection> encode(List<PackedCollection> waveforms, List<Model> features) {
 		List<PackedCollection> encoded = new ArrayList<>();
-		Destroyable.initialize(waveforms.size(),
+		Try.initialize(waveforms.size(),
 				i -> encode(waveforms.get(i), features.get(i)), encoded::addAll);
 		return encoded;
 	}
@@ -582,7 +582,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			 CompiledModel compiledEncoder = encoder.compile(false)) {
 			PackedCollection input = compiledFeatures.forward(waveform.reshape(shape(samples)));
 			PackedCollection output = compiledEncoder.forward(input);
-			return Destroyable.initialize(new PackedCollection(output.getShape()),
+			return Try.initialize(new PackedCollection(output.getShape()),
 					copy -> copy.setFrom(0, output));
 		}
 	}

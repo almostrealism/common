@@ -202,7 +202,9 @@ public class IndexProjectionProducerComputation
 	 * is a constant that is trivial to inline everywhere (an arithmetic sequence or a uniform
 	 * fill), so is the projection: a large repeat of a sequence stays an expression of the index
 	 * instead of becoming a buffer the size of the repeat. A projection that reads further inputs
-	 * to choose the element is judged by the general rule.</p>
+	 * to choose the element is judged by the general rule. The projection is still
+	 * {@link #isConstant() constant} when this returns {@code false} for that reason: its values
+	 * never change, but recomputing them is as cheap as reading them.</p>
 	 */
 	@Override
 	public boolean isMaterializableConstant() {

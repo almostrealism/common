@@ -18,7 +18,7 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -167,7 +167,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @param factory a function that creates the block given the current output shape
 	 */
 	public <T extends Block> void add(Function<TraversalPolicy, T> factory) {
-		Destroyable.initialize(factory.apply(getOutputShape()), block -> add(block));
+		Try.initialize(factory.apply(getOutputShape()), block -> add(block));
 	}
 
 	/**

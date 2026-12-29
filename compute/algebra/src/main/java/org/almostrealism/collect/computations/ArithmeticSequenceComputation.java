@@ -249,12 +249,20 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	public boolean isFixedCount() { return fixedCount; }
 
 	/**
-	 * An arithmetic sequence is a closed-form function of the kernel index, so inlining it is
-	 * never more expensive than reading a materialized buffer of it. Materializing it would also
-	 * round every element to the buffer's precision: past {@code 2^24} a single-precision buffer
-	 * can no longer hold each index exactly, and a consumer such as {@code integers(0, n).mod(k)}
-	 * would compute its result from the rounded values instead of the exact index. A large
-	 * sequence is therefore never isolated for its size.
+	 * Returns {@code false} although a sequence is always {@link #isConstant() constant}. The two
+	 * answers do not conflict: its values never change, which is what {@link #isConstant()}
+	 * reports, but storing them in a buffer is never worthwhile, which is what this method
+	 * reports (see {@link CollectionProducer#isMaterializableConstant()}).
+	 *
+	 * <p>There are two reasons not to store them. Each value is {@code initial + rate * index}, so
+	 * computing it costs no more than reading it from memory. A buffer would also round every value
+	 * to its own precision: past {@code 2^24} a single-precision buffer can no longer hold each
+	 * index exactly, and a consumer such as {@code integers(0, n).mod(k)} would compute its result
+	 * from the rounded values instead of the exact index.</p>
+	 *
+	 * <p>The effect is that a sequence of any length stays an expression in the kernel that reads
+	 * it, and is never isolated for its size. It is still treated as a constant everywhere
+	 * else.</p>
 	 *
 	 * @return Always {@code false}
 	 */

@@ -17,6 +17,7 @@
 package org.almostrealism.ml.llama2;
 
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
@@ -188,7 +189,7 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		}
 
 		profile = new OperationProfile();
-		Destroyable.initialize(this, llama -> llama.model = llama.model(profile));
+		Try.initialize(this, llama -> llama.model = llama.model(profile));
 	}
 
 	/**
@@ -229,10 +230,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
 		position = new PackedCollection(1);
-		keyCaches = new PackedCollection(config.keyValueCacheShape());
-		valueCaches = new PackedCollection(config.keyValueCacheShape());
-		keyCaches.clear();
-		valueCaches.clear();
+		keyCaches = keyValueCache(config.keyValueCacheShape());
+		valueCaches = keyValueCache(config.keyValueCacheShape());
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());

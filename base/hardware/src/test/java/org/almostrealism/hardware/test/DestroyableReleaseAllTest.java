@@ -28,7 +28,8 @@ import java.util.List;
 /**
  * Validates {@link Try#runAll(Iterable)}: every release action runs even when earlier
  * ones fail, and the first failure is rethrown with the later ones attached as suppressed. Also
- * validates {@link Destroyable#runOnce(Runnable)}, which destroys a one-shot operation after it runs.
+ * validates {@link Destroyable#runOnce(Runnable)}, which destroys a one-shot operation after it runs,
+ * and {@link Try#initialize}, which destroys what it could not complete.
  *
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module.</p>
@@ -210,13 +211,13 @@ public class DestroyableReleaseAllTest {
 		Assert.assertEquals(List.of("run", "destroy"), events);
 	}
 
-	/** {@link Destroyable#initialize} returns the object it completed, and leaves it alive. */
+	/** {@link Try#initialize} returns the object it completed, and leaves it alive. */
 	@Test(timeout = 10000)
 	public void initializeReturnsTheCompletedTarget() {
 		List<String> events = new ArrayList<>();
 		OneShot target = new OneShot(events, null);
 
-		Assert.assertSame(target, Destroyable.initialize(target, OneShot::run));
+		Assert.assertSame(target, Try.initialize(target, OneShot::run));
 		Assert.assertEquals(List.of("run"), events);
 	}
 
@@ -231,7 +232,7 @@ public class DestroyableReleaseAllTest {
 		IllegalArgumentException destroyFailure = new IllegalArgumentException("destroy failed");
 
 		try {
-			Destroyable.initialize(new OneShot(events, failure, destroyFailure), OneShot::run);
+			Try.initialize(new OneShot(events, failure, destroyFailure), OneShot::run);
 			Assert.fail("The initialization failure must propagate");
 		} catch (IllegalStateException e) {
 			Assert.assertSame(failure, e);
@@ -247,7 +248,7 @@ public class DestroyableReleaseAllTest {
 		List<String> events = new ArrayList<>();
 		List<OneShot> placed = new ArrayList<>();
 
-		Destroyable.<OneShot>initialize(3, index -> new OneShot(events, null), placed::addAll);
+		Try.<OneShot>initialize(3, index -> new OneShot(events, null), placed::addAll);
 
 		Assert.assertEquals(3, placed.size());
 		Assert.assertEquals(List.of(), events);
@@ -264,7 +265,7 @@ public class DestroyableReleaseAllTest {
 		List<OneShot> placed = new ArrayList<>();
 
 		try {
-			Destroyable.<OneShot>initialize(3, index -> {
+			Try.<OneShot>initialize(3, index -> {
 				if (index == 2) throw failure;
 				return new OneShot(events, null);
 			}, placed::addAll);
@@ -288,7 +289,7 @@ public class DestroyableReleaseAllTest {
 		IllegalArgumentException destroyFailure = new IllegalArgumentException("destroy failed");
 
 		try {
-			Destroyable.<OneShot>initialize(2, index -> new OneShot(events, null, destroyFailure),
+			Try.<OneShot>initialize(2, index -> new OneShot(events, null, destroyFailure),
 					parts -> { throw failure; });
 			Assert.fail("The placement failure must propagate");
 		} catch (IllegalStateException e) {

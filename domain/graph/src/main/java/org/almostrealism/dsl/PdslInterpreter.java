@@ -19,7 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.io.Console;
@@ -357,7 +357,7 @@ public class PdslInterpreter {
 	 */
 	private Block buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
 							 Map<String, Object> args, PdslProgramScope programScope) {
-		return Destroyable.initialize(new SequentialBlock(inputShape), block -> {
+		return Try.initialize(new SequentialBlock(inputShape), block -> {
 			PdslEnvironment env = new PdslEnvironment(programScope);
 			for (PdslNode.Parameter param : def.getParameters()) {
 				Object value = args.get(param.getName());
@@ -433,7 +433,7 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Model '" + name + "' not found");
 		}
-		return Destroyable.initialize(new Model(inputShape), model -> {
+		return Try.initialize(new Model(inputShape), model -> {
 			PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
@@ -882,14 +882,14 @@ public class PdslInterpreter {
 									   IntFunction<Object> member) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		IntFunction<Block> slotBody = slot ->
-				Destroyable.initialize(new SequentialBlock(inputShape), body -> {
+				Try.initialize(new SequentialBlock(inputShape), body -> {
 					PdslEnvironment slotEnv = new PdslEnvironment(env);
 					slotEnv.set(mixture.getName(), member.apply(slot));
 					interpretBody(mixture.getBody(), body, slotEnv);
 					body.add(routing.gate(body.getOutputShape(), slot));
 				});
-		Destroyable.initialize(routing, stage ->
-				Destroyable.<Block>initialize(stage.getSlots(), slotBody, slots -> {
+		Try.initialize(routing, stage ->
+				Try.<Block>initialize(stage.getSlots(), slotBody, slots -> {
 					block.add(stage);
 					block.accum(slots);
 				}));
@@ -948,10 +948,10 @@ public class PdslInterpreter {
 				&& accumStmt.getBody().get(0) instanceof PdslNode.ExpressionStatement) {
 			PdslNode.Expression expr =
 					((PdslNode.ExpressionStatement) accumStmt.getBody().get(0)).getExpression();
-			Destroyable.initialize(stage(expr, env).apply(block.getOutputShape()),
+			Try.initialize(stage(expr, env).apply(block.getOutputShape()),
 					accumBlock -> block.accum(accumBlock));
 		} else {
-			Destroyable.initialize(new SequentialBlock(block.getOutputShape()), subBlock -> {
+			Try.initialize(new SequentialBlock(block.getOutputShape()), subBlock -> {
 				interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env));
 				block.accum(subBlock);
 			});
@@ -970,7 +970,7 @@ public class PdslInterpreter {
 								  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy shape = block.getOutputShape();
 		List<PdslNode.Expression> factors = List.of(prodStmt.getLeft(), prodStmt.getRight());
-		Destroyable.<Block>initialize(factors.size(), i -> stage(factors.get(i), env).apply(shape),
+		Try.<Block>initialize(factors.size(), i -> stage(factors.get(i), env).apply(shape),
 				parts -> block.product(parts.get(0), parts.get(1)));
 	}
 
@@ -985,7 +985,7 @@ public class PdslInterpreter {
 		if (branches.isEmpty()) {
 			throw new PdslParseException("accum_blocks requires at least one branch body");
 		}
-		Destroyable.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
+		Try.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
 				parts -> block.accum(parts));
 	}
 
@@ -997,7 +997,7 @@ public class PdslInterpreter {
 										SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		List<PdslNode.Expression> branches = concatStmt.getBlocks();
-		Destroyable.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
+		Try.<Block>initialize(branches.size(), i -> stage(branches.get(i), env).apply(inputShape),
 				parts -> block.concat(parts));
 	}
 
@@ -1323,7 +1323,7 @@ public class PdslInterpreter {
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
-				Destroyable.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)), bankBlock -> {
+				Try.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)), bankBlock -> {
 					interpretBody(stmt.getBody(), bankBlock, bankEnv);
 					block.add(bankBlock);
 				});
@@ -1344,11 +1344,11 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
-		Destroyable.<Block>initialize(channels, i -> Destroyable.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
+		Try.<Block>initialize(channels, i -> Try.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
 			interpretBody(stmt.getBody(), channelBlock, channelEnv);
-		}), channelBlocks -> Destroyable.initialize(
+		}), channelBlocks -> Try.initialize(
 				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize), block::add));
 	}
 
@@ -1432,7 +1432,7 @@ public class PdslInterpreter {
 	private Function<TraversalPolicy, Block> stage(PdslNode.Expression expr, PdslEnvironment env) {
 		if (expr instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inline = (PdslNode.InlineBlock) expr;
-			return shape -> Destroyable.initialize(new SequentialBlock(shape),
+			return shape -> Try.initialize(new SequentialBlock(shape),
 					subBlock -> interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env)));
 		}
 
