@@ -199,6 +199,31 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
+	 * A long run of repeating terms followed by one more irregular term than may be left out is not
+	 * a repetition, and is rejected without examining the run again for every period. Examining it
+	 * again took several seconds for these 16384 terms, and the search now takes a small fraction of
+	 * one, which the timeout tells apart. With exactly as many irregular terms as may be left out,
+	 * the run is found from its first term and every term is reproduced. The positions are offset by
+	 * one, so that the first is a sum like the others rather than the bare position.
+	 */
+	@Test(timeout = 5000)
+	public void runFollowedByTooManyOtherTerms() {
+		int run = 16384 - MAX_OTHER - 1;
+		List<Expression<?>> rejected = terms(run, i -> element(i + 1));
+		rejected.addAll(terms(MAX_OTHER + 1, i -> element(i * i + 7).multiply(new DoubleConstant(i + 0.3))));
+		assertTrue(RepeatingTerms.of(rejected, MAX_OTHER).isEmpty());
+
+		List<Expression<?>> accepted = terms(run, i -> element(i + 1));
+		accepted.addAll(terms(MAX_OTHER - run % RepeatingTerms.EXTENDED_GROUP_TERMS, i ->
+				element(i * i + 7).multiply(new DoubleConstant(i + 0.3))));
+		RepeatingTerms repeating = RepeatingTerms.of(accepted, MAX_OTHER).orElseThrow();
+		assertTrue(repeating.getLeading().isEmpty());
+		assertEquals(accepted.size() - run + run % RepeatingTerms.EXTENDED_GROUP_TERMS,
+				repeating.getTrailing().size());
+		assertReproduces(accepted, repeating);
+	}
+
+	/**
 	 * Positions that advance by a long constant repeat as positions that advance by an integer
 	 * constant do, and every occurrence of the group is the terms it stands for.
 	 */
