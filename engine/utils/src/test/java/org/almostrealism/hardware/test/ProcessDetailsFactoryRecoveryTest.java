@@ -375,6 +375,90 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		}
 	}
 
+	/**
+	 * A constant whose evaluable provides a destination and evaluates into a view of it is
+	 * recorded together with that destination, so that releasing the constants destroys the
+	 * destination as well as the view. Destroying the view alone would leave the destination
+	 * allocated, and a release while an invocation reads the view must keep both.
+	 */
+	@Test(timeout = 120000)
+	public void releaseDestroysDestinationBehindConstantView() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<Bytes> destinations = new ArrayList<>();
+		List<MemoryData> views = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+		List<AcceleratedProcessDetails> details = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							return evaluable.evaluate(args);
+						}
+
+						@Override
+						public Multiple<Multiple<V>> createDestinationFor(Object... args) {
+							MemoryData source = (MemoryData) evaluable.evaluate(args);
+							Bytes destination = new Bytes(source.getMemLength(), source.getAtomicMemLength());
+							destination.setFrom(0, source);
+							destinations.add(destination);
+							return (Multiple<Multiple<V>>) (Multiple<?>) destination;
+						}
+
+						@Override
+						public Evaluable<Multiple<V>> into(Object destination) {
+							return args -> {
+								Bytes view = ((Bytes) destination).range(0, ((Bytes) destination).getMemLength());
+								views.add(view);
+								return (Multiple<V>) view;
+							};
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertTrue("the operation reads no argument through its evaluator", !views.isEmpty());
+			assertEquals(destinations.size(), views.size());
+
+			details.add(factory.construct());
+			factory.releaseConstants();
+			destinations.forEach(destination -> Assert.assertFalse(
+					"a destination read through a view by an invocation in flight was destroyed",
+					destination.isDestroyed()));
+
+			details.forEach(AcceleratedProcessDetails::destroy);
+			details.clear();
+			destinations.forEach(destination -> assertTrue(
+					"the destination behind a released constant must be destroyed", destination.isDestroyed()));
+			views.forEach(view -> assertTrue("a released constant must be destroyed", view.isDestroyed()));
+		} finally {
+			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			factory.releaseConstants();
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
 	/** A copy of an evaluated constant whose destruction frees its memory and may then fail. */
 	private static final class ConstantCopy extends Bytes {
 		/** The message of the failure a failing destroy reports. */
