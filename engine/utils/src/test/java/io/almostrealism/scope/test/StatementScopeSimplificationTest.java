@@ -290,7 +290,7 @@ public class StatementScopeSimplificationTest extends TestSuiteBase {
 
 	/**
 	 * A statement that simplifies into a scope of two assignments, named from the name it is
-	 * given, or into itself when it is told not to.
+	 * given.
 	 */
 	private static class ExpandingStatement implements Statement<KernelStructure<?>> {
 		/** The prefix of the names the scope assigns. */
