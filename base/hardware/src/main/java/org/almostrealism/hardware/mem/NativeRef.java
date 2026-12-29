@@ -58,8 +58,8 @@ import java.lang.ref.ReferenceQueue;
  * <pre>{@code
  * public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
  *     // The parent creates and tracks a NativeRef for the block returned here
- *     protected CLMemory createMemory(int size) {
- *         return new CLMemory(this, clCreateBuffer(...), getAllocationSize(size));
+ *     protected CLMemory createMemory(int size, long bytes) {
+ *         return new CLMemory(this, clCreateBuffer(...), bytes);
  *     }
  *
  *     // The parent calls this once the block is released, or found unreachable

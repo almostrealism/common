@@ -80,7 +80,8 @@ public class HardwareMemoryProviderAccountingTest {
 
 	/**
 	 * A refused block that the backend fails to free is still allocated, so it stays tracked and
-	 * counted at the size it has, until the collector finds it and freeing it succeeds.
+	 * counted at the size it has, until the collector finds it and freeing it succeeds. The
+	 * failure to free it is attached to the refusal the caller receives.
 	 */
 	@Test(timeout = 60000)
 	public void refusedBlockThatCannotBeFreedIsReleasedLater() throws InterruptedException {
@@ -92,7 +93,10 @@ public class HardwareMemoryProviderAccountingTest {
 			throw new IllegalStateException("simulated");
 		};
 
-		Assert.assertThrows(IllegalStateException.class, () -> provider.allocate(400));
+		IllegalStateException refusal =
+				Assert.assertThrows(IllegalStateException.class, () -> provider.allocate(400));
+		Assert.assertEquals(1, refusal.getSuppressed().length);
+		Assert.assertEquals("simulated", refusal.getSuppressed()[0].getMessage());
 
 		while (provider.freed.get() == 0 || provider.getAllocatedCount() != 0) {
 			System.gc();

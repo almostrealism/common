@@ -295,16 +295,19 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	 * @param sharedLocation Shared memory path, or null for private allocation
 	 * @return New {@link NativeBuffer} wrapping a typed direct buffer
 	 * @throws HardwareException If the provider's precision is not supported
+	 * @throws ArithmeticException if the buffer would exceed {@link Integer#MAX_VALUE} bytes
 	 */
 	public static NativeBuffer create(NativeMemoryProvider provider, int len, String sharedLocation) {
+		int bytes = Math.multiplyExact(len, provider.getNumberSize());
+
 		if (provider.getPrecision() == Precision.FP16) {
-			ByteBuffer bufferByte = buffer(provider, len * 2, sharedLocation);
+			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
 			return new NativeBuffer(provider, bufferByte, bufferByte.asShortBuffer(), sharedLocation);
 		} else if (provider.getPrecision() == Precision.FP32) {
-			ByteBuffer bufferByte = buffer(provider, len * 4, sharedLocation);
+			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
 			return new NativeBuffer(provider, bufferByte, bufferByte.asFloatBuffer(), sharedLocation);
 		} else if (provider.getPrecision() == Precision.FP64) {
-			ByteBuffer bufferByte = buffer(provider, len * 8, sharedLocation);
+			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
 			return new NativeBuffer(provider, bufferByte, bufferByte.asDoubleBuffer(), sharedLocation);
 		} else {
 			throw new HardwareException("Unsupported precision");

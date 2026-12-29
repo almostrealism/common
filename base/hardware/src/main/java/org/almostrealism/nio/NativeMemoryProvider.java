@@ -122,7 +122,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	/** Registered custom writers for adapting foreign memory types. */
 	private static final Map<Class, NativeBufferWriter> writeAdapters = new HashMap<>();
 
-	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int)}. */
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int, long)}. */
 	public static long largeAllocationSize = 20L * 1024 * 1024;
 
 	/** Timing metric tracking native memory I/O operations. */
@@ -191,8 +191,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	private final AtomicLong releasedDirectBytes = new AtomicLong();
 
 	/**
-	 * Whether a thread is already requesting a direct collection, so that no second thread joins
-	 * an in-flight collection pass while clearing its own released bytes (see
+	 * Whether a thread is already requesting a direct collection, so that other allocating
+	 * threads proceed instead of each waiting for a collection of its own (see
 	 * {@link #collectReleasedDirectMemory()}).
 	 */
 	private final AtomicBoolean directCollecting = new AtomicBoolean();
@@ -372,17 +372,18 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * the buffer is created, so that a failure to compile it cannot leave behind a buffer, and
 	 * its shared-memory mapping, with no address to be tracked by.</p>
 	 *
-	 * @param size the number of elements to allocate
+	 * @param size  the number of elements to allocate
+	 * @param bytes the size of the block in bytes
 	 * @return the new block
+	 * @throws HardwareException in calloc mode, if the operating system cannot provide the memory
 	 */
 	@Override
-	protected RAM createMemory(int size) {
+	protected RAM createMemory(int size, long bytes) {
 		if (direct) collectReleasedDirectMemory();
 
 		synchronized (this) {
 			logLargeAllocation(size, largeAllocationSize);
 
-			long bytes = getAllocationSize(size);
 			RAM mem;
 
 			if (direct) {
@@ -391,7 +392,12 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 						shared && getMemoryName() != null ? getMemoryName().apply(size) : null);
 			} else {
 				if (malloc == null) malloc = new Malloc(compiler());
-				mem = new NativeMemory(this, malloc.apply((int) bytes), bytes);
+				long pointer = malloc.apply((int) bytes);
+				if (pointer == 0 && bytes > 0) {
+					throw new HardwareException("Unable to allocate " + bytes + " bytes of native memory");
+				}
+
+				mem = new NativeMemory(this, pointer, bytes);
 			}
 
 			allocationSizes.addEntry(bytes);

@@ -296,7 +296,7 @@ windows), the all-window unigram baseline is 4.840 and the per-epoch baseline of
 The 3-epoch run beats the unigram baseline and its reloaded checkpoint reproduces the loss. It fails
 the test's assertion that the greedy continuation is not a single repeated byte, as runs this short
 did before (see "From 96 spaces to words"). The 8-epoch run took about 190 s per epoch. In epoch 5 it
-stopped with `HardwareException: Memory max reached`, raised while allocating an operation's
+stopped with `HardwareException: Memory Max Reached`, raised while allocating an operation's
 output inside `ModelOptimizer.optimize`: device memory grows from epoch to epoch on this host.
 With a smaller Java heap (`-Xmx384m`) the same run stopped before the end of its first epoch, so the
 growth is not a matter of collection frequency. It was not diagnosed further.

@@ -44,7 +44,7 @@ public class HardwareMemoryProviderLeaseTest {
 		}
 
 		@Override
-		protected RAM createMemory(int size) {
+		protected RAM createMemory(int size, long bytes) {
 			throw new UnsupportedOperationException("No allocation is ever made by these tests");
 		}
 

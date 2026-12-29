@@ -154,7 +154,7 @@ import java.util.stream.Stream;
  * <p><strong>Enforcement:</strong> {@code MetalMemoryProvider}, {@code CLMemoryProvider}, {@code CudaMemoryProvider}
  * and {@code NativeMemoryProvider} each reject an allocation that would take the bytes they have allocated past the ceiling,
  * unless reclaiming unreachable memory makes room for it, with a {@code HardwareException} (message {@code "Memory Max Reached"},
- * thrown by their common parent, {@code HardwareMemoryProvider}); the tracked-ceiling rejection throws rather than returning a zero pointer, though a raw OS calloc failure below the ceiling can still yield one (caught at dispatch). See the internals doc.</p>
+ * thrown by their common parent, {@code HardwareMemoryProvider}); an OS calloc failure below the ceiling is a {@code HardwareException} too. See the internals doc.</p>
  * <pre>export AR_HARDWARE_MEMORY_SCALE=6  # ~16GB max (FP32)</pre>
  *
  * <h3>AR_HARDWARE_MEMORY_LOCATION</h3>

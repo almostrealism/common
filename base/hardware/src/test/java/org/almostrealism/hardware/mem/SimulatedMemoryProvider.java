@@ -60,12 +60,12 @@ class SimulatedMemoryProvider extends HardwareMemoryProvider<RAM> {
 	private final Map<Long, AtomicBoolean> released = new ConcurrentHashMap<>();
 
 	@Override
-	protected RAM createMemory(int size) {
+	protected RAM createMemory(int size, long bytes) {
 		onCreate.run();
 		long address = nextAddress.getAndAdd(0x1_0000_0000L);
 		AtomicBoolean state = new AtomicBoolean();
 		released.put(address, state);
-		return new Block(this, address, size + excess, state);
+		return new Block(this, address, bytes + excess, state);
 	}
 
 	@Override

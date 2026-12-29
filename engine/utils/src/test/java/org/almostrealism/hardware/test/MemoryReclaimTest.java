@@ -176,8 +176,8 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		CLMemoryProvider provider = new CLMemoryProvider(context, null, 4, CEILING,
 				CLMemoryProvider.Location.DEVICE) {
 			@Override
-			protected cl_mem buffer(int len) {
-				cl_mem mem = super.buffer(len);
+			protected cl_mem buffer(long bytes) {
+				cl_mem mem = super.buffer(bytes);
 				destroy();
 				return mem;
 			}
@@ -466,7 +466,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		}
 
 		@Override
-		protected RAM createMemory(int size) {
+		protected RAM createMemory(int size, long bytes) {
 			onCreate.run();
 
 			long address = CEILING * (blocks.size() + 1);
@@ -475,7 +475,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 				public long getContentPointer() { return address; }
 
 				@Override
-				public long getSize() { return size; }
+				public long getSize() { return bytes; }
 
 				@Override
 				public MemoryProvider getProvider() { return ReservingProvider.this; }

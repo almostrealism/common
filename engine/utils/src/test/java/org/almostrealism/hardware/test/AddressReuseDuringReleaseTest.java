@@ -124,7 +124,7 @@ public class AddressReuseDuringReleaseTest extends TestSuiteBase {
 		}
 
 		@Override
-		protected RAM createMemory(int size) { return next; }
+		protected RAM createMemory(int size, long bytes) { return next; }
 
 		/**
 		 * Returns the reference tracked for the given block's address, if it is this block's.

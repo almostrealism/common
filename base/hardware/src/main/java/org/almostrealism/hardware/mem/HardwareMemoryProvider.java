@@ -205,7 +205,7 @@ import java.util.stream.Stream;
  *
  * <p>Concrete providers must implement:</p>
  * <ul>
- *   <li>{@link #createMemory(int)}: Create a block of native memory and return its {@link RAM}</li>
+ *   <li>{@link #createMemory(int, long)}: Create a block of native memory and return its {@link RAM}</li>
  *   <li>{@link #deallocate(NativeRef)}: Free native resources for the given reference</li>
  * </ul>
  * <p>A provider whose backend occupies something other than the element count times
@@ -504,7 +504,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * without being counted (see "Memory Accounting" above). The block's
 	 * {@link #getAllocationSize(int) bytes} are reserved first, reclaiming unreachable
 	 * allocations if they do not fit; the backend is then asked for the block through
-	 * {@link #createMemory(int)}; and the block is registered. If creating or registering it
+	 * {@link #createMemory(int, long)}; and the block is registered. If creating or registering it
 	 * fails, the bytes are returned before the failure is rethrown.</p>
 	 *
 	 * <p>A {@link #beginAllocation() lease} is held throughout, so a concurrent
@@ -532,10 +532,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 
 	/**
 	 * Returns the bytes a block of {@code size} elements occupies, which is what is counted for
-	 * it. The block {@link #createMemory(int)} returns must report the same
-	 * {@linkplain RAM#getSize() size}. A provider that grants more than was asked for returns
-	 * what it grants, and one whose backend cannot hold a block of this size may reject it here,
-	 * before anything is reserved.
+	 * it and what {@link #createMemory(int, long)} is then asked to create. A provider that grants
+	 * more than was asked for returns what it grants, and one whose backend cannot hold a block of
+	 * this size may reject it here, before anything is reserved.
 	 *
 	 * @param size the number of elements to allocate
 	 * @return the bytes the block will occupy
@@ -550,10 +549,11 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * registers it, and returns the reservation if this method throws. It is called without this
 	 * provider's monitor held.
 	 *
-	 * @param size the number of elements the block holds
-	 * @return the new block, reporting a size of {@link #getAllocationSize(int)} bytes
+	 * @param size  the number of elements the block holds
+	 * @param bytes the bytes reserved for it, which is how large the block must be
+	 * @return the new block, reporting a {@linkplain RAM#getSize() size} of {@code bytes}
 	 */
-	protected abstract T createMemory(int size);
+	protected abstract T createMemory(int size, long bytes);
 
 	/**
 	 * Creates and registers a block whose bytes have been reserved, returning the reservation
@@ -570,7 +570,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		NativeRef<T> ref;
 
 		try {
-			mem = createMemory(size);
+			mem = createMemory(size, bytes);
 			ref = nativeRef(mem);
 		} catch (RuntimeException | Error e) {
 			budget.release(bytes);
@@ -579,8 +579,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 
 		if (ref.getSize() != bytes) {
 			budget.revise(bytes, ref.getSize());
-			discard(ref);
-			throw new IllegalStateException(mem + " does not occupy the " + bytes + " bytes reserved for it");
+			throw discard(ref, new IllegalStateException(
+					mem + " does not occupy the " + bytes + " bytes reserved for it"));
 		}
 
 		register(mem, ref);
@@ -1361,9 +1361,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	private synchronized void register(T ram, NativeRef<T> ref) {
 		if (destroying || destroyed) {
 			// The backend has already produced the block; release it, since nothing will track it
-			discard(ref);
-			throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
-					(destroying ? "is being destroyed" : "has been destroyed"));
+			throw discard(ref, new IllegalStateException("Cannot allocate " + ram + " as the provider " +
+					(destroying ? "is being destroyed" : "has been destroyed")));
 		}
 
 		NativeRef<T> existing = allocated.get(ref.getAddress());
@@ -1379,18 +1378,23 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * {@linkplain #releaseNow(NativeRef, ReleaseOrigin) release path} as any other. It is tracked
 	 * while that happens, so a block the backend fails to free is neither forgotten nor
 	 * uncounted: its release is attempted again once the collector finds it unreachable. The
-	 * failure is only logged, since the refusal that follows is the one the caller sees.
+	 * failure reaches the caller {@linkplain Throwable#addSuppressed(Throwable) suppressed} by
+	 * the refusal.
 	 *
-	 * @param ref the reference to the block, whose size is what is reserved for it
+	 * @param ref     the reference to the block, whose size is what is reserved for it
+	 * @param refusal the reason the block is refused
+	 * @return {@code refusal}, for the caller to throw
 	 */
-	private void discard(NativeRef<T> ref) {
+	private IllegalStateException discard(NativeRef<T> ref, IllegalStateException refusal) {
 		allocated.put(ref.getAddress(), ref);
 
 		try {
 			releaseNow(ref, ReleaseOrigin.EXPLICIT);
 		} catch (RuntimeException e) {
-			warn("Unable to release " + ref + " after refusing its allocation", e);
+			refusal.addSuppressed(e);
 		}
+
+		return refusal;
 	}
 
 	/**

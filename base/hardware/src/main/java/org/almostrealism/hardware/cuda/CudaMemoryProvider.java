@@ -166,10 +166,9 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	}
 
 	@Override
-	protected CudaMemory createMemory(int size) {
+	protected CudaMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		long bytes = getAllocationSize(size);
 		CudaMemory mem = new CudaMemory(this, buffer(bytes));
 		allocationSizes.addEntry(bytes);
 		return mem;

@@ -200,13 +200,9 @@ Distinguish two separate failure modes, because they surface differently:
   triage below is about.
 - **A raw backend allocation fails after passing the check.** The tracked ceiling is not the OS
   limit. `NativeMemoryProvider`'s calloc path allocates through JNI `Malloc.apply`, which is
-  implemented with `calloc` and returns `0` when the OS allocation fails; `createMemory` wraps that
-  return in a `NativeMemory` **without checking it against zero**. So a request that passes the
-  ceiling check can still yield a zero content pointer when the OS itself is out of memory. That
-  zero is caught downstream at dispatch — `NativeInstructionSet.apply` validates every content
-  pointer against zero before the JNI call and throws a `NullPointerException` naming the argument
-  (see §5) — but it is a genuine zero pointer produced by the allocator, not something the tracked
-  ceiling would have thrown on.
+  implemented with `calloc` and returns `0` when the OS allocation fails; `createMemory` rejects that
+  with a `HardwareException` (`Unable to allocate N bytes of native memory`), and the reservation is
+  returned. A larger `AR_HARDWARE_MEMORY_SCALE` does not help here: the host itself is out of memory.
 
 When you see a `HardwareException` whose message is `Memory Max Reached`, raise
 `AR_HARDWARE_MEMORY_SCALE` (exponential — increase by one step at a time) or reduce the working set;
@@ -523,13 +519,12 @@ For a native crash whose Java stack ends in `GeneratedOperationN.apply` / `Nativ
    caller.
 3. **Separate the two allocation-failure modes (§2).** The *tracked* ceiling throws a
    `HardwareException` (`Memory Max Reached`, from every provider) rather than fabricating a pointer, so if you did not see
-   that exception, exhaustion of the tracked ceiling is not your cause. That is not the same as "no
-   allocator can produce a zero pointer": `NativeMemoryProvider`'s calloc path can pass the tracked
-   check and still get `0` back from `Malloc.apply` when the OS is genuinely out of memory. That zero
-   is caught by the pre-dispatch pointer check in §5 (a named `NullPointerException`, not a
-   `SIGSEGV`), so a crash *inside* the kernel is still not this — but a `NullPointerException` naming
-   an argument at the boundary can be a real OS-level allocation failure, not only a caller that
-   freed too early.
+   that exception, exhaustion of the tracked ceiling is not your cause. An allocation
+   that passes the tracked check while the OS is genuinely out of memory is rejected with a
+   `HardwareException` as well (`Unable to allocate N bytes of native memory`, from
+   `NativeMemoryProvider`'s calloc path). Neither mode hands out a zero pointer, so a crash *inside*
+   the kernel, or a `NullPointerException` naming an argument at the boundary (§5), is not an
+   allocation failure.
 4. **Suspect use-after-free by GC first (§3).** A pointer that is numerically intact but points at
    an unmapped page is the classic signature. Check whether the dispatch was bracketed by
    `KernelMemoryGuard`, whether any argument failed to resolve to a `RAM` (an unguarded argument is an

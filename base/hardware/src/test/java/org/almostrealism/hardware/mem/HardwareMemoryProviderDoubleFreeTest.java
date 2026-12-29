@@ -497,7 +497,7 @@ public class HardwareMemoryProviderDoubleFreeTest {
 		}
 
 		@Override
-		protected RAM createMemory(int size) { return new FakeRam(this, createAt); }
+		protected RAM createMemory(int size, long bytes) { return new FakeRam(this, createAt); }
 
 		/**
 		 * Returns the reference tracking the given block.

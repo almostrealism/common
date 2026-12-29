@@ -77,7 +77,7 @@ import java.lang.ref.Reference;
  * @see HardwareMemoryProvider
  */
 public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
-	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int)}. */
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int, long)}. */
 	public static long largeAllocationSize = 10L * 1024 * 1024;
 
 	/** Distribution metric tracking OpenCL memory allocation sizes in bytes. */
@@ -202,12 +202,11 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 
 	/** {@inheritDoc} */
 	@Override
-	protected CLMemory createMemory(int size) {
+	protected CLMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
-		long bytes = getAllocationSize(size);
 
 		try {
-			CLMemory mem = new CLMemory(this, buffer(size), bytes);
+			CLMemory mem = new CLMemory(this, buffer(bytes), bytes);
 			allocationSizes.addEntry(bytes);
 			return mem;
 		} catch (CLException e) {
@@ -247,12 +246,12 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	/**
 	 * Creates a device-resident OpenCL buffer.
 	 *
-	 * @param len the number of elements to allocate
+	 * @param bytes the size of the buffer in bytes
 	 * @return the created OpenCL buffer object
 	 */
-	protected cl_mem buffer(int len) {
+	protected cl_mem buffer(long bytes) {
 		return CL.clCreateBuffer(getContext().getClContext(),
-				CL.CL_MEM_READ_WRITE, getAllocationSize(len), null, null);
+				CL.CL_MEM_READ_WRITE, bytes, null, null);
 	}
 
 	/** {@inheritDoc} */

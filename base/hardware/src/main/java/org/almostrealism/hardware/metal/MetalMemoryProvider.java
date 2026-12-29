@@ -159,14 +159,14 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 * elements (each {@code numberSize} bytes). Records its size in metrics and
 	 * logs large allocations if enabled.</p>
 	 *
-	 * @param size Number of elements to allocate
+	 * @param size  Number of elements to allocate
+	 * @param bytes Size of the buffer in bytes
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
 	 */
 	@Override
-	protected MetalMemory createMemory(int size) {
+	protected MetalMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		long bytes = getAllocationSize(size);
 		MetalMemory mem = new MetalMemory(this, buffer(size), bytes);
 		allocationSizes.addEntry(bytes);
 		return mem;

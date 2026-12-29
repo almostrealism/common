@@ -240,12 +240,13 @@ public class NativeMemoryProviderDirectReleaseTest extends TestSuiteBase {
 	/**
 	 * Verifies that released bytes are not cleared against a collection pass that an allocation
 	 * at the memory ceiling had already started before they were released: the request waits for
-	 * that pass to finish and then runs one of its own.
+	 * that pass to finish and then runs one of its own. The block released during the first pass
+	 * is smaller than the threshold, so the allocation has no reason to request another.
 	 */
 	@Test(timeout = 30_000)
 	public void collectionFollowsPassAlreadyInFlight() throws Exception {
 		CountingProvider provider = new CountingProvider(4096);
-		RAM held = provider.allocate(1024);
+		RAM held = provider.allocate(256);
 		CountDownLatch passRunning = new CountDownLatch(1);
 		CountDownLatch passMayFinish = new CountDownLatch(1);
 
@@ -259,7 +260,7 @@ public class NativeMemoryProviderDirectReleaseTest extends TestSuiteBase {
 				Thread.currentThread().interrupt();
 			}
 
-			provider.deallocate(1024, held);
+			provider.deallocate(256, held);
 		};
 
 		ExecutorService executor = Executors.newFixedThreadPool(2);

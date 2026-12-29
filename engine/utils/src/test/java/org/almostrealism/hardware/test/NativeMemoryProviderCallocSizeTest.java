@@ -18,6 +18,7 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Precision;
 import org.almostrealism.hardware.mem.RAM;
+import org.almostrealism.nio.NativeBuffer;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -82,5 +83,17 @@ public class NativeMemoryProviderCallocSizeTest extends TestSuiteBase {
 		} finally {
 			direct.destroy();
 		}
+	}
+
+	/**
+	 * A buffer created without going through a provider's allocation is refused at the same size,
+	 * including one whose size in bytes would overflow to a small positive number.
+	 */
+	@Test(timeout = 120000)
+	public void bufferWhoseSizeOverflowsIsRefused() {
+		Assert.assertThrows(ArithmeticException.class,
+				() -> NativeBuffer.create(provider, Integer.MAX_VALUE / 4 + 1, null));
+		Assert.assertThrows(ArithmeticException.class,
+				() -> NativeBuffer.create(provider, (1 << 30) + 1, null));
 	}
 }

@@ -242,7 +242,7 @@ public final class RealtimeContinuousRenderer {
 	}
 
 	/**
-	 * Returns the total native (GPU/accelerator) memory currently allocated across
+	 * Returns the total native memory, on the host and on any accelerator, allocated across
 	 * all hardware memory providers, in bytes. Used to monitor for leaks during a
 	 * long continuous render.
 	 *
