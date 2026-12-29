@@ -127,13 +127,14 @@ public class WriteStatementTests extends TestSuiteBase {
 		Expression<Double> x = new StaticReference<>(Double.class, "x");
 
 		ExpressionAssignment<Double> declaration = new ExpressionAssignment<>(true, x, sum);
-		ExpressionAssignment<Double> simplified =
+		ExpressionAssignment<Double> simplified = (ExpressionAssignment<Double>)
 				declaration.simplify(new NoOpKernelStructureContext(), 0);
 		Assert.assertTrue(simplified.isDeclaration());
 		Assert.assertEquals(3.0, simplified.getExpression().doubleValue().orElseThrow(), 0.0);
 
 		ExpressionAssignment<Double> plain = new ExpressionAssignment<>(false, x, sum);
-		Assert.assertFalse(plain.simplify(new NoOpKernelStructureContext(), 0).isDeclaration());
+		Assert.assertFalse(((ExpressionAssignment<Double>)
+				plain.simplify(new NoOpKernelStructureContext(), 0)).isDeclaration());
 
 		AtomicAccumulation<Double> accumulation =
 				new AtomicAccumulation<>(out.reference(new IntegerConstant(3)), sum);

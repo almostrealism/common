@@ -17,6 +17,7 @@
 package io.almostrealism.code;
 
 import io.almostrealism.expression.Expression;
+import io.almostrealism.kernel.KernelStructure;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
@@ -35,7 +36,10 @@ import java.util.Set;
  * memory written, and a {@link #getValue() value}, the expression whose result is written there.
  * Its dependencies are those of both; whatever it writes or changes it writes through its
  * destination; simplifying or rewriting it simplifies or rewrites both expressions and builds a
- * statement of the same kind from the results, through {@link #create(Expression, Expression)}.</p>
+ * statement of the same kind from the results, through {@link #create(Expression, Expression)}.
+ * A kind of write whose simplified form may be a {@link io.almostrealism.scope.Scope} rather than a
+ * statement, as an {@link ExpressionAssignment} of a very wide sum is, says so through the type
+ * {@link #simplify(KernelStructureContext, int)} returns.</p>
  *
  * <p>A subclass decides only what differs between kinds of write: how the statement is rendered,
  * which destinations it accepts, and what locating the destination reads
@@ -46,13 +50,13 @@ import java.util.Set;
  * rather than for this type.</p>
  *
  * @param <T> the type of the written value
- * @param <S> the concrete statement type, which {@link #simplify(KernelStructureContext, int)} and
- *            {@link #replace(Expression, Expression)} return
+ * @param <S> the concrete statement type, which {@link #simplifyOperands(KernelStructureContext, int)}
+ *            and {@link #replace(Expression, Expression)} return
  *
  * @see ExpressionAssignment
  * @see AtomicAccumulation
  */
-public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implements Statement<S> {
+public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implements Statement<KernelStructure<?>> {
 	/** The expression naming the memory that receives the value. */
 	private final Expression<T> destination;
 
@@ -168,12 +172,26 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Simplifies the destination and the value, each reviewed by
-	 * {@link ScopeSettings#reviewSimplification(Expression, Expression)}, and
-	 * {@link #create(Expression, Expression) creates} a statement of the same kind from them.</p>
+	 * <p>A write simplifies into a statement of the same kind whose destination and value are
+	 * simplified ({@link #simplifyOperands(KernelStructureContext, int)}). A subclass whose writes
+	 * may be better done by a {@link io.almostrealism.scope.Scope} returns one instead, and a
+	 * subclass whose writes never are narrows the return type to its own.</p>
 	 */
 	@Override
-	public S simplify(KernelStructureContext context, int depth) {
+	public KernelStructure<?> simplify(KernelStructureContext context, int depth) {
+		return simplifyOperands(context, depth);
+	}
+
+	/**
+	 * Simplifies the destination and the value, each reviewed by
+	 * {@link ScopeSettings#reviewSimplification(Expression, Expression)}, and
+	 * {@link #create(Expression, Expression) creates} a statement of the same kind from them.
+	 *
+	 * @param context the context providing simplification rules and state
+	 * @param depth   the depth of this statement in the structure being simplified
+	 * @return a statement of the same kind with the simplified destination and value
+	 */
+	protected S simplifyOperands(KernelStructureContext context, int depth) {
 		return create(
 				ScopeSettings.reviewSimplification(destination, destination.simplify(context, depth + 1)),
 				ScopeSettings.reviewSimplification(value, value.simplify(context, depth + 1)));

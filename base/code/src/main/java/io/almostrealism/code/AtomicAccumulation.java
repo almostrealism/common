@@ -18,6 +18,7 @@ package io.almostrealism.code;
 
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Mask;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
@@ -129,4 +130,15 @@ public class AtomicAccumulation<T> extends WriteStatement<T, AtomicAccumulation<
 
 	@Override
 	protected AtomicAccumulation<T> self() { return this; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An atomic accumulation always simplifies into an atomic accumulation, whose destination
+	 * and value are simplified.</p>
+	 */
+	@Override
+	public AtomicAccumulation<T> simplify(KernelStructureContext context, int depth) {
+		return simplifyOperands(context, depth);
+	}
 }

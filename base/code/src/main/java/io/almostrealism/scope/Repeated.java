@@ -278,15 +278,16 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>In addition to standard simplification, this method performs loop-invariant
+	 * <p>Simplifies the {@link #getInterval() interval} and {@link #getCondition() condition} of
+	 * the loop, and then performs loop-invariant
 	 * code motion (LICM) when {@link #enableLoopInvariantHoisting} is true. Declaration
 	 * statements whose expressions do not reference the loop index variable are hoisted
 	 * from child scopes to this scope's statements list, where they execute once before
 	 * the loop rather than on every iteration.</p>
 	 */
 	@Override
-	public Scope<T> simplify(KernelStructureContext context, int depth) {
-		Repeated<T> scope = (Repeated<T>) super.simplify(context, depth);
+	protected Scope<T> completeSimplification(Scope<T> simplified, KernelStructureContext context, int depth) {
+		Repeated<T> scope = (Repeated<T>) simplified;
 		scope.setInterval(getInterval().simplify(context, depth + 1));
 		scope.setCondition(getCondition().simplify(context, depth + 1));
 
@@ -501,15 +502,7 @@ public class Repeated<T> extends Scope<T> {
 		// The result stands in for this loop; see the method documentation for what moves. It is
 		// a plain Scope wrapper, not a Repeated — generate() would reproduce this loop's own type
 		// and render a for-loop with the null condition and interval this wrapper does not carry.
-		Scope<T> result = new Scope<>(getName(), getMetadata());
-		copyConfigurationTo(result);
-		result.getParameters().addAll(getParameters());
-		result.getRequiredScopes().addAll(getRequiredScopes());
-		result.getStatements().addAll(getStatements());
-		result.getMetrics().addAll(getMetrics());
-		loop.getRequiredScopes().clear();
-		loop.getStatements().clear();
-		loop.getMetrics().clear();
+		Scope<T> result = createStandIn(loop);
 
 		// Seed the accumulators before the loop and store them back after it closes.
 		Scope<T> stores = new Scope<>(getName() + "_stores");

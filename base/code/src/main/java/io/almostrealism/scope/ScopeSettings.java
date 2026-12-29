@@ -166,6 +166,23 @@ public class ScopeSettings {
 	public static int maxUnrolledNodes = 1 << 13;
 
 	/**
+	 * The most terms of a floating-point sum that a kernel adds in one statement, at least two. An
+	 * assignment of a sum with more {@link io.almostrealism.code.ExpressionAssignment#simplify(
+	 * io.almostrealism.kernel.KernelStructureContext, int) simplifies} into a {@link Scope} that
+	 * accumulates it, by a {@link Repeated loop} when its terms repeat and by several statements
+	 * when they do not.
+	 *
+	 * <p>A sum is written as one flat chain of additions, which a compiler reads as a tree as deep
+	 * as the sum has terms. A chain of 16,384 terms is about a million characters of source, which
+	 * grows with every term, while a loop over repeating terms does not.</p>
+	 *
+	 * <p>Set from {@code AR_SCOPE_MAX_SUM_TERMS} when it is given, so that a measurement can compare
+	 * the two forms of the same workload: a limit above the number of terms keeps the sum in one
+	 * statement.</p>
+	 */
+	public static int maxSumTerms = SystemUtils.getInt("AR_SCOPE_MAX_SUM_TERMS").orElse(1 << 10);
+
+	/**
 	 * Returns whether the given number of consecutive elements that one kernel thread writes,
 	 * each with a value about the size of {@code value}, are written by a statement each rather
 	 * than by a single statement inside a {@link Repeated loop} over the elements.

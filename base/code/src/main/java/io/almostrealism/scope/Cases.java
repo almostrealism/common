@@ -193,16 +193,18 @@ public class Cases<T> extends Scope<T> {
 	}
 
 	/**
-	 * Creates a simplified version of this cases scope.
-	 * <p>Simplifies both the conditions and the child scopes using the provided context.</p>
+	 * {@inheritDoc}
 	 *
-	 * @param context the kernel structure context providing simplification rules
-	 * @param depth   the current recursion depth
-	 * @return a new simplified cases scope
+	 * <p>Simplifies the branch conditions, whose branches are the simplified children.</p>
+	 *
+	 * @param simplified the simplified cases scope, without its conditions
+	 * @param context    the kernel structure context providing simplification rules
+	 * @param depth      the current recursion depth
+	 * @return the simplified cases scope
 	 */
 	@Override
-	public Scope<T> simplify(KernelStructureContext context, int depth) {
-		Cases<T> scope = (Cases<T>) super.simplify(context, depth);
+	protected Scope<T> completeSimplification(Scope<T> simplified, KernelStructureContext context, int depth) {
+		Cases<T> scope = (Cases<T>) simplified;
 		scope.getConditions().addAll(getConditions().stream().map(c -> c.simplify(context, depth + 1)).collect(Collectors.toList()));
 		return scope;
 	}

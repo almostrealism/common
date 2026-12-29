@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -55,8 +56,11 @@ public abstract class OperationAdapter<T> implements
 											Destroyable, OperationInfo,
 											NamedFunction, Named {
 
-	/** Global counter for generating unique function IDs across all operation instances. */
-	private static long functionId = 0;
+	/**
+	 * Global counter for generating unique function IDs across all operation instances, and for
+	 * every other {@link #functionName(Class) unique name} a kernel needs.
+	 */
+	private static final AtomicLong functionId = new AtomicLong();
 
 	/** The generated function name for this operation. */
 	private String function;
@@ -212,12 +216,17 @@ public abstract class OperationAdapter<T> implements
 	 * Generates a unique function name for the given class using the global function ID counter.
 	 *
 	 * <p>The format is {@code f_<SimpleName>_<id>} where the simple name is camel-cased.
+	 * No two names this returns are the same, so a name it returns, and every name formed by
+	 * appending to it a distinct suffix that begins with an underscore, is unique within any
+	 * kernel. This is how functions are
+	 * named, and how a {@link io.almostrealism.scope.Scope} that simplification introduces into
+	 * a kernel, and the variables it declares, are named.</p>
 	 *
 	 * @param c the class whose simple name is used as the function name base
 	 * @return a unique function name
 	 * @throws IllegalArgumentException if the class's simple name is too short to use
 	 */
-	protected static String functionName(Class c) {
+	public static String functionName(Class c) {
 		String s = c.getSimpleName();
 		if (s.length() == 0) {
 			s = "anonymous";
@@ -227,7 +236,7 @@ public abstract class OperationAdapter<T> implements
 			throw new IllegalArgumentException(c.getName() + " has too short of a simple name to use for a function");
 		}
 
-		return "f_" + s.substring(0, 1).toLowerCase() + s.substring(1) + "_" + functionId++;
+		return "f_" + s.substring(0, 1).toLowerCase() + s.substring(1) + "_" + functionId.getAndIncrement();
 	}
 
 	/**

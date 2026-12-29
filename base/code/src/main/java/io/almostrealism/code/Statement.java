@@ -53,6 +53,19 @@ import java.util.Set;
  * Statements whose effects are known override them with a precise answer.
  * </p>
  *
+ * <h2>Simplification</h2>
+ * <p>
+ * A statement {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int) simplifies}
+ * into what does the same thing more simply: usually a statement, often of its own kind, but it
+ * may be a {@link io.almostrealism.scope.Scope} when what it does is better done by several
+ * statements, or by a loop, than by one. The type {@code T} says which of these a statement can
+ * become. A scope that simplifies its statements places a scope one of them became where the
+ * statement was, among the code that runs before and after it, the same way for every kind of
+ * statement (see {@link io.almostrealism.scope.Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)}).
+ * Every name such a scope introduces into the kernel is unique, as function names are
+ * ({@link OperationAdapter#functionName(Class)}).
+ * </p>
+ *
  * <h2>Implementation Examples</h2>
  * <ul>
  *   <li>{@link io.almostrealism.expression.ArrayDeclaration} - array variable declarations</li>
@@ -60,7 +73,9 @@ import java.util.Set;
  *   <li>Control flow statements (if, for, while)</li>
  * </ul>
  *
- * @param <T> the specific statement type (for self-referential simplification)
+ * @param <T> the type of what this statement simplifies into: its own type, for a statement that
+ *            always simplifies into a statement of its kind, or a type that also admits a
+ *            {@link io.almostrealism.scope.Scope}
  * @see Fragment
  * @see KernelStructure
  * @see Variable
@@ -196,9 +211,10 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	 * expressions replaced by {@code replacement}, mirroring
 	 * {@link Expression#replace(Expression, Expression)} at the statement level.
 	 *
-	 * <p>Like {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int)}, this
-	 * returns the statement's own type; a statement with no expressions returns itself
-	 * unchanged.</p>
+	 * <p>The copy is a statement of the same kind, and a statement with no expressions returns
+	 * itself unchanged. It is declared as {@code T}, the type of what this statement
+	 * {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int) simplifies} into,
+	 * which admits a statement of its own kind.</p>
 	 *
 	 * @param target      the expression to find and replace
 	 * @param replacement the expression to substitute for the target

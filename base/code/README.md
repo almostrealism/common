@@ -81,6 +81,24 @@ scope.write(writer);
 - `Statement<T>` - Executable code statement
 - `AtomicAccumulation` (`io.almostrealism.code`) - Statement adding a value into an array element as one indivisible update (`destination += value` under concurrent writers), rendered by `LanguageOperations.atomicAccumulation`; backends that cannot express it refuse to render it
 
+**Statements that simplify into scopes.** `Statement.simplify` returns what the statement
+simplifies into, which is a statement or a `Scope` that does the same thing; the type parameter of
+`Statement` says which a statement can become. `Scope.simplify` runs such a scope where the
+statement ran, for every kind of statement: the statements before it stay statements of the
+scope, and the scope it became, followed by the statements after it gathered into scopes of their
+own, run before the children (`StatementSimplification`). A `Repeated` or `Cases` scope runs its
+children repeatedly or selectively, so it is replaced by a plain stand-in scope that runs its
+statements, then those scopes, then the loop or the choice (`Scope.createStandIn`). Every scope and
+variable a statement introduces this way is named from `OperationAdapter.functionName`, the counter
+that names functions, so that its names are unique in the kernel.
+
+The first statement that uses this is `ExpressionAssignment`: an assignment whose value contains a
+floating-point sum of more than `ScopeSettings.maxSumTerms` terms becomes a scope that accumulates
+the sum in a local variable. If the terms repeat a group whose integer constants advance evenly
+(`RepeatingTerms`), a `Repeated` loop over the groups does, so the kernel does not grow with the
+number of terms; otherwise several statements of at most that many terms do. Either adds the terms
+in the order the sum lists them.
+
 ### TraversalPolicy
 
 `TraversalPolicy` defines how a sequence of elements should be traversed to form a multidimensional collection. It specifies dimensions and traversal rates for transforming between output space (collection indices) and input space (natural element order).
