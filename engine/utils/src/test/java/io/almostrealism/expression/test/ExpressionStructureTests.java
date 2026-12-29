@@ -51,6 +51,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Method;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexChild;
@@ -261,6 +262,42 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		Assert.assertEquals(Optional.of(true), s.ref().matches(s.ref()).booleanValue());
 		Assert.assertEquals(Optional.of(false), a.ref().matches(element(a, 2)).booleanValue());
 		Assert.assertEquals(Optional.of(false), element(a, 2).matches(a.ref()).booleanValue());
+	}
+
+	/**
+	 * Three expressions are a progression when they differ only in integer constants that advance
+	 * evenly, and the member of a progression at a position advances each such constant by the
+	 * position times its step while keeping everything else.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatAdvanceEvenlyAreAProgression() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+
+		Assert.assertTrue(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8).multiply(scale)));
+		Assert.assertTrue(element(a, 4).isProgression(element(a, 4), element(a, 4)));
+		Assert.assertFalse(element(a, 2).isProgression(element(a, 5), element(a, 9)));
+		Assert.assertFalse(element(a, 2).isProgression(element(b, 5), element(a, 8)));
+		Assert.assertFalse(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8)));
+		Assert.assertFalse(new StaticReference<>(Double.class, "x")
+				.isProgression(new StaticReference<>(Double.class, "y"), new StaticReference<>(Double.class, "z")));
+
+		DefaultIndex position = new DefaultIndex("k", 10);
+		Expression<?> member = element(a, 2).multiply(scale)
+				.progressionMember(element(a, 5).multiply(scale), position);
+		Assert.assertTrue(member.getChildren().contains(scale));
+
+		InstanceReference<?, ?> reference = (InstanceReference<?, ?>) member.getChildren().stream()
+				.filter(InstanceReference.class::isInstance).findFirst().orElseThrow();
+		Assert.assertTrue(reference.containsReference(a));
+		Assert.assertTrue(reference.getIndex().containsIndex(position));
+		Assert.assertEquals(new ArithmeticIndexSequence(2, 3, 1, 10, 10).getExpression(position, true),
+				e(2).progressionMember(e(5), position));
+
+		Assert.assertSame(scale, scale.progressionMember(scale, position));
 	}
 
 	/**

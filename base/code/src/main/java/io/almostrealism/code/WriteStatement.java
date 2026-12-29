@@ -153,12 +153,12 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>It is the variable the destination {@link Expression#getDeclaredName() names}, which is
-	 * none when the destination is an element of an array.</p>
+	 * <p>Whatever this statement replaces, it replaces through its destination, so the
+	 * destination {@link Expression#appendReplacedNames(Set) answers}.</p>
 	 */
 	@Override
-	public String getAssignedLocalName() {
-		return destination == null ? null : destination.getDeclaredName();
+	public void appendReplacedNames(Set<String> names) {
+		if (destination != null) destination.appendReplacedNames(names);
 	}
 
 	/**

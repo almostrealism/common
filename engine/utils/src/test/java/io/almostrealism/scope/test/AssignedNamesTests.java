@@ -22,10 +22,12 @@ import io.almostrealism.code.Termination;
 import io.almostrealism.expression.ArrayDeclaration;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Method;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
@@ -47,6 +49,8 @@ import java.util.Set;
  * each kind of generated code: an assignment through its destination, a declaration of a local
  * array or an early exit nothing, a statement that gives no account of its writes the variables
  * it depends on, and a {@link Scope} the names its statements, declarations and children report.
+ * Also verifies the narrower {@link VariableReferenceSupport#appendReplacedNames(Set)}, which
+ * reports only the variables whose whole value the code replaces.
  */
 public class AssignedNamesTests extends TestSuiteBase {
 
@@ -200,6 +204,105 @@ public class AssignedNamesTests extends TestSuiteBase {
 		Set<String> names = new HashSet<>();
 		new Scope<Void>("empty").appendAssignedNames(names);
 		Assert.assertTrue(names.toString(), names.isEmpty());
+	}
+
+	/**
+	 * An assignment replaces the variable its destination names and nothing it only reads, and
+	 * the name a declaration replaces is the name it declares.
+	 */
+	@Test(timeout = 30000)
+	public void assignmentAndDeclarationReplaceTheirDestination() {
+		ExpressionAssignment<Double> assignment = new ExpressionAssignment<>(
+				new StaticReference<>(Double.class, "x"), new StaticReference<>(Double.class, "y"));
+		Set<String> names = new HashSet<>(Collections.singleton("existing"));
+		assignment.appendReplacedNames(names);
+		Assert.assertEquals(new HashSet<>(Arrays.asList("existing", "x")), names);
+
+		ExpressionAssignment<Double> declaration = new ExpressionAssignment<>(true,
+				new StaticReference<>(Double.class, "declared"), new DoubleConstant(1.0));
+		Set<String> declared = new HashSet<>();
+		declaration.appendReplacedNames(declared);
+		Assert.assertEquals(Collections.singleton(declaration.getDeclaredName()), declared);
+		Assert.assertEquals(Collections.singleton("declared"), declared);
+	}
+
+	/**
+	 * A static reference that tracks a variable replaces only the value it names: unlike
+	 * {@link VariableReferenceSupport#appendAssignedNames(Set)}, the referent is not reported.
+	 */
+	@Test(timeout = 30000)
+	public void staticReferenceReplacesOnlyItsOwnName() {
+		Variable<Double, ?> referent = new Variable<>("referent", Double.class);
+		Set<String> names = new HashSet<>();
+		new StaticReference<>(Double.class, "alias", referent).appendReplacedNames(names);
+		Assert.assertEquals(Collections.singleton("alias"), names);
+	}
+
+	/**
+	 * Writing an element of an array replaces no variable, neither the array nor the index that
+	 * locates the element, although both may be assigned in the broader sense.
+	 */
+	@Test(timeout = 30000)
+	public void elementAssignmentReplacesNothing() {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(16));
+		StaticReference<Integer> position = new StaticReference<>(Integer.class, "i");
+		ExpressionAssignment<Double> assignment = new ExpressionAssignment<>(
+				new InstanceReference<>(out, position, position), new DoubleConstant(3.0));
+
+		Set<String> replaced = new HashSet<>();
+		assignment.appendReplacedNames(replaced);
+		Assert.assertTrue(replaced.toString(), replaced.isEmpty());
+
+		Set<String> assigned = new HashSet<>();
+		assignment.appendAssignedNames(assigned);
+		Assert.assertTrue(assigned.toString(), assigned.contains("out"));
+	}
+
+	/**
+	 * A local array declaration, an early exit, a call and a statement that gives no account of
+	 * its writes replace no variable, so they add nothing.
+	 */
+	@Test(timeout = 30000)
+	public void statementsWithoutADestinationReplaceNothing() {
+		Variable<Double, ?> argument = new Variable<>("argument", Double.class);
+		List<VariableReferenceSupport> code = Arrays.asList(
+				new ArrayDeclaration<>(Double.class, "local", new StaticReference<>(Integer.class, "n")),
+				new Termination(),
+				new Method<>("external", new StaticReference<>(Double.class, "arg", argument)),
+				new UnaccountedStatement(Collections.singletonList(new Variable<>("dependency", Double.class))));
+
+		Set<String> names = new HashSet<>();
+		code.forEach(c -> c.appendReplacedNames(names));
+		Assert.assertTrue(names.toString(), names.isEmpty());
+	}
+
+	/**
+	 * A scope replaces what its statements and child scopes replace, and a loop its index as
+	 * well, but not an array an element of which it writes; an empty scope replaces nothing.
+	 */
+	@Test(timeout = 30000)
+	public void scopeReplacesWhatItsStatementsChildrenAndLoopsReplace() {
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
+		Scope<Void> scope = new Scope<>("parent");
+		scope.assign(new StaticReference<>(Double.class, "statementTarget"),
+				new StaticReference<>(Double.class, "onlyRead"));
+		scope.getStatements().add(new ExpressionAssignment<>(
+				new InstanceReference<>(out, new IntegerConstant(1), new IntegerConstant(1)), new DoubleConstant(1.0)));
+
+		Repeated<Void> loop = new Repeated<>(Variable.integer("j"),
+				new StaticReference<>(Integer.class, "j").lessThan(new IntegerConstant(4)));
+		Scope<Void> body = new Scope<>("body");
+		body.assign(new StaticReference<>(Double.class, "bodyTarget"), new DoubleConstant(1.0));
+		loop.getChildren().add(body);
+		scope.getChildren().add(loop);
+
+		Set<String> names = new HashSet<>();
+		scope.appendReplacedNames(names);
+		Assert.assertEquals(new HashSet<>(Arrays.asList("statementTarget", "j", "bodyTarget")), names);
+
+		Set<String> empty = new HashSet<>();
+		new Scope<Void>("empty").appendReplacedNames(empty);
+		Assert.assertTrue(empty.toString(), empty.isEmpty());
 	}
 
 	/**

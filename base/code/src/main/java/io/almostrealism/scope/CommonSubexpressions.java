@@ -93,11 +93,11 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	private List<Statement<?>> statements;
 
 	/**
-	 * The name of the local variable each statement assigns or declares, in the order of the
-	 * statements, or {@code null} for one that assigns no local variable. Rewriting a statement
-	 * leaves the variable it assigns as it is, so the names hold for every round.
+	 * The names of the variables each statement {@link Statement#appendReplacedNames(Set) replaces},
+	 * in the order of the statements. Rewriting a statement leaves the variables it replaces as
+	 * they are, so the names hold for every round.
 	 */
-	private final List<String> assignedLocals;
+	private final List<Set<String>> replacedNames;
 
 	/**
 	 * Prepares the replacement of the common sub-expressions of the given statements by
@@ -110,8 +110,13 @@ public class CommonSubexpressions implements ConsoleFeatures {
 		this.scope = scope;
 		this.declarations = new ArrayList<>();
 		this.statements = statements;
-		this.assignedLocals = new ArrayList<>(statements.size());
-		statements.forEach(statement -> assignedLocals.add(statement.getAssignedLocalName()));
+		this.replacedNames = new ArrayList<>(statements.size());
+
+		for (Statement<?> statement : statements) {
+			Set<String> names = new HashSet<>();
+			statement.appendReplacedNames(names);
+			replacedNames.add(names);
+		}
 	}
 
 	/**
@@ -214,8 +219,8 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether a statement that computes {@code e} follows one that assigns or declares a
-	 * local variable {@code e} reads. A variable for {@code e} is declared ahead of all the
+	 * Returns whether a statement that computes {@code e} follows one that
+	 * {@link Statement#appendReplacedNames(Set) replaces} a variable {@code e} reads. A variable for {@code e} is declared ahead of all the
 	 * statements, so it would hold a value from before that assignment, or refer to a local
 	 * variable that is not declared yet.
 	 *
@@ -229,13 +234,12 @@ public class CommonSubexpressions implements ConsoleFeatures {
 	private boolean isReassigned(Expression<?> e) {
 		Set<String> names = new HashSet<>();
 		e.appendReferencedNames(names);
-		if (Collections.disjoint(assignedLocals, names)) return false;
 
 		boolean assigned = false;
 
 		for (int i = 0; i < statements.size(); i++) {
 			if (assigned && statements.get(i).computes(e)) return true;
-			assigned = assigned || names.contains(assignedLocals.get(i));
+			assigned = assigned || !Collections.disjoint(names, replacedNames.get(i));
 		}
 
 		return false;

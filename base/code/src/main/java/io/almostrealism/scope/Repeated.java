@@ -906,6 +906,17 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The loop also replaces the value of its {@link #getIndex() index} on every iteration.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		if (index != null && index.getName() != null) names.add(index.getName());
+		super.appendReplacedNames(names);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The loop also reads whatever its {@link #getCondition() condition} and
 	 * {@link #getInterval() interval} read, on every iteration.</p>
 	 */

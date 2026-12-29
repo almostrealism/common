@@ -132,18 +132,6 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	}
 
 	/**
-	 * Returns the name of the local variable that this statement assigns or declares. Unlike
-	 * {@link #appendAssignedNames(Set)}, which conservatively includes every variable whose
-	 * content the statement may change, this is only a variable whose whole value the statement
-	 * replaces, not an array it writes an element of nor a variable it locates that element with.
-	 *
-	 * <p>This default answers {@code null}, for a statement that assigns no local variable.</p>
-	 *
-	 * @return the name of the local variable, or {@code null} if there is none
-	 */
-	default String getAssignedLocalName() { return null; }
-
-	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>This default records a read of every position: a statement that does not account for

@@ -1178,6 +1178,20 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Like {@link #appendAssignedNames(Set)}, the names are read off the scope itself: each of
+	 * its {@link Statement statements} adds what it replaces, and each child scope what its own
+	 * content replaces. A subclass that replaces a variable besides its statements adds it here,
+	 * as {@link Repeated} does for its index.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		getStatements().forEach(statement -> statement.appendReplacedNames(names));
+		getChildren().forEach(child -> child.appendReplacedNames(names));
+	}
+
+	/**
 	 * Returns every {@link ArrayVariable} this scope {@link #getDependencies() depends on} that
 	 * it may also write any element of, by {@link #containsAssignment(ArrayVariable, long, long)}.
 	 *

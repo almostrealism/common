@@ -16,7 +16,6 @@
 
 package io.almostrealism.expression;
 
-import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 
 import java.util.ArrayList;
@@ -156,7 +155,7 @@ public class RepeatingTerms {
 	public List<Expression<?>> getTerms(DefaultIndex occurrence) {
 		List<Expression<?>> group = new ArrayList<>();
 		for (int i = start; i < start + groupTerms; i++) {
-			group.add(atOccurrence(terms.get(i), terms.get(i + groupTerms), occurrence));
+			group.add(terms.get(i).progressionMember(terms.get(i + groupTerms), occurrence));
 		}
 
 		return group;
@@ -202,7 +201,7 @@ public class RepeatingTerms {
 
 	/**
 	 * Returns whether the term at a position continues the
-	 * {@link #isProgression(Expression, Expression, Expression) progression} of the terms one and
+	 * {@link Expression#isProgression(Expression, Expression) progression} of the terms one and
 	 * two periods before it.
 	 *
 	 * @param terms    the terms
@@ -211,75 +210,6 @@ public class RepeatingTerms {
 	 * @return true if the three terms are consecutive members of a progression
 	 */
 	private static boolean isContinued(List<Expression<?>> terms, int period, int position) {
-		return isProgression(terms.get(position - 2 * period), terms.get(position - period), terms.get(position));
-	}
-
-	/**
-	 * Returns whether three expressions differ in nothing but integer constants, each of which
-	 * advances by the same amount from the first to the second as from the second to the third.
-	 *
-	 * @param a the first expression
-	 * @param b the second expression
-	 * @param c the third expression
-	 * @return true if the expressions are equal or are consecutive members of such a progression
-	 */
-	private static boolean isProgression(Expression<?> a, Expression<?> b, Expression<?> c) {
-		if (!a.isSameOperation(b) || !a.isSameOperation(c)) return false;
-
-		if (isIntegerConstant(a)) {
-			long first = a.longValue().getAsLong();
-			long second = b.longValue().getAsLong();
-			return second - first == c.longValue().getAsLong() - second;
-		}
-
-		int children = a.getChildren().size();
-		if (children == 0) return a.equals(b) && a.equals(c);
-		if (b.getChildren().size() != children || c.getChildren().size() != children) return false;
-
-		for (int i = 0; i < children; i++) {
-			if (!isProgression(a.getChildren().get(i), b.getChildren().get(i), c.getChildren().get(i))) {
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Returns the member of a progression at the given position.
-	 *
-	 * @param first      the member at position zero
-	 * @param second     the member at position one
-	 * @param occurrence the position, whose limit is the number of members
-	 * @return the member at the position
-	 * @see #isProgression(Expression, Expression, Expression)
-	 */
-	private static Expression<?> atOccurrence(Expression<?> first, Expression<?> second, DefaultIndex occurrence) {
-		if (first.equals(second)) return first;
-
-		if (isIntegerConstant(first)) {
-			long start = first.longValue().getAsLong();
-			long step = second.longValue().getAsLong() - start;
-			long count = occurrence.getLimit().orElseThrow();
-			return new ArithmeticIndexSequence(start, step, 1, count, count)
-					.getExpression(first instanceof LongConstant ? occurrence.toLong() : occurrence, true);
-		}
-
-		List<Expression<?>> children = new ArrayList<>();
-		for (int i = 0; i < first.getChildren().size(); i++) {
-			children.add(atOccurrence(first.getChildren().get(i), second.getChildren().get(i), occurrence));
-		}
-
-		return first.generate(children);
-	}
-
-	/**
-	 * Returns whether the expression is a constant that may advance within a progression.
-	 *
-	 * @param e the expression
-	 * @return true if it is an integer constant
-	 */
-	private static boolean isIntegerConstant(Expression<?> e) {
-		return e instanceof IntegerConstant || e instanceof LongConstant;
+		return terms.get(position - 2 * period).isProgression(terms.get(position - period), terms.get(position));
 	}
 }

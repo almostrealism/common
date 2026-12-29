@@ -18,9 +18,11 @@
 package io.almostrealism.expression;
 
 import io.almostrealism.sequence.ArithmeticIndexSequence;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexValues;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -205,6 +207,87 @@ public interface ExpressionProperties<T> {
 	public default List<ArithmeticIndexSequence> arithmeticTerms(Index index, long len) {
 		ArithmeticIndexSequence seq = arithmeticSequence(index, len);
 		return seq == null ? null : List.of(seq);
+	}
+
+	/**
+	 * Returns whether this expression, {@code next} and {@code after} are consecutive members of a
+	 * progression of expressions: they differ in nothing but integer constants, each of which
+	 * advances by the same amount from this expression to {@code next} as from {@code next} to
+	 * {@code after}. Equal expressions are such a progression, in which nothing advances.
+	 *
+	 * <p>Where {@link #arithmeticSequence(Index, long)} describes the values one expression takes
+	 * over an index, this compares the structure of distinct expressions, such as the terms of a
+	 * sum that each read the next element of an array.</p>
+	 *
+	 * @param next  the expression that follows this one
+	 * @param after the expression that follows {@code next}
+	 * @return true if the three expressions are consecutive members of a progression
+	 * @see #progressionMember(Expression, DefaultIndex)
+	 */
+	public default boolean isProgression(Expression<?> next, Expression<?> after) {
+		Expression<T> self = self();
+		if (!self.isSameOperation(next) || !self.isSameOperation(after)) return false;
+
+		if (isIntegerConstant()) {
+			long first = longValue().getAsLong();
+			long second = next.longValue().getAsLong();
+			return second - first == after.longValue().getAsLong() - second;
+		}
+
+		List<Expression<?>> children = self.getChildren();
+		if (children.isEmpty()) return self.equals(next) && self.equals(after);
+		if (next.getChildren().size() != children.size() ||
+				after.getChildren().size() != children.size()) return false;
+
+		for (int i = 0; i < children.size(); i++) {
+			if (!children.get(i).isProgression(next.getChildren().get(i), after.getChildren().get(i))) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Returns the member, at the given position, of the {@link #isProgression(Expression, Expression)
+	 * progression} whose member at position zero is this expression and whose member at position one
+	 * is {@code next}. Each integer constant that advances becomes the
+	 * {@link ArithmeticIndexSequence#getExpression(Expression, boolean) expression} of its
+	 * progression over the position; everything else is kept.
+	 *
+	 * @param next     the member at position one
+	 * @param position the position, whose limit is the number of members
+	 * @return the member at the position
+	 */
+	public default Expression<?> progressionMember(Expression<?> next, DefaultIndex position) {
+		Expression<T> self = self();
+		if (self.equals(next)) return self;
+
+		if (isIntegerConstant()) {
+			long start = longValue().getAsLong();
+			long step = next.longValue().getAsLong() - start;
+			long count = position.getLimit().orElseThrow();
+			return new ArithmeticIndexSequence(start, step, 1, count, count)
+					.getExpression(isLong() ? position.toLong() : position, true);
+		}
+
+		List<Expression<?>> children = new ArrayList<>();
+		for (int i = 0; i < self.getChildren().size(); i++) {
+			children.add(self.getChildren().get(i).progressionMember(next.getChildren().get(i), position));
+		}
+
+		return self.generate(children);
+	}
+
+	/**
+	 * Returns whether this expression is an integer constant, which may advance within a
+	 * {@link #isProgression(Expression, Expression) progression}: a leaf of integer type whose value
+	 * is known at compile time.
+	 *
+	 * @return true if this is an integer constant
+	 */
+	private boolean isIntegerConstant() {
+		return self().getChildren().isEmpty() && (isInt() || isLong()) && longValue().isPresent();
 	}
 
 	/**
