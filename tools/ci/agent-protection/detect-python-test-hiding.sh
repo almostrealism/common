@@ -91,11 +91,49 @@ test_names() {
 # removed. The strip is naive about `#` inside a string literal, but it is
 # applied identically to both revisions, so an unchanged such line contributes
 # equally to each and never manufactures a spurious drop.
+#
+# The occurrences are those `grep -oE` counted for the expression
+#   (^|[^A-Za-z0-9_.])assert\b|\.assert[A-Za-z0-9_]*|\.fail\b|pytest\.raises|\bassertRaises\b
+# — scanning each line left to right, taking a match where it starts and
+# resuming after it. `\b` is a GNU extension, and a word boundary written out
+# as a character would be consumed by -o and hide an adjacent match, so the
+# scan is done in awk, where a boundary is a test of the neighbouring
+# character (none, or one outside [A-Za-z0-9_]) that consumes nothing. awk is
+# also where a counting failure surfaces: unlike the former `grep || true`, it
+# has no "no match" status to swallow.
 assertions() {
     git show "${1}:${2}" 2>/dev/null \
         | sed 's/#.*$//' \
-        | { grep -oE '(^|[^A-Za-z0-9_.])assert\b|\.assert[A-Za-z0-9_]*|\.fail\b|pytest\.raises|\bassertRaises\b' || true; } \
-        | wc -l | tr -d ' '
+        | awk '
+        function is_word(c) { return c ~ /[A-Za-z0-9_]/ }
+        {
+            line = $0
+            n = length(line)
+            p = 1
+            while (p <= n) {
+                rest = substr(line, p)
+                len = 0
+                if (p == 1 && substr(rest, 1, 6) == "assert" && !is_word(substr(rest, 7, 1))) len = 6
+                if (substr(rest, 1, 1) !~ /[A-Za-z0-9_.]/ && substr(rest, 2, 6) == "assert" \
+                        && !is_word(substr(rest, 8, 1))) len = 7
+                if (substr(rest, 1, 7) == ".assert") {
+                    match(substr(rest, 8), /^[A-Za-z0-9_]*/)
+                    len = 7 + RLENGTH
+                }
+                if (substr(rest, 1, 5) == ".fail" && !is_word(substr(rest, 6, 1))) len = 5
+                if (substr(rest, 1, 13) == "pytest.raises") len = 13
+                if (substr(rest, 1, 12) == "assertRaises" && (p == 1 || !is_word(substr(line, p - 1, 1))) \
+                        && !is_word(substr(rest, 13, 1))) len = 12
+                if (len > 0) {
+                    count++
+                    p += len
+                } else {
+                    p++
+                }
+            }
+        }
+        END { print count + 0 }
+        '
 }
 
 REPORT=""

@@ -931,6 +931,50 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@link PackedCollection#delegate(int, int) flat view} of an ordered collection reads and
+	 * writes its backing memory in order, ignoring the ordering the collection reads that memory
+	 * through, starting the requested number of elements into the backing memory.
+	 */
+	@Test(timeout = 60000)
+	public void delegateOfOrderedCollectionIsFlatBackingMemory() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0);
+		PackedCollection permutation = ordered(shape(4), values, new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 20.0 }, permutation);
+
+		PackedCollection whole = permutation.delegate(0, 4);
+		assertTrue("the flat view should be regular", whole.getShape().isRegular());
+		Assert.assertNull("the flat view should not inherit the ordering", whole.getMemOrdering());
+		Assert.assertArrayEquals(new double[] { 10.0, 20.0, 30.0, 40.0 }, whole.toArray(), 0.0);
+
+		PackedCollection middle = permutation.delegate(1, 2);
+		assertEquals(2, middle.getMemLength());
+		Assert.assertArrayEquals(new double[] { 20.0, 30.0 }, middle.toArray(), 0.0);
+
+		middle.setMem(0, 7.0);
+		assertEquals(7.0, values.toDouble(1));
+		assertLaidOutByShape(new double[] { 30.0, 10.0, 40.0, 7.0 }, permutation);
+	}
+
+	/**
+	 * A flat view of a regular view at an offset counts its offset from the start of that view, and
+	 * {@link PackedCollection#delegate(MemoryData, int, int)} gives the same flat view over memory
+	 * data that is not a {@link PackedCollection}.
+	 */
+	@Test(timeout = 60000)
+	public void delegateHonorsViewOffsetAndPlainMemoryData() {
+		PackedCollection values = pack(10.0, 20.0, 30.0, 40.0, 50.0);
+		PackedCollection tail = values.range(shape(3), 2);
+		Assert.assertArrayEquals(new double[] { 40.0, 50.0 }, tail.delegate(1, 2).toArray(), 0.0);
+
+		Bytes raw = new Bytes(4, values, 1);
+		PackedCollection view = PackedCollection.delegate(raw, 1, 3);
+		Assert.assertArrayEquals(new double[] { 30.0, 40.0, 50.0 }, view.toArray(), 0.0);
+
+		view.setMem(2, 9.0);
+		assertEquals(9.0, values.toDouble(4));
+	}
+
+	/**
 	 * The entries extracted from an ordered collection are its logical entries, read and written
 	 * through its layout, as {@link PackedCollection#get(int)} would give them.
 	 */
