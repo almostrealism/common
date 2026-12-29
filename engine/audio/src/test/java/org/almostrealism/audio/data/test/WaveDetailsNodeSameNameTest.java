@@ -132,10 +132,7 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 		addSample(samples.resolve("Snare.wav"), audio(random), false, features(random, null));
 
 		WaveDetailsNode root = new WaveDetailsNode(library, query, 20);
-		root.prepareChildren();
-
-		List<String> children = root.getChildren().stream()
-				.map(WaveDetailsNode::getResourcePath).toList();
+		List<String> children = root.getChildPaths();
 		Assert.assertEquals("the same sound in two folders is listed once: " + children,
 				1, children.stream().filter(p -> p.endsWith("Tom 01.wav")).count());
 		Assert.assertEquals("distinct sounds sharing a name are both listed: " + children,
@@ -174,9 +171,7 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 
 		WaveDetailsNode node = new WaveDetailsNode(library, describe("current", features(random, base)),
 				path, 20, Collections.emptySet());
-		node.prepareChildren();
-		Assert.assertEquals(List.of(near), node.getChildren().stream()
-				.map(WaveDetailsNode::getResourcePath).toList());
+		Assert.assertEquals(List.of(near), node.getChildPaths());
 	}
 
 	/**

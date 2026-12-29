@@ -631,4 +631,17 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, ConsoleFeatures {
 	public Collection<WaveDetailsNode> getChildren() {
 		return children == null ? Collections.emptyList() : children;
 	}
+
+	/**
+	 * Returns the paths of the files this node lists as most like its own, most similar
+	 * first: the {@link #getResourcePath() paths} of its children, which are
+	 * {@link #prepareChildren() prepared} first if they have not been. For a caller that
+	 * needs only the first column of similar sounds rather than the nodes below it.
+	 *
+	 * @return the paths of the children, most similar first
+	 */
+	public List<String> getChildPaths() {
+		prepareChildren();
+		return getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
+	}
 }
