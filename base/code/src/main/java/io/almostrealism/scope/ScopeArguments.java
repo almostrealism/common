@@ -63,19 +63,10 @@ class ScopeArguments {
 	}
 
 	/**
-	 * Returns whether the arguments have been {@link #convert(KernelStructureContext) converted},
-	 * in which case the arguments the conversion left are kept: those it did not convert, the
-	 * dependencies of the scopes it inlined, and the arguments of the scopes it calls ahead of the
-	 * content of the scope.
-	 *
-	 * @return true if a conversion has taken place
-	 */
-	boolean isConverted() { return converted != null; }
-
-	/**
 	 * Collects and maps all arguments of the scope.
 	 * <p>Arguments are collected from statements, child scopes, calls, metrics, and required
-	 * scopes. Once the arguments have been {@link #isConverted() converted}, the arguments the
+	 * scopes. Once the arguments have been {@link #convert(KernelStructureContext) converted}, the
+	 * arguments the
 	 * conversion left are used instead of those of the statements, child scopes, calls and
 	 * metrics.</p>
 	 *
@@ -150,7 +141,10 @@ class ScopeArguments {
 	/**
 	 * Converts argument dependencies of the scope that are backed by {@link Computation}s into
 	 * required scopes, as described by {@link Scope#convertArgumentsToRequiredScopes(KernelStructureContext)},
-	 * and keeps the arguments that are left, which {@link #collect(Function)} uses from then on.
+	 * and keeps the arguments that are left, which {@link #collect(Function)} uses from then on:
+	 * those it did not convert, the dependencies of the scopes it inlined, and the arguments of the
+	 * scopes it calls ahead of the content of the scope. The conversion takes place once; once the
+	 * arguments have been converted, this converts nothing and returns no names.
 	 *
 	 * <p>Because of the fact that child scopes have dependencies which are included in
 	 * the dependencies of the parent scope, this conversion must be depth first.
@@ -197,6 +191,8 @@ class ScopeArguments {
 	 * @return list of scope names that were converted (for deduplication in parent scopes)
 	 */
 	List<String> convert(KernelStructureContext context) {
+		if (converted != null) return Collections.emptyList();
+
 		List<String> convertedScopes = new ArrayList<>();
 		scope.stream().map(tScope -> tScope.convertArgumentsToRequiredScopes(context))
 				.flatMap(List::stream).forEach(convertedScopes::add);

@@ -39,6 +39,11 @@ import java.util.OptionalDouble;
  * {@link #intValue()}). {@link Expression} implements this interface, so every expression
  * exposes these queries.</p>
  *
+ * <p>The progressions of constant values belong here too: the
+ * {@link #arithmeticSequence(Index, long) sequence} one expression takes over an index, and the
+ * {@link #isProgression(Expression, Expression) progression} of distinct expressions whose integer
+ * constants advance evenly.</p>
+ *
  * @param <T> the numeric result type of the implementing {@link Expression}
  */
 public interface ExpressionProperties<T> {

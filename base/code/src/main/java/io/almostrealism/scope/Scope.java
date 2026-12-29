@@ -44,7 +44,6 @@ import org.almostrealism.io.SystemUtils;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -753,10 +752,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @return list of scope names that were converted (for deduplication in parent scopes)
 	 */
 	public List<String> convertArgumentsToRequiredScopes(KernelStructureContext context) {
-		if (arguments.isConverted()) {
-			return Collections.emptyList();
-		}
-
 		return arguments.convert(context);
 	}
 
