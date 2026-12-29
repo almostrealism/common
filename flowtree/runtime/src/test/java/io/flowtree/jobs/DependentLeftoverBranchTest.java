@@ -144,11 +144,11 @@ public class DependentLeftoverBranchTest extends TestSuiteBase {
     }
 
     /**
-     * A restart from the base is not published on its own, so a job that
-     * changes nothing in the dependent repository leaves the restart commit
-     * local. The next job finds the branch already continuing from the base and
-     * keeps it exactly as it is: no second restart commit is stacked on the
-     * first, and that job still publishes its work as a fast-forward.
+     * A job that ends after preparing the dependent repository and before
+     * publishing leaves the restart commit local. The next job starts
+     * again from origin and arrives at the same restart commit: no second one is
+     * stacked on the first, and that job still publishes its work as a
+     * fast-forward.
      */
     @Test(timeout = 120000)
     public void unpublishedRestartIsNotRestartedAgain() throws IOException, InterruptedException {
@@ -164,7 +164,7 @@ public class DependentLeftoverBranchTest extends TestSuiteBase {
         repos.preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED).prepareDependentReposBranches();
         String restart = repos.head(repos.depClone);
         Assert.assertNotEquals("the first job must continue the branch from the base", oldTip, restart);
-        Assert.assertEquals("the restart must not be published on its own", oldTip,
+        Assert.assertEquals("preparing the branch must not publish anything", oldTip,
                 repos.git(repos.depBare, "rev-parse", DependentRepoFixture.TARGET).trim());
 
         GitRepositorySetup next = repos.preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED);
@@ -172,8 +172,8 @@ public class DependentLeftoverBranchTest extends TestSuiteBase {
 
         Assert.assertEquals("the unpublished restart must be kept, not restarted again",
                 restart, repos.head(repos.depClone));
-        Assert.assertNull("nothing was synchronized into the branch by the second job",
-                next.syncedBaseCommit(repos.depClone.toString()));
+        Assert.assertEquals("the second job must answer for the restart it took over", restart,
+                next.dependentSynchronization(repos.depClone.toString()).syncedBaseCommit());
         Assert.assertTrue("a branch already at the base's content needs no resolution",
                 next.getDependentMergeConflicts().isEmpty());
 
