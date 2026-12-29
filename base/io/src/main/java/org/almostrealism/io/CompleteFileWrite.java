@@ -17,6 +17,7 @@
 package org.almostrealism.io;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -54,6 +55,12 @@ public final class CompleteFileWrite {
 		 */
 		void write(Path partial) throws IOException;
 	}
+
+	/** The start of a partial file's name, which hides it. */
+	private static final String PARTIAL_PREFIX = ".";
+
+	/** The end of a partial file's name. */
+	private static final String PARTIAL_SUFFIX = ".part";
 
 	/** Held while a new file is moved into place on a file system without hard links. */
 	private static final Object MOVE_LOCK = new Object();
@@ -107,6 +114,16 @@ public final class CompleteFileWrite {
 	}
 
 	/**
+	 * Returns the writer that fills a file with text, encoded as UTF-8.
+	 *
+	 * @param text the content
+	 * @return the writer
+	 */
+	public static Writer text(CharSequence text) {
+		return partial -> Files.writeString(partial, text, StandardCharsets.UTF_8);
+	}
+
+	/**
 	 * Fills the target through {@code writer}, which writes a partial file beside it;
 	 * the partial file is published as the target only after {@code writer} returns.
 	 * If {@code writer} throws, the partial file is removed and the target is left
@@ -138,7 +155,24 @@ public final class CompleteFileWrite {
 	 * @return the partial file's path
 	 */
 	Path partial() {
-		return target.resolveSibling("." + UUID.randomUUID() + ".part");
+		return target.resolveSibling(PARTIAL_PREFIX + UUID.randomUUID() + PARTIAL_SUFFIX);
+	}
+
+	/**
+	 * Returns whether a file is named as a partial file of this class: one that a
+	 * process stopped mid-write may have left behind, which no reader ever uses and
+	 * which can be deleted when no write to its folder is under way.
+	 *
+	 * @param file the file
+	 * @return whether its name is that of a partial file
+	 */
+	public static boolean isPartial(Path file) {
+		Path name = file.getFileName();
+		if (name == null) return false;
+
+		String text = name.toString();
+		return text.startsWith(PARTIAL_PREFIX) && text.endsWith(PARTIAL_SUFFIX)
+				&& text.length() > PARTIAL_PREFIX.length() + PARTIAL_SUFFIX.length();
 	}
 
 	/**
