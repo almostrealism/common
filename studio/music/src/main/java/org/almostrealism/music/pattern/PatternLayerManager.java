@@ -305,7 +305,11 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 	/**
 	 * Invalidates all pattern note-audio caches at the next render. Call this after
 	 * assigning a new genome / switching arrangements so that cached note audio from
-	 * the previous arrangement is discarded rather than reused.
+	 * the previous arrangement is discarded rather than reused. The choices' own source
+	 * edits ({@link org.almostrealism.music.notes.NoteAudioChoice#replaceSource},
+	 * {@link org.almostrealism.music.notes.NoteAudioChoice#removeSources} and
+	 * {@link PatternSystemManager#removeChoice}) call it themselves, since the cache is
+	 * keyed by pattern elements, which do not change when the sources they resolve to do.
 	 */
 	public static void invalidateCaches() {
 		cacheEpoch.incrementAndGet();

@@ -239,7 +239,9 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	 * Removes a choice from this manager, whose list every pattern layer shares, and
 	 * releases the cached audio of its sources ({@link NoteAudioChoice#releaseCachedAudio()}).
 	 * Once the choice is in no manager, nothing that tears a scene down reaches its
-	 * sources, so this manager, which owned it, is the one that must release them.
+	 * sources, so this manager, which owned it, is the one that must release them. The
+	 * remaining choices move to other positions, so the note audio of every pattern is
+	 * discarded at its next render ({@link PatternLayerManager#invalidateCaches()}).
 	 *
 	 * @param choice the choice to remove
 	 * @return whether the choice was held here and was removed
@@ -248,6 +250,7 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 		if (!choices.remove(choice)) return false;
 
 		choice.releaseCachedAudio();
+		PatternLayerManager.invalidateCaches();
 		return true;
 	}
 

@@ -28,6 +28,7 @@ import org.almostrealism.music.pattern.ElementParity;
 import org.almostrealism.music.pattern.PatternElement;
 import org.almostrealism.music.pattern.PatternElementFactory;
 import org.almostrealism.music.pattern.PatternLayer;
+import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.music.pattern.PatternLayerSeeds;
 import org.almostrealism.music.pattern.ScaleTraversalStrategy;
 import org.almostrealism.audio.tone.KeyboardTuning;
@@ -269,7 +270,10 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * position every other note's selection resolves to.</p>
 	 *
 	 * <p>This choice owns its sources, so the source taken out releases its cached
-	 * audio here (see {@link #removeSources(Collection)}).</p>
+	 * audio here (see {@link #removeSources(Collection)}), and the note audio that patterns
+	 * rendered from it is discarded at their next render
+	 * ({@link PatternLayerManager#invalidateCaches()}): a pattern's cached notes are keyed
+	 * by its elements, which do not change when the source they resolve to does.</p>
 	 *
 	 * @param from the source to take out
 	 * @param to   the source to put in its place
@@ -285,6 +289,7 @@ public class NoteAudioChoice implements ConsoleFeatures {
 
 		sources.set(position, to);
 		release(from);
+		PatternLayerManager.invalidateCaches();
 		return Replacement.REPLACED;
 	}
 
@@ -313,7 +318,10 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * {@link NoteAudioSource#getLoadedNotes() loaded notes}). Once a source is in no
 	 * choice, nothing that tears a scene down reaches it, so the choice that drops it
 	 * is the owner that must release it. The notes stay usable: a source that is
-	 * added back loads its audio again.
+	 * added back loads its audio again. When any source is removed, the note audio that
+	 * patterns rendered from this choice is discarded at their next render
+	 * ({@link PatternLayerManager#invalidateCaches()}), since the remaining sources
+	 * move to other positions.
 	 *
 	 * @param removed the sources to remove; those not in this choice are ignored
 	 */
@@ -321,8 +329,11 @@ public class NoteAudioChoice implements ConsoleFeatures {
 		if (sources == null) return;
 
 		List<NoteAudioSource> dropped = sources.stream().filter(removed::contains).toList();
+		if (dropped.isEmpty()) return;
+
 		sources.removeAll(dropped);
 		dropped.forEach(NoteAudioChoice::release);
+		PatternLayerManager.invalidateCaches();
 	}
 
 	/**
