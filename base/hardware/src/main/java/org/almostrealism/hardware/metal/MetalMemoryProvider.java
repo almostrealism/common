@@ -172,6 +172,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 		logLargeAllocation(size, largeAllocationSize);
 
 		MTLBuffer buffer = buffer(size);
+		// TODO(review): a zero-element request may leave a null native buffer, which length() then dereferences
 		MetalMemory mem = new MetalMemory(this, buffer, buffer.length());
 		allocationSizes.addEntry(bytes);
 		return mem;
