@@ -171,6 +171,32 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 		Assert.assertEquals(0, provider.getAllocatedCount());
 	}
 
+	/**
+	 * A block of no elements is either rejected before anything is counted (OpenCL cannot create
+	 * one), or created, counted as the bytes it reports (a provider may grant a minimum), and
+	 * released again, leaving nothing counted.
+	 */
+	@Test(timeout = 120000)
+	public void emptyBlockIsCounted() {
+		HardwareMemoryProvider<RAM> provider = provider(16);
+		RAM empty;
+
+		try {
+			empty = provider.allocate(0);
+		} catch (IllegalArgumentException rejected) {
+			Assert.assertEquals(0, provider.getAllocatedMemory());
+			Assert.assertEquals(0, provider.getAllocatedCount());
+			return;
+		}
+
+		Assert.assertEquals(empty.getSize(), provider.getAllocatedMemory());
+		Assert.assertEquals(1, provider.getAllocatedCount());
+
+		provider.deallocate(0, empty);
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+		Assert.assertEquals(0, provider.getAllocatedCount());
+	}
+
 	/** Releasing a block a second time does not take its bytes off the total again. */
 	@Test(timeout = 120000)
 	public void repeatedReleaseCountsOnce() {

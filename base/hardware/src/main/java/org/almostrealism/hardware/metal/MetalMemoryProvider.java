@@ -163,6 +163,11 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 * the memory reports the {@linkplain MTLBuffer#length() length} the buffer really has rather
 	 * than {@code bytes}, and {@link #allocate(int)} refuses it when the two differ.</p>
 	 *
+	 * <p>A device that cannot provide a buffer returns none, whose length the device API reports
+	 * as zero bytes. A block of no elements therefore occupies exactly the zero bytes reserved for
+	 * it, while a non-empty buffer the device could not provide is refused rather than counted
+	 * as memory that does not exist.</p>
+	 *
 	 * @param size  Number of elements to allocate
 	 * @param bytes Size of the buffer in bytes
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
@@ -172,7 +177,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 		logLargeAllocation(size, largeAllocationSize);
 
 		MTLBuffer buffer = buffer(size);
-		// TODO(review): a zero-element request may leave a null native buffer, which length() then dereferences
+		// TODO(review): a device that cannot provide a non-empty buffer surfaces as IllegalStateException, not HardwareException
 		MetalMemory mem = new MetalMemory(this, buffer, buffer.length());
 		allocationSizes.addEntry(bytes);
 		return mem;
