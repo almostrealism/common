@@ -83,6 +83,24 @@ public class AudioStreamReplaceTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A stream that records what it plays starts: its player's per-frame tick, with every
+	 * channel's clock, is optimized together with the recording, and the loop that repeats
+	 * the tick for each frame of a buffer is still built.
+	 */
+	@Test(timeout = 120000)
+	public void aStreamThatRecordsWhatItPlaysStarts() throws IOException {
+		AudioStreamManager manager = manager();
+		try {
+			StreamingAudioPlayer stream = manager.createStream(STREAM, 3, new MockOutputLine(),
+					StreamingAudioPlayer.OutputMode.SHARED);
+			Assert.assertTrue(manager.hasStream(STREAM));
+			Assert.assertSame(stream.getPlayer().getPlayer(), manager.getPlayer(STREAM));
+		} finally {
+			manager.destroyStream(STREAM);
+		}
+	}
+
 	/** Destroying a stream releases its name, and destroying it again reports nothing to destroy. */
 	@Test(timeout = 120000)
 	public void destroyingAStreamReleasesItsName() throws IOException {
