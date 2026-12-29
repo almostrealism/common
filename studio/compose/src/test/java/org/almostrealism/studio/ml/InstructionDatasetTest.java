@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -212,13 +213,41 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	public void evaluationMetricsReadBack() {
 		InstructionEvaluation before = new InstructionEvaluation(5, 0.4, 0.6, 2.5);
 		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
-		Assert.assertEquals(before, InstructionEvaluation.fromMetrics(before.toMetrics("x_"), "x_"));
+		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(before.toMetrics("x_"), "x_"));
 
 		Map<String, Double> metrics = InstructionEvaluation.comparison(before, after, 0.75);
-		Assert.assertEquals(before, InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.BEFORE_PREFIX));
-		Assert.assertEquals(after, InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.AFTER_PREFIX));
+		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.BEFORE_PREFIX));
+		Assert.assertEquals(Optional.of(after), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.AFTER_PREFIX));
 		Assert.assertEquals(0.75, metrics.get(InstructionEvaluation.FINAL_TRAIN_LOSS), 0);
 		Assert.assertEquals(11, metrics.size());
+
+		for (String name : before.toMetrics("").keySet()) {
+			Map<String, Double> incomplete = before.toMetrics("");
+			incomplete.remove(name);
+			Assert.assertEquals("Without " + name, !name.equals(InstructionEvaluation.PERPLEXITY),
+					InstructionEvaluation.fromMetrics(incomplete, "").isEmpty());
+		}
+	}
+
+	/**
+	 * A folder with examples of one split is refused as such only when nothing else is wrong with it.
+	 *
+	 * @throws IOException if a folder cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void aMissingSplitIsFoundLast() throws IOException {
+		for (Map.Entry<String, Boolean> examples : Map.of(TRAIN, true, HELD_OUT, true,
+				TRAIN.replace("a.wav", "c.wav"), false).entrySet()) {
+			Path folder = folder(MANIFEST, examples.getKey());
+			try {
+				IllegalArgumentException refusal = Assert.assertThrows(IllegalArgumentException.class,
+						() -> new InstructionDataset(folder));
+				Assert.assertEquals(refusal.getMessage(), examples.getValue(),
+						refusal instanceof InstructionDataset.MissingSplitException);
+			} finally {
+				delete(folder);
+			}
+		}
 	}
 
 	/**

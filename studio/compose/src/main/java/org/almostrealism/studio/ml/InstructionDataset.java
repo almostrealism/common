@@ -154,11 +154,29 @@ public class InstructionDataset implements ConsoleFeatures {
 	private record Entry(String id, SampleQuestion question, String answer, boolean heldOut) { }
 
 	/**
+	 * Thrown for a folder whose examples all follow the format but are all of one split, so that
+	 * there is nothing to train on or nothing to evaluate on. Every other fault is found first, so a
+	 * caller that keeps folders of one split can tell that such a folder has no other.
+	 */
+	public static class MissingSplitException extends IllegalArgumentException {
+		/**
+		 * Creates the exception.
+		 *
+		 * @param message the examples file and the split it has no examples of
+		 */
+		public MissingSplitException(String message) {
+			super(message);
+		}
+	}
+
+	/**
 	 * Reads and validates a folder of instruction examples; the audio is checked to exist but not
 	 * decoded.
 	 *
 	 * @param directory the folder
 	 * @throws IOException if the manifest or the examples file cannot be read
+	 * @throws MissingSplitException if there are no examples of one of the splits and nothing else
+	 *                               is wrong
 	 * @throws IllegalArgumentException if the folder does not follow the format, naming the file,
 	 *                                  the line and what is wrong
 	 */
@@ -249,7 +267,7 @@ public class InstructionDataset implements ConsoleFeatures {
 
 		for (String split : List.of(TRAIN, HELD_OUT)) {
 			if (read.stream().noneMatch(entry -> entry.heldOut() == HELD_OUT.equals(split))) {
-				throw new IllegalArgumentException(name + " has no " + split + " examples");
+				throw new MissingSplitException(name + " has no " + split + " examples");
 			}
 		}
 
@@ -514,8 +532,8 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * tuning together.
 	 */
 	public final class Prepared implements Destroyable {
-		/** The tuning the examples were cached through. */
-		private final InstructionTuning tuning;
+		/** The tuning the examples were cached through, or the last {@link #restart} gave. */
+		private InstructionTuning tuning;
 
 		/** The cached training examples. */
 		private final InstructionCache training;
@@ -542,6 +560,29 @@ public class InstructionDataset implements ConsoleFeatures {
 		 * @return the tuning
 		 */
 		public InstructionTuning getTuning() { return tuning; }
+
+		/**
+		 * Puts a new tuning in place of the one the examples were cached through, which is released,
+		 * so that training starts again from untrained adapters and a fresh optimizer. The cached
+		 * examples are kept: they are the output of the frozen lower layers, which no adapter
+		 * changes, so they are exactly what the new tuning would cache.
+		 *
+		 * @param fresh a tuning of the same captioner, over the same number of positions and the same
+		 *              adapted layers; owned by this from now on
+		 * @throws IllegalArgumentException if it is not, in which case nothing changes and the caller
+		 *                                  still owns it
+		 */
+		public void restart(InstructionTuning fresh) {
+			if (fresh.getCaptioner() != tuning.getCaptioner() || fresh.getSeqLen() != tuning.getSeqLen()
+					|| fresh.getLowerModel().getLastLayer() != tuning.getLowerModel().getLastLayer()) {
+				throw new IllegalArgumentException("The examples were cached for another captioner, "
+						+ "sequence length or split of its layers");
+			}
+
+			InstructionTuning previous = tuning;
+			tuning = fresh;
+			previous.destroy();
+		}
 
 		/**
 		 * Scores the held-out examples with the adapters as they stand; see

@@ -281,6 +281,36 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Cached examples outlive the tuning they were cached through: a fresh tuning of the same
+	 * captioner, made once the first has trained and been released, scores them as the first did
+	 * before it trained, and trains on them.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void cachedExamplesServeAFreshTuning() {
+		InstructionTuning first = tuning();
+		InstructionTuning fresh = null;
+		InstructionCache training = first.cache(trainingExamples());
+		InstructionCache heldOut = first.cache(heldOutExamples());
+		try {
+			InstructionEvaluation untrained = first.score(heldOut, training);
+			first.train(training, 2);
+			Assert.assertNotEquals("training changes the figures", untrained, first.score(heldOut, training));
+			first.destroy();
+			first = null;
+
+			fresh = tuning();
+			Assert.assertEquals("a fresh tuning starts untrained", untrained, fresh.score(heldOut, training));
+			List<Double> losses = fresh.train(training, EPOCHS).getTrainLossHistory();
+			Assert.assertTrue("the training loss must fall: " + losses, losses.get(losses.size() - 1) < losses.get(0));
+		} finally {
+			training.destroy();
+			heldOut.destroy();
+			if (first != null) first.destroy();
+			if (fresh != null) fresh.destroy();
+		}
+	}
+
+	/**
 	 * A captioner {@link Qwen3OmniCaptioner#overlay overlaid} with a tuning's merged projections
 	 * answers through them while leaving the checkpoint and the base captioner as they were: untrained
 	 * adapters (whose second matrix is zero) merge to the checkpoint's own weights, so the overlaid
@@ -459,8 +489,39 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			try {
 				tuning.loadAdapter(file);
 				Assert.fail("Adapters of another checkpoint were loaded");
-			} catch (BundleMismatchException expected) {
+			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("another-checkpoint"));
+			}
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * Adapters trained on another checkpoint, and adapters of another rank trained on this one, are
+	 * refused as a {@link BundleMismatchException}, which tells a bundle that belongs to another model
+	 * from any other refused argument.
+	 *
+	 * @throws IOException if a bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void adaptersOfAnotherModelAreMismatches() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("mismatched-adapter", ".pb");
+		int otherRank = adapters().getRank() + 1;
+		Map<String, ModelBundle.Builder> mismatches = Map.of(
+				"another-checkpoint", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters(), "another-checkpoint"),
+				"rank is " + otherRank, ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters().rank(otherRank), CHECKPOINT_HASH));
+		try {
+			for (Map.Entry<String, ModelBundle.Builder> mismatch : mismatches.entrySet()) {
+				mismatch.getValue().config(InstructionTuning.FIRST_ADAPTED_LAYER,
+						String.valueOf(LAYERS - ADAPTED)).save(file);
+				BundleMismatchException refused = Assert.assertThrows(BundleMismatchException.class,
+						() -> tuning.loadAdapter(file));
+				Assert.assertTrue(refused.getMessage(), refused.getMessage().contains(mismatch.getKey()));
 			}
 		} finally {
 			Files.deleteIfExists(file);

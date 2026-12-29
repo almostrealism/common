@@ -268,14 +268,25 @@ public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
 	}
 
 	/**
+	 * Returns the fewest samples a waveform must have for its {@link #features features}: one hop,
+	 * and one more than the {@code fftSize / 2} samples it is reflect-padded by. A caller that takes
+	 * clips of any length can tell from it that a clip is too short before asking about it.
+	 *
+	 * @return the fewest samples, at {@link #sampleRate}
+	 */
+	public int minSamples() {
+		return Math.max(hopSize, fftSize / 2 + 1);
+	}
+
+	/**
 	 * Returns the encoder's input for a waveform: its
 	 * {@link #whisperLogMelSpectrogram Whisper features}, {@code [bands, frames(samples)]},
 	 * zero-padded to {@link #inputShape(int)}.
 	 *
-	 * @param waveform the mono waveform at {@link #sampleRate}, of at least {@link #hopSize} samples
-	 *                 and more than {@code fftSize / 2}, the reflect padding of the first window
+	 * @param waveform the mono waveform at {@link #sampleRate}, of at least {@link #minSamples()}
+	 *                 samples
 	 * @return the producer of the encoder's input
-	 * @throws IllegalArgumentException if the waveform is too short for either requirement
+	 * @throws IllegalArgumentException if the waveform is shorter than that
 	 */
 	public CollectionProducer features(Producer<PackedCollection> waveform) {
 		int frames = frames(shape(waveform).getTotalSize());

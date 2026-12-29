@@ -66,7 +66,7 @@ public class ModelBundleRequireConfigTest extends TestSuiteBase {
 		try {
 			bundle.requireConfig("rank", "8");
 			Assert.fail("A bundle of rank 4 was accepted for adapters of rank 8");
-		} catch (BundleMismatchException expected) {
+		} catch (IllegalArgumentException expected) {
 			Assert.assertEquals("The bundle's rank is 4, not 8", expected.getMessage());
 		} finally {
 			bundle.destroy();
@@ -80,8 +80,23 @@ public class ModelBundleRequireConfigTest extends TestSuiteBase {
 		try {
 			bundle.requireConfig("seq_len", "64");
 			Assert.fail("A bundle without a seq_len was accepted");
-		} catch (BundleMismatchException expected) {
+		} catch (IllegalArgumentException expected) {
 			Assert.assertEquals("The bundle's seq_len is null, not 64", expected.getMessage());
+		} finally {
+			bundle.destroy();
+		}
+	}
+
+	/**
+	 * Both refusals are told apart from any other refused argument by their type, so that a caller
+	 * can say that the bundle belongs to another model.
+	 */
+	@Test(timeout = 60000)
+	public void refusalsAreMismatches() {
+		ModelBundle bundle = bundle();
+		try {
+			Assert.assertThrows(BundleMismatchException.class, () -> bundle.requireConfig("rank", "8"));
+			Assert.assertThrows(BundleMismatchException.class, () -> bundle.requireConfig("seq_len", "64"));
 		} finally {
 			bundle.destroy();
 		}

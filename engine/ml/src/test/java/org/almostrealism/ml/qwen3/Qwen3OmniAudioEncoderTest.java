@@ -178,6 +178,12 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 
 		assertRejected("a waveform shorter than one hop", () -> config.features(integers(0, 159)));
 		assertRejected("a waveform no longer than half a window", () -> config.features(integers(0, 200)));
+
+		Assert.assertEquals("one sample more than half a window", 201, config.minSamples());
+		Assert.assertNotNull(config.features(integers(0, config.minSamples())));
+		Qwen3OmniAudioConfig longHop = new Qwen3OmniAudioConfig(16000, 400, 320, 128, 100, 480, 1280, 20, 8, 2048);
+		Assert.assertEquals("one hop", 320, longHop.minSamples());
+		assertRejected("a waveform one sample short", () -> longHop.features(integers(0, longHop.minSamples() - 1)));
 	}
 
 	/**

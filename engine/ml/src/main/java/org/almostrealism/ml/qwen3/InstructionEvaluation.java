@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The figures {@link InstructionTuning#score} reports for a set of held-out instruction
@@ -93,13 +94,20 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	 *
 	 * @param metrics the metrics
 	 * @param prefix  the prefix of every name
-	 * @return the figures
-	 * @throws IllegalArgumentException if one of the figures is missing
+	 * @return the figures, or empty when the metrics do not hold them all
 	 */
-	public static InstructionEvaluation fromMetrics(Map<String, Double> metrics, String prefix) {
-		return new InstructionEvaluation((int) Math.round(metric(metrics, prefix + EXAMPLES)),
-				metric(metrics, prefix + VERDICT_ACCURACY), metric(metrics, prefix + MAJORITY_VERDICT_ACCURACY),
-				metric(metrics, prefix + MEAN_NLL));
+	public static Optional<InstructionEvaluation> fromMetrics(Map<String, Double> metrics, String prefix) {
+		Double examples = metrics.get(prefix + EXAMPLES);
+		Double verdictAccuracy = metrics.get(prefix + VERDICT_ACCURACY);
+		Double majorityVerdictAccuracy = metrics.get(prefix + MAJORITY_VERDICT_ACCURACY);
+		Double meanNegativeLogLikelihood = metrics.get(prefix + MEAN_NLL);
+		if (examples == null || verdictAccuracy == null || majorityVerdictAccuracy == null
+				|| meanNegativeLogLikelihood == null) {
+			return Optional.empty();
+		}
+
+		return Optional.of(new InstructionEvaluation((int) Math.round(examples), verdictAccuracy,
+				majorityVerdictAccuracy, meanNegativeLogLikelihood));
 	}
 
 	/**
@@ -118,12 +126,5 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 		metrics.putAll(after.toMetrics(AFTER_PREFIX));
 		metrics.put(FINAL_TRAIN_LOSS, finalTrainLoss);
 		return metrics;
-	}
-
-	/** Returns one metric, which must be present. */
-	private static double metric(Map<String, Double> metrics, String name) {
-		Double value = metrics.get(name);
-		if (value == null) throw new IllegalArgumentException("The metrics have no " + name);
-		return value;
 	}
 }
