@@ -100,7 +100,7 @@ public class GitCommitHandlerBaseSyncTest extends TestSuiteBase {
         GitRepositorySetup setup = new GitRepositorySetup(job);
         setup.prepare();
         String merge = git(working, "rev-parse", "HEAD").trim();
-        Assert.assertTrue("the harness merged master", setup.wasBaseSynced());
+        Assert.assertTrue("the harness merged master", setup.primarySynchronization().isUnchanged());
 
         GitCommitHandler handler = new GitCommitHandler(job);
         handler.handle(setup);
@@ -134,7 +134,7 @@ public class GitCommitHandlerBaseSyncTest extends TestSuiteBase {
         GitRepositorySetup setup = new GitRepositorySetup(job);
         setup.prepare();
         git(working, "reset", "-q", "--hard", "HEAD~1");
-        Assert.assertFalse(setup.wasBaseSynced());
+        Assert.assertFalse(setup.primarySynchronization().isUnchanged());
 
         new GitCommitHandler(job).handle(setup);
 

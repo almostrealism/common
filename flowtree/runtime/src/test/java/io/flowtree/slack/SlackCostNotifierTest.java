@@ -466,7 +466,7 @@ public class SlackCostNotifierTest extends TestSuiteBase {
         CodingAgentJobEvent event = CodingAgentJobEvent.success("job-dep", "Fix in dependent");
         event.withGitInfo("feature/x", null, List.of(), List.of(), false);
         event.withDependentRepoPushes(List.of(
-            new DependentRepoPush("https://github.com/almostrealism/common.git", "feature/x", "abc1234")));
+            new DependentRepoPush("https://github.com/almostrealism/common.git", "feature/x", "abc1234", false)));
         notifier.onJobCompleted(workstream.getWorkstreamId(), event);
 
         String summary = messages.stream().filter(m -> m.contains("Work complete"))
@@ -476,6 +476,32 @@ public class SlackCostNotifierTest extends TestSuiteBase {
         assertTrue(summary.contains(":white_check_mark:"));
         assertTrue("the dependent repo is named in the push summary",
             summary.contains("common"));
+    }
+
+    /**
+     * A dependent branch only brought up to date is reported as that, not as
+     * work the job pushed or as an unreviewed commit.
+     */
+    @Test(timeout = 10000)
+    public void testBaseOnlyDependentPushIsReportedAsUpToDate() {
+        List<String> messages = new ArrayList<>();
+        SlackNotifier notifier = new SlackNotifier(null);
+        notifier.setMessageCallback(json ->
+            messages.add(JsonFieldExtractor.extractString(json, "text")));
+
+        Workstream workstream = new Workstream("C_DEPSYNC", "#dep-sync-test");
+        notifier.registerWorkstream(workstream);
+
+        CodingAgentJobEvent event = CodingAgentJobEvent.success("job-sync", "Review only");
+        event.withGitInfo("feature/x", null, List.of(), List.of(), false);
+        event.withDependentRepoPushes(List.of(new DependentRepoPush(
+            "https://github.com/almostrealism/common.git", "feature/x", "abc1234", true)));
+        notifier.onJobCompleted(workstream.getWorkstreamId(), event);
+
+        String posted = String.join("\n", messages);
+        assertTrue(posted, posted.contains("no changes to push"));
+        assertTrue(posted, posted.contains("Brought up to date with its base:"));
+        assertFalse(posted, posted.contains("Unreviewed"));
     }
 
     /**
