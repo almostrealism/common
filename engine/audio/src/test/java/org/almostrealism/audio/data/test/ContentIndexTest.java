@@ -210,6 +210,44 @@ public class ContentIndexTest extends TestSuiteBase {
 		Assert.assertTrue(index.filesFor("unknown").isEmpty());
 	}
 
+	/**
+	 * A file put into the index while a walk is under way is still found once that walk is
+	 * installed, and a file indexed before the walk that the walk did not find is not.
+	 */
+	@Test(timeout = 60000)
+	public void installKeepsAFilePutDuringTheWalk() throws IOException {
+		File gone = newFile("gone");
+		File walked = newFile("walked");
+		File added = newFile("added");
+
+		ContentIndex index = new ContentIndex();
+		index.put("id-gone", gone);
+		ContentIndex.Builder builder = index.builder();
+		String identifier = builder.record(new FileWaveDataProvider(walked));
+		index.put("id-added", added);
+
+		Assert.assertEquals(2, builder.install());
+		Assert.assertEquals(added, index.fileFor("id-added"));
+		Assert.assertEquals(walked, index.fileFor(identifier));
+		Assert.assertNull(index.fileFor("id-gone"));
+	}
+
+	/** Only an installed walk makes the index complete, and clearing it undoes that. */
+	@Test(timeout = 60000)
+	public void onlyAnInstalledWalkIsComplete() throws IOException {
+		ContentIndex index = new ContentIndex();
+		index.put("id-a", newFile());
+		Assert.assertFalse(index.isComplete());
+
+		index.builder().install();
+		Assert.assertTrue(index.isComplete());
+		index.put("id-b", newFile());
+		Assert.assertTrue(index.isComplete());
+
+		index.clear();
+		Assert.assertFalse(index.isComplete());
+	}
+
 	/** Before anything is indexed there are no groups and no files. */
 	@Test(timeout = 60000)
 	public void emptyIndexReportsNoGroups() {

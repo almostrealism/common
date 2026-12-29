@@ -419,6 +419,9 @@ public class ContentIndex implements ContentGroups {
 		/** The canonical form of each recorded path that was recorded in another form. */
 		private final Map<File, File> canonical;
 
+		/** What the index held when this builder was created. */
+		private final Snapshot before = ContentIndex.this.snapshot;
+
 		/** Whether the entries, once recorded, cover everything the index is built from. */
 		private final boolean complete;
 
@@ -513,13 +516,32 @@ public class ContentIndex implements ContentGroups {
 
 		/**
 		 * Replaces the index this builder came from with what has been recorded,
-		 * and records that the index moved on.
+		 * and records that the index moved on. A file {@link ContentIndex#put} into the
+		 * index since this builder was created is kept, because the walk may have passed
+		 * its folder before it was written.
 		 *
 		 * @return the number of identifiers indexed
 		 */
 		public int install() {
-			publish(snapshot(), true);
-			return paths.size();
+			synchronized (ContentIndex.this) {
+				keepAddedSince();
+				publish(snapshot(), true);
+				return paths.size();
+			}
+		}
+
+		/** Records the files indexed since this builder was created that it has not recorded itself. */
+		private void keepAddedSince() {
+			Snapshot current = ContentIndex.this.snapshot;
+			if (current == null || current == before) return;
+
+			current.paths().forEach((identifier, files) -> {
+				List<File> earlier = before == null ? List.of() : before.paths().getOrDefault(identifier, List.of());
+				files.stream().filter(file -> !earlier.contains(file))
+						.filter(file -> !paths.getOrDefault(identifier, List.of()).contains(file))
+						.filter(file -> indexable(identifier, file))
+						.forEach(file -> place(identifier, file));
+			});
 		}
 
 		/**
