@@ -19,7 +19,6 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
@@ -27,7 +26,6 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 /**
  * Memory allocated under a scoped data context and still referenced when the scope
@@ -111,38 +109,5 @@ public class ScopedContextMemoryRetentionTest extends TestSuiteBase {
 		boolean[] fired = {false};
 		provider.onFullyReleased(() -> fired[0] = true);
 		assertTrue("Callback should fire immediately when nothing is tracked", fired[0]);
-	}
-
-	/**
-	 * An allocation that is in progress when its provider is destroyed holds the callback back
-	 * until the block it produced has been refused and released, since releasing that block may
-	 * still need what the callback tears down.
-	 */
-	@Test(timeout = 60_000)
-	public void onFullyReleasedWaitsForAllocationInProgress() {
-		boolean[] fired = {false};
-		boolean[] firedDuringAllocation = {false};
-
-		NativeMemoryProvider provider = new NativeMemoryProvider(Precision.FP64,
-				1024 * 1024, false, null, true) {
-			@Override
-			protected NativeRef<RAM> nativeRef(RAM ram) {
-				destroy();
-				onFullyReleased(() -> fired[0] = true);
-				firedDuringAllocation[0] = fired[0];
-				return super.nativeRef(ram);
-			}
-		};
-
-		try {
-			provider.allocate(16);
-			fail("An allocation registered after destroy() must be refused");
-		} catch (IllegalStateException expected) {
-			assertTrue("The refusal should name the reason", expected.getMessage().contains("destroyed"));
-		}
-
-		assertFalse("Callback should not fire while an allocation is in progress", firedDuringAllocation[0]);
-		assertTrue("Callback should fire once the allocation has been refused", fired[0]);
-		assertEquals(0, provider.getAllocatedMemory());
 	}
 }

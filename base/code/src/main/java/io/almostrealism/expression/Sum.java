@@ -524,9 +524,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 *
 	 * <p>Places of one integer are joined, or taken away from it (see {@link #joinPlaces(List)}),
 	 * once nested sums are merged and like terms are combined, so they are joined however the
-	 * terms are grouped or ordered, and when a place is divided over several terms. Like terms
-	 * are combined for the first {@link #maxCoefficientExtractionWidth} distinct terms only, so
-	 * in a wider sum a divided place may stay divided.</p>
+	 * terms are grouped or ordered, and when a place is divided over several terms. A term that
+	 * could be joined with either of two others, as {@code x} in {@code x - (x / 3) * 3 - (x / 5) * 5},
+	 * is joined with the one it meets first; the value is the same, but the form then depends on
+	 * the order and grouping. Like terms are combined for the first
+	 * {@link #maxCoefficientExtractionWidth} distinct terms only, so in a wider sum a divided place
+	 * may stay divided.</p>
 	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
@@ -649,17 +652,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * @return the first term with the coefficients of all its like terms added together
 	 */
 	private static Expression<?> combineLikeTerms(List<Expression<?>> terms) {
-		Expression<?> target = Term.of(terms.get(0)).expression;
-		List<Expression<?>> coefficients = new ArrayList<>();
+		Term first = Term.of(terms.get(0));
+		List<Term> like = new ArrayList<>();
 
 		terms.removeIf(e -> {
 			Term term = Term.of(e);
-			if (!Objects.equals(target, term.expression)) return false;
-			coefficients.add(term.coefficient);
+			if (!first.isLike(term)) return false;
+			like.add(term);
 			return true;
 		});
 
-		return new Term(Sum.of(coefficients.toArray(new Expression[0])), target).result();
+		return first.combine(like);
 	}
 
 	/**
@@ -671,6 +674,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * and assembled again takes this form, as one term per axis; creating the sum of the result
 	 * joins the remaining places in turn. The lowest places are joined first, since with the units
 	 * they give the integer itself, while higher places alone have to be divided again.
+	 *
+	 * <p>Terms are joined only if the sum is still {@link #isWidthKept(List, List) as wide} with
+	 * the result in their place, which {@code x % n} for {@code x} does not guarantee.</p>
 	 *
 	 * <p>The integer that completes higher places may itself be a sum, whose terms are then terms
 	 * of this one, since nested sums are merged. It is recognised when all of them are present.</p>
@@ -685,8 +691,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		Places[] places = terms.stream().map(Places::of).toArray(Places[]::new);
 
 		Places joined = null;
-		int first = -1;
-		int second = -1;
+		List<Expression<?>> result = null;
 
 		for (int i = 0; i < places.length; i++) {
 			for (int j = i + 1; j < places.length; j++) {
@@ -695,15 +700,19 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				Places candidate = places[i].join(places[j]);
 				if (candidate == null) candidate = places[j].join(places[i]);
 
-				if (candidate != null && (joined == null || candidate.low < joined.low)) {
+				if (candidate != null && (joined == null || candidate.startsBelow(joined))) {
+					List<Expression<?>> replaced = new ArrayList<>(terms);
+					replaced.set(i, candidate.result());
+					replaced.remove(j);
+					if (!isWidthKept(terms, replaced)) continue;
+
 					joined = candidate;
-					first = i;
-					second = j;
+					result = replaced;
 				}
 			}
 		}
 
-		for (int i = 0; i < places.length && (joined == null || joined.low > 1); i++) {
+		for (int i = 0; i < places.length && (joined == null || !joined.isUnits()); i++) {
 			Expression<?> complement = places[i] == null ? null : places[i].complement();
 			if (!(complement instanceof Sum)) continue;
 
@@ -712,16 +721,32 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			others.set(i, null);
 			if (!complement.getChildren().stream().allMatch(others::remove)) continue;
 
-			others.set(others.indexOf(null), places[i].join(new Places(complement, 1, false)).result());
-			return others;
+			others.set(others.indexOf(null), places[i].completed().result());
+			if (isWidthKept(terms, others)) return others;
 		}
 
-		if (joined == null) return null;
-
-		List<Expression<?>> result = new ArrayList<>(terms);
-		result.set(first, joined.result());
-		result.remove(second);
 		return result;
+	}
+
+	/**
+	 * Returns whether generated code evaluates a sum in the same width after a rewrite of its
+	 * terms, which the terms having the same value does not guarantee.
+	 *
+	 * <p>The kernel index is typed {@link Integer} but is a 64-bit integer in generated code, and so
+	 * is everything {@link Expression#isWide() computed from it}. A rewrite may remove it: with
+	 * {@code x = (64 * k + 1) % 1048576}, the sum {@code x + (x / 64) * -64 + 64 * i} has the
+	 * value of {@code 1 + 64 * i}. When the sum is scaled, that product is computed in 64 bits
+	 * for the first form, but in 32 bits for the second, where it can overflow. What a sum is used
+	 * for is not known when it is created, so one of its terms has to remain 64-bit if any was.</p>
+	 *
+	 * @param terms     the terms of the sum
+	 * @param rewritten the terms that would replace them, with the same total
+	 * @return {@code true} if the rewritten terms are added in the same width
+	 */
+	private static boolean isWidthKept(List<Expression<?>> terms, List<Expression<?>> rewritten) {
+		return promotedType(terms) == promotedType(rewritten) &&
+				(rewritten.stream().anyMatch(Expression::isWide) ||
+						terms.stream().noneMatch(Expression::isWide));
 	}
 
 	/**
@@ -788,12 +813,25 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
-		 * Returns the product of the expression and the coefficient, in the arithmetic of the two.
+		 * Returns whether another term differs from this one only by its coefficient.
 		 *
-		 * @return the scaled expression
+		 * @param other the term to compare with
+		 * @return {@code true} if the two can be combined into one term
 		 */
-		private Expression<?> result() {
-			return expression.multiply(coefficient);
+		private boolean isLike(Term other) {
+			return Objects.equals(expression, other.expression);
+		}
+
+		/**
+		 * Returns the sum of terms that are all {@link #isLike(Term) like} this one: the
+		 * expression they share, multiplied by the sum of their coefficients.
+		 *
+		 * @param like the terms to add together, which include this one only if it is listed
+		 * @return the sum, in the arithmetic of the expression and the coefficients
+		 */
+		private Expression<?> combine(List<Term> like) {
+			return expression.multiply(Sum.of(like.stream()
+					.map(term -> term.coefficient).toArray(Expression[]::new)));
 		}
 	}
 
@@ -888,9 +926,35 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 *         may be negative
 		 */
 		private Expression<?> complement() {
-			if (low == 1 || dividend.isPossiblyNegative()) return null;
+			if (isUnits() || dividend.isPossiblyNegative()) return null;
 			return negated ? dividend : below();
 		}
+
+		/**
+		 * Returns what these places become when their {@link #complement() complement} is added to
+		 * them: the dividend, or when they are negated, the {@link #below() remainder} that is left
+		 * of it. Only places that have a complement can be completed.
+		 *
+		 * @return the integer that these places and their complement sum to
+		 */
+		private Places completed() {
+			return new Places(negated ? below() : dividend, 1, false);
+		}
+
+		/**
+		 * Returns whether these places start at the units, so that there are none below them.
+		 *
+		 * @return {@code true} if these are all the places of the integer
+		 */
+		private boolean isUnits() { return low == 1; }
+
+		/**
+		 * Returns whether the lowest of these places is below the lowest of the others.
+		 *
+		 * @param other the places to compare with
+		 * @return {@code true} if these places start lower
+		 */
+		private boolean startsBelow(Places other) { return low < other.low; }
 
 		/**
 		 * Joins these places with the ones directly below them, which are places of the
@@ -907,7 +971,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		private Places join(Places other) {
 			if (other.negated || low % other.low != 0) return null;
 			if (!other.dividend.equals(complement())) return null;
-			if (negated) return other.low == 1 ? new Places(below(), 1, false) : null;
+			if (other.isUnits()) return completed();
+			if (negated) return null;
 
 			Places joined = new Places(dividend, other.low, false);
 			return joined.isCompletedByUnits() ? joined : null;
@@ -921,7 +986,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 * @return {@code true} if these places and the units below them sum to the dividend
 		 */
 		private boolean isCompletedByUnits() {
-			if (low == 1) return true;
+			if (isUnits()) return true;
 
 			Expression<?> result = result();
 			Places recognised = of(result);
@@ -937,7 +1002,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 * @return the expression
 		 */
 		private Expression<?> result() {
-			if (low == 1) return dividend;
+			if (isUnits()) return dividend;
 
 			Expression<?> quotient = dividend.divide(low);
 			if (!(quotient instanceof Sum)) return quotient.multiply(low);

@@ -293,26 +293,11 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * {@link #collectReleasedDirectMemory() collected} when enough of them have built up. That
 	 * happens before this provider's monitor is taken, since the collection waits for releases
 	 * that may need it.</p>
-	 *
-	 * <p>The block is {@link #allocated(RAM) registered} once this provider's monitor is released,
-	 * as the other providers register theirs, and like them under a {@link #beginAllocation()}
-	 * lease. A {@link #destroy()} in between is met by the rejection path of that registration,
-	 * which releases the block and so unwinds its reservation, and the lease holds back the
-	 * {@link #onFullyReleased(Runnable)} callback until that has happened.</p>
 	 */
 	@Override
 	public RAM allocate(int size) {
 		if (direct) collectReleasedDirectMemory();
-
-		beginAllocation();
-
-		try {
-			RAM mem = allocated(allocateNow(size));
-			allocationSizes.addEntry(getNumberSize() * (long) size);
-			return mem;
-		} finally {
-			endAllocation();
-		}
+		return allocateNow(size);
 	}
 
 	/**
@@ -392,11 +377,10 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	}
 
 	/**
-	 * Allocates a block under this provider's monitor, accounting for it in {@link #memoryUsed};
-	 * see {@link #allocate(int)}, which registers it after this returns.
+	 * Allocates a block under this provider's monitor; see {@link #allocate(int)}.
 	 *
 	 * @param size the number of elements to allocate
-	 * @return the allocated memory, not yet registered
+	 * @return the allocated memory
 	 */
 	private synchronized RAM allocateNow(int size) {
 		if (memoryUsed + (long) getNumberSize() * size > memoryMax) {
@@ -410,17 +394,23 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 		memoryUsed += added;
 		recordAllocatedTotal(memoryUsed);
 
+		RAM mem;
 		if (direct) {
-			return allocateBackend(added, () -> NativeBuffer.create(this, size,
+			NativeBuffer buffer = allocateBackend(added, () -> NativeBuffer.create(this, size,
 					shared && getMemoryName() != null ? getMemoryName().apply(size) : null));
+			mem = allocated(buffer);
+		} else {
+			long bytes = getNumberSize() * (long) size;
+			long pointer = allocateBackend(added, () -> {
+				if (malloc == null) malloc = new Malloc(compiler());
+				return malloc.apply(getNumberSize() * size);
+			});
+
+			mem = allocated(new NativeMemory(this, pointer, bytes));
 		}
 
-		long pointer = allocateBackend(added, () -> {
-			if (malloc == null) malloc = new Malloc(compiler());
-			return malloc.apply(getNumberSize() * size);
-		});
-
-		return new NativeMemory(this, pointer, added);
+		allocationSizes.addEntry(getNumberSize() * (long) size);
+		return mem;
 	}
 
 	/**

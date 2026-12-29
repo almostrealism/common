@@ -147,9 +147,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The most tokens an answer may have, which the caches were sized for with the longest clip. */
 	private final int maxTokens;
 
-	/** The compiled {@link #tokenEmbeddings token embeddings}, by sequence length. */
-	private final Map<Integer, CompiledModel> tokenEmbeddings = new HashMap<>();
-
 	/** The encodings of the clips of the prompt being answered, each {@code [positions, dim]}, in order. */
 	private final List<PackedCollection> encodings;
 
@@ -628,7 +625,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * Returns the decoder's input for a sequence of tokens, as the decoder is fed it at generation:
 	 * each token's row of {@code model.embed_tokens.weight}, except that the audio placeholders take
 	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. The
-	 * rows are gathered on the device by one kernel, compiled once for each length, that reads the
+	 * rows are gathered on the device by one kernel, compiled for the length, that reads the
 	 * token ids of the sequence's {@link #window window}; positions after the tokens hold the
 	 * embedding of token 0, which a causal decoder never lets an earlier position see.
 	 *
@@ -672,8 +669,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		}
 
 		PackedCollection embedded = new PackedCollection(shape(1, length, dim));
-		try (NextTokenDataset window = window(tokens, length)) {
-			embedded.setFrom(0, tokenEmbeddings(length).forward(window.iterator().next().getInput()));
+		try (NextTokenDataset window = window(tokens, length);
+			 CompiledModel embeddings = tokenEmbeddings(length)) {
+			embedded.setFrom(0, embeddings.forward(window.iterator().next().getInput()));
 		} catch (RuntimeException | Error e) {
 			Try.runAfterFailure(e, embedded::destroy);
 			throw e;
@@ -844,15 +842,15 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/**
 	 * Returns the decoder's token embedding compiled for a sequence of the given length, one gather
-	 * of the rows of {@code model.embed_tokens.weight}, compiling it on the first use of the length.
+	 * of the rows of {@code model.embed_tokens.weight}.
 	 *
 	 * @param length the number of positions
 	 * @return the compiled embedding, from the token ids {@code [length]} to {@code [length, dim]}
 	 */
 	private CompiledModel tokenEmbeddings(int length) {
-		return tokenEmbeddings.computeIfAbsent(length, n -> new Model(shape(n))
-				.add(embedding(shape(n), getDecoderWeights().require("model.embed_tokens.weight")))
-				.compile(false));
+		return new Model(shape(length))
+				.add(embedding(shape(length), getDecoderWeights().require("model.embed_tokens.weight")))
+				.compile(false);
 	}
 
 	/**
@@ -881,12 +879,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Releases the compiled decoder, the compiled token embeddings and the checkpoint.
+	 * Releases the compiled decoder and the checkpoint.
 	 */
 	@Override
 	public void destroy() {
-		Try.runAll(List.<Runnable>of(super::destroy,
-				() -> Destroyable.destroy(tokenEmbeddings.values()), tokenEmbeddings::clear,
-				checkpoint::destroy));
+		Try.runAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
 	}
 }

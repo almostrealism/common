@@ -46,8 +46,8 @@ public class CausalLanguageModelMemoryTest extends TestSuiteBase implements Allo
 
 	/**
 	 * A model compiled for training at the documented configuration never holds as much as a
-	 * quarter of one {@code (seqLen * dim)^2} matrix, either after a step or, as sampled, during
-	 * one.
+	 * quarter of one {@code (seqLen * dim)^2} matrix, either after a step or at any moment
+	 * during one.
 	 */
 	@Test(timeout = 10 * 60000)
 	public void backwardPassHoldsNoJacobian() {

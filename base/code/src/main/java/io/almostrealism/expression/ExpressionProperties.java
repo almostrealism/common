@@ -109,6 +109,27 @@ public interface ExpressionProperties<T> {
 	public default boolean isKernelIndex() { return false; }
 
 	/**
+	 * Checks if generated code evaluates this expression in 64-bit integer arithmetic, which its
+	 * {@link Expression#getType() type} does not tell: the {@link #isKernelIndex() kernel index} is
+	 * typed {@link Integer} but is a 64-bit integer in every generated language, and so is every
+	 * operation on it, while a {@link LongConstant} that fits in 32 bits is written as a 32-bit
+	 * literal.
+	 *
+	 * <p>An operation is as wide as the widest of its operands. An expression with a child that is
+	 * not an operand of the result (the condition of a {@link Conditional}, the operand of a
+	 * {@link Cast} or the position of an {@link InstanceReference}) overrides this to disregard
+	 * that child. This makes it narrower than {@link Expression#containsKernelIndex()}, which
+	 * reports the kernel index anywhere within the expression.</p>
+	 *
+	 * @return {@code true} if the result is a 64-bit integer in generated code
+	 */
+	public default boolean isWide() {
+		if (isFP() || self().getType() == Boolean.class) return false;
+		if (self().getChildren().isEmpty()) return isKernelIndex() || isLong();
+		return self().getChildren().stream().anyMatch(Expression::isWide);
+	}
+
+	/**
 	 * Checks if this expression consists of exactly one index reference.
 	 *
 	 * @return {@code true} if this is a single index expression; default implementation returns {@code false}

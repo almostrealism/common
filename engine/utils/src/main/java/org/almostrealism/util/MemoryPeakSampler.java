@@ -17,23 +17,18 @@
 package org.almostrealism.util;
 
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
-import org.almostrealism.hardware.mem.RAM;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Test support that samples <em>tracked</em> and <em>physical</em> memory on a daemon thread and
- * keeps the peaks since the last reset, for measurements of how much memory a workload needs at
- * its worst moment.
+ * Test support that reports the peaks of <em>tracked</em> and <em>physical</em> memory since the
+ * last reset, for measurements of how much memory a workload needs at its worst moment.
  *
  * <p><em>Tracked</em> memory is the sum of {@link HardwareMemoryProvider#getAllocatedMemory()}
  * over the accounting memory providers of the configured backends (see
@@ -42,22 +37,19 @@ import java.util.regex.Pattern;
  * reported by {@code /usr/bin/footprint} for this process, and its {@code IOAccelerator (graphics)}
  * category is the GPU-buffer part of it; both read 0 where {@code footprint} is unavailable.</p>
  *
- * <p>While the sampler runs, tracked memory is sampled on the allocating thread each time one of
- * the accounting providers completes an allocation (see
- * {@link HardwareMemoryProvider#addAllocationListener}), as well as every {@link #TICK_MILLIS} ms.
- * Tracked memory only rises at an allocation, so its peak is the most that was in use, however
- * briefly: a stage that allocates and then releases more than it allocated (an inference compile
- * that moves the layer buffers onto shared memory, for example) still shows what it allocated
- * first. The footprint is sampled only every {@link #PHYSICAL_EVERY_TICKS} ticks, because each
- * footprint sample starts a process, so the physical peak is a lower bound: a spike shorter than
- * the interval can be missed.</p>
+ * <p>The tracked peak is the one the providers record themselves at every allocation
+ * ({@link HardwareMemoryProvider#getPeakAllocatedMemory()}), so no spike is too short to be
+ * included. With one accounting provider it is exact; with several it is an upper bound, since
+ * their peaks need not have occurred at the same moment. A {@link #resetPeaks() reset} starts a
+ * new measurement on the providers, so two samplers cannot measure different stages at once.</p>
+ *
+ * <p>The physical footprint has no such record and is sampled on a daemon thread every
+ * {@link #PHYSICAL_SAMPLE_MILLIS} ms, because each sample starts a process. Its peak is therefore
+ * a lower bound: a spike shorter than the interval can be missed.</p>
  */
 public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable {
-	/** The interval between tracked-memory samples, in milliseconds. */
-	public static final long TICK_MILLIS = 200;
-
-	/** How many ticks pass between physical-footprint samples. */
-	public static final int PHYSICAL_EVERY_TICKS = 5;
+	/** The interval between physical-footprint samples, in milliseconds. */
+	public static final long PHYSICAL_SAMPLE_MILLIS = 1000;
 
 	/** Bytes in a megabyte, for formatted rows. */
 	public static final double MB = 1024.0 * 1024.0;
@@ -68,31 +60,14 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/** The GPU-buffer category line of {@code /usr/bin/footprint}. */
 	private static final Pattern FOOTPRINT_GRAPHICS = Pattern.compile("^\\s*(\\d+) B.*IOAccelerator \\(graphics\\)");
 
-	/** The peak tracked memory since the last reset, in bytes. */
-	private final AtomicLong peakTracked = new AtomicLong();
-
 	/** The peak physical footprint since the last reset, in bytes. */
 	private final AtomicLong peakPhysical = new AtomicLong();
 
 	/**
-	 * Guards every accumulation into a peak and every reset, so a sample read before a reset
-	 * cannot be accumulated after it and carry the previous stage's memory into the new peak.
+	 * Guards every read-and-accumulate of the physical peak and every reset, so a sample read before
+	 * a reset cannot be accumulated after it and carry the previous stage's memory into the new peak.
 	 */
 	private final Object sampleLock = new Object();
-
-	/**
-	 * How many times the peaks have been reset. A tracked sample is read outside
-	 * {@link #sampleLock}, so the lock is never held while a provider's own lock is awaited
-	 * ({@code getAllocatedMemory} is synchronized on some providers), and is accumulated only if
-	 * no reset happened since the read began.
-	 */
-	private final AtomicLong resets = new AtomicLong();
-
-	/** Samples the tracked memory when an accounting provider completes an allocation. */
-	private final Consumer<RAM> allocationSampler = ram -> sampleTracked();
-
-	/** The providers {@link #allocationSampler} listens to, empty unless the sampler is running. */
-	private final List<HardwareMemoryProvider<?>> listened = new ArrayList<>();
 
 	/** The sampling thread, or null before {@link #start()}. */
 	private Thread thread;
@@ -101,33 +76,22 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	private volatile boolean running;
 
 	/**
-	 * Starts the sampling thread and the sampling of every allocation of the accounting
-	 * providers, resetting the peaks first.
+	 * Starts the thread that samples the physical footprint, resetting the peaks first.
 	 *
 	 * @return this sampler
 	 */
 	public MemoryPeakSampler start() {
 		resetPeaks();
 		running = true;
-
-		synchronized (listened) {
-			for (HardwareMemoryProvider<?> provider : accountingMemoryProviders()) {
-				provider.addAllocationListener(allocationSampler);
-				listened.add(provider);
-			}
-		}
-
 		thread = new Thread(() -> {
-			int tick = 0;
 			while (running) {
-				sampleTracked();
-				if (++tick % PHYSICAL_EVERY_TICKS == 0) samplePhysical();
-
 				try {
-					Thread.sleep(TICK_MILLIS);
+					Thread.sleep(PHYSICAL_SAMPLE_MILLIS);
 				} catch (InterruptedException e) {
 					return;
 				}
+
+				samplePhysical();
 			}
 		}, "memory peak sampler");
 		thread.setDaemon(true);
@@ -135,64 +99,34 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		return this;
 	}
 
-	/** Stops the sampling thread and the sampling of allocations. */
+	/** Stops the sampling thread. */
 	public void stop() {
 		running = false;
 		if (thread != null) thread.interrupt();
-
-		synchronized (listened) {
-			listened.forEach(provider -> provider.removeAllocationListener(allocationSampler));
-			listened.clear();
-		}
 	}
 
-	/** Stops the sampling thread and the sampling of allocations. */
+	/** Stops the sampling thread. */
 	@Override
 	public void close() {
 		stop();
 	}
 
-	/**
-	 * Resets the peaks to the current readings, at the start of a stage.
-	 *
-	 * <p>The peaks are cleared and the reset counted before the current readings are taken, and
-	 * those readings are then accumulated rather than set. A sample whose read began before the
-	 * reset is therefore dropped, while one whose read began after it is kept even when it is
-	 * accumulated before the reset's own readings, so an allocation made during a reset is never
-	 * lost from the new peak.</p>
-	 */
+	/** Resets the peaks to the current readings, at the start of a stage. */
 	public void resetPeaks() {
 		synchronized (sampleLock) {
-			resets.incrementAndGet();
-			peakTracked.set(0);
-			peakPhysical.set(0);
-		}
-
-		long tracked = trackedBytes();
-		long physical = footprint()[0];
-
-		synchronized (sampleLock) {
-			peakTracked.accumulateAndGet(tracked, Math::max);
-			peakPhysical.accumulateAndGet(physical, Math::max);
+			resetPeakAllocatedMemory();
+			peakPhysical.set(footprint()[0]);
 		}
 	}
 
 	/**
-	 * Takes a tracked-memory sample now, in addition to those taken at each allocation and by the
-	 * sampling thread. A sample whose read overlaps a {@link #resetPeaks() reset} is not
-	 * accumulated, as it may predate the reset.
+	 * Reads the tracked memory now. The peak does not depend on it, because the providers record
+	 * their own.
 	 *
 	 * @return the tracked bytes read
 	 */
 	public long sampleTracked() {
-		long generation = resets.get();
-		long tracked = trackedBytes();
-
-		synchronized (sampleLock) {
-			if (resets.get() == generation) peakTracked.accumulateAndGet(tracked, Math::max);
-		}
-
-		return tracked;
+		return trackedBytes();
 	}
 
 	/**
@@ -206,12 +140,15 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	}
 
 	/**
-	 * The peak tracked memory since the last reset.
+	 * The peak tracked memory since the last reset. Unlike {@link #peakAllocatedMemory()}, this
+	 * reads 0 rather than failing on a backend that does not account for its allocations.
 	 *
 	 * @return the peak, in bytes
 	 */
 	public long getPeakTracked() {
-		return Math.max(peakTracked.get(), trackedBytes());
+		long peak = accountingMemoryProviders().stream()
+				.mapToLong(HardwareMemoryProvider::getPeakAllocatedMemory).sum();
+		return Math.max(peak, trackedBytes());
 	}
 
 	/**
@@ -241,7 +178,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 		long tracked = trackedBytes();
 		long[] physical = footprint();
-		return new Reading(tracked, Math.max(peakTracked.get(), tracked),
+		return new Reading(tracked, Math.max(getPeakTracked(), tracked),
 				physical[0], Math.max(peakPhysical.get(), physical[0]), physical[1]);
 	}
 

@@ -19,15 +19,23 @@ package io.almostrealism.expression.test;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.ArithmeticGenerator;
+import io.almostrealism.expression.Cast;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.LongConstant;
+import io.almostrealism.expression.Mask;
+import io.almostrealism.expression.Minus;
+import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
+import io.almostrealism.expression.ShiftRight;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.IndexValues;
@@ -436,6 +444,222 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 						sums[s].value(new IndexValues().put(k, i)).longValue());
 			}
 		}
+	}
+
+	/**
+	 * Tests that taking higher places away does not narrow a sum. The units of
+	 * {@code (64 * k + 1) % 2^20} by 64 are {@code 1}, which no longer refers to the kernel index
+	 * that makes the arithmetic 64-bit, so a loop index added to them and scaled would be multiplied
+	 * in 32 bits and overflow. The value is compared with that of the sum as it was written.
+	 */
+	@Test(timeout = 30000)
+	public void higherPlacesTakenAwayKeepArithmeticWidth() {
+		KernelIndex k = kernel();
+		DefaultIndex j = new DefaultIndex("j", 16384);
+		Expression<?> column = j.multiply(64);
+		Expression<?> position = k.multiply(64).add(1).imod(1 << 20);
+		Expression<?> upper = position.divide(64).multiply(-64);
+
+		Expression<?>[] sums = {
+				Sum.of(position, upper, column), Sum.of(upper, column, position),
+				Sum.of(Sum.of(position, upper), column), Sum.of(position, Sum.of(upper, column))
+		};
+
+		for (Expression<?> sum : sums) {
+			Expression<?> scaled = sum.multiply(16384);
+
+			for (int i : new int[] { 0, 1, 2047, 2048, 4096, 16383 }) {
+				IndexValues values = new IndexValues().put(k, 3).put(j, i);
+				long x = generatedValue(position, values).value;
+				long unoptimized = (x + x / 64 * -64 + i * 64L) * 16384;
+				Assert.assertEquals("at " + i, unoptimized, generatedValue(scaled, values).value);
+			}
+		}
+	}
+
+	/**
+	 * Tests that higher places are still taken away when that does not narrow the sum: when the
+	 * integer does not refer to the kernel index, and when the remainder or another term of the sum
+	 * refers to it as well.
+	 */
+	@Test(timeout = 30000)
+	public void higherPlacesAreTakenAwayWhenWidthIsKept() {
+		KernelIndex k = kernel();
+		DefaultIndex x = new DefaultIndex("x", 4096);
+		Expression<?> loop = x.multiply(64).add(1).imod(1 << 12);
+		Expression<?> thread = k.multiply(64).add(x.imod(64)).imod(1 << 20);
+
+		Assert.assertEquals(new IntegerConstant(1), Sum.of(loop, loop.divide(64).multiply(-64)));
+		Assert.assertEquals(thread.imod(4096), Sum.of(thread, thread.divide(4096).multiply(-4096)));
+		Assert.assertEquals(k.add(x.imod(64)), Sum.of(thread, k, thread.divide(64).multiply(-64)));
+	}
+
+	/**
+	 * Tests that a term which mentions the kernel index without being computed from it does not count
+	 * as 64-bit. A {@link Mask}, a {@link Conditional} and a {@link Cast} to {@code int} are 32-bit
+	 * whatever their condition or operand is, so higher places are not taken away beside them when
+	 * that would leave them the only terms that mention the kernel index.
+	 */
+	@Test(timeout = 30000)
+	public void kernelIndexOutsideResultDoesNotKeepWidth() {
+		KernelIndex k = kernel();
+		DefaultIndex j = new DefaultIndex("j", 16384);
+		Expression<?> column = j.multiply(64);
+		Expression<?> position = k.multiply(64).add(1).imod(1 << 20);
+		Expression<?> upper = position.divide(64).multiply(-64);
+
+		Expression<?>[] narrow = {
+				Mask.of(k.lessThan(8), column),
+				Conditional.of(k.lessThan(8), column, j),
+				Cast.of(Integer.class, Cast.INT_NAME, k.toLong(true)).add(column)
+		};
+
+		for (Expression<?> term : narrow) {
+			Assert.assertTrue(term.containsKernelIndex());
+			Assert.assertFalse(term.isWide());
+
+			for (Expression<?> sum : new Expression<?>[] {
+					Sum.of(position, upper, term), Sum.of(term, upper, position) }) {
+				Assert.assertTrue(sum.isWide());
+				Expression<?> scaled = sum.multiply(16384);
+
+				for (int i : new int[] { 0, 1, 2048, 16383 }) {
+					IndexValues values = new IndexValues().put(k, 3).put(j, i);
+					long unoptimized = (1 + generatedValue(term, values).value) * 16384;
+					Assert.assertEquals("at " + i, unoptimized, generatedValue(scaled, values).value);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Tests that {@link Expression#isWide()} agrees with the width the generated code gives each kind
+	 * of expression, which is that of the operands of its result and not that of a condition, the
+	 * operand of a cast, the amount of a shift or the position of an array element.
+	 */
+	@Test(timeout = 30000)
+	public void wideExpressionsAreThoseOfGeneratedCode() {
+		KernelIndex k = kernel();
+		DefaultIndex j = new DefaultIndex("j", 16);
+		Expression<Boolean> condition = k.lessThan(8);
+		IndexValues values = new IndexValues().put(k, 3).put(j, 5);
+
+		Expression<?>[] wide = {
+				k, k.multiply(4).add(j), k.imod(16).divide(4), k.minus(), new LongConstant(1L << 40),
+				Mask.of(condition, k), Conditional.of(condition, j, k), j.toLong(true)
+		};
+		Expression<?>[] narrow = {
+				j, j.multiply(4).add(1), new LongConstant(4L), new IntegerConstant(4),
+				Mask.of(condition, j), Conditional.of(condition, j, j.add(1)),
+				Cast.of(Integer.class, Cast.INT_NAME, k.toLong(true))
+		};
+
+		for (Expression<?> e : wide) {
+			Assert.assertTrue(e.getExpression(lang), e.isWide());
+			Assert.assertTrue(e.getExpression(lang), generatedValue(e, values).wide);
+		}
+
+		for (Expression<?> e : narrow) {
+			Assert.assertFalse(e.getExpression(lang), e.isWide());
+			Assert.assertFalse(e.getExpression(lang), generatedValue(e, values).wide);
+		}
+
+		Assert.assertTrue(ShiftRight.of(k, j).isWide());
+		Assert.assertFalse(ShiftRight.of(j, k).isWide());
+		Assert.assertFalse(condition.isWide());
+		Assert.assertFalse(k.multiply(2.0).isWide());
+
+		ArrayVariable<Integer> ints = new ArrayVariable<>(Integer.class, "ints", e(8));
+		ArrayVariable<Long> longs = new ArrayVariable<>(Long.class, "longs", e(8));
+		Assert.assertFalse(new InstanceReference<>(ints, k, k).isWide());
+		Assert.assertTrue(new InstanceReference<>(longs, j, j).isWide());
+	}
+
+	/**
+	 * Tests that a sum has the same value in every order when an integer could be joined with either
+	 * of two places taken away from it, where the form of the sum depends on which is met first.
+	 */
+	@Test(timeout = 30000)
+	public void competingPlacesKeepValueInAnyOrder() {
+		KernelIndex k = kernel();
+		Expression<?> thirds = k.divide(3).multiply(-3);
+		Expression<?> fifths = k.divide(5).multiply(-5);
+
+		Expression<?>[] sums = {
+				Sum.of(k, thirds, fifths), Sum.of(fifths, thirds, k), Sum.of(thirds, k, fifths),
+				Sum.of(Sum.of(k, thirds), fifths), Sum.of(thirds, Sum.of(fifths, k)),
+				Sum.of(Sum.of(thirds, fifths), k)
+		};
+
+		for (Expression<?> sum : sums) {
+			for (int i = 0; i < 30; i++) {
+				Assert.assertEquals("at " + i, i - i / 3 * 3 - i / 5 * 5,
+						sum.value(new IndexValues().put(k, i)).longValue());
+			}
+		}
+	}
+
+	/** The value that generated code gives an integer expression, and whether it is 64-bit. */
+	private static class GeneratedValue {
+		/** The value, wrapped to 32 bits by every operation without a 64-bit operand. */
+		private final long value;
+
+		/** Whether the expression is a 64-bit integer in generated code. */
+		private final boolean wide;
+
+		/**
+		 * Constructs a value, which wraps if it is not wide.
+		 */
+		private GeneratedValue(long value, boolean wide) {
+			this.value = wide ? value : (int) value;
+			this.wide = wide;
+		}
+	}
+
+	/**
+	 * Evaluates an integer expression with the operand widths of generated code, where the kernel
+	 * index is a 64-bit integer, a loop index and a literal that fits are 32-bit integers, and an
+	 * operation is as wide as the wider of its operands. The branches of a conditional are operands
+	 * of its result, and its condition is not.
+	 */
+	private static GeneratedValue generatedValue(Expression<?> e, IndexValues values) {
+		if (e.longValue().isPresent()) {
+			long value = e.longValue().getAsLong();
+			return new GeneratedValue(value, value != (int) value);
+		} else if (e.getChildren().isEmpty()) {
+			return new GeneratedValue(e.value(values).longValue(), e.isKernelIndex());
+		}
+
+		if (e instanceof Conditional) {
+			GeneratedValue positive = generatedValue(e.getChildren().get(1), values);
+			GeneratedValue negative = generatedValue(e.getChildren().get(2), values);
+			boolean selected = e.getChildren().get(0).value(values).doubleValue() != 0.0;
+			return new GeneratedValue(selected ? positive.value : negative.value, positive.wide || negative.wide);
+		}
+
+		GeneratedValue result = generatedValue(e.getChildren().get(0), values);
+		if (e instanceof Cast) return new GeneratedValue(result.value, e.isLong());
+		if (e instanceof Minus) return new GeneratedValue(-result.value, result.wide);
+
+		for (Expression<?> child : e.getChildren().subList(1, e.getChildren().size())) {
+			GeneratedValue next = generatedValue(child, values);
+			long value;
+
+			if (e instanceof Sum) {
+				value = result.value + next.value;
+			} else if (e instanceof Product) {
+				value = result.value * next.value;
+			} else if (e instanceof Quotient) {
+				value = result.value / next.value;
+			} else {
+				Assert.assertTrue(e instanceof Mod);
+				value = result.value % next.value;
+			}
+
+			result = new GeneratedValue(value, result.wide || next.wide);
+		}
+
+		return result;
 	}
 
 	/**

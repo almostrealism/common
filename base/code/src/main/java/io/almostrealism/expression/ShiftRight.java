@@ -53,6 +53,10 @@ public class ShiftRight<T extends Number> extends BitwiseExpression<T> {
 		super(">>", value, amount);
 	}
 
+	/** {@inheritDoc} A shift is as wide as the value shifted, whatever the amount is. */
+	@Override
+	public boolean isWide() { return getChildren().get(0).isWide(); }
+
 	/** {@inheritDoc} Returns {@code left >> right}. */
 	@Override
 	protected long apply(long left, long right) {

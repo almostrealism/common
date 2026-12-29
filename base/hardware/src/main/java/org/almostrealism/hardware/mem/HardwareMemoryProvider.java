@@ -34,12 +34,10 @@ import java.util.LongSummaryStatistics;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -272,9 +270,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 
 	/** Releases held back while kernels are still using the memory, by address. */
 	private final ConcurrentHashMap<Long, DeferredRelease<T>> deferred = new ConcurrentHashMap<>();
-
-	/** The listeners told of every block this provider registers; see {@link #addAllocationListener}. */
-	private final List<Consumer<? super T>> allocationListeners = new CopyOnWriteArrayList<>();
 	/** Reference queue populated by the GC when tracked {@link RAM} objects become unreachable. */
 	private ReferenceQueue<T> referenceQueue;
 	/** True while this provider is being destroyed; suppresses further allocations and error logging. */
@@ -1286,63 +1281,32 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * removed, so it may reuse the address for this allocation in between, and that stale
 	 * entry is simply replaced.</p>
 	 *
-	 * <p>Once the block is registered, every {@link #addAllocationListener allocation listener}
-	 * is told of it. A caller must not hold this provider's monitor, so that a listener never
-	 * runs under it.</p>
-	 *
 	 * @param ram The newly allocated memory block to register
 	 * @return The same {@code ram} instance
 	 * @throws IllegalStateException if this provider is being destroyed or has been destroyed
 	 */
-	protected T allocated(T ram) {
-		synchronized (this) {
-			NativeRef<T> ref = nativeRef(ram);
+	protected synchronized T allocated(T ram) {
+		NativeRef<T> ref = nativeRef(ram);
 
-			if (destroying || destroyed) {
-				// The backend has already produced the block; release it, since nothing will track it
-				release(ref);
-				throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
-						(destroying ? "is being destroyed" : "has been destroyed"));
-			}
-
-			NativeRef<T> existing = allocated.get(ref.getAddress());
-			if (existing != null && !existing.isFreed()) {
-				warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
-			}
-
-			try {
-				allocated.put(ref.getAddress(), ref);
-			} catch (ClassCastException e) {
-				warn("Unable to record allocation", e);
-			}
+		if (destroying || destroyed) {
+			// The backend has already produced the block; release it, since nothing will track it
+			release(ref);
+			throw new IllegalStateException("Cannot allocate " + ram + " as the provider " +
+					(destroying ? "is being destroyed" : "has been destroyed"));
 		}
 
-		allocationListeners.forEach(listener -> listener.accept(ram));
+		NativeRef<T> existing = allocated.get(ref.getAddress());
+		if (existing != null && !existing.isFreed()) {
+			warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
+		}
+
+		try {
+			allocated.put(ref.getAddress(), ref);
+		} catch (ClassCastException e) {
+			warn("Unable to record allocation", e);
+		}
+
 		return ram;
-	}
-
-	/**
-	 * Adds a listener that is told of every block this provider allocates, once the block is
-	 * registered and counted in {@link #getAllocatedMemory()}. A listener runs on the allocating
-	 * thread, so it can observe the memory in use at the moment each allocation completes, which
-	 * periodic sampling can miss.
-	 *
-	 * <p>An exception thrown by a listener is not swallowed: it reaches the caller of the
-	 * allocation, whose block stays registered and is released once it is collected.</p>
-	 *
-	 * @param listener the listener to add
-	 */
-	public void addAllocationListener(Consumer<? super T> listener) {
-		allocationListeners.add(listener);
-	}
-
-	/**
-	 * Removes a listener added with {@link #addAllocationListener}.
-	 *
-	 * @param listener the listener to remove
-	 */
-	public void removeAllocationListener(Consumer<? super T> listener) {
-		allocationListeners.remove(listener);
 	}
 
 	/**

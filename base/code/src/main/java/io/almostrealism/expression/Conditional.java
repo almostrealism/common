@@ -83,6 +83,12 @@ public class Conditional<T extends Number> extends Expression<T> {
 		return (Expression<Boolean>) getChildren().get(0);
 	}
 
+	/** {@inheritDoc} The condition selects a branch, but is not an operand of the result. */
+	@Override
+	public boolean isWide() {
+		return !isFP() && (getChildren().get(1).isWide() || getChildren().get(2).isWide());
+	}
+
 	@Override
 	public String getExpression(LanguageOperations lang) {
 		return getCondition().getWrappedExpression(lang) + " ? " +

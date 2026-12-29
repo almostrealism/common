@@ -462,8 +462,8 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	 * step (one Adam step of the upper layers over one cached example) at the published checkpoint's
 	 * depth, 48 decoder layers with the top four adapted at rank 8, on synthetic weights of the toy
 	 * width. The peak is the growth of the tracked memory of the hardware's memory providers over its
-	 * settled value before the step, sampled every {@link MemoryPeakSampler#TICK_MILLIS} ms and once more at
-	 * the step's end; it is a lower bound, since a spike between samples can be missed.
+	 * settled value before the step, as recorded by the providers at every allocation (see
+	 * {@link MemoryPeakSampler#getPeakTracked()}).
 	 */
 	@Test(timeout = 40 * 60000)
 	public void peakMemoryOfCacheAndTrainingSteps() {
