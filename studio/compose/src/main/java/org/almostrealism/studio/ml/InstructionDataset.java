@@ -562,6 +562,14 @@ public class InstructionDataset implements ConsoleFeatures {
 		public InstructionTuning getTuning() { return tuning; }
 
 		/**
+		 * Returns the folder these examples were read from, for its {@link #ids} and
+		 * {@link #provenance()}.
+		 *
+		 * @return the dataset
+		 */
+		public InstructionDataset getDataset() { return InstructionDataset.this; }
+
+		/**
 		 * Puts a new tuning in place of the one the examples were cached through, which is released,
 		 * so that training starts again from untrained adapters and a fresh optimizer. The cached
 		 * examples are kept: they are the output of the frozen lower layers, which no adapter
