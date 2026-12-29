@@ -228,7 +228,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @return the input projection
 	 */
 	protected Block buildInputProjection(TraversalPolicy inputShape, int outChannels, String prefix) {
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET),"oobleck_input_projection", inputShape, (block, args) ->
+		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_input_projection", inputShape, (block, args) ->
 				putConvolution(block, args, "conv", prefix, outChannels, inputShape.length(1), PROJECTION_KERNEL));
 	}
 
@@ -248,7 +248,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildEncoderBlock(TraversalPolicy inputShape, int outChannels, int stride, String prefix) {
 		int channels = inputShape.length(1);
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET),"oobleck_encoder_block", inputShape, (block, args) -> {
+		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_encoder_block", inputShape, (block, args) -> {
 			putResidualUnits(block, args, channels, prefix, 0);
 			putSnake(args, "snake", prefix + ".layers.3");
 			putConvolution(block, args, "down", prefix + ".layers.4", outChannels, channels, stride);
@@ -269,7 +269,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildEncoderOutput(TraversalPolicy inputShape, int outChannels,
 									   String snakePrefix, String convPrefix) {
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET),"oobleck_encoder_output", inputShape, (block, args) -> {
+		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_encoder_output", inputShape, (block, args) -> {
 			putSnake(args, "snake", snakePrefix);
 			putConvolution(block, args, "conv", convPrefix, outChannels, inputShape.length(1), ENCODER_OUTPUT_KERNEL);
 		});
@@ -291,7 +291,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildDecoderBlock(TraversalPolicy inputShape, int outChannels, int stride, String prefix) {
 		int channels = inputShape.length(1);
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET),"oobleck_decoder_block", inputShape, (block, args) -> {
+		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_decoder_block", inputShape, (block, args) -> {
 			putSnake(args, "snake", prefix + ".layers.0");
 			String upPrefix = prefix + ".layers.1";
 			ConvolutionWeights up = ConvolutionWeights.transposed(block, stateDict, upPrefix);
@@ -316,7 +316,7 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 */
 	protected Block buildDecoderOutput(TraversalPolicy inputShape, int outChannels,
 									   String snakePrefix, String convPrefix) {
-		return loader.buildLayer(loader.parseResource(CODEC_ASSET),"oobleck_decoder_output", inputShape, (block, args) -> {
+		return loader.buildLayer(loader.parseResource(CODEC_ASSET), "oobleck_decoder_output", inputShape, (block, args) -> {
 			putSnake(args, "snake", snakePrefix);
 			args.put("conv_weight", Shape.requireShape(convPrefix,
 					new ConvolutionWeights(block, stateDict, convPrefix).getWeight(),

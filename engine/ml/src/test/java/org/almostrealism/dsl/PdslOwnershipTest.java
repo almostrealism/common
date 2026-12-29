@@ -19,6 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
@@ -166,6 +167,49 @@ public class PdslOwnershipTest extends TestSuiteBase {
 			Assert.assertSame(features, given.apply(shape(SIZE)));
 			Assert.assertThrows(IllegalStateException.class, () -> given.apply(shape(SIZE)));
 		}
+	}
+
+	/**
+	 * A weight created through the block {@link PdslLoader#buildLayer(PdslNode.Program, String,
+	 * TraversalPolicy, java.util.function.BiConsumer)} hands to its bindings belongs to the block
+	 * returned: it is alive while the block is, and released when the block is destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void createdWeightBelongsToBuiltBlock() {
+		List<PackedCollection> created = new ArrayList<>();
+		Block block = buildWithCreatedWeight("project", created);
+
+		Assert.assertEquals("weights created", 1, created.size());
+		Assert.assertFalse("the created weight was released with the block alive", created.get(0).isDestroyed());
+		block.destroy();
+		Assert.assertTrue("the created weight outlived its block", created.get(0).isDestroyed());
+	}
+
+	/** When the layer cannot be built, the weights already created for it are released. */
+	@Test(timeout = 60000)
+	public void failedBuildReleasesCreatedWeights() {
+		List<PackedCollection> created = new ArrayList<>();
+		Assert.assertThrows(PdslParseException.class, () -> buildWithCreatedWeight("absent_layer", created));
+
+		Assert.assertEquals("weights created", 1, created.size());
+		Assert.assertTrue("the weight created for a failed build was kept", created.get(0).isDestroyed());
+	}
+
+	/**
+	 * Builds {@code layer} of the {@link #FIXTURE} program with its weight argument {@code w}
+	 * created by the block the loader builds the layer in.
+	 *
+	 * @param layer   the layer name
+	 * @param created receives the created weight
+	 * @return the built block
+	 */
+	private Block buildWithCreatedWeight(String layer, List<PackedCollection> created) {
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FIXTURE), layer, shape(SIZE), (block, args) -> {
+			PackedCollection w = block.weight(shape(SIZE, SIZE), weight -> new OperationList());
+			created.add(w);
+			args.put("w", w);
+		});
 	}
 
 	/** A build that fails releases every block it had built, wherever it had placed it. */
