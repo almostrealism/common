@@ -159,6 +159,10 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 * elements (each {@code numberSize} bytes). Records its size in metrics and
 	 * logs large allocations if enabled.</p>
 	 *
+	 * <p>The device sizes the buffer from the element count and the precision of its context, so
+	 * the memory reports the {@linkplain MTLBuffer#length() length} the buffer really has rather
+	 * than {@code bytes}, and {@link #allocate(int)} refuses it when the two differ.</p>
+	 *
 	 * @param size  Number of elements to allocate
 	 * @param bytes Size of the buffer in bytes
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
@@ -167,7 +171,8 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	protected MetalMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		MetalMemory mem = new MetalMemory(this, buffer(size), bytes);
+		MTLBuffer buffer = buffer(size);
+		MetalMemory mem = new MetalMemory(this, buffer, buffer.length());
 		allocationSizes.addEntry(bytes);
 		return mem;
 	}

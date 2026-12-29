@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.MemoryProvider;
+import io.almostrealism.streams.LatchSemaphore;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.io.Console;
@@ -37,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -276,8 +278,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	public static int reportedAllocationSites =
 			SystemUtils.getInt("AR_HARDWARE_ALLOCATION_REPORT_SITES").orElse(10);
 
-	/** The garbage collections requested to reclaim memory, shared by concurrent reclaimers. */
-	private final CollectionPasses collectionPasses = new CollectionPasses(this::collectGarbage);
+	/** The completion of the {@link #collectionPass()} running now, or null when there is none. */
+	private final AtomicReference<LatchSemaphore> runningPass = new AtomicReference<>();
 
 	/** Priority queue of memory blocks pending deallocation, ordered by size (largest first). */
 	private PriorityBlockingQueue<PendingRelease<T>> deallocationQueue;
@@ -392,12 +394,13 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * is claimed as it is found. The caller is expected to have attempted it before calling this
 	 * method.</p>
 	 *
-	 * <p>Each attempt {@linkplain CollectionPasses#join(long) joins} one collection pass, which
-	 * waits {@link #reclaimWaitMs} after collecting. Passes are shared: when several allocations
-	 * reach the ceiling together, one of them requests the collection and the others wait for
-	 * that same pass to finish, instead of each running its own sequence of full collections. A
-	 * joined pass may miss a release made just before it; the reservation retried after the next
-	 * pass finds it.</p>
+	 * <p>Each attempt waits for one {@link #collectionPass() collection pass}, and passes are
+	 * shared: when several allocations reach the ceiling together, one of them requests the
+	 * collection and the others wait for that same pass to finish, instead of each running its
+	 * own sequence of full collections. A joined pass may have collected before memory released
+	 * just now became unreachable; the reservation retried after the next pass finds it.
+	 * Requiring a fresh pass instead would make callers arriving at different times alternate
+	 * passes rather than share them.</p>
 	 *
 	 * <p>It must be called without holding this provider's monitor, which the deallocation path
 	 * may need.</p>
@@ -407,11 +410,38 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	private boolean reclaim(long bytes) {
 		for (int i = 0; i < reclaimAttempts; i++) {
-			if (!collectionPasses.join(reclaimWaitMs)) return false;
+			if (!collectionPass()) return false;
 			if (budget.tryReserve(bytes)) return true;
 		}
 
 		return false;
+	}
+
+	/**
+	 * Waits for one collection pass: a {@link #collectGarbage() garbage collection} followed by
+	 * {@link #reclaimWaitMs} for the releases it causes. When another thread is already running a
+	 * pass, this waits for that pass to complete rather than starting another, so concurrent
+	 * reclaimers do not multiply the number of full collections requested.
+	 *
+	 * @return {@code false} if the thread was interrupted while waiting
+	 */
+	private boolean collectionPass() {
+		LatchSemaphore pass = new LatchSemaphore(1);
+		LatchSemaphore running = runningPass.compareAndExchange(null, pass);
+		if (running != null) return running.awaitCountDown();
+
+		try {
+			collectGarbage();
+			Thread.sleep(reclaimWaitMs);
+			return true;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		} finally {
+			// Cleared first, so that a thread this releases cannot find the finished pass running
+			runningPass.set(null);
+			pass.countDown();
+		}
 	}
 
 	/**
@@ -424,12 +454,15 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * @return {@code false} if the thread was interrupted while waiting
 	 */
 	protected boolean collectReleased() {
-		return collectionPasses.next(reclaimWaitMs);
+		LatchSemaphore running = runningPass.get();
+		if (running != null && !running.awaitCountDown()) return false;
+		return collectionPass();
 	}
 
 	/**
 	 * Requests a garbage collection, so that unreachable {@link RAM} is found and its native
-	 * memory released. Called once per collection pass, by the thread that runs it.
+	 * memory released. Called once per {@link #collectionPass() collection pass}, by the thread
+	 * that runs it.
 	 */
 	protected void collectGarbage() {
 		System.gc();
