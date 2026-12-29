@@ -171,6 +171,32 @@ public class LibraryFilesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link LibraryFiles#ensureIndexed()} walks the tree when only single files have been
+	 * indexed, and does not walk it again once a rescan or an earlier call has.
+	 */
+	@Test(timeout = 60000)
+	public void ensureIndexedWalksOnlyWhenNoWalkIsInstalled() throws Exception {
+		File dir = libraryDirectory();
+		File present = write(dir, "present.wav", "present");
+		File single = write(dir, "single.wav", "single");
+
+		LibraryFiles files = new LibraryFiles(new FileWaveDataProviderNode(dir));
+		files.indexFile(single);
+		files.ensureIndexed();
+		Assert.assertEquals(present, files.getIndex().fileFor(md5("present")));
+
+		long before = files.getIndex().getGeneration();
+		files.ensureIndexed();
+		Assert.assertEquals(before, files.getIndex().getGeneration());
+
+		LibraryFiles rescanned = new LibraryFiles(new FileWaveDataProviderNode(dir));
+		rescanned.rescan(id -> false);
+		before = rescanned.getIndex().getGeneration();
+		rescanned.ensureIndexed();
+		Assert.assertEquals(before, rescanned.getIndex().getGeneration());
+	}
+
+	/**
 	 * Forgetting a file removes it from the index, but a lookup still finds it by searching the
 	 * tree while it remains there; forgetting null changes nothing.
 	 */
