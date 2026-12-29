@@ -16,11 +16,13 @@
 
 package io.almostrealism.scope.test;
 
+import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.expression.LongConstant;
 import io.almostrealism.expression.RepeatingTerms;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
@@ -191,6 +193,76 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		List<Expression<?>> terms = terms(MAX_OTHER + 1, i -> element(i * i + 7));
 		terms.addAll(terms(200, this::element));
 		assertTrue(RepeatingTerms.of(terms, MAX_OTHER).isEmpty());
+	}
+
+	/**
+	 * Positions that advance by a long constant repeat as positions that advance by an integer
+	 * constant do, and every occurrence of the group is the terms it stands for.
+	 */
+	@Test(timeout = 60000)
+	public void longPositionsRepeat() {
+		List<Expression<?>> terms = terms(500, i ->
+				array.reference((Expression) position.toLong().add(new LongConstant((long) (3 * i)))));
+		RepeatingTerms repeating = RepeatingTerms.of(terms, MAX_OTHER).orElseThrow();
+		assertTrue(repeating.getCount() > 10);
+		assertReproduces(terms, repeating);
+	}
+
+	/**
+	 * Fewer than three occurrences of a group are not a repetition, however many terms may be left
+	 * out of it. Fifty terms hold at most two occurrences of any group a period of at most 16 is
+	 * extended to (the smallest such group has 22 terms), and no longer period fits three times.
+	 * Fifty-one terms hold three occurrences of a period of 17. The first term is offset by one, so
+	 * that its position is a sum like those of the others rather than the bare kernel position.
+	 */
+	@Test(timeout = 60000)
+	public void twoOccurrencesDoNotRepeat() {
+		assertTrue(RepeatingTerms.of(terms(50, i -> element(i + 1)), 50).isEmpty());
+		assertTrue(RepeatingTerms.of(new ArrayList<>(), MAX_OTHER).isEmpty());
+
+		List<Expression<?>> terms = terms(51, i -> element(i + 1));
+		RepeatingTerms repeating = RepeatingTerms.of(terms, 51).orElseThrow();
+		assertEquals(3, repeating.getCount());
+		assertReproduces(terms, repeating);
+	}
+
+	/**
+	 * Only a floating-point sum is wide: an integer sum of more terms than the limit is neither
+	 * found nor divided, while a floating-point sum of as many terms nested in another expression
+	 * is found.
+	 */
+	@Test(timeout = 60000)
+	public void onlyFloatingPointSumsAreWide() {
+		Expression<?> integers = sumOf(terms(2 * ScopeSettings.maxSumTerms, i ->
+				position.multiply(position.add(i + 1))));
+		assertTrue(integers.getChildren().size() > ScopeSettings.maxSumTerms);
+		assertFalse(integers.isFP());
+		assertTrue(Sum.findWide(integers, ScopeSettings.maxSumTerms).isEmpty());
+
+		StaticReference<Integer> destination = new StaticReference<>(Integer.class, "integerTotal");
+		Object simplified = new ExpressionAssignment(destination, integers)
+				.simplify(new NoOpKernelStructureContext(), 0);
+		assertTrue(simplified instanceof ExpressionAssignment);
+
+		Expression<?> wide = sumOf(terms(2 * ScopeSettings.maxSumTerms, this::element));
+		assertEquals(wide, Sum.findWide(Exp.of(wide), ScopeSettings.maxSumTerms).orElseThrow());
+	}
+
+	/**
+	 * An atomic accumulation always simplifies into an atomic accumulation, even of a wide sum: only
+	 * an {@link ExpressionAssignment} becomes a scope.
+	 */
+	@Test(timeout = 60000)
+	public void atomicAccumulationIsNotDivided() {
+		ArrayVariable<Double> output = new ArrayVariable<>(Double.class, "output", new IntegerConstant(1000));
+		AtomicAccumulation<Double> accumulation = new AtomicAccumulation<>(
+				(Expression) output.reference(position),
+				(Expression) sumOf(terms(2 * ScopeSettings.maxSumTerms, this::element)));
+
+		AtomicAccumulation<Double> simplified =
+				accumulation.simplify(new NoOpKernelStructureContext(), 0);
+		assertEquals(accumulation.getDestination(), simplified.getDestination());
+		assertTrue(Sum.findWide(simplified.getValue(), ScopeSettings.maxSumTerms).isPresent());
 	}
 
 	/**
