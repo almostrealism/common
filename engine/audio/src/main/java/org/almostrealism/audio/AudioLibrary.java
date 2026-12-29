@@ -560,6 +560,29 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Returns the library's own file that holds the given content now, for a caller about
+	 * to rely on it: to skip adding a sound the library already has (a sample pack's
+	 * entry, a file from a watched folder), or to hand the library's file out in place of
+	 * another. Like {@link #indexedFileFor} it never walks the tree, but it trusts an
+	 * index hit only once that hit is confirmed.
+	 *
+	 * <p>The index is built from {@link FileWaveDataProvider}'s path-keyed identifier
+	 * cache, which a file rewritten in place since it was cached leaves stale, so a hit is
+	 * re-hashed from its current bytes (and re-indexed under them) before it is trusted.
+	 * The tree canonicalizes links, so an index entry can name a file outside the library
+	 * root; such a file is never returned.</p>
+	 *
+	 * @param identifier the content identifier
+	 * @return the file inside the library root holding that content, or {@code null}
+	 */
+	public File confirmedFileFor(String identifier) {
+		File indexed = indexedFileFor(identifier);
+		if (indexed == null || !indexed.isFile()) return null;
+		if (!new FileWaveDataProvider(indexed).isWithin(getRoot().getRealPath())) return null;
+		return identifier.equals(indexFile(indexed)) ? indexed : null;
+	}
+
+	/**
 	 * Indexes the tree by content identifier, so that resolving many
 	 * identifiers costs one walk rather than one walk each.
 	 *
@@ -578,9 +601,21 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Indexes the tree as {@link #indexFiles()} does, unless a {@link #refresh()} or an
+	 * earlier call has already walked it, so that a lookup answered only from the index
+	 * ({@link #confirmedFileFor(String)}) finds what was in the library when it was opened.
+	 * Files added since are found once they are given to {@link #indexFile(File)}.
+	 */
+	public void ensureIndexed() {
+		files.ensureIndexed();
+	}
+
+	/**
 	 * Indexes a file the library has just been given under its content identifier,
 	 * so a content lookup finds it before the next full {@link #refresh()}, which
 	 * for a large library is many minutes away. An unreadable file indexes nothing.
+	 * The file is identified by the bytes it holds now, never by what was cached for its
+	 * path, so a caller that has just written or replaced it need not forget it first.
 	 *
 	 * @param file the file just added to the library
 	 * @return the content identifier it was indexed under, or {@code null} if none
@@ -1230,6 +1265,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * either way. Stopping
 	 * a stopped library only flushes again. When this returns {@code false}, a job that
 	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
+	 * Details asked for once the library has begun to stop (and until it is
+	 * {@link #start() started} again) are not analysed: the request is answered as an
+	 * analysis that failed (empty, or {@code null}), and nothing is written to the store.
 	 *
 	 * @param timeout the maximum number of seconds to wait, and again after interrupting
 	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if

@@ -65,8 +65,8 @@ These fields are set via the `withGitInfo()` builder method after git operations
 | `commitHash` | `String` | `null` | The SHA hash of the commit created by the job, or `null` if no commit was made. |
 | `stagedFiles` | `List<String>` | `emptyList()` | List of file paths that were staged and committed. |
 | `skippedFiles` | `List<String>` | `emptyList()` | List of file paths that were skipped during staging, with reasons (e.g., "(excluded pattern)", "(exceeds 1.0 MB)", "(binary file)", "(protected - exists on base branch)"). |
-| `pushed` | `boolean` | `false` | Whether the commit was pushed to origin. |
-| `onlyIgnoredChanges` | `boolean` | `false` | Whether every file the job committed falls under a directory marked `.ftignore` (see "The `.ftignore` marker" in `tools/ci/README.md`). Set by `GitCommitHandler#describe` through `withOnlyIgnoredChanges()`, separately from `withGitInfo()`: `true` only when the commit was pushed, nothing was skipped, no dependent repository was pushed, and `FtignoreMatcher.allIgnored` holds for the staged files against the markers of the commit's trusted parent tree. `isSettledWithoutReview()` is `true` for a successful job with a target branch that either changed nothing (`isSuccessWithoutChanges()`) or changed only ignored paths; `FlowTreeApiEndpoint#handleStatusEvent` reads it to settle the review loop instead of starting another review round. |
+| `pushed` | `boolean` | `false` | Whether the primary repository's branch was pushed to origin, including a push that only brought it up to date with its base. |
+| `onlyIgnoredChanges` | `boolean` | `false` | Whether every file the job committed falls under a directory marked `.ftignore` (see "The `.ftignore` marker" in `tools/ci/README.md`). Set by `GitCommitHandler#describe` through `withOnlyIgnoredChanges()`, separately from `withGitInfo()`: `true` only when the commit was pushed, nothing was skipped, no dependent repository was pushed with work of its own, and `FtignoreMatcher.allIgnored` holds for the staged files against the markers of the commit's trusted parent tree. `isSettledWithoutReview()` is `true` for a successful job with a target branch that either changed nothing (`isSuccessWithoutChanges()`) or changed only ignored paths; `FlowTreeApiEndpoint#handleStatusEvent` reads it to settle the review loop instead of starting another review round. |
 
 ### Error Fields
 
@@ -243,7 +243,7 @@ A thrown error that is (or was caused by) a `TransientGitException` — a fetch,
 
 After construction, `fireJobCompleted()` populates the event in three steps:
 
-1. **Git info**: `event.withGitInfo(targetBranch, commitHash, stagedFiles, skippedFiles, pushed)` -- the `pushed` flag is `true` only when git operations succeeded, `pushToOrigin` was enabled, and there were staged files.
+1. **Git info**: `event.withGitInfo(targetBranch, commitHash, stagedFiles, skippedFiles, pushed)` -- the `pushed` flag is `true` only when the job actually pushed the primary repository's branch.
 
 2. **Pull request URL**: `event.withPullRequestUrl(pullRequestUrl)` -- set only if a PR was detected.
 
@@ -340,7 +340,7 @@ Events are serialized to JSON in `GitManagedJob.buildEventJson()` using Jackson 
   "stagedFiles": ["string", ...],
   "skippedFiles": ["string (reason)", ...],
   "pullRequestUrl": "string | null",
-  "dependentRepoPushes": [{"repoUrl": "string", "branch": "string", "commitHash": "string"}, ...],
+  "dependentRepoPushes": [{"repoUrl": "string", "branch": "string", "commitHash": "string", "onlyBaseContent": true | false}, ...],
   "selfNotify": true | false,
   "errorMessage": "string | null",
   "prompt": "string | null",
@@ -367,12 +367,12 @@ Events are serialized to JSON in `GitManagedJob.buildEventJson()` using Jackson 
 | `description` | `getDescription()` | string | Truncated prompt or task summary. |
 | `targetBranch` | `getTargetBranch()` | string/null | `null` when no git management is active. |
 | `commitHash` | `getCommitHash()` | string/null | Full SHA hash of the commit, or `null`. |
-| `pushed` | `isPushed()` | boolean | `true` only when files were committed and pushed to origin. |
+| `pushed` | `isPushed()` | boolean | `true` only when the primary repository's branch was pushed to origin. |
 | `onlyIgnoredChanges` | `isOnlyIgnoredChanges()` | boolean | `true` when every committed file is under an `.ftignore`-marked directory; see [Git Fields](#git-fields). |
 | `stagedFiles` | `getStagedFiles()` | array | Empty array when no files were staged. |
 | `skippedFiles` | `getSkippedFiles()` | array | Each entry includes a reason suffix in parentheses. |
 | `pullRequestUrl` | `getPullRequestUrl()` | string/null | GitHub PR URL or `null`. |
-| `dependentRepoPushes` | `getDependentRepoPushes()` | array | Pushes the job made to repositories other than its own; each entry is an object with `repoUrl`, `branch`, and `commitHash`. Empty array when the job pushed only to its own repository. |
+| `dependentRepoPushes` | `getDependentRepoPushes()` | array | Pushes the job made to repositories other than its own; each entry is an object with `repoUrl`, `branch`, `commitHash`, and `onlyBaseContent` (`true` when the push only brought the branch up to date and left it with exactly its base's content, so there is nothing to review). Empty array when the job pushed only to its own repository. |
 | `selfNotify` | `isSelfNotify()` | boolean | `true` when the completing job asked its own workstream to be woken with a follow-up job; see [Self-Notify Field](#self-notify-field). |
 | `errorMessage` | `getErrorMessage()` | string/null | `null` for successful jobs. |
 | `prompt` | `getPrompt()` | string/null | `null` for non-Claude jobs (base class default). |
