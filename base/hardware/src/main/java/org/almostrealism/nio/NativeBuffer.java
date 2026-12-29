@@ -291,9 +291,11 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	}
 
 	/**
-	 * Creates a typed native buffer with the precision determined by the given provider.
+	 * Creates a typed native buffer with the precision determined by the given provider. Its
+	 * capacity in bytes is the provider's {@link NativeMemoryProvider#getAllocationSize(int)
+	 * allocation size} for {@code len} elements, the same figure the provider counts for it.
 	 *
-	 * @param provider       Provider that determines the number precision
+	 * @param provider       Provider that determines the number precision and the size
 	 * @param len            Number of elements to allocate
 	 * @param sharedLocation Shared memory path, or null for private allocation
 	 * @return New {@link NativeBuffer} wrapping a typed direct buffer
@@ -301,7 +303,7 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	 * @throws ArithmeticException if the buffer would exceed {@link Integer#MAX_VALUE} bytes
 	 */
 	public static NativeBuffer create(NativeMemoryProvider provider, int len, String sharedLocation) {
-		int bytes = Math.multiplyExact(len, provider.getNumberSize());
+		int bytes = (int) provider.getAllocationSize(len);
 
 		if (provider.getPrecision() == Precision.FP16) {
 			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
