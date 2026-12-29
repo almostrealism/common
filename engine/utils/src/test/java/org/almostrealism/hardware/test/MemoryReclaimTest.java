@@ -165,8 +165,9 @@ public class MemoryReclaimTest extends TestSuiteBase {
 
 	/**
 	 * A Metal buffer whose length is not the reserved bytes is not the block that was asked for:
-	 * the allocation fails with a {@link HardwareException}, the buffer is released, and its
-	 * reservation is returned, so a following allocation of the whole ceiling still fits.
+	 * {@link HardwareMemoryProvider} refuses it as it does for any provider, the buffer is
+	 * released, and its reservation is returned, so a following allocation of the whole ceiling
+	 * still fits.
 	 */
 	@Test(timeout = 60000)
 	public void mismatchedMetalBufferLengthFailsAllocation() {
@@ -187,10 +188,9 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		try {
 			provider.allocate(BLOCK_ELEMENTS);
 			Assert.fail("a buffer longer than the reservation was accepted");
-		} catch (HardwareException expected) {
+		} catch (IllegalStateException expected) {
 			Assert.assertTrue(expected.getMessage(),
-					expected.getMessage().contains(BLOCK_BYTES + " bytes")
-							&& expected.getMessage().contains("provided " + (BLOCK_BYTES + 4)));
+					expected.getMessage().contains("does not occupy the " + BLOCK_BYTES + " bytes"));
 		}
 
 		Assert.assertTrue("the mismatched Metal buffer must be released", created.get().isReleased());
