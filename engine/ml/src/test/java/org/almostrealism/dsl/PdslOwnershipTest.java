@@ -155,6 +155,19 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		projection.destroy();
 	}
 
+	/**
+	 * A block given away with {@link PdslLoader#owned} can be placed once: a second placement would
+	 * wire one block into two positions that both release it, so it is refused.
+	 */
+	@Test(timeout = 60000)
+	public void ownedBlockArgumentIsPlacedOnce() {
+		try (CellularLayer features = dense(SIZE, SIZE, false, false).apply(shape(SIZE))) {
+			Function<TraversalPolicy, Block> given = PdslLoader.owned(features);
+			Assert.assertSame(features, given.apply(shape(SIZE)));
+			Assert.assertThrows(IllegalStateException.class, () -> given.apply(shape(SIZE)));
+		}
+	}
+
 	/** A build that fails releases every block it had built, wherever it had placed it. */
 	@Test(timeout = 60000)
 	public void failedBuildReleasesBuiltBlocks() {

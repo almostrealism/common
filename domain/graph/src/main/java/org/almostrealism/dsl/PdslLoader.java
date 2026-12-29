@@ -18,10 +18,12 @@ package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.model.WeightedBlock;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -37,6 +39,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -215,11 +219,22 @@ public class PdslLoader {
 	 * stage, the block remains the caller's; when it cannot place the block, for example because of
 	 * its shape, or fails after placing it, it destroys the block.
 	 *
+	 * <p>The block is given away once: it can be placed at one position of the program, whose
+	 * input shape it must accept, so a program that places the argument a second time is refused
+	 * rather than wiring one block into two positions that would both release it.</p>
+	 *
 	 * @param block the block to give away
 	 * @return the value to supply for a {@code block} or {@code projection} parameter
 	 */
 	public static Function<TraversalPolicy, Block> owned(Block block) {
-		return inputShape -> block;
+		AtomicBoolean placed = new AtomicBoolean();
+		return inputShape -> {
+			if (placed.getAndSet(true)) {
+				throw new IllegalStateException("A block given to a program as an argument can be placed only once");
+			}
+
+			return block;
+		};
 	}
 
 	/**
@@ -252,6 +267,32 @@ public class PdslLoader {
 							ComputeRequirement... requirements) {
 		PdslInterpreter interpreter = newInterpreter(program);
 		return interpreter.buildLayer(layerName, inputShape, args, requirements);
+	}
+
+	/**
+	 * Build a {@link Block} from a named layer definition whose arguments include weights that
+	 * the returned block creates, such as the effective filters of a weight-normalised convolution
+	 * or the randomly drawn weights of an untrained layer. The layer is built inside a
+	 * {@link WeightedBlock}, which {@code bindings} receives together with the argument map: it
+	 * allocates each created weight with {@link WeightedBlock#weight}, so the weight is computed
+	 * during the block's setup and released with it, and binds the weights and every other
+	 * argument by name. If the build fails, the weights already created are released before the
+	 * failure propagates.
+	 *
+	 * @param program    the parsed PDSL program
+	 * @param layerName  the name of the layer to build
+	 * @param inputShape the input tensor shape
+	 * @param bindings   adds the layer's argument bindings to the map, creating the weights it
+	 *                   computes as weights of the block it is given
+	 * @return the block holding the layer, which owns the weights created for it
+	 */
+	public Block buildLayer(PdslNode.Program program, String layerName, TraversalPolicy inputShape,
+							BiConsumer<WeightedBlock, Map<String, Object>> bindings) {
+		return Destroyable.initialize(new WeightedBlock(inputShape), block -> {
+			Map<String, Object> args = new HashMap<>();
+			bindings.accept(block, args);
+			block.add(buildLayer(program, layerName, inputShape, args));
+		});
 	}
 
 	/**

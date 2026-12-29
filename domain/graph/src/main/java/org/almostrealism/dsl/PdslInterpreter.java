@@ -302,8 +302,7 @@ public class PdslInterpreter {
 			throw new PdslParseException("Layer '" + name + "' not found");
 		}
 		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
-		return Destroyable.initialize(new SequentialBlock(inputShape), block ->
-				buildLayer(def, block, args, programScope(args, requirements)));
+		return buildLayer(def, inputShape, args, programScope(args, requirements));
 	}
 
 	/**
@@ -342,39 +341,43 @@ public class PdslInterpreter {
 	}
 
 	/**
-	 * Builds a layer definition into {@code block}, in a scope of its own directly inside the
-	 * program scope: the body sees its parameters and the program's {@code data} and
-	 * {@code state} entries, and nothing of the layer that called it. The build's compute
-	 * requirements are applied to the block as soon as it is complete, so they reach it wherever
-	 * the caller places it, including inside a composition that does not forward requirements to
-	 * its parts.
+	 * Builds a layer definition into a new block for {@code inputShape}, in a scope of its own
+	 * directly inside the program scope: the body sees its parameters and the program's
+	 * {@code data} and {@code state} entries, and nothing of the layer that called it. The build's
+	 * compute requirements are applied to the block as soon as it is complete, so they reach it
+	 * wherever the caller places it, including inside a composition that does not forward
+	 * requirements to its parts. If the build fails, what it already built is destroyed before
+	 * the failure propagates.
 	 *
 	 * @param def          the layer definition
-	 * @param block        the empty block to build the layer into
+	 * @param inputShape   the input shape of the block
 	 * @param args         parameter bindings (name to value)
 	 * @param programScope the program scope of the build, from {@link #programScope}
+	 * @return the block, which the caller owns
 	 */
-	private void buildLayer(PdslNode.LayerDef def, SequentialBlock block,
-							Map<String, Object> args, PdslProgramScope programScope) {
-		PdslEnvironment env = new PdslEnvironment(programScope);
-		for (PdslNode.Parameter param : def.getParameters()) {
-			Object value = args.get(param.getName());
-			if (value == null && !args.containsKey(param.getName())) {
-				throw new PdslParseException(
-						"Missing argument '" + param.getName() + "' for layer '" + def.getName() + "'");
+	private Block buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
+							 Map<String, Object> args, PdslProgramScope programScope) {
+		return Destroyable.initialize(new SequentialBlock(inputShape), block -> {
+			PdslEnvironment env = new PdslEnvironment(programScope);
+			for (PdslNode.Parameter param : def.getParameters()) {
+				Object value = args.get(param.getName());
+				if (value == null && !args.containsKey(param.getName())) {
+					throw new PdslParseException(
+							"Missing argument '" + param.getName() + "' for layer '" + def.getName() + "'");
+				}
+				if ("producer".equals(param.getTypeName())) {
+					value = bindProducerParameter(param, value, env);
+				}
+				env.set(param.getName(), value);
 			}
-			if ("producer".equals(param.getTypeName())) {
-				value = bindProducerParameter(param, value, env);
+			programScope.enter(def.getName());
+			try {
+				interpretBody(def.getBody(), block, env);
+			} finally {
+				programScope.exit();
 			}
-			env.set(param.getName(), value);
-		}
-		programScope.enter(def.getName());
-		try {
-			interpretBody(def.getBody(), block, env);
-		} finally {
-			programScope.exit();
-		}
-		programScope.applyRequirements(block);
+			programScope.applyRequirements(block);
+		});
 	}
 
 	/**
@@ -1388,8 +1391,7 @@ public class PdslInterpreter {
 		}
 
 		PdslProgramScope programScope = callerEnv.programScope();
-		Function<TraversalPolicy, Block> factory = inputShape -> Destroyable.initialize(
-				new SequentialBlock(inputShape), block -> buildLayer(def, block, args, programScope));
+		Function<TraversalPolicy, Block> factory = inputShape -> buildLayer(def, inputShape, args, programScope);
 		if (def.getReturnShape() == null) return factory;
 		return factory.apply(declaredInputShape(def, args, programScope));
 	}

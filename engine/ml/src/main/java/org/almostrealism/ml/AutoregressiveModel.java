@@ -557,13 +557,14 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/**
 	 * Compiles the greedy selection both forms of {@code sampleToken} run: the position of the
-	 * largest of {@code vocabSize} logits, the first of any that tie.
+	 * largest of {@code vocabSize} logits, the first of any that tie. The selection is optimized
+	 * before it is compiled, so {@link Process#optimize()} decides its kernels.
 	 *
 	 * @param vocabSize number of entries the operation considers
 	 * @return the compiled operation, taking the logits as its argument
 	 */
 	private static Evaluable<PackedCollection> greedySelection(int vocabSize) {
-		return Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
+		return (Evaluable<PackedCollection>) Process.optimized(Ops.o().indexOfMax(Ops.o().x(vocabSize))).get();
 	}
 
 	/**

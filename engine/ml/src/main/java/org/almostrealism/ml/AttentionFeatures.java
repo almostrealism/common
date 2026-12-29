@@ -19,7 +19,6 @@ package org.almostrealism.ml;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -1522,14 +1521,15 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 		TraversalPolicy inputShape = shape(batchSize, inputChannels, rows, cols);
 		int hidden = heads * dimHead;
 
-		return Destroyable.initialize(new WeightedBlock(inputShape), attention -> {
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention", inputShape,
+				(attention, args) -> {
 			PackedCollection toQkv = attention.weight(shape(3 * hidden, dim, 1, 1), w -> randnInit(w, 1.0 / dim));
 			PackedCollection toOut = attention.weight(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
 			PackedCollection toOutBias = attention.weight(shape(dim), b -> randnInit(b, 1.0 / hidden));
 			PackedCollection normWeight = attention.weight(shape(dim, rows, cols), w -> a(p(w.each()), c(1.0)));
 			PackedCollection normBias = attention.weight(shape(dim, rows, cols), b -> new OperationList());
 
-			Map<String, Object> args = new HashMap<>();
 			args.put("batch", batchSize);
 			args.put("heads", heads);
 			args.put("dim_head", dimHead);
@@ -1541,10 +1541,6 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("norm_weight", normWeight);
 			args.put("norm_bias", normBias);
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
-
-			PdslLoader loader = new PdslLoader();
-			attention.add(loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
-					inputShape, args));
 		});
 	}
 
