@@ -66,9 +66,8 @@ class ScopeArguments {
 	 * Collects and maps all arguments of the scope.
 	 * <p>Arguments are collected from statements, child scopes, calls, metrics, and required
 	 * scopes. Once the arguments have been {@link #convert(KernelStructureContext) converted}, the
-	 * arguments the
-	 * conversion left are used instead of those of the statements, child scopes, calls and
-	 * metrics.</p>
+	 * arguments the conversion left are used instead of those of the statements, child scopes,
+	 * calls and metrics.</p>
 	 *
 	 * <p>An array {@link Scope#appendDeclaredArrays(List) declared} by the scope or by a descendant
 	 * is local storage, not an argument, whichever of them declares it: a child is written in the

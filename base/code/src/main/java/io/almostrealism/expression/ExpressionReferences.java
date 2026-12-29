@@ -60,6 +60,15 @@ public interface ExpressionReferences extends VariableReferenceSupport {
 	List<Expression<?>> getChildren();
 
 	/**
+	 * Returns the {@link #getChildren() children} that generated code evaluates whenever it evaluates
+	 * this expression. A child left out is evaluated only when a condition holds, so code that
+	 * computes it ahead of this expression could read an element that does not exist.
+	 *
+	 * @return the children whose evaluation does not depend on a condition, all of them by default
+	 */
+	default List<Expression<?>> getUnconditionalChildren() { return getChildren(); }
+
+	/**
 	 * Returns the variables this expression tree depends on.
 	 *
 	 * @return the variables referenced by this expression tree

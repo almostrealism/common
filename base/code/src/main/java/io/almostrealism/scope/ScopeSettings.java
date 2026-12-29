@@ -170,7 +170,8 @@ public class ScopeSettings {
 	 * write of a sum with more {@link io.almostrealism.code.WriteStatement#simplify(
 	 * io.almostrealism.kernel.KernelStructureContext, int) simplifies} into a {@link Scope} that
 	 * accumulates it, by a {@link Repeated loop} when its terms repeat and by several statements
-	 * when they do not.
+	 * when they do not. A sum in a branch of a conditional expression is left as it is, since its
+	 * terms may be readable only when the condition holds.
 	 *
 	 * <p>A sum is written as one flat chain of additions, which a compiler reads as a tree as deep
 	 * as the sum has terms. Written as one statement, sums of 512, 4,096 and 16,384 terms took a

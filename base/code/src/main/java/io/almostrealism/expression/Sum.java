@@ -471,9 +471,14 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * Finds a floating-point sum of more than the given number of terms in an expression, looking
 	 * at the expression itself before what it is made of.
 	 *
+	 * <p>Only what the expression {@link #getUnconditionalChildren() always evaluates} is searched, so
+	 * that the sum may be computed ahead of it. A sum in a branch of a {@link Conditional} is not
+	 * found: its condition may be all that keeps the terms from reading outside an array, as it is
+	 * for the padding around a collection.</p>
+	 *
 	 * @param expression the expression to search
 	 * @param maxTerms   the most terms of a sum that is not wide
-	 * @return a wide sum, or empty if the expression contains none
+	 * @return a wide sum, or empty if the expression always evaluates none
 	 */
 	public static Optional<Expression<?>> findWide(Expression<?> expression, int maxTerms) {
 		Set<Expression<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -484,7 +489,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			Expression<?> e = remaining.pop();
 			if (e.countNodes() <= maxTerms || !visited.add(e)) continue;
 			if (e instanceof Sum && e.isFP() && e.getChildren().size() > maxTerms) return Optional.of(e);
-			e.getChildren().forEach(remaining::push);
+			e.getUnconditionalChildren().forEach(remaining::push);
 		}
 
 		return Optional.empty();

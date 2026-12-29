@@ -98,7 +98,8 @@ The first statements that use this are the kinds of `WriteStatement`, `Expressio
 then performs the write. If the terms repeat a group whose integer constants advance evenly
 (`RepeatingTerms`), a `Repeated` loop over the groups does, so the kernel does not grow with the
 number of terms; otherwise several statements of at most that many terms do. Either adds the terms
-in the order the sum lists them.
+in the order the sum lists them. A sum in a branch of a `Conditional` stays where it is, because the
+condition may be all that keeps its terms from reading outside an array.
 
 ### TraversalPolicy
 
@@ -372,8 +373,9 @@ of the active cache) as candidates. Each candidate that a statement computes, an
 statement declares already, is declared once as a variable of the scope ahead of the
 statements, which then obtain its value from that variable. A candidate that reads a local
 variable is left alone if a statement replaces that variable
-(`VariableReferenceSupport.appendReplacedNames(names)`)
-before another computes the candidate. The statements answer for themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
+(`VariableReferenceSupport.appendReplacedNames(names)`) before another computes the candidate.
+The statements answer for themselves through `Statement.computes(e)`,
+`Statement.isDeclarationOf(e)` and
 `Statement.replaceComputed(target, replacement)`: an `ExpressionAssignment` computes its
 expression and keeps its destination, and a statement of any other kind is left as it is.
 

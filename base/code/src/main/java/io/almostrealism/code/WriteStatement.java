@@ -194,8 +194,8 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	 * <p>A write simplifies into a statement of the same kind whose destination and value are
 	 * simplified, each reviewed by
 	 * {@link ScopeSettings#reviewSimplification(Expression, Expression)}, unless its value then
-	 * contains a floating-point sum of more than {@link ScopeSettings#maxSumTerms} terms
-	 * ({@link Sum#findWide(Expression, int)}). Such a write, of whatever kind, simplifies into a
+	 * contains a floating-point sum of more than {@link ScopeSettings#maxSumTerms} terms that it
+	 * always evaluates ({@link Sum#findWide(Expression, int)}). Such a write, of whatever kind, simplifies into a
 	 * {@link Scope} that does the same thing, which {@link #accumulate(Expression)} describes. When
 	 * the write is a declaration, it is made last in that scope, which runs where the declaration
 	 * ran, ahead of the code that reads the variable it declares, and

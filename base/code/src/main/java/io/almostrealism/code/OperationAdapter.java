@@ -218,9 +218,8 @@ public abstract class OperationAdapter<T> implements
 	 * <p>The format is {@code f_<SimpleName>_<id>} where the simple name is camel-cased.
 	 * No two names this returns are the same, so a name it returns, and every name formed by
 	 * appending to it a distinct suffix that begins with an underscore, is unique within any
-	 * kernel. This is how functions are
-	 * named, and how a {@link io.almostrealism.scope.Scope} that simplification introduces into
-	 * a kernel, and the variables it declares, are named.</p>
+	 * kernel. This is how functions are named, and how a {@link io.almostrealism.scope.Scope} that
+	 * simplification introduces into a kernel, and the variables it declares, are named.</p>
 	 *
 	 * @param c the class whose simple name is used as the function name base
 	 * @return a unique function name

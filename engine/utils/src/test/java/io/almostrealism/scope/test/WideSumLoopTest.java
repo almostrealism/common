@@ -18,6 +18,7 @@ package io.almostrealism.scope.test;
 
 import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.ExpressionAssignment;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
@@ -264,6 +265,37 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
+	 * Terms whose coefficients recur, so that every multiple of their period repeats but for one
+	 * irregular term, are rejected without searching for that term again at each multiple, although
+	 * the periods between the multiples are rejected by other terms.
+	 */
+	@Test(timeout = 5000)
+	public void irregularTermWithinRecurringTermsDoesNotRepeat() {
+		int count = 32768;
+
+		for (int period : new int[] { 2, 3 }) {
+			List<Expression<?>> terms = terms(count, i ->
+					element(i + 1).multiply(new DoubleConstant(0.125 * (i % period + 2))));
+			terms.set(count / 2, element(count / 2 + 1).multiply(new DoubleConstant(0.3)));
+			assertTrue(RepeatingTerms.of(terms, MAX_OTHER).isEmpty());
+		}
+	}
+
+	/**
+	 * A run of recurring terms with as many other terms as may be left out, whose length is not a
+	 * multiple of any group a loop would use, is not a repetition, and is rejected without examining
+	 * the run again for every multiple of its period.
+	 */
+	@Test(timeout = 5000)
+	public void recurringRunWithoutWholeGroupsDoesNotRepeat() {
+		int run = 32749;
+		List<Expression<?>> terms = terms(run, i ->
+				element(i + 1).multiply(new DoubleConstant(0.125 * (i % 2 + 2))));
+		terms.addAll(terms(MAX_OTHER, i -> element(i * i + 7).multiply(new DoubleConstant(i + 0.3))));
+		assertTrue(RepeatingTerms.of(terms, MAX_OTHER).isEmpty());
+	}
+
+	/**
 	 * Positions that advance by a long constant repeat as positions that advance by an integer
 	 * constant do, and every occurrence of the group is the terms it stands for.
 	 */
@@ -411,6 +443,56 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		assertEquals(1, verifyDivided(scopeOf(Exp.of(wide))));
 		assertEquals(2, verifyDivided(scopeOf(Exp.of(wide).multiply(other))));
 		assertEquals(2, verifyDivided(scopeOf(element(1), wide, element(2), other, element(3))));
+	}
+
+	/**
+	 * A wide sum in a branch of a conditional expression is not computed ahead of it, since its terms
+	 * may be readable only when the condition holds. One that the condition itself reads, or that is
+	 * also computed outside of the branch, is evaluated either way and is divided.
+	 */
+	@Test(timeout = 60000)
+	public void conditionalWideSumStaysInItsBranch() {
+		Expression<?> wide = sumOf(terms(2 * ScopeSettings.maxSumTerms, this::element));
+		Expression<Boolean> condition = position.greaterThanOrEqual(new IntegerConstant(4));
+		Expression<?> one = new DoubleConstant(1.0);
+		Expression<?> two = new DoubleConstant(2.0);
+
+		for (Expression<?> guarded : List.<Expression<?>>of(
+				Conditional.of(condition, wide, new DoubleConstant(0.0)),
+				Conditional.of(condition, wide, one),
+				Conditional.of(condition, one, wide),
+				Exp.of(Conditional.of(condition, wide, one)))) {
+			Scope<Void> scope = scopeOf(guarded);
+			assertTrue(scope.getChildren().isEmpty());
+			assertEquals(1, scope.getStatements().size());
+			assertTrue(((ExpressionAssignment<?>) scope.getStatements().get(0)).getExpression().contains(wide));
+		}
+
+		Expression<?> compared = Conditional.of(wide.greaterThan(new DoubleConstant(3.0)), one, two);
+		assertEquals(1, verifyDivided(scopeOf(compared)));
+
+		Expression<?> both = Exp.of(wide).add(Conditional.of(condition, wide, one));
+		assertEquals(1, verifyDivided(scopeOf(both)));
+	}
+
+	/** A wide sum surrounded by padding is zero in the padding and the sum of its terms elsewhere. */
+	@Test(timeout = 5 * 60000)
+	public void paddedWideSum() {
+		int terms = ScopeSettings.maxSumTerms + 100;
+		int padding = 4;
+		PackedCollection input = new PackedCollection(shape(SIZE + terms)).randFill();
+		List<Producer<?>> operands = new ArrayList<>();
+		for (int k = 0; k < terms; k++) operands.add(cp(input).subset(shape(SIZE), k));
+
+		double[] out = pad(shape(SIZE + 2 * padding), add(operands), padding).evaluateExplicit().toArray();
+		double[] in = input.toArray();
+		assertEquals(SIZE + 2 * padding, out.length);
+		for (int i = 0; i < out.length; i++) {
+			int source = i - padding;
+			double expected = 0.0;
+			for (int k = 0; k < terms && source >= 0 && source < SIZE; k++) expected += in[source + k];
+			assertEquals("element " + i, expected, out[i], 1e-3 * expected);
+		}
 	}
 
 	/**

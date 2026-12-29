@@ -83,31 +83,36 @@ public class RepeatingTerms {
 	 * not repeat are rejected after only their first few are examined at each length.</p>
 	 *
 	 * <p>Before that search, a length is rejected if the terms fail to repeat with it anywhere in
-	 * the {@link #findBreak(List, int, int, int, int[]) middle} that every repetition of it must
-	 * cover. That check begins with the terms at which the previous length was rejected, and then
-	 * proceeds from both ends of the middle. Terms that repeat for a long stretch and then stop,
-	 * or whose repetition is broken at one place, are therefore rejected after a few comparisons
-	 * at most lengths rather than after the whole stretch is examined again.</p>
+	 * the {@link #appendBreak(List, int, int, int, List) middle} that every repetition of it must
+	 * cover. That check begins with the terms at which earlier lengths were rejected. All of them
+	 * are kept, because the lengths that a recurring pattern satisfies and those between them are
+	 * rejected at different terms, and one place that breaks the pattern rejects every multiple of
+	 * its length. A length with an unbroken middle is not a repetition when too few whole groups
+	 * fit; the middle is unbroken for its multiples as well, so it is not examined again for
+	 * them. The search for a repetition examines only the terms on either side of the middle.</p>
 	 *
 	 * @param terms    the terms, in the order they are added
 	 * @param maxOther the most terms allowed outside the repetition, before and after it together
 	 * @return the repetition, or empty if no group repeats throughout the rest of the terms
 	 */
 	public static Optional<RepeatingTerms> of(List<Expression<?>> terms, int maxOther) {
-		int[] suspects = new int[0];
+		List<Integer> suspects = new ArrayList<>();
+		List<Integer> unbroken = new ArrayList<>();
 
 		for (int period = 1; 3 * period <= terms.size(); period++) {
-			int position = findBreak(terms, period,
-					maxOther + 2 * period, terms.size() - maxOther, suspects);
-			if (position >= 0) {
-				suspects = new int[] { position - 2 * period, position - period, position };
-				continue;
+			int from = maxOther + 2 * period;
+			int to = terms.size() - maxOther;
+
+			if (!isMultipleOfAny(period, unbroken)) {
+				if (appendBreak(terms, period, from, to, suspects)) continue;
+				unbroken.add(period);
 			}
 
 			int groupTerms = period * Math.max(1, EXTENDED_GROUP_TERMS / period);
 			int runStart = 0;
 
 			for (int i = 2 * period; i <= terms.size() && runStart <= maxOther; i++) {
+				if (i == from && from < to) i = to;
 				if (i < terms.size() && isContinued(terms, period, i)) continue;
 
 				int count = (i - runStart) / groupTerms;
@@ -162,7 +167,7 @@ public class RepeatingTerms {
 	}
 
 	/**
-	 * Finds a term, at a position from {@code from} up to but excluding {@code to}, that does not
+	 * Returns whether a term, at a position from {@code from} up to but excluding {@code to}, does not
 	 * {@link #isContinued(List, int, int) continue} the progression of the terms one and two
 	 * periods before it. A repetition with the given period, whose leading and trailing terms
 	 * together number at most {@code maxOther}, begins at a position no greater than
@@ -172,31 +177,49 @@ public class RepeatingTerms {
 	 *
 	 * <p>The progressions that contain a suspect are examined first. When a repetition is broken at
 	 * one place, by an irregular term or by a second run of terms that begins there, the terms that
-	 * showed it for one period nearly always show it for the next as well. The rest of the positions
+	 * showed it for one period nearly always show it for others as well. The rest of the positions
 	 * are then examined alternately from either end of the range, so that a range whose terms stop
-	 * repeating near either of its ends is rejected quickly.</p>
+	 * repeating near either of its ends is rejected quickly. The terms of a progression found broken
+	 * this way become suspects, so each place that breaks the terms is searched for once.</p>
 	 *
 	 * @param terms    the terms
 	 * @param period   the number of terms between the members of each progression
 	 * @param from     the first position to examine, no less than two periods
 	 * @param to       the position after the last to examine, no greater than the number of terms
-	 * @param suspects the positions of terms likely not to belong to a progression, possibly none
-	 * @return the position of a term that does not continue its progression, or -1 if every term in
-	 *         the range does, including when the range is empty
+	 * @param suspects the positions of terms likely not to belong to a progression, possibly none,
+	 *                 to which this adds those of a broken progression that no suspect revealed
+	 * @return true if a term does not continue its progression, or false if every term in the range
+	 *         does, including when the range is empty
 	 */
-	private static int findBreak(List<Expression<?>> terms, int period, int from, int to, int[] suspects) {
+	private static boolean appendBreak(List<Expression<?>> terms, int period, int from, int to, List<Integer> suspects) {
 		for (int suspect : suspects) {
 			for (int i = suspect; i <= suspect + 2 * period; i += period) {
-				if (i >= from && i < to && !isContinued(terms, period, i)) return i;
+				if (i >= from && i < to && !isContinued(terms, period, i)) return true;
 			}
 		}
 
 		for (int low = from, high = to - 1; low <= high; low++, high--) {
-			if (!isContinued(terms, period, low)) return low;
-			if (high != low && !isContinued(terms, period, high)) return high;
+			int position = !isContinued(terms, period, low) ? low :
+					!isContinued(terms, period, high) ? high : -1;
+
+			if (position >= 0) {
+				suspects.addAll(List.of(position - 2 * period, position - period, position));
+				return true;
+			}
 		}
 
-		return -1;
+		return false;
+	}
+
+	/**
+	 * Returns whether a period is a multiple of any of the given periods.
+	 *
+	 * @param period  the period
+	 * @param periods the periods it may be a multiple of, possibly none
+	 * @return true if one of them divides it
+	 */
+	private static boolean isMultipleOfAny(int period, List<Integer> periods) {
+		return periods.stream().anyMatch(p -> period % p == 0);
 	}
 
 	/**
