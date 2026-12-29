@@ -255,4 +255,28 @@ public class DynamicCollectionProducerTest extends TestSuiteBase {
 		Assert.assertArrayEquals(new double[] { 7, 10, 8, 11, 9, 12 }, second.evaluate().toArray(), 1e-6);
 		Assert.assertArrayEquals(new double[] { 1, 3, 5, 2, 4, 6 }, other.evaluate().toArray(), 1e-6);
 	}
+
+	/**
+	 * A computation that reads one dynamic producer twice does not lend its kernel to one that
+	 * reads two producers of the same shape, nor the reverse: each reads its own values.
+	 */
+	@Test(timeout = 30000)
+	public void oneProducerReadTwiceIsNotTwoProducers() {
+		CollectionProducer a = func(shape(2), args -> pack(1.0, 2.0));
+		CollectionProducer b = func(shape(2), args -> pack(10.0, 20.0));
+
+		Assert.assertArrayEquals(new double[] { 2.0, 6.0 }, a.multiply(a.add(1.0)).evaluate().toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[] { 11.0, 42.0 }, a.multiply(b.add(1.0)).evaluate().toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[] { 110.0, 420.0 }, b.multiply(b.add(1.0)).evaluate().toArray(), 1e-6);
+
+		// The reverse: the kernel of two producers is compiled first
+		Assert.assertArrayEquals(new double[] { -9.0, -38.0 }, a.multiply(c(1.0).subtract(b)).evaluate().toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[] { 0.0, -2.0 }, a.multiply(c(1.0).subtract(a)).evaluate().toArray(), 1e-6);
+
+		// Collections that already exist are read the same way
+		CollectionProducer x = cp(pack(1.0, 2.0));
+		CollectionProducer y = cp(pack(10.0, 20.0));
+		Assert.assertArrayEquals(new double[] { 3.0, 8.0 }, x.multiply(x.add(2.0)).evaluate().toArray(), 1e-6);
+		Assert.assertArrayEquals(new double[] { 12.0, 44.0 }, x.multiply(y.add(2.0)).evaluate().toArray(), 1e-6);
+	}
 }

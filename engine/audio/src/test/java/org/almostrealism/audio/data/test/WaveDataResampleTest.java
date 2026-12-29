@@ -546,7 +546,7 @@ public class WaveDataResampleTest extends TestSuiteBase {
 
 	/**
 	 * Conforming at another rate gives the converted samples, truncated or padded, with the
-	 * channels filled as {@link WaveData#conform(int, int)} fills them.
+	 * channels filled as {@link WaveData#conform(int, int, int)} fills them.
 	 */
 	@Test(timeout = 60000)
 	public void conformAtAnotherRate() {

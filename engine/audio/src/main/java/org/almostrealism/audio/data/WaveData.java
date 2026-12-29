@@ -35,7 +35,6 @@ import org.almostrealism.graph.temporal.WaveCell;
 import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
 import org.almostrealism.time.TemporalFeatures;
-import org.almostrealism.time.computations.MultiOrderFilter;
 
 import io.almostrealism.uml.Signature;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -454,7 +453,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/**
 	 * Returns a copy of this audio with exactly {@code frames} frames per channel: each channel
-	 * is truncated or zero-padded by {@link #conform(int, int)}, and the result keeps this
+	 * is truncated or zero-padded by {@link #conform(int, int, int)}, and the result keeps this
 	 * audio's sample rate, channel count and rank (mono stays {@code [frames]}). This is the one
 	 * length-fitting path that {@link #leading(int)} and {@link #padTo(int)} share; the result
 	 * holds its own memory, which the caller owns and releases.
@@ -468,7 +467,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
 		}
 
-		PackedCollection fitted = conform(getChannelCount(), frames);
+		PackedCollection fitted = conform(getSampleRate(), getChannelCount(), frames).evaluate();
 		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
 		return new WaveData(fitted, sampleRate);
 	}
@@ -782,9 +781,8 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		}
 
 		if (sampleRate < getSampleRate()) {
-			CollectionProducer coefficients = lowPassCoefficients(c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
-					getSampleRate(), ANTI_ALIASING_ORDER);
-			signal = c(MultiOrderFilter.create(signal, coefficients));
+			signal = c(lowPass(signal, c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
+					getSampleRate(), ANTI_ALIASING_ORDER));
 		}
 
 		return resampled(signal, sampleRate,
@@ -792,33 +790,21 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
-	 * with fewer channels than {@code channels} has its last channel duplicated (so a
-	 * mono source fills every channel), a source with more is truncated to
-	 * {@code channels}, and each channel is truncated or zero-padded to {@code frames}.
-	 *
-	 * <p>This reshapes the audio to a target channel count and clip length without
-	 * resampling; {@link #conform(int, int, int)} also converts the sample rate.</p>
-	 *
-	 * @param channels the target channel count
-	 * @param frames   the target frame count
-	 * @return the conformed samples, shape {@code [channels, frames]}
-	 */
-	public PackedCollection conform(int channels, int frames) {
-		return conform(getSampleRate(), channels, frames).evaluate();
-	}
-
-	/**
 	 * Returns the computation of these samples {@link #atRate(int, int) at the given sample
-	 * rate}, conformed to a fixed {@code [channels, frames]} tensor as {@link #conform(int, int)}
-	 * conforms them. The conversion reads only the source frames the conformed frames are
-	 * computed from, and stays in the same computation as the conforming, so a fixed-size model
-	 * input is produced in one evaluation.
+	 * rate}, conformed to a fixed {@code [channels, frames]} tensor: a source with fewer
+	 * channels than {@code channels} has its last channel duplicated (so a mono source fills
+	 * every channel), a source with more is truncated to {@code channels}, and each channel is
+	 * truncated or zero-padded to {@code frames}. Audio already at the given rate is conformed
+	 * without any resampling.
+	 *
+	 * <p>The conversion reads only the source frames the conformed frames are computed from, and
+	 * stays in the same computation as the conforming, so a fixed-size model input is produced in
+	 * one evaluation.</p>
 	 *
 	 * @param sampleRate the sample rate in Hz the conformed samples are at
 	 * @param channels   the target channel count
 	 * @param frames     the target frame count
-	 * @return the conformed samples, shape {@code [channels, frames]}
+	 * @return the computation of the conformed samples, shape {@code [channels, frames]}
 	 */
 	public CollectionProducer conform(int sampleRate, int channels, int frames) {
 		int sourceChannels = getChannelCount();

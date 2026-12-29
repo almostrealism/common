@@ -917,23 +917,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
-	 * Computes feature vectors for the given audio provider using the configured feature provider.
-	 *
-	 * @param provider audio data provider to compute features for
-	 * @return PackedCollection of shape (frames, bins) containing feature vectors
-	 * @throws IllegalArgumentException if the resulting feature collection has fewer than 1 frame
-	 */
-	protected PackedCollection prepareFeatures(WaveDataProvider provider) {
-		PackedCollection features = featureProvider.computeFeatures(provider);
-
-		if (features.getShape().length(0) < 1) {
-			throw new IllegalArgumentException();
-		}
-
-		return features;
-	}
-
-	/**
 	 * Returns the shared default factory, creating it at the default output sample rate if needed.
 	 *
 	 * @return the default WaveDetailsFactory instance

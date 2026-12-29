@@ -33,16 +33,6 @@ import java.util.Set;
  */
 public interface WaveDataFeatureProvider {
 	/**
-	 * Computes feature vectors for the given wave data provider, resampling to the expected audio sample rate.
-	 *
-	 * @param provider the audio provider to extract features from
-	 * @return feature vector as a PackedCollection
-	 */
-	default PackedCollection computeFeatures(WaveDataProvider provider) {
-		return computeFeatures(provider.get(getAudioSampleRate()));
-	}
-
-	/**
 	 * Computes feature vectors directly from the given WaveData.
 	 *
 	 * <p>The result must not share memory with {@code waveData}: a caller that padded the
