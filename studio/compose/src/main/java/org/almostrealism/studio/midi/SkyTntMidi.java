@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.midi;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
@@ -821,24 +822,6 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 	}
 
 	/**
-	 * Requires {@code caches} to hold one cache of {@code cacheShape} per layer.
-	 *
-	 * @param name       the parameter name, for the error message
-	 * @param caches     the caches given
-	 * @param layers     the number of layers
-	 * @param cacheShape the shape of one layer's cache
-	 * @throws IllegalArgumentException if {@code caches} is null or not {@code [layers, cacheShape]}
-	 */
-	private static void requireCaches(String name, PackedCollection caches, int layers,
-									  TraversalPolicy cacheShape) {
-		TraversalPolicy expected = cacheShape.prependDimension(layers);
-		if (caches == null || !expected.equalsIgnoreAxis(caches.getShape())) {
-			throw new IllegalArgumentException(name + " must be " + expected + ", not "
-					+ (caches == null ? "null" : caches.getShape()));
-		}
-	}
-
-	/**
 	 * Build a LLaMA-style transformer, for the caller to compile, using PDSL block definitions.
 	 *
 	 * <p>Each block is assembled via {@link PdslLoader#buildLayer} with layer-specific
@@ -896,8 +879,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyab
 		int seqLen = freqCis.getShape().length(0);
 		TraversalPolicy inputShape = new TraversalPolicy(1, hiddenSize);
 		TraversalPolicy cacheShape = new TraversalPolicy(seqLen, hiddenSize);
-		requireCaches("keyCaches", keyCaches, numLayers, cacheShape);
-		requireCaches("valueCaches", valueCaches, numLayers, cacheShape);
+		Shape.requireShape("keyCaches", keyCaches, cacheShape.prependDimension(numLayers));
+		Shape.requireShape("valueCaches", valueCaches, cacheShape.prependDimension(numLayers));
 
 		return Destroyable.initialize(new Model(inputShape), model -> {
 			for (int i = 0; i < numLayers; i++) {

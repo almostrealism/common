@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.ml.StateDictionary;
@@ -285,10 +286,10 @@ public abstract class OobleckCodec extends SequentialBlock {
 		int channels = inputShape.length(1);
 		return buildLayer(CODEC_ASSET, "oobleck_decoder_block", inputShape, (block, args) -> {
 			putSnake(args, "snake", prefix + ".layers.0");
-			ConvolutionWeights up = requireFilters(
-					ConvolutionWeights.transposed(block, stateDict, prefix + ".layers.1"),
-					shape(channels, outChannels, stride));
-			args.put("up_weight", up.getWeight());
+			String upPrefix = prefix + ".layers.1";
+			ConvolutionWeights up = ConvolutionWeights.transposed(block, stateDict, upPrefix);
+			args.put("up_weight", Shape.requireShape(upPrefix, up.getWeight(),
+					shape(channels, outChannels, stride)));
 			args.put("up_bias", up.getBias());
 			args.put("stride", stride);
 			putResidualUnits(block, args, outChannels, prefix, 2);
@@ -310,8 +311,9 @@ public abstract class OobleckCodec extends SequentialBlock {
 									   String snakePrefix, String convPrefix) {
 		return buildLayer(CODEC_ASSET, "oobleck_decoder_output", inputShape, (block, args) -> {
 			putSnake(args, "snake", snakePrefix);
-			args.put("conv_weight", requireFilters(new ConvolutionWeights(block, stateDict, convPrefix),
-					shape(outChannels, inputShape.length(1), PROJECTION_KERNEL)).getWeight());
+			args.put("conv_weight", Shape.requireShape(convPrefix,
+					new ConvolutionWeights(block, stateDict, convPrefix).getWeight(),
+					shape(outChannels, inputShape.length(1), PROJECTION_KERNEL)));
 		});
 	}
 
@@ -382,31 +384,14 @@ public abstract class OobleckCodec extends SequentialBlock {
 	 * @param outChannels the convolution's output channels
 	 * @param inChannels  the convolution's input channels
 	 * @param kernel      the convolution's kernel size
+	 * @throws IllegalArgumentException if the weight is not {@code [outChannels, inChannels, kernel]}
 	 */
 	private void putConvolution(WeightedBlock block, Map<String, Object> args, String name, String prefix,
 								int outChannels, int inChannels, int kernel) {
-		ConvolutionWeights conv = requireFilters(new ConvolutionWeights(block, stateDict, prefix),
-				shape(outChannels, inChannels, kernel));
-		args.put(name + "_weight", conv.getWeight());
+		ConvolutionWeights conv = new ConvolutionWeights(block, stateDict, prefix);
+		args.put(name + "_weight", Shape.requireShape(prefix, conv.getWeight(),
+				shape(outChannels, inChannels, kernel)));
 		args.put(name + "_bias", conv.getBias());
-	}
-
-	/**
-	 * Requires the effective weight of a convolution to have the shape the stage is configured for.
-	 *
-	 * @param conv        the convolution's parameters
-	 * @param filterShape the shape the stage requires of the effective weight
-	 * @return {@code conv}
-	 * @throws IllegalArgumentException if the weight has another shape
-	 */
-	private static ConvolutionWeights requireFilters(ConvolutionWeights conv, TraversalPolicy filterShape) {
-		TraversalPolicy stored = conv.getWeight().getShape();
-		if (!stored.equalsIgnoreAxis(filterShape)) {
-			throw new IllegalArgumentException("Convolution filters are shaped " + stored
-					+ " but the stage requires " + filterShape);
-		}
-
-		return conv;
 	}
 
 	/** Builds one down- or up-sampling stage: {@link #buildEncoderBlock} or {@link #buildDecoderBlock}. */

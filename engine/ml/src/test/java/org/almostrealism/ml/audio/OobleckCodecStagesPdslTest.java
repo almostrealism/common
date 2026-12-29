@@ -282,6 +282,41 @@ public class OobleckCodecStagesPdslTest extends TestSuiteBase implements Allocat
 		assertMatches("decoder: asset vs host reference", expected, asset, CHAIN_REFERENCE_TOLERANCE);
 	}
 
+	/**
+	 * A stage refuses filters that are not shaped as it is configured, for its convolution, its
+	 * transposed convolution and the decoder's output, naming the convolution at fault.
+	 */
+	@Test(timeout = 60000)
+	public void stagesRejectMisshapenFilters() {
+		try (StateDictionary weights = new WeightSet(41L)
+				.decoderStage(STAGE, WIDE, NARROW, DECODER_STRIDE)
+				.convolution("projection", WIDE, NARROW, PROJECTION_KERNEL, true)
+				.snake("snake", NARROW).build()) {
+			TraversalPolicy narrow = shape(BATCH, NARROW, ENCODER_LENGTH);
+			TraversalPolicy wide = shape(BATCH, WIDE, DECODER_LENGTH);
+			Codec codec = new Codec(weights, narrow);
+
+			assertFiltersRejected("projection", () ->
+					codec.buildInputProjection(narrow, WIDE + 1, "projection"));
+			assertFiltersRejected("projection", () ->
+					codec.buildDecoderOutput(narrow, WIDE + 1, "snake", "projection"));
+			assertFiltersRejected(STAGE + ".layers.1", () ->
+					codec.buildDecoderBlock(wide, NARROW, DECODER_STRIDE + 1, STAGE));
+		}
+	}
+
+	/**
+	 * Asserts that a stage cannot be built because the filters of one convolution are misshapen.
+	 *
+	 * @param convolution the weight key prefix the failure must name
+	 * @param build       builds the stage
+	 */
+	private void assertFiltersRejected(String convolution, Runnable build) {
+		IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class, build::run);
+		Assert.assertTrue(failure.getMessage(),
+				failure.getMessage().startsWith(convolution + " must have shape "));
+	}
+
 	/** An encoder whose output projection has no weight releases the stages chained before it. */
 	@Test(timeout = 120000)
 	public void incompleteEncoderReleasesItsStages() {

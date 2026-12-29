@@ -259,7 +259,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 					SkyTntMidi.buildTransformerModel("net", weights, program,
 							config.netLayers, config.netHeads, freqCis, position, keyCaches, valueCaches,
 							false, EPSILON, null));
-			Assert.assertTrue(failure.getMessage(), failure.getMessage().startsWith(name + " must be "));
+			PackedCollection rejected = "keyCaches".equals(name) ? keyCaches : valueCaches;
+			Assert.assertTrue(failure.getMessage(), failure.getMessage().startsWith(name +
+					(rejected == null ? " cannot be performed without " : " must have shape ")));
 		}
 	}
 
