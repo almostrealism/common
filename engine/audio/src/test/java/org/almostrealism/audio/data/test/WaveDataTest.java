@@ -281,6 +281,34 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that the last source channel is repeated into several additional target channels
+	 * while every channel is truncated: the repeated row is the truncated last channel, not the
+	 * beginning of the source and not its full length.
+	 */
+	@Test(timeout = 30000)
+	public void conformRepeatsTruncatedLastChannelIntoSeveralChannels() {
+		// Channel-major: channel 0 = [1..6], channel 1 = [11..16].
+		WaveData stereo = waveData(2, 6,
+				1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
+				11.0, 12.0, 13.0, 14.0, 15.0, 16.0);
+
+		PackedCollection conformed = stereo.conform(4, 4).evaluate();
+
+		Assert.assertEquals(4, conformed.getShape().length(0));
+		Assert.assertEquals(4, conformed.getShape().length(1));
+
+		double[] expected = {
+				1.0, 2.0, 3.0, 4.0,
+				11.0, 12.0, 13.0, 14.0,
+				11.0, 12.0, 13.0, 14.0,
+				11.0, 12.0, 13.0, 14.0
+		};
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("index " + i, expected[i], conformed.toDouble(i), 1e-9);
+		}
+	}
+
+	/**
 	 * Tests BufferDetails retrieval.
 	 */
 	@Test(timeout = 30000)
