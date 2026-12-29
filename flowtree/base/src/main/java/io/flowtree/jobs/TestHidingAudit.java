@@ -39,14 +39,23 @@ import java.util.regex.Pattern;
  *
  * <p>The script inspects the branch diff for the documented test-hiding
  * deception patterns (TestDepth escalation, tolerance weakening, dimension
- * reduction, net assertion loss, and so on). An exit code of {@code 2} means
- * a violation was detected. Any other non-zero exit code is an
- * infrastructure failure (an unresolvable merge-base, an undiffable branch,
- * a modified test file the script could not re-read at the merge-base) and
- * is treated the same as a violation — a check that could not run is not
- * evidence of a clean audit. The one exception is the script being entirely
- * absent from a minimal checkout, which is handled separately before the
- * script is even invoked.</p>
+ * reduction, net assertion loss, and so on). Its exit code has three
+ * outcomes, and the audit keeps them apart:</p>
+ * <ul>
+ *   <li>{@code 0}: the change is clean and passes;</li>
+ *   <li>{@code 2}: test hiding was found, and the change is refused under
+ *       {@link #RULE}, naming the flagged files;</li>
+ *   <li>any other code: the audit could not run (an unresolvable merge-base,
+ *       an undiffable branch, a modified test file the script could not
+ *       re-read at the merge-base, or a tool such as {@code grep} failing,
+ *       which the script reports with exit code {@code 3}). A check that
+ *       could not run is not evidence of a clean audit, so the change is
+ *       still stopped, but under {@link #FAILURE_RULE}, with a message that
+ *       says the audit itself failed and that no test hiding was found.</li>
+ * </ul>
+ * <p>The one exception is the script being entirely absent from a minimal
+ * checkout, which is handled separately before the script is even
+ * invoked.</p>
  *
  * <p>The script is the framework's. In the framework's own repository it is
  * part of the working tree and runs from there. A consumer repository that
@@ -77,6 +86,12 @@ public final class TestHidingAudit {
 
     /** The rule name a refusal by this audit carries; see {@link ValidationRefusal#rule()}. */
     public static final String RULE = "test-hiding audit (" + SCRIPT_NAME + ")";
+
+    /**
+     * The rule name a refusal carries when the audit could not run, so that it
+     * is never read as a finding that tests were hidden.
+     */
+    public static final String FAILURE_RULE = "test-hiding audit failure (" + SCRIPT_NAME + ")";
 
     /** One violation line of the script's report: {@code - **path**: pattern — detail}. */
     private static final Pattern VIOLATION_LINE = Pattern.compile("(?m)^- \\*\\*(.+?)\\*\\*: ");
@@ -276,9 +291,12 @@ public final class TestHidingAudit {
             return new ValidationRefusal(RULE, flaggedPaths(auditOutput), auditOutput);
         } else if (code != 0) {
             logger.warn("detect-test-hiding.sh exited with code " + code
-                    + " (infrastructure error) - treating as a failed validation: " + auditOutput);
-            return new ValidationRefusal(RULE, List.of(), SCRIPT_NAME + " exited with code " + code
-                    + " (infrastructure error), so the change could not be checked:\n" + auditOutput);
+                    + " (the audit could not run) - stopping the commit without a finding: " + auditOutput);
+            return new ValidationRefusal(FAILURE_RULE, List.of(), "The test-hiding audit itself failed: "
+                    + SCRIPT_NAME + " exited with code " + code + " (infrastructure error), so the change"
+                    + " could not be checked. This is not a finding that tests were hidden; the audit"
+                    + " must be repaired or rerun before the change can be committed. Its output:\n"
+                    + auditOutput);
         }
 
         logger.log("Test integrity check passed");
