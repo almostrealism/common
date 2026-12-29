@@ -270,6 +270,11 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	/**
 	 * Allocates or maps a direct {@link ByteBuffer} for the given size.
 	 *
+	 * <p>For shared memory, the hook that deletes the region's file at shutdown is registered
+	 * before the region is mapped. Registering it can fail (once the JVM has begun shutting
+	 * down), and failing after the mapping exists would leave a mapping that no buffer, and so
+	 * no tracked allocation, can ever release.</p>
+	 *
 	 * @param provider       Provider whose shared-memory operations map a named region
 	 * @param bytes          Number of bytes to allocate
 	 * @param sharedLocation Shared memory path, or null for private allocation
@@ -277,11 +282,9 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	 */
 	protected static ByteBuffer buffer(NativeMemoryProvider provider, int bytes, String sharedLocation) {
 		if (sharedLocation != null) {
-			ByteBuffer buffer = provider.mapSharedMemory(sharedLocation, bytes)
-					.order(ByteOrder.nativeOrder());
 			Runtime.getRuntime().addShutdownHook(
 					new Thread(() -> new File(sharedLocation).delete()));
-			return buffer;
+			return provider.mapSharedMemory(sharedLocation, bytes).order(ByteOrder.nativeOrder());
 		} else {
 			return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
 		}
