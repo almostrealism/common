@@ -127,7 +127,9 @@ so it adds no contention the dispatch did not already have. This is covered by
 A constant argument is evaluated once and its value is carried over to later snapshots,
 including ones prepared for a different output. The value is owned by the factory, which
 evaluates it into a destination of its own, so that a `Heap` stage active at the time does
-not destroy it, and records it in its `CachedConstants`. `reset()`, `setEvaluator`, `releaseConstants()` (called
+not destroy it, and records it in its `CachedConstants`. The value may be a view of that
+destination, such as a repeat, and destroying a view does not in general destroy what it views,
+so the destination is recorded with the value and destroyed with it. `reset()`, `setEvaluator`, `releaseConstants()` (called
 through `Memoizing.releaseCachedValues()` by `Producer.evaluate()` once its single evaluation
 has produced the result, and by the `Heap` stage the operation was compiled in, if any, when
 that stage exits) and `destroy()` retire the values. A retired value is destroyed as

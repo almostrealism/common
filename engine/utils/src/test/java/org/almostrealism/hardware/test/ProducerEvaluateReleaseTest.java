@@ -19,18 +19,27 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.AdaptProducer;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.profile.OperationWithInfo;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.StagedCollectionEvaluable;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.color.computations.AdaptProducerRGB;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.Receptor;
+import org.almostrealism.hardware.DestinationEvaluable;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.DelegatedProducer;
+import org.almostrealism.hardware.computations.Loop;
+import org.almostrealism.hardware.computations.Periodic;
+import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -47,6 +56,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A top-level {@link io.almostrealism.relation.Producer#evaluate(Object...)} of an expression with
@@ -398,6 +408,65 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
+	 * Every wrapper that may stand between a holder and a compiled operation forwards the release
+	 * to it exactly once, since the holder has no other way to reach what the operation cached.
+	 */
+	@Test(timeout = 30000)
+	public void operationWrappersForwardTheRelease() {
+		CountingOperation operation = new CountingOperation(pack(3.0));
+		OperationMetadata metadata = new OperationMetadata("release", "release forwarding");
+
+		List<Object> wrappers = List.of(
+				new DestinationEvaluable<>(operation, new PackedCollection(1)),
+				OperationWithInfo.RunnableWithInfo.of(metadata, operation),
+				Submittable.of(operation),
+				new Loop.HostRepetition(operation, 2),
+				new Periodic.HostPeriod(operation, 2, new Bytes(1)),
+				new StagedCollectionEvaluable(operation, new PackedCollection(1)));
+
+		for (Object wrapper : wrappers) {
+			operation.releases.set(0);
+			Memoizing.release(wrapper);
+			Assert.assertEquals(wrapper.getClass() + " must release its operation once",
+					1, operation.releases.get());
+		}
+	}
+
+	/**
+	 * The output of a cell that pushes to its receptor only when its operation is compiled is
+	 * resolved for each evaluation, and what its evaluable cached is released each time, since
+	 * nothing refers to that evaluable once the evaluation is over.
+	 */
+	@Test(timeout = 30000)
+	public void lateCellOutputIsReleasedAfterEachEvaluation() {
+		CountingOperation output = new CountingOperation(pack(3.0));
+
+		Cell<PackedCollection> late = new Cell<>() {
+			/** The receptor pushed to when the operation is compiled. */
+			private Receptor<PackedCollection> receptor;
+
+			@Override
+			public Supplier<Runnable> setup() { return new OperationList(); }
+
+			@Override
+			public Supplier<Runnable> push(Producer<PackedCollection> protein) {
+				return () -> receptor.push(protein).get();
+			}
+
+			@Override
+			public void setReceptor(Receptor<PackedCollection> r) { this.receptor = r; }
+		};
+
+		Producer<PackedCollection> input = () -> output;
+		Evaluable<PackedCollection> resultant = late.apply(input).get();
+
+		for (int i = 1; i <= 2; i++) {
+			assertEquals(3.0, resultant.evaluate().toDouble(0));
+			Assert.assertEquals("each evaluation must release the output once", i, output.releases.get());
+		}
+	}
+
+	/**
 	 * {@link Memoizing#release(Object)} releases a {@link Memoizing} object exactly once per call,
 	 * returns its argument unchanged, and ignores {@code null} and objects that do not memoize.
 	 */
@@ -449,6 +518,31 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 */
 	private static double expected(int index) {
 		return Math.cos(index * ANGLE_STEP) * 0.01;
+	}
+
+	/** An operation with a fixed result, which counts how often it is released. */
+	private static class CountingOperation implements Evaluable<PackedCollection>, Runnable, Memoizing {
+		/** The number of releases requested. */
+		private final AtomicInteger releases = new AtomicInteger();
+
+		/** The result of every evaluation. */
+		private final PackedCollection value;
+
+		/**
+		 * Creates the operation.
+		 *
+		 * @param value the result of every evaluation
+		 */
+		private CountingOperation(PackedCollection value) { this.value = value; }
+
+		@Override
+		public PackedCollection evaluate(Object... args) { return value; }
+
+		@Override
+		public void run() { evaluate(); }
+
+		@Override
+		public void releaseCachedValues() { releases.incrementAndGet(); }
 	}
 
 	/** Evaluates to {@code null}, and counts each release before failing it. */

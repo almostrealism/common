@@ -19,6 +19,7 @@ package org.almostrealism.collect;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.streams.StreamingEvaluable;
@@ -48,7 +49,7 @@ import java.util.concurrent.Executor;
  * releases only the copy it compiles, in {@link #destroy()}. The copy is compiled once per
  * destination and reused while the destination is unchanged.</p>
  */
-public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable {
+public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable, Memoizing {
 	/**
 	 * The compiled stages, the last of which writes {@link #output}, held as their own
 	 * {@link Submittable} so that every run of them is submitted through it. A compiled
@@ -184,6 +185,18 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 		Semaphore ready = Semaphore.all(Arrays.asList(dependsOn, copyPending));
 		copyPending = Submittable.chain(List.of(stages, Submittable.of(copy)), ready);
 		return copyPending;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the stages and to the compiled copy. Neither is destroyed, and the output
+	 * buffer, which holds a result, is left alone.</p>
+	 */
+	@Override
+	public synchronized void releaseCachedValues() {
+		Memoizing.release(stages);
+		Memoizing.release(copy);
 	}
 
 	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */

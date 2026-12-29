@@ -509,7 +509,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null || !constants.holds(kernelArgs[i])) {
 					kernelArgs[i] = evaluateConstant(kernelArgEvaluables[i], args);
-					constants.add(kernelArgs[i]);
 				}
 			}
 		}
@@ -529,7 +528,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Evaluates the value of a constant argument, which this factory then owns. The value is
+	 * Evaluates the value of a constant argument and records it in {@link #constants}, which own
+	 * it from then on, together with the destination it may be a view of. The value is
 	 * evaluated into a destination created here when the evaluable provides one
 	 * ({@link Evaluable#createDestinationFor(Object...)}), and in either case
 	 * {@link Heap#unstaged outside any heap}: memory allocated or registered while a
@@ -542,13 +542,20 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param args      the positional arguments of the invocation being prepared
 	 * @return the value
 	 */
-	private static MemoryData evaluateConstant(Evaluable<?> evaluable, Object args[]) {
+	private MemoryData evaluateConstant(Evaluable<?> evaluable, Object args[]) {
 		return Heap.unstaged(() -> {
 			MemoryData destination = (MemoryData) evaluable.createDestinationFor(args);
-			if (destination == null) return (MemoryData) evaluable.evaluate(args);
+
+			if (destination == null) {
+				MemoryData value = (MemoryData) evaluable.evaluate(args);
+				constants.add(value);
+				return value;
+			}
 
 			try {
-				return (MemoryData) evaluable.into(destination).evaluate(args);
+				MemoryData value = (MemoryData) evaluable.into(destination).evaluate(args);
+				constants.add(value, destination);
+				return value;
 			} catch (RuntimeException | Error e) {
 				Try.runAfterFailure(e, destination::destroy);
 				throw e;

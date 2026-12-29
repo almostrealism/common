@@ -44,6 +44,29 @@ public class CachedConstantsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A value that is a view of the memory allocated for it, and longer than that memory because
+	 * it repeats it, is released together with that memory, which destroying the view alone does
+	 * not reach, and neither is destroyed while an invocation reads the value.
+	 */
+	@Test(timeout = 30000)
+	public void releaseDestroysMemoryBehindRepeatedValue() {
+		CachedConstants constants = new CachedConstants();
+		PackedCollection allocated = new PackedCollection(4);
+		PackedCollection value = allocated.repeat(3);
+		constants.add(value, allocated);
+
+		CachedConstants.Invocation invocation = constants.begin();
+		invocation.bind(List.of(value));
+		constants.release();
+		assertFalse("memory an invocation reads through a view must survive the release",
+				allocated.isDestroyed());
+
+		invocation.end();
+		assertTrue("the memory behind the value must be destroyed with it", allocated.isDestroyed());
+		assertTrue(value.isDestroyed());
+	}
+
+	/**
 	 * A release while invocations are in flight keeps the values until the last of them ends,
 	 * and ending one more than once does not end another.
 	 */

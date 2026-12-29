@@ -16,6 +16,7 @@
 
 package io.almostrealism.concurrent;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationTimingListener;
@@ -118,7 +119,8 @@ public interface Submittable {
 	 * arbitrary sequence of operations while waiting only where a member actually requires it.
 	 * Its {@link #submit(OperationMetadata, Semaphore, OperationTimingListener) timed submission}
 	 * records the run of the operation itself, under the operation's own metadata, and not the
-	 * wait for the work ahead of it.</p>
+	 * wait for the work ahead of it. The submission is {@link Memoizing}, and releasing it releases
+	 * what the operation has cached.</p>
 	 *
 	 * @param operation the operation to submit
 	 * @return {@code operation} itself if it is {@link Submittable}, otherwise a submission that
@@ -127,7 +129,8 @@ public interface Submittable {
 	static Submittable of(Runnable operation) {
 		if (operation instanceof Submittable) return (Submittable) operation;
 
-		return new Submittable() {
+		/** Runs the operation on the host, and releases what it has cached. */
+		class HostSubmission implements Submittable, Memoizing {
 			@Override
 			public Semaphore submit(Semaphore dependsOn) {
 				if (dependsOn != null) dependsOn.waitFor();
@@ -140,7 +143,12 @@ public interface Submittable {
 									OperationTimingListener timing) {
 				return Submittable.of(() -> timing.recordDuration(requester, operation)).submit(dependsOn);
 			}
-		};
+
+			@Override
+			public void releaseCachedValues() { Memoizing.release(operation); }
+		}
+
+		return new HostSubmission();
 	}
 
 	/**

@@ -26,7 +26,6 @@ import org.almostrealism.io.SystemUtils;
 
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * A feature interface providing convenient factory methods and utilities for hardware-accelerated
@@ -191,7 +190,7 @@ public interface HardwareFeatures extends MemoryDataFeatures, ConsoleFeatures {
 		if (c instanceof OperationList && !((OperationList) c).isComputation()) {
 			return () -> {
 				Runnable r = ((OperationList) c).get();
-				return () -> IntStream.range(0, iterations).forEach(i -> r.run());
+				return new Loop.HostRepetition(r, iterations);
 			};
 		} else {
 			return new Loop(c, iterations);
@@ -246,14 +245,7 @@ public interface HardwareFeatures extends MemoryDataFeatures, ConsoleFeatures {
 		if (c instanceof OperationList && !((OperationList) c).isComputation()) {
 			return () -> {
 				Runnable r = ((OperationList) c).get();
-				return () -> {
-					double count = counter.toDouble(0) + 1;
-					if (count >= period) {
-						r.run();
-						count = 0;
-					}
-					counter.setMem(0, count);
-				};
+				return new Periodic.HostPeriod(r, period, counter);
 			};
 		} else {
 			return new Periodic(c, period, counter);

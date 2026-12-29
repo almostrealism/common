@@ -208,6 +208,10 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * prepared again for the cell's kernels in the middle of it, leaving the outer kernel bound
 	 * to the inner kernels' arguments.</p>
 	 *
+	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
+	 * resolved for each evaluation instead. Nothing refers to the evaluable of that output
+	 * afterwards, so what it has cached is released as soon as it has been evaluated.</p>
+	 *
 	 * @return a factor representing this cell's transformation
 	 */
 	default Factor<T> toFactor() {
@@ -234,9 +238,13 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 				@Override
 				public T evaluate(Object... args) {
 					getCompiled().run();
-					return Optional.ofNullable(result)
-								.orElseGet(capture.getReceipt()::get)
-								.evaluate(args);
+					Evaluable<T> output = Optional.ofNullable(result).orElseGet(capture.getReceipt()::get);
+
+					try {
+						return output.evaluate(args);
+					} finally {
+						if (output != result) Memoizing.release(output);
+					}
 				}
 
 				@Override

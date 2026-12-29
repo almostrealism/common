@@ -66,16 +66,26 @@ public class CachedConstants {
 	/** For each value bound by an invocation in flight, the number of such invocations. */
 	private final Map<MemoryData, Integer> readers = new IdentityHashMap<>();
 
+	/**
+	 * For each value held, the memory allocated for it other than the value itself. A value may be
+	 * a view of that memory, and destroying a view does not in general destroy what it views.
+	 */
+	private final Map<MemoryData, List<MemoryData>> allocations = new IdentityHashMap<>();
+
 	/** The number of invocations in flight that have not bound their values yet. */
 	private int unbound;
 
 	/**
 	 * Records a value the factory has just evaluated for a constant argument.
 	 *
-	 * @param value the value, which this now owns
+	 * @param value     the value, which this now owns
+	 * @param allocated the memory allocated to hold the value, which this now owns too and
+	 *                  destroys together with it; the value may be that memory itself, or a view
+	 *                  of it such as a repeat
 	 */
-	public synchronized void add(MemoryData value) {
+	public synchronized void add(MemoryData value, MemoryData... allocated) {
 		live.add(value);
+		allocations.put(value, Stream.of(allocated).filter(memory -> memory != value).toList());
 	}
 
 	/**
@@ -139,8 +149,8 @@ public class CachedConstants {
 	}
 
 	/**
-	 * Removes and returns the retired values no invocation in flight reads. Must be called
-	 * while holding this monitor.
+	 * Removes and returns the retired values no invocation in flight reads, each preceded by the
+	 * other memory allocated for it. Must be called while holding this monitor.
 	 *
 	 * @return the values to destroy, which is empty while an invocation has not bound its values
 	 */
@@ -154,6 +164,8 @@ public class CachedConstants {
 			MemoryData value = values.next();
 
 			if (!readers.containsKey(value)) {
+				taken.addAll(allocations.getOrDefault(value, List.of()));
+				allocations.remove(value);
 				taken.add(value);
 				values.remove();
 			}
