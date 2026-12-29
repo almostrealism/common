@@ -153,12 +153,14 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Whatever this statement replaces, it replaces through its destination, so the
-	 * destination {@link Expression#appendReplacedNames(Set) answers}.</p>
+	 * <p>It is the variable the destination {@link Expression#getDeclaredName() names}, whose
+	 * whole value the write replaces. An element of an array names no variable, so a write to it
+	 * replaces none.</p>
 	 */
 	@Override
 	public void appendReplacedNames(Set<String> names) {
-		if (destination != null) destination.appendReplacedNames(names);
+		String name = destination == null ? null : destination.getDeclaredName();
+		if (name != null) names.add(name);
 	}
 
 	/**

@@ -301,6 +301,35 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 	}
 
 	/**
+	 * Expressions that cannot begin a progression have no member at a position: asking for one is
+	 * refused rather than answered with an expression that drops or misplaces part of either.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatCannotBeginAProgressionHaveNoMember() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+		DefaultIndex position = new DefaultIndex("k", 10);
+
+		assertNoMember(element(a, 2), element(b, 5), position);
+		assertNoMember(new StaticReference<>(Double.class, "x"),
+				new StaticReference<>(Double.class, "y"), position);
+		assertNoMember(element(a, 2).multiply(scale), element(a, 5), position);
+		assertNoMember(e(2), e(5), new DefaultIndex("u"));
+	}
+
+	/**
+	 * Asserts that {@code next} cannot follow {@code first} in a progression over {@code position}.
+	 *
+	 * @param first    the member at position zero
+	 * @param next     the member at position one
+	 * @param position the position of a member
+	 */
+	private void assertNoMember(Expression<?> first, Expression<?> next, DefaultIndex position) {
+		Assert.assertThrows(IllegalArgumentException.class, () -> first.progressionMember(next, position));
+	}
+
+	/**
 	 * The offset of an array is a typed {@link OffsetValue} naming that array, not a bare
 	 * reference to a name: it renders as the {@code <name>Offset} parameter of generated code,
 	 * depends on its array, is never negative, and cannot be assigned.

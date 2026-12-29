@@ -214,21 +214,6 @@ public interface ExpressionReferences extends VariableReferenceSupport {
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>For an expression, the assignment in question is one with this expression as its
-	 * destination, which replaces the whole value of the variable the expression
-	 * {@link #getDeclaredName() names}, if any. An element of an array names no variable, so an
-	 * assignment to it replaces none.</p>
-	 */
-	@Override
-	default void appendReplacedNames(Set<String> names) {
-		// TODO(review): on an expression this answers "if this were a destination", unlike statements and scopes
-		String name = getDeclaredName();
-		if (name != null) names.add(name);
-	}
-
-	/**
 	 * Checks whether this expression tree references any variable named in {@code names}.
 	 *
 	 * <p>This is the name-based counterpart to {@link #containsReference(Variable)}, for

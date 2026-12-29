@@ -75,13 +75,12 @@ public interface VariableReferenceSupport {
 	 * {@link CommonSubexpressions} not to compute a shared expression ahead of an assignment to a
 	 * variable the expression reads.
 	 *
-	 * <p>Every way of naming "the variable on the left of an assignment" derives from this one
-	 * notion. For an {@link io.almostrealism.expression.Expression}, the answer concerns an
-	 * assignment with the expression as its destination, and is the variable the expression
-	 * {@link io.almostrealism.expression.Expression#getDeclaredName() names}; a statement that writes
-	 * through a destination answers what its destination answers; and the name a declaration
-	 * {@link io.almostrealism.code.ExpressionAssignment#getDeclaredName() introduces} is the one it
-	 * replaces.</p>
+	 * <p>Only code that writes replaces anything. A statement that writes through a destination
+	 * replaces the variable its destination
+	 * {@link io.almostrealism.expression.Expression#getDeclaredName() names}, so the name a
+	 * declaration {@link io.almostrealism.code.ExpressionAssignment#getDeclaredName() introduces}
+	 * is the one it replaces. An {@link io.almostrealism.expression.Expression} computes a value
+	 * and replaces nothing, even one that names a variable.</p>
 	 *
 	 * <p>This default appends nothing, for code that replaces no variable.</p>
 	 *

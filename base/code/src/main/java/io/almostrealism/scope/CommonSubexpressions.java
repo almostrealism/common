@@ -220,9 +220,9 @@ public class CommonSubexpressions implements ConsoleFeatures {
 
 	/**
 	 * Returns whether a statement that computes {@code e} follows one that
-	 * {@link Statement#appendReplacedNames(Set) replaces} a variable {@code e} reads. A variable for {@code e} is declared ahead of all the
-	 * statements, so it would hold a value from before that assignment, or refer to a local
-	 * variable that is not declared yet.
+	 * {@link Statement#appendReplacedNames(Set) replaces} a variable {@code e} reads. A variable
+	 * for {@code e} is declared ahead of all the statements, so it would hold a value from before
+	 * that assignment, or refer to a local variable that is not declared yet.
 	 *
 	 * <p>Only local variables are considered, not the elements of arrays. The statements of an
 	 * assignment that updates several elements of an array in place, each from a value computed

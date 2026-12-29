@@ -227,15 +227,39 @@ public class AssignedNamesTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A static reference that tracks a variable replaces only the value it names: unlike
-	 * {@link VariableReferenceSupport#appendAssignedNames(Set)}, the referent is not reported.
+	 * An assignment to a static reference that tracks a variable replaces only the value the
+	 * reference names: unlike {@link VariableReferenceSupport#appendAssignedNames(Set)}, the
+	 * referent is not reported.
 	 */
 	@Test(timeout = 30000)
-	public void staticReferenceReplacesOnlyItsOwnName() {
+	public void staticReferenceDestinationReplacesOnlyItsOwnName() {
 		Variable<Double, ?> referent = new Variable<>("referent", Double.class);
+		ExpressionAssignment<Double> assignment = new ExpressionAssignment<>(
+				new StaticReference<>(Double.class, "alias", referent), new DoubleConstant(2.0));
+
 		Set<String> names = new HashSet<>();
-		new StaticReference<>(Double.class, "alias", referent).appendReplacedNames(names);
+		assignment.appendReplacedNames(names);
 		Assert.assertEquals(Collections.singleton("alias"), names);
+	}
+
+	/**
+	 * An expression computes a value and replaces nothing, even a static reference that names a
+	 * variable: only a statement that writes through the reference replaces it. A value that
+	 * merely reads a variable must not be mistaken for a replacement of it.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsReplaceNothing() {
+		Variable<Double, ?> referent = new Variable<>("referent", Double.class);
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
+		List<VariableReferenceSupport> expressions = Arrays.asList(
+				new StaticReference<>(Double.class, "read"),
+				new StaticReference<>(Double.class, "alias", referent),
+				new StaticReference<>(Double.class, "a").add(new StaticReference<>(Double.class, "b")),
+				new InstanceReference<>(out, new IntegerConstant(1), new IntegerConstant(1)));
+
+		Set<String> names = new HashSet<>(Collections.singleton("existing"));
+		expressions.forEach(e -> e.appendReplacedNames(names));
+		Assert.assertEquals(Collections.singleton("existing"), names);
 	}
 
 	/**

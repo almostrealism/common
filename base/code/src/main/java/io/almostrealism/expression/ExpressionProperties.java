@@ -255,28 +255,40 @@ public interface ExpressionProperties<T> {
 	 * {@link ArithmeticIndexSequence#getExpression(Expression, boolean) expression} of its
 	 * progression over the position; everything else is kept.
 	 *
+	 * <p>The two expressions must be able to begin a progression: equal, or with the same
+	 * operation at every node and leaves that are either equal or both integer constants.</p>
+	 *
 	 * @param next     the member at position one
 	 * @param position the position, whose limit is the number of members
 	 * @return the member at the position
+	 * @throws IllegalArgumentException if this expression and {@code next} cannot begin a
+	 *                                  progression, or if the position has no limit
 	 */
 	public default Expression<?> progressionMember(Expression<?> next, DefaultIndex position) {
 		Expression<T> self = self();
 		if (self.equals(next)) return self;
 
+		List<Expression<?>> children = self.getChildren();
+		if (!self.isSameOperation(next) || next.getChildren().size() != children.size() ||
+				(children.isEmpty() && !isIntegerConstant())) {
+			throw new IllegalArgumentException(next + " does not follow " + self + " in a progression");
+		}
+
 		if (isIntegerConstant()) {
 			long start = longValue().getAsLong();
 			long step = next.longValue().getAsLong() - start;
-			long count = position.getLimit().orElseThrow();
+			long count = position.getLimit().orElseThrow(() ->
+					new IllegalArgumentException("The position " + position.getName() + " has no limit"));
 			return new ArithmeticIndexSequence(start, step, 1, count, count)
 					.getExpression(isLong() ? position.toLong() : position, true);
 		}
 
-		List<Expression<?>> children = new ArrayList<>();
-		for (int i = 0; i < self.getChildren().size(); i++) {
-			children.add(self.getChildren().get(i).progressionMember(next.getChildren().get(i), position));
+		List<Expression<?>> members = new ArrayList<>();
+		for (int i = 0; i < children.size(); i++) {
+			members.add(children.get(i).progressionMember(next.getChildren().get(i), position));
 		}
 
-		return self.generate(children);
+		return self.generate(members);
 	}
 
 	/**
