@@ -32,6 +32,7 @@ import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.music.pattern.PatternLayerManager;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -338,9 +339,16 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		this.reversePlayback = reversePlayback;
 	}
 
-	/** Recomputes the providers from the current tree. */
+	/**
+	 * Recomputes the providers from the current tree and filters. Call it after changing a
+	 * filter. The notes offered may be others than before, so the note audio that patterns
+	 * rendered from them is discarded at their next render
+	 * ({@link PatternLayerManager#invalidateCaches()}).
+	 */
+	@Override
 	public void refresh() {
 		computeProviders();
+		PatternLayerManager.invalidateCaches();
 	}
 
 	/**

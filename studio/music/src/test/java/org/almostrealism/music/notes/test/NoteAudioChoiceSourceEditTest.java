@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.notes.test;
 
+import org.almostrealism.audio.AudioTestFeatures;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.music.notes.FileNoteSource;
@@ -28,7 +29,11 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * of its list as it was and releases the dropped source's cached audio. Also tests which
  * notes a choice offers from its sources ({@link NoteAudioChoice#getValidPatternNotes}).
  */
-public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
+public class NoteAudioChoiceSourceEditTest extends TestSuiteBase implements AudioTestFeatures {
 
 	/**
 	 * A single-file source whose loaded note counts the times its cached audio is released.
@@ -132,6 +137,30 @@ public class NoteAudioChoiceSourceEditTest extends TestSuiteBase {
 		Assert.assertEquals(List.of(first, middle, last), choice.getSources());
 		Assert.assertEquals(offered, choice.getValidPatternNotes());
 		Assert.assertEquals(0, first.released.get() + middle.released.get() + last.released.get());
+	}
+
+	/**
+	 * A source whose file was deleted after it was read is refused, although the header it
+	 * read is still known, so a deleted file never takes the place of a sound that plays.
+	 */
+	@Test(timeout = 60000)
+	public void replaceSourceRefusesAFileDeletedSinceItWasRead() throws IOException {
+		File file = File.createTempFile("deleted-replacement", ".wav");
+		try {
+			Files.copy(new File(getNamedTestWavPath("SourceEditReplacement.wav", 450, 1.0, true)).toPath(),
+					file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			CountingSource held = new CountingSource("/a.wav");
+			NoteAudioChoice choice = choice(held);
+			FileNoteSource deleted = new FileNoteSource(file.getPath(), WesternChromatic.C1);
+			Assert.assertEquals("the file was read", 1, deleted.getValidPatternNotes().size());
+
+			Files.delete(file.toPath());
+			Assert.assertEquals(NoteAudioChoice.Replacement.REFUSED, choice.replaceSource(held, deleted));
+			Assert.assertEquals(List.of(held), choice.getSources());
+			Assert.assertEquals(0, held.released.get());
+		} finally {
+			Files.deleteIfExists(file.toPath());
+		}
 	}
 
 	/** Removing sources releases each one removed, and only those. */

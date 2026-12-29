@@ -22,6 +22,7 @@ import org.almostrealism.music.notes.FileNoteSource;
 import org.almostrealism.music.notes.NoteAudioChoice;
 import org.almostrealism.music.notes.NoteAudioSource;
 import org.almostrealism.music.notes.PatternNoteAudio;
+import org.almostrealism.music.notes.TreeNoteSource;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -31,8 +32,9 @@ import java.util.List;
 
 /**
  * Tests that the edits of a choice's sources that move what a pattern's notes resolve to
- * ({@link NoteAudioChoice#replaceSource}, {@link NoteAudioChoice#removeSources} and
- * {@link PatternSystemManager#removeChoice}) advance the pattern note-audio cache epoch
+ * ({@link NoteAudioChoice#addSource}, {@link NoteAudioChoice#replaceSource},
+ * {@link NoteAudioChoice#removeSources}, {@link TreeNoteSource#refresh},
+ * {@link PatternSystemManager#addChoice} and {@link PatternSystemManager#removeChoice}) advance the pattern note-audio cache epoch
  * themselves, since the cache is keyed by pattern elements, which those edits leave as
  * they are. Edits that change nothing leave the epoch alone.
  */
@@ -64,6 +66,35 @@ public class SourceEditCacheEpochTest extends TestSuiteBase {
 		int before = PatternLayerManager.currentCacheEpoch();
 		edit.run();
 		return PatternLayerManager.currentCacheEpoch() != before;
+	}
+
+	/** Adding a source puts it last and advances the epoch. */
+	@Test(timeout = 10000)
+	public void addSourceAdvancesTheEpoch() {
+		NoteAudioSource held = source("/a.wav");
+		NoteAudioSource added = source("/b.wav");
+		NoteAudioChoice choice = choice(held);
+
+		Assert.assertTrue(advancesEpoch(() -> choice.addSource(added)));
+		Assert.assertEquals(List.of(held, added), choice.getSources());
+	}
+
+	/** Refreshing a filter source, as after a change of its filter, advances the epoch. */
+	@Test(timeout = 10000)
+	public void refreshingAFilterSourceAdvancesTheEpoch() {
+		Assert.assertTrue(advancesEpoch(new TreeNoteSource()::refresh));
+	}
+
+	/** Adding a choice puts it last and advances the epoch. */
+	@Test(timeout = 10000)
+	public void addChoiceAdvancesTheEpoch() {
+		NoteAudioChoice held = choice(source("/a.wav"));
+		NoteAudioChoice added = choice(source("/b.wav"));
+		PatternSystemManager manager = new PatternSystemManager(
+				new ArrayList<>(List.of(held)), new ArrayList<>());
+
+		Assert.assertTrue(advancesEpoch(() -> manager.addChoice(added)));
+		Assert.assertEquals(List.of(held, added), manager.getChoices());
 	}
 
 	/** Replacing a source advances the epoch; a replacement that changes nothing does not. */

@@ -108,6 +108,13 @@ public interface NoteAudioSource extends KeyboardTuned, Named {
 		return getPatternNotes().stream().filter(Validity::valid).toList();
 	}
 
+	/**
+	 * Brings what this source offers up to date with the files it reads, so that
+	 * {@link #getValidPatternNotes()} does not answer from what was read of a file that has
+	 * changed since. Does nothing for a source that reads no files of its own.
+	 */
+	default void refresh() { }
+
 	/** Returns all raw notes available from this source. */
 	@JsonIgnore
 	List<NoteAudio> getNotes();

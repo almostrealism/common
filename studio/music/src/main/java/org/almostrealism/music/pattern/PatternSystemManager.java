@@ -236,6 +236,18 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	}
 
 	/**
+	 * Adds a choice to this manager, whose list every pattern layer shares. The choices a
+	 * layer selects among may change, so the note audio of every pattern is discarded at
+	 * its next render ({@link PatternLayerManager#invalidateCaches()}).
+	 *
+	 * @param choice the choice to add
+	 */
+	public void addChoice(NoteAudioChoice choice) {
+		choices.add(choice);
+		PatternLayerManager.invalidateCaches();
+	}
+
+	/**
 	 * Removes a choice from this manager, whose list every pattern layer shares, and
 	 * releases the cached audio of its sources ({@link NoteAudioChoice#releaseCachedAudio()}).
 	 * Once the choice is in no manager, nothing that tears a scene down reaches its

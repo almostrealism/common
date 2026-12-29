@@ -258,6 +258,19 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	}
 
 	/**
+	 * Adds a source at the end of this choice's sources. The list that note selections
+	 * resolve against grows, so the note audio that patterns rendered from this choice is
+	 * discarded at their next render ({@link PatternLayerManager#invalidateCaches()}), as
+	 * it is for {@link #replaceSource} and {@link #removeSources}.
+	 *
+	 * @param source the source to add
+	 */
+	public void addSource(NoteAudioSource source) {
+		sources.add(Objects.requireNonNull(source, "source"));
+		PatternLayerManager.invalidateCaches();
+	}
+
+	/**
 	 * Replaces one source of this choice with another at the same position, so the
 	 * list keeps its length and order and every note selection resolves to the same
 	 * position as before. Sources are compared with {@link Object#equals}.
@@ -267,7 +280,9 @@ public class NoteAudioChoice implements ConsoleFeatures {
 	 * pattern notes}. So the replacement is refused, and nothing changes, unless
 	 * {@code to} offers as many valid pattern notes as {@code from} does: a source that
 	 * offers fewer or more (a file that cannot be read, for instance) would move the
-	 * position every other note's selection resolves to.</p>
+	 * position every other note's selection resolves to. The new source is
+	 * {@linkplain NoteAudioSource#refresh() refreshed} first, so one whose file was read
+	 * before and deleted since is refused too.</p>
 	 *
 	 * <p>This choice owns its sources, so the source taken out releases its cached
 	 * audio here (see {@link #removeSources(Collection)}), and the note audio that patterns
@@ -285,6 +300,8 @@ public class NoteAudioChoice implements ConsoleFeatures {
 		Objects.requireNonNull(to, "to");
 		int position = sources == null ? -1 : sources.indexOf(from);
 		if (position < 0) return Replacement.ABSENT;
+
+		to.refresh();
 		if (to.getValidPatternNotes().size() != from.getValidPatternNotes().size()) return Replacement.REFUSED;
 
 		sources.set(position, to);

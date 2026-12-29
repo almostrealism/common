@@ -17,12 +17,14 @@
 package org.almostrealism.music.notes;
 
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.notes.NoteAudioProvider;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
 
+import java.io.File;
 import java.util.List;
 
 /**
@@ -120,6 +122,20 @@ public class FileNoteSource implements NoteAudioSource {
 		}
 
 		return List.of(note);
+	}
+
+	/**
+	 * Forgets what was read of this source's file when the file is gone
+	 * ({@link FileWaveDataProvider#forgetFile}). A provider keeps the header it read, so
+	 * without this a source that was played before its file was deleted would still offer
+	 * its note.
+	 */
+	@Override
+	public void refresh() {
+		if (source == null) return;
+
+		File file = new File(source);
+		if (!file.isFile()) FileWaveDataProvider.forgetFile(file);
 	}
 
 	/**
