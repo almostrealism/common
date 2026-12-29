@@ -377,6 +377,39 @@ public class WaveDataResampleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveData#withFrameCount(int)} fits audio with more long channels than a kernel takes
+	 * arguments on a backend with a small argument limit, which requires its graph to be optimized,
+	 * and the result does not share memory with the source.
+	 */
+	@Test(timeout = 120000)
+	public void withFrameCountFitsMoreChannelsThanAKernelTakes() {
+		int channels = 40;
+		int frames = 1200;
+		WaveData source = new WaveData(
+				integers(0, channels * frames).reshape(channels, frames).evaluate(), 8000);
+
+		for (int length : new int[] { frames - 100, frames, frames + 100 }) {
+			WaveData fitted = source.withFrameCount(length);
+			Assert.assertEquals(channels, fitted.getChannelCount());
+			Assert.assertEquals(length, fitted.getFrameCount());
+
+			double[] values = fitted.getData().toArray();
+			for (int i = 0; i < values.length; i++) {
+				int frame = i % length;
+				double expected = frame < frames ? i / length * frames + frame : 0.0;
+				Assert.assertEquals("length " + length + " at " + i, expected, values[i], 0.0);
+			}
+
+			fitted.getData().clear();
+			fitted.destroy();
+			Assert.assertEquals(channels * frames - 1.0,
+					source.getData().toDouble(channels * frames - 1), 0.0);
+		}
+
+		source.destroy();
+	}
+
+	/**
 	 * {@link WaveData#mono(int, int)} keeps exactly the beginning of {@link WaveData#mono(int)}
 	 * when lowering, raising or keeping the rate of stereo audio, so converting only the frames a
 	 * clip needs changes none of them.

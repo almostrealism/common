@@ -18,6 +18,7 @@ package org.almostrealism.audio.data;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
@@ -455,7 +456,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * is truncated or zero-padded by {@link #conform(int, int)}, and the result keeps this
 	 * audio's sample rate, channel count and rank (mono stays {@code [frames]}). This is the one
 	 * length-fitting path that {@link #leading(int)} and {@link #padTo(int)} share; the result
-	 * holds its own memory, which the caller owns and releases.
+	 * holds its own memory, which the caller owns and releases. The graph is optimized before it
+	 * is evaluated into that memory, which {@link CollectionProducer#into(Object)} does not do
+	 * itself, so audio with more channels than one kernel takes arguments is read in groups.
 	 *
 	 * @param frames the number of frames the result has
 	 * @return a new {@link WaveData} of {@code frames} frames
@@ -466,7 +469,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
 		}
 
-		PackedCollection fitted = conform(getChannelCount(), frames)
+		PackedCollection fitted = Process.optimized(conform(getChannelCount(), frames)).get()
 				.into(new PackedCollection(getChannelCount(), frames)).evaluate();
 		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
 		return new WaveData(fitted, sampleRate);
