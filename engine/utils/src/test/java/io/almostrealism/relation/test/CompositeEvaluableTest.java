@@ -147,4 +147,28 @@ public class CompositeEvaluableTest extends TestSuiteBase {
 		Assert.assertEquals(2, Memoizing.releaseMemoized(Arrays.asList(memoizing, null, "other", memoizing)));
 		Assert.assertEquals(2, releases.get());
 	}
+
+	/**
+	 * {@link Memoizing#releaseMemoized(Iterable)} releases every element even when releasing an
+	 * earlier one fails, then rethrows the first failure with the later one attached as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void releaseOfIterableContinuesPastFailures() {
+		AtomicInteger releases = new AtomicInteger();
+		IllegalStateException first = new IllegalStateException("first");
+		IllegalArgumentException second = new IllegalArgumentException("second");
+		Memoizing failsFirst = () -> { releases.incrementAndGet(); throw first; };
+		Memoizing succeeds = releases::incrementAndGet;
+		Memoizing failsSecond = () -> { releases.incrementAndGet(); throw second; };
+
+		try {
+			Memoizing.releaseMemoized(Arrays.asList(failsFirst, succeeds, failsSecond));
+			Assert.fail("Expected the first release failure to propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(first, e);
+			Assert.assertArrayEquals(new Throwable[] { second }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(3, releases.get());
+	}
 }

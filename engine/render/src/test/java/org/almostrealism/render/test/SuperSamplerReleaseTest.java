@@ -65,6 +65,30 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A sample that produces no color contributes black to the average, and one evaluable of
+	 * the sampler averages correctly at several pixels in turn.
+	 */
+	@Test(timeout = 60000)
+	public void missingSampleContributesBlack() {
+		AtomicInteger releases = new AtomicInteger();
+		Producer<PackedCollection> missing = () -> new ReleaseCountingEvaluable<PackedCollection>(args -> null, releases);
+		Producer<PackedCollection>[][] samples = new Producer[][] {
+				{ sample(releases, 0.4), missing },
+				{ sample(releases, 0.8), missing }
+		};
+
+		Evaluable<PackedCollection> sampler = new SuperSampler(samples).get();
+
+		for (int pixel = 0; pixel < 3; pixel++) {
+			PackedCollection result = sampler.evaluate(new Pair(pixel, pixel));
+
+			for (int i = 0; i < 3; i++) {
+				assertEquals(0.3, result.toDouble(i), 1e-5);
+			}
+		}
+	}
+
+	/**
 	 * Creates a sample of a single brightness that can also be evaluated into a bank of colors,
 	 * filling every color of the bank with that brightness.
 	 *

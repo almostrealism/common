@@ -211,9 +211,9 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * prepared again for the cell's kernels in the middle of it, leaving the outer kernel bound
 	 * to the inner kernels' arguments. The operation is therefore held as a
 	 * {@link SuppliedRunnable}, which {@link Process#optimized optimizes} it before compiling it
-	 * so that {@link Process#optimize()} decides its kernel boundaries, and the evaluable is a {@link CompositeEvaluable} whose components
-	 * are that operation and the evaluable of the output, so releasing it releases what both have
-	 * memoized.</p>
+	 * so that {@link Process#optimize()} decides its kernel boundaries, and the evaluable is a
+	 * {@link CompositeEvaluable} whose components are that operation and the evaluable of the
+	 * output, so releasing it releases what both have memoized.</p>
 	 *
 	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
 	 * resolved for each evaluation instead. Nothing refers to the evaluable of that output

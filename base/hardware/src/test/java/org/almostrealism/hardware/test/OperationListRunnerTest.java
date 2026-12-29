@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationTimingListener;
@@ -333,5 +334,79 @@ public class OperationListRunnerTest {
 		List<Semaphore> received = ((RecordingMember) failing).received;
 		Assert.assertEquals(1, received.size());
 		Assert.assertNull(received.get(0));
+	}
+
+	/** A member that records each release of its memoized results, and may fail every release. */
+	private static class MemoizingMember implements Runnable, Memoizing {
+		/** The names of the members released so far, shared across members. */
+		private final List<String> releases;
+		/** The name recorded on release. */
+		private final String name;
+		/** The failure thrown after recording, or null. */
+		private final RuntimeException failure;
+
+		/**
+		 * Creates a member.
+		 *
+		 * @param releases the shared release record
+		 * @param name     the name recorded on release
+		 * @param failure  the failure thrown after recording, or null
+		 */
+		private MemoizingMember(List<String> releases, String name, RuntimeException failure) {
+			this.releases = releases;
+			this.name = name;
+			this.failure = failure;
+		}
+
+		@Override
+		public void run() { }
+
+		@Override
+		public void releaseMemoized() {
+			releases.add(name);
+			if (failure != null) throw failure;
+		}
+	}
+
+	/**
+	 * Releasing the runner releases every memoizing member, in order, even when releasing earlier
+	 * ones fails; the first failure is rethrown with the later one attached as suppressed, and a
+	 * member that does not memoize is skipped.
+	 */
+	@Test(timeout = 30000)
+	public void releaseMemoizedReleasesEveryMemberPastFailures() {
+		List<String> releases = new ArrayList<>();
+		IllegalStateException first = new IllegalStateException("first");
+		IllegalArgumentException second = new IllegalArgumentException("second");
+
+		OperationListRunner runner = runner(
+				new MemoizingMember(releases, "a", first),
+				() -> releases.add("plain member must not be run by a release"),
+				new MemoizingMember(releases, "b", null),
+				new MemoizingMember(releases, "c", second));
+
+		try {
+			runner.releaseMemoized();
+			Assert.fail("Expected the first release failure to propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(first, e);
+			Assert.assertArrayEquals(new Throwable[] { second }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(List.of("a", "b", "c"), releases);
+	}
+
+	/** Releasing a runner whose members all succeed releases each member exactly once per call. */
+	@Test(timeout = 30000)
+	public void releaseMemoizedReleasesEachMemberOncePerCall() {
+		List<String> releases = new ArrayList<>();
+		OperationListRunner runner = runner(
+				new MemoizingMember(releases, "a", null),
+				new MemoizingMember(releases, "b", null));
+
+		runner.releaseMemoized();
+		runner.releaseMemoized();
+
+		Assert.assertEquals(List.of("a", "b", "a", "b"), releases);
 	}
 }

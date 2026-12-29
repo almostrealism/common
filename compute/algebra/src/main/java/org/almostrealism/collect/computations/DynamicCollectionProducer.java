@@ -229,7 +229,8 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	 * <p>The evaluable is a {@link CompositeEvaluable} whose components are the evaluables of the
 	 * input producers, which nothing else refers to, so releasing it releases what they have
 	 * memoized. Each input producer is {@link Process#optimized optimized} before it is compiled,
-	 * so that {@link Process#optimize()} decides its kernel boundaries. Without input arguments, the {@link #getFunction() function} is applied directly.</p>
+	 * so that {@link Process#optimize()} decides its kernel boundaries. Without input arguments,
+	 * the {@link #getFunction() function} is applied directly.</p>
 	 *
 	 * @return a new evaluable of this producer
 	 */

@@ -34,12 +34,15 @@ import java.util.function.IntFunction;
  * evaluation and every component have memoized, and leaves all of them usable.
  *
  * <p>This is the one place where an evaluable built from other evaluables forwards the release,
- * so that a wrapper never silently drops it. A producer whose {@link Producer#get()} combines the
- * evaluables of its inputs on the host returns one of these, naming the inputs' evaluables as
- * components, instead of declaring its own wrapper:</p>
+ * so that a wrapper never silently drops it. It is not a way to compute on the host: a result
+ * that a composition of producers can express is computed by that composition, compiled as one
+ * graph. It serves an evaluable that is a host function by definition, such as that of a
+ * {@link DynamicProducer}, or that adapts or selects between evaluables, such as one that
+ * supplies the evaluation of one evaluable as the argument of another. Such an evaluable names
+ * the evaluables it uses as components instead of declaring its own wrapper:</p>
  * <pre>{@code
- * Evaluable<PackedCollection> input = producer.get();
- * return new CompositeEvaluable<>(args -> transform(input.evaluate(args)), input);
+ * Evaluable<T> input = Process.optimized(producer).get();
+ * return new CompositeEvaluable<>(args -> primary.evaluate(input.evaluate(args)), primary, input);
  * }</pre>
  *
  * <p>Destinations are created by an optional destination factory and otherwise by the
