@@ -138,7 +138,7 @@ public class WriteStatementTests extends TestSuiteBase {
 
 		AtomicAccumulation<Double> accumulation =
 				new AtomicAccumulation<>(out.reference(new IntegerConstant(3)), sum);
-		AtomicAccumulation<Double> simplifiedAccumulation =
+		AtomicAccumulation<Double> simplifiedAccumulation = (AtomicAccumulation<Double>)
 				accumulation.simplify(new NoOpKernelStructureContext(), 0);
 		Assert.assertNotSame(accumulation, simplifiedAccumulation);
 		Assert.assertEquals(3.0, simplifiedAccumulation.getValue().doubleValue().orElseThrow(), 0.0);

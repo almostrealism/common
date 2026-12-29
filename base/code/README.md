@@ -92,9 +92,10 @@ statements, then those scopes, then the loop or the choice (`Scope.createStandIn
 variable a statement introduces this way is named from `OperationAdapter.functionName`, the counter
 that names functions, so that its names are unique in the kernel.
 
-The first statement that uses this is `ExpressionAssignment`: an assignment whose value contains a
-floating-point sum of more than `ScopeSettings.maxSumTerms` terms becomes a scope that accumulates
-the sum in a local variable. If the terms repeat a group whose integer constants advance evenly
+The first statements that use this are the kinds of `WriteStatement`, `ExpressionAssignment` and
+`AtomicAccumulation`: a write whose value contains a floating-point sum of more than
+`ScopeSettings.maxSumTerms` terms becomes a scope that accumulates the sum in a local variable and
+then performs the write. If the terms repeat a group whose integer constants advance evenly
 (`RepeatingTerms`), a `Repeated` loop over the groups does, so the kernel does not grow with the
 number of terms; otherwise several statements of at most that many terms do. Either adds the terms
 in the order the sum lists them.

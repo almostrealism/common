@@ -79,7 +79,12 @@ class ScopeArguments {
 	 * conversion left are used instead of those of the statements, child scopes, calls and
 	 * metrics.</p>
 	 *
-	 * @param <A>    the type to map arguments to
+	 * <p>An array {@link Scope#appendDeclaredArrays(List) declared} by the scope or by a descendant
+	 * is local storage, not an argument, whichever of them declares it: a child is written in the
+	 * same block as the children after it, so an array one child declares may be used by the
+	 * next.</p>
+	 *
+	 * @param <A>  the type to map arguments to
 	 * @param mapper function to transform each argument
 	 * @return list of mapped arguments with duplicates removed
 	 * @throws UnsupportedOperationException if any argument is null
@@ -88,16 +93,18 @@ class ScopeArguments {
 		List<Argument<?>> args = new ArrayList<>();
 
 		if (converted == null) {
-			args.addAll(Argument.dependencies(scope.getStatements().stream()
-					.filter(Predicate.not(scope::isRequiredCall))
-					.flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())));
-			Argument.sort(args);
-
-			List<ArrayVariable<?>> ownArrays = new ArrayList<>();
-			scope.getStatements().forEach(statement -> statement.appendDeclaredArrays(ownArrays));
-			List<String> declaredArrays = ownArrays.stream()
+			List<ArrayVariable<?>> localArrays = new ArrayList<>();
+			scope.appendDeclaredArrays(localArrays);
+			List<String> declaredArrays = localArrays.stream()
 					.map(Variable::getName)
 					.collect(Collectors.toList());
+
+			Argument.dependencies(scope.getStatements().stream()
+					.filter(Predicate.not(scope::isRequiredCall))
+					.flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())).stream()
+					.filter(v -> !declaredArrays.contains(v.getVariable().getName()))
+					.forEach(args::add);
+			Argument.sort(args);
 
 			List<String> declaredParameters = scope.getParameters().stream()
 					.map(Variable::getName)

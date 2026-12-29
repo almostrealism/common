@@ -51,8 +51,8 @@ import java.util.stream.Collectors;
 /**
  * Tests that a sum of very many terms is accumulated by a loop when its terms repeat, so that the
  * size of its kernel does not grow with the number of terms, and by several statements when they do
- * not, and that both compute the same value as the terms do. This is what an assignment of such a
- * sum {@link ExpressionAssignment#simplify(io.almostrealism.kernel.KernelStructureContext, int)
+ * not, and that both compute the same value as the terms do. This is what a write of such a
+ * sum {@link io.almostrealism.code.WriteStatement#simplify(io.almostrealism.kernel.KernelStructureContext, int)
  * simplifies} into: a scope, which the scope holding the assignment runs in its place.
  *
  * @see RepeatingTerms
@@ -154,10 +154,13 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		}
 	}
 
-	/** Coefficients that recur every 8 or every 3 terms repeat with a group that holds them all. */
+	/**
+	 * Coefficients that recur every so many terms repeat with a group that holds them all, whether
+	 * that group is shorter or longer than the one a loop would extend a short group to.
+	 */
 	@Test(timeout = 60000)
 	public void recurringCoefficientsRepeat() {
-		for (int period : new int[] { 3, 8 }) {
+		for (int period : new int[] { 3, 8, RepeatingTerms.EXTENDED_GROUP_TERMS + 1, 150 }) {
 			List<Expression<?>> terms = terms(500, i ->
 					element(i).multiply(new DoubleConstant(0.125 * (i % period + 2))));
 			RepeatingTerms repeating = RepeatingTerms.of(terms, MAX_OTHER).orElseThrow();
@@ -249,20 +252,30 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
-	 * An atomic accumulation always simplifies into an atomic accumulation, even of a wide sum: only
-	 * an {@link ExpressionAssignment} becomes a scope.
+	 * An atomic accumulation of a wide sum is divided as an assignment is: the sum is accumulated in
+	 * a local variable, and a single atomic accumulation, the last statement that runs, adds that
+	 * variable to the destination.
 	 */
 	@Test(timeout = 60000)
-	public void atomicAccumulationIsNotDivided() {
+	public void atomicAccumulationIsDivided() {
 		ArrayVariable<Double> output = new ArrayVariable<>(Double.class, "output", new IntegerConstant(1000));
 		AtomicAccumulation<Double> accumulation = new AtomicAccumulation<>(
 				(Expression) output.reference(position),
 				(Expression) sumOf(terms(2 * ScopeSettings.maxSumTerms, this::element)));
 
-		AtomicAccumulation<Double> simplified =
-				accumulation.simplify(new NoOpKernelStructureContext(), 0);
-		assertEquals(accumulation.getDestination(), simplified.getDestination());
-		assertTrue(Sum.findWide(simplified.getValue(), ScopeSettings.maxSumTerms).isPresent());
+		Scope<Void> scope = new Scope<>("accumulating");
+		scope.getStatements().add(accumulation);
+
+		Scope<Void> simplified = scope.simplify(new NoOpKernelStructureContext());
+		assertEquals(1, verifyDivided(simplified));
+
+		List<Scope<Void>> parts = simplified.getChildren().get(0).getChildren();
+		Scope<Void> store = parts.get(parts.size() - 1);
+		assertEquals(1, store.getStatements().size());
+
+		AtomicAccumulation<?> stored = (AtomicAccumulation<?>) store.getStatements().get(0);
+		assertEquals(accumulation.getDestination(), stored.getDestination());
+		assertTrue(stored.getValue() instanceof StaticReference);
 	}
 
 	/**

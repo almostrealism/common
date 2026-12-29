@@ -59,7 +59,8 @@ import java.util.Set;
  * into what does the same thing more simply: usually a statement, often of its own kind, but it
  * may be a {@link io.almostrealism.scope.Scope} when what it does is better done by several
  * statements, or by a loop, than by one. The type {@code T} says which of these a statement can
- * become. A scope that simplifies its statements places a scope one of them became where the
+ * become. Whichever it returns is already simplified, contents included, and is not simplified
+ * again. A scope that simplifies its statements places a scope one of them became where the
  * statement was, among the code that runs before and after it, the same way for every kind of
  * statement (see {@link io.almostrealism.scope.Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)}).
  * Every name such a scope introduces into the kernel is unique, as function names are

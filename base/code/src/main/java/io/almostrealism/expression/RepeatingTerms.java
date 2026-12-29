@@ -36,11 +36,15 @@ import java.util.Optional;
  * {@link #getTrailing() trailing} terms, so that the leading terms, the groups in order, and the
  * trailing terms are the terms of the sum in the order the sum adds them.</p>
  *
- * @see io.almostrealism.code.ExpressionAssignment#simplify(io.almostrealism.kernel.KernelStructureContext, int)
+ * @see io.almostrealism.code.WriteStatement#simplify(io.almostrealism.kernel.KernelStructureContext, int)
  */
 public class RepeatingTerms {
-	/** The most terms one occurrence of the group may have. */
-	public static final int MAX_GROUP_TERMS = 32;
+	/**
+	 * The number of terms up to which a short group is extended by repeating it, so that the cost
+	 * of an iteration of a loop over the groups is spread over about this many terms. A group that
+	 * is longer already is used as it is: this does not limit how long a group may be.
+	 */
+	public static final int EXTENDED_GROUP_TERMS = 32;
 
 	/** All of the terms, in the order they are added. */
 	private final List<Expression<?>> terms;
@@ -72,18 +76,23 @@ public class RepeatingTerms {
 	/**
 	 * Finds the repetition in the given terms. The shortest group that leaves few enough terms out
 	 * is used, extended to as many whole repetitions of itself as fit in
-	 * {@link #MAX_GROUP_TERMS}, so that a loop over the groups has little overhead per term.
+	 * {@link #EXTENDED_GROUP_TERMS}, so that a loop over the groups has little overhead per term.
+	 *
+	 * <p>A group of any length is found if it occurs at least three times; two occurrences cannot
+	 * show that the constants advance evenly. The search for a group of one length ends once more
+	 * terms than {@code maxOther} precede whatever repetition of it may remain, so terms that do
+	 * not repeat are rejected after only their first few are examined at each length.</p>
 	 *
 	 * @param terms    the terms, in the order they are added
 	 * @param maxOther the most terms allowed outside the repetition, before and after it together
 	 * @return the repetition, or empty if no group repeats throughout the rest of the terms
 	 */
 	public static Optional<RepeatingTerms> of(List<Expression<?>> terms, int maxOther) {
-		for (int period = 1; period <= MAX_GROUP_TERMS && 3 * period <= terms.size(); period++) {
-			int groupTerms = period * (MAX_GROUP_TERMS / period);
+		for (int period = 1; 3 * period <= terms.size(); period++) {
+			int groupTerms = period * Math.max(1, EXTENDED_GROUP_TERMS / period);
 			int runStart = 0;
 
-			for (int i = 2 * period; i <= terms.size(); i++) {
+			for (int i = 2 * period; i <= terms.size() && runStart <= maxOther; i++) {
 				if (i < terms.size() && isProgression(
 						terms.get(i - 2 * period), terms.get(i - period), terms.get(i))) {
 					continue;

@@ -17,24 +17,13 @@
 package io.almostrealism.code;
 
 import io.almostrealism.compute.PhysicalScope;
-import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
-import io.almostrealism.expression.RepeatingTerms;
 import io.almostrealism.expression.StaticReference;
-import io.almostrealism.expression.Sum;
-import io.almostrealism.kernel.KernelStructure;
-import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
-import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ReadPositions;
-import io.almostrealism.scope.Repeated;
-import io.almostrealism.scope.Scope;
-import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
-import io.almostrealism.sequence.DefaultIndex;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -136,106 +125,6 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	public ExpressionAssignment<T> replaceComputed(Expression<?> target, Expression<?> replacement) {
 		if (!computes(target)) return this;
 		return create(getDestination(), getExpression().replace(target, replacement));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>An assignment simplifies into an assignment whose destination and value are simplified,
-	 * unless its value then contains a floating-point sum of more than
-	 * {@link ScopeSettings#maxSumTerms} terms ({@link Sum#findWide(Expression, int)}). Such an
-	 * assignment simplifies into a {@link Scope} that does the same thing, which
-	 * {@link #accumulate(Expression)} describes. This holds for a {@link #isDeclaration() declaration}
-	 * as for any other assignment: the declaration is made last in that scope, which runs
-	 * where the declaration ran, ahead of the code that reads the variable it declares, and
-	 * {@link Scope#collectDeclarations()} finds it there.</p>
-	 */
-	@Override
-	public KernelStructure<?> simplify(KernelStructureContext context, int depth) {
-		ExpressionAssignment<T> simplified = simplifyOperands(context, depth);
-
-		Expression<?> sum = Sum.findWide(simplified.getExpression(), ScopeSettings.maxSumTerms).orElse(null);
-		if (sum == null) return simplified;
-
-		return simplified.accumulate(sum).simplify(context, depth + 1);
-	}
-
-	/**
-	 * Returns a scope that does what this assignment does, with the given sum, one of the terms of
-	 * its value, accumulated in a local variable that starts at zero.
-	 *
-	 * <p>When the {@link RepeatingTerms terms repeat}, a {@link Repeated loop} adds one group of them
-	 * in each iteration, so that the generated code does not grow with the number of terms. The
-	 * terms before and after the repetition, or all of them when there is none, are added by
-	 * statements of at most {@link ScopeSettings#maxSumTerms} terms. The terms are added in the
-	 * order the sum lists them, except that each {@link Sum} created on the way combines equal terms
-	 * among its first few, as the sum itself did.</p>
-	 *
-	 * <p>The destination is assigned last, from the value with the sum replaced by the variable, so
-	 * a sum that reads its own destination reads the value from before the assignment. If that value
-	 * contains another wide sum, the final assignment simplifies into a scope of its own in turn.</p>
-	 *
-	 * <p>Every name the scope introduces into the kernel is formed from one
-	 * {@link OperationAdapter#functionName(Class) unique name}, the name of the scope, by appending
-	 * a distinct suffix, as a computation names its variables from its function name.</p>
-	 *
-	 * @param sum the sum to accumulate
-	 * @param <S> the return type of the scope
-	 * @return the scope that does what this assignment does
-	 */
-	private <S> Scope<S> accumulate(Expression<?> sum) {
-		String name = OperationAdapter.functionName(getClass());
-		List<Expression<?>> terms = sum.getChildren();
-		RepeatingTerms repeating = RepeatingTerms.of(terms, ScopeSettings.maxSumTerms / 2).orElse(null);
-		StaticReference<?> total = new StaticReference<>((Class) sum.getType(), name + "_sum");
-
-		Scope<S> scope = new Scope<>(name);
-		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
-		appendAdditions(name + "_leading", total, repeating == null ? terms : repeating.getLeading(), scope);
-
-		if (repeating != null) {
-			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
-			Repeated<S> loop = new Repeated<>(name + "_loop",
-					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
-			appendAdditions(name + "_body", total, repeating.getTerms(iteration), loop);
-			scope.add(loop);
-			appendAdditions(name + "_trailing", total, repeating.getTrailing(), scope);
-		}
-
-		Scope<S> store = new Scope<>(name + "_store");
-		store.getStatements().add(replaceComputed(sum, total));
-		scope.add(store);
-		return scope;
-	}
-
-	/**
-	 * Appends children to a scope that add terms to a total, in order, none of them with a sum of
-	 * more than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
-	 *
-	 * <p>Each child holds one statement, because the common sub-expressions of a scope are declared
-	 * ahead of all of its statements ({@link io.almostrealism.scope.CommonSubexpressions}), so one that
-	 * reads the total can be declared only where no statement of the same scope changes it first.</p>
-	 *
-	 * @param name  the prefix of the names of the children, itself unique within the kernel
-	 * @param total the variable the terms are added to
-	 * @param terms the terms, possibly none
-	 * @param scope the scope the children are appended to
-	 * @param <S>   the return type of the scope
-	 */
-	private static <S> void appendAdditions(String name, StaticReference<?> total,
-											List<Expression<?>> terms, Scope<S> scope) {
-		int step = ScopeSettings.maxSumTerms - 1;
-
-		for (int i = 0; i < terms.size(); i += step) {
-			List<Expression<?>> operands = new ArrayList<>();
-			operands.add(total);
-			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
-
-			Scope<S> addition = new Scope<>(name + "_" + (i / step));
-			addition.getStatements().add(
-					new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
-			scope.add(addition);
-		}
 	}
 
 	/**

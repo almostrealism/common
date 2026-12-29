@@ -27,6 +27,7 @@ import io.almostrealism.kernel.KernelStructure;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.kernel.NoOpKernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Cases;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
@@ -245,6 +246,32 @@ public class StatementScopeSimplificationTest extends TestSuiteBase {
 		Assert.assertEquals(List.of("a"), assigned(simplified.getStatements()));
 		Assert.assertEquals(2, simplified.getChildren().size());
 		Assert.assertEquals(List.of("a", "b", "e_0", "e_1", "c", "d"), runOrder(simplified));
+	}
+
+	/**
+	 * An array declared after a statement that becomes a scope is still local storage: neither the
+	 * statements that fill it nor a child that reads it make it an argument of the simplified
+	 * scope, whose arguments are those the scope had before it was simplified.
+	 */
+	@Test(timeout = 30000)
+	public void arrayDeclaredAfterTheStatementIsNotAnArgument() {
+		ArrayVariable<Double> in = new ArrayVariable<>(Double.class, "in", new IntegerConstant(4));
+		ArrayVariable<Double> out = new ArrayVariable<>(Double.class, "out", new IntegerConstant(4));
+
+		Scope<Void> scope = new Scope<>("declaring");
+		scope.getStatements().add(new ExpandingStatement("e"));
+		ArrayVariable<Double> local = (ArrayVariable<Double>) scope.declareArray("local", new IntegerConstant(2));
+		scope.assign(local.reference(new IntegerConstant(0)), in.reference(new IntegerConstant(0)));
+
+		Scope<Void> child = new Scope<>("child");
+		child.assign(out.reference(new IntegerConstant(0)), local.reference(new IntegerConstant(0)));
+		scope.add(child);
+
+		for (Scope<Void> s : List.of(scope, scope.simplify(context))) {
+			Set<String> names = s.getArgumentVariables().stream()
+					.map(Variable::getName).collect(Collectors.toSet());
+			Assert.assertEquals(Set.of("in", "out"), names);
+		}
 	}
 
 	/** A statement that simplifies into something that is neither a statement nor a scope is refused. */

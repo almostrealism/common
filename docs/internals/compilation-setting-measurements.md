@@ -133,14 +133,13 @@ entries. A process that keeps many large kernels cached holds all of their trees
 
 ### Wide sums as loops
 
-An assignment whose value contains a floating-point sum of more than `ScopeSettings.maxSumTerms`
-terms (1024) now simplifies into a scope that accumulates the sum in a local variable: by a loop
-over groups of terms when the terms repeat, as those of the wide sums do, and by several
-statements of at most that many terms when they do not. `AR_SCOPE_MAX_SUM_TERMS` sets the limit,
-so the same build measures both forms: a limit above the number of terms keeps the sum in one
-statement, as before the change. Measured on the Apple M5 Ultra host above (macOS 27.2, JDK 17,
-its default backends, `AR_HARDWARE_DRIVER` unset), one run of each form, three rounds each; the
-one-statement run set the limit through the forked JVM's `argLine`:
+An assignment or atomic accumulation whose value contains a floating-point sum of more than
+`ScopeSettings.maxSumTerms` terms (1024) now simplifies into a scope that accumulates the sum in a
+local variable: by a loop over groups of terms when the terms repeat, as those of the wide sums
+do, and by several statements of at most that many terms when they do not. Measured on the Apple
+M5 Ultra host above (macOS 27.2, JDK 17, its default backends, `AR_HARDWARE_DRIVER` unset), one
+run of each form, three rounds each; the one-statement run used a limit above the number of terms,
+which keeps the sum in one statement, as before the change:
 
 | Workload | form | `sourceChars` | `treeNodes` | `medianCompileMs` | `medianWallMs` | `retainedExpressionBytes` | `peakLiveBytes` (median) |
 |---|---|---|---|---|---|---|---|
