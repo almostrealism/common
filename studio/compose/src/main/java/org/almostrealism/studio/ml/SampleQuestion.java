@@ -36,8 +36,11 @@ import java.util.List;
  * {@link SampleCaptions} describes every sample of a library, this asks one thing about a few.
  *
  * <p>Each sample is {@link WaveData#mono(int, int) mixed down and resampled} to the captioner's
- * rate and, when longer than its share of the captioner's
- * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}, only its beginning is heard.</p>
+ * rate and, when longer than one of the {@link #MAX_SAMPLES} equal shares of the captioner's
+ * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}, only its beginning is heard. The share
+ * does not depend on how many samples the question is about, so a sample is heard for the same
+ * length alone as beside another; a captioner that is to hear {@code S} seconds of each is loaded
+ * for {@code S * MAX_SAMPLES}.</p>
  *
  * <h2>Usage</h2>
  * <pre>
@@ -69,7 +72,7 @@ public class SampleQuestion implements ConsoleFeatures {
 	/**
 	 * Creates a question about samples.
 	 *
-	 * @param question the question's text
+	 * @param question the question's text, or null to have the samples described
 	 * @param samples  the audio files, one or {@link #MAX_SAMPLES}, in the order they are heard
 	 * @throws IllegalArgumentException if there are no samples or more than {@link #MAX_SAMPLES}
 	 */
@@ -86,7 +89,7 @@ public class SampleQuestion implements ConsoleFeatures {
 	/**
 	 * Returns the question's text.
 	 *
-	 * @return the question
+	 * @return the question, or null when the samples are to be described
 	 */
 	public String getQuestion() {
 		return question;
@@ -102,20 +105,23 @@ public class SampleQuestion implements ConsoleFeatures {
 	}
 
 	/**
-	 * Answers the question: each sample is read, and as much of its beginning as its equal share
-	 * of the captioner's {@link Qwen3OmniCaptioner#getMaxSamples() longest clip} is mixed down to
-	 * one channel at the captioner's sample rate, and the captioner answers with as many tokens
-	 * as fit.
+	 * Answers the question: each sample is read, and as much of its beginning as one of the
+	 * {@link #MAX_SAMPLES} equal shares of the captioner's
+	 * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip} is mixed down to one channel at the
+	 * captioner's sample rate, and the captioner answers with as many tokens as fit.
 	 *
 	 * @param captioner the captioner that hears the samples
 	 * @return the answer
 	 * @throws IOException if a sample cannot be read
-	 * @throws IllegalArgumentException if a sample is too short for the captioner's features
+	 * @throws org.almostrealism.time.SignalTooShortException if a sample is too short for the
+	 *                                                        captioner's features
+	 * @throws IllegalArgumentException if the question leaves no position for an answer
 	 */
 	public String answer(Qwen3OmniCaptioner captioner) throws IOException {
 		List<WaveData> loaded = new ArrayList<>();
 		try {
-			return captioner.describe(clips(captioner, loaded), question);
+			return captioner.describe(clips(captioner.getAudioConfig().sampleRate, captioner.getMaxSamples(), loaded),
+					question);
 		} finally {
 			Destroyable.destroy(loaded);
 		}
@@ -137,7 +143,7 @@ public class SampleQuestion implements ConsoleFeatures {
 		List<WaveData> loaded = new ArrayList<>();
 		try {
 			List<PackedCollection> copies = new ArrayList<>();
-			for (PackedCollection clip : clips(captioner, loaded)) {
+			for (PackedCollection clip : clips(captioner.getAudioConfig().sampleRate, captioner.getMaxSamples(), loaded)) {
 				PackedCollection copy = new PackedCollection(clip.getShape());
 				copy.setFrom(0, clip);
 				copies.add(copy);
@@ -150,22 +156,22 @@ public class SampleQuestion implements ConsoleFeatures {
 	}
 
 	/**
-	 * Reads each sample and mixes as much of its beginning as its equal share of the captioner's
-	 * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip} down to one channel at the
-	 * captioner's sample rate.
+	 * Reads each sample and mixes as much of its beginning as one of the {@link #MAX_SAMPLES} equal
+	 * shares of a captioner's longest clip down to one channel at the captioner's sample rate.
 	 *
-	 * @param captioner the captioner the clips are prepared for
-	 * @param loaded    receives every {@link WaveData} read or created, which the caller releases
+	 * @param sampleRate the captioner's sample rate
+	 * @param longest    the captioner's {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}
+	 * @param loaded     receives every {@link WaveData} read or created, which the caller releases
 	 * @return one clip per sample, views of audio in {@code loaded}
 	 * @throws IOException if a sample cannot be read
 	 */
-	private List<PackedCollection> clips(Qwen3OmniCaptioner captioner, List<WaveData> loaded) throws IOException {
-		int share = captioner.getMaxSamples() / samples.size();
+	List<PackedCollection> clips(int sampleRate, int longest, List<WaveData> loaded) throws IOException {
+		int share = longest / MAX_SAMPLES;
 		List<PackedCollection> clips = new ArrayList<>();
 		for (File sample : samples) {
 			WaveData audio = WaveData.load(sample);
 			loaded.add(audio);
-			WaveData clip = audio.mono(captioner.getAudioConfig().sampleRate, share);
+			WaveData clip = audio.mono(sampleRate, share);
 			if (clip != audio) loaded.add(clip);
 			clips.add(clip.getChannelData(0));
 		}
@@ -207,7 +213,7 @@ public class SampleQuestion implements ConsoleFeatures {
 		SampleQuestion question = new SampleQuestion(args[1],
 				Arrays.stream(args, 2, positional).map(File::new).toList());
 		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[0],
-				seconds * question.getSamples().size(), tokens)) {
+				seconds * MAX_SAMPLES, tokens)) {
 			Console.root().println(question.answer(captioner));
 		}
 
