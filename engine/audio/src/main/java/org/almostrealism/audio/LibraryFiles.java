@@ -155,13 +155,27 @@ public class LibraryFiles {
 	}
 
 	/**
+	 * Indexes the tree unless a walk of it (by {@link #indexFiles()} or {@link #rescan}) is
+	 * already in the index. A caller that arrives while another is indexing here waits for
+	 * that walk rather than making its own.
+	 */
+	synchronized void ensureIndexed() {
+		if (!index.isComplete()) indexFiles();
+	}
+
+	/**
 	 * Indexes a single file under its content identifier, without walking the tree.
+	 * The identifier is read from the bytes the file holds now: whatever
+	 * {@link FileWaveDataProvider} cached for its path (under any spelling) is forgotten
+	 * first, since a file being indexed has usually just been written, possibly where
+	 * another file (or an unreadable one) was read before.
 	 *
 	 * @param file the file to index; {@code null} indexes nothing
 	 * @return the identifier it was indexed under, or {@code null} if none
 	 */
 	String indexFile(File file) {
 		if (file == null) return null;
+		FileWaveDataProvider.forgetFile(file);
 		String identifier = new FileWaveDataProvider(file).getIdentifier();
 		index.put(identifier, file);
 		return identifier;

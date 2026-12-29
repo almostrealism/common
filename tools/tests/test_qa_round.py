@@ -345,6 +345,46 @@ class QaRoundPromptBuildStepTests(unittest.TestCase):
         self.assertIn("docs/retrospectives/ledger.tsv", prompt)
 
 
+    def test_the_backlog_triage_builtin_acts_on_the_callers_named_project(self):
+        """The backlog triage is a built-in selector, so a consuming repository
+        runs it with a caller job alone. Its project is the one the caller names
+        through TRACKER_PROJECT — a repository whose project is not named for it
+        names its own — and the prompt names that project and no other, keeps
+        the closing evidence gate, and checks for an existing task before
+        filing."""
+        repo = "git@github.com:example/consumer-app.git"
+        result, prompt = self._render(
+            "backlog-triage",
+            template_vars={"TRACKER_PROJECT": "Consumer"},
+            repo_url=repo,
+            branch="qa/backlog-triage-20261222-000000",
+            interval="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(prompt)
+        self.assertNotIn("${", prompt)
+        self.assertIn("pick the project named\n`Consumer`", prompt)
+        self.assertEqual({repo},
+                         set(re.findall(r"git@github\.com:[\w./-]+\.git", prompt)))
+        for phrase in ("Closing an already-fixed task",
+                       "git merge-base --is-ancestor <sha> origin/main",
+                       "Check for an existing task first"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prompt)
+
+    def test_the_backlog_triage_project_defaults_to_the_repository_name(self):
+        """Without TRACKER_PROJECT the project is the repository's name with its
+        first letter capitalised — the framework's own project for its own
+        round."""
+        result, prompt = self._render(
+            "backlog-triage",
+            repo_url="git@github.com:example/common.git",
+            branch="qa/backlog-triage-20261222-000000",
+            interval="1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("${", prompt)
+        self.assertIn("pick the project named\n`Common`", prompt)
+
+
 class QaRoundWorkflowShapeTests(unittest.TestCase):
     """The shape of qa-round.yaml the callers and the build step depend on."""
 
@@ -400,6 +440,16 @@ class QaRoundWorkflowShapeTests(unittest.TestCase):
         build = next(s for s in self.job["steps"]
                      if s.get("name") == "Build the round's prompt")
         self.assertIn("LEADS_FILE", build["env"])
+
+    def test_the_leads_script_is_told_the_callers_ci_workflow_name(self):
+        """A caller whose CI workflow is not named "Build and Test" names it, and
+        the collect step hands it to the leads-script as CI_WORKFLOW_NAME."""
+        inputs = self.workflow[True]["workflow_call"]["inputs"]
+        self.assertEqual("Build and Test", inputs["ci-workflow-name"]["default"])
+        collect = next(s for s in self.job["steps"]
+                       if s.get("name") == "Collect the round's leads")
+        self.assertEqual("${{ inputs.ci-workflow-name }}",
+                         collect["env"]["CI_WORKFLOW_NAME"])
 
     def test_an_application_caller_workstream_gets_the_framework_and_its_tracker_role(self):
         """An application caller (one whose repository is not the framework) has
