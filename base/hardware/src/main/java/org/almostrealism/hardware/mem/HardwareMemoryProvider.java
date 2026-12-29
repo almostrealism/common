@@ -424,6 +424,12 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * pass, this joins it and returns when it completes rather than starting another, so
 	 * concurrent reclaimers do not multiply the number of full collections requested.
 	 *
+	 * <p>A joined pass may have started before memory released just now became unreachable.
+	 * That suits {@link #reclaim(long)}, which retries its reservation after every pass, so a
+	 * release the joined pass missed is found by the next one; requiring a fresh pass instead
+	 * would make reclaimers arriving at different times alternate passes rather than share them.
+	 * A caller that needs a pass to follow its own releases uses {@link #collectReleased()}.</p>
+	 *
 	 * @return {@code false} if the thread was interrupted while waiting
 	 */
 	private boolean collectionPass() {
@@ -474,7 +480,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * Waits for one collection pass that starts after this call. A pass that is already running
 	 * may have collected before memory released just now became unreachable, so unlike
 	 * {@link #reclaim(long)} this lets such a pass finish and then runs, or joins,
-	 * the next one.
+	 * the next one. It is for a caller that clears its record of released memory once, against
+	 * this pass, and so cannot retry as {@link #reclaim(long)} does.
 	 *
 	 * @return {@code false} if the thread was interrupted while waiting
 	 */
@@ -1321,7 +1328,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * <p>The allocation map is keyed by address, and the backend may hand a freed block's address
 	 * to a later allocation. The entry found is therefore returned only when it tracks this very
 	 * {@link RAM} instance, so that a stale handle to the freed block neither appears live nor
-	 * resolves to (and can free) the allocation that replaced it.</p>
+	 * resolves to (and can free) the allocation that replaced it. A block that is no longer
+	 * {@linkplain RAM#isActive() active} has been freed by its backend, and is not looked up at
+	 * all: some backends cannot report the address of a freed block.</p>
 	 *
 	 * @param ram Memory block to look up
 	 * @return Native reference for the memory block, or {@code null} if it is not tracked
@@ -1330,6 +1339,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	protected NativeRef<T> getNativeRef(T ram) {
 		if (ram.getProvider() != this)
 			throw new IllegalArgumentException("RAM does not belong to this provider");
+		if (!ram.isActive()) return null;
 
 		NativeRef<T> ref = allocated.get(ram.getContainerPointer());
 		return ref != null && ref.refersTo(ram) ? ref : null;
@@ -1361,11 +1371,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
 		}
 
-		try {
-			allocated.put(ref.getAddress(), ref);
-		} catch (ClassCastException e) {
-			warn("Unable to record allocation", e);
-		}
+		allocated.put(ref.getAddress(), ref);
 	}
 
 	/**

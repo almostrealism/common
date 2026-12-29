@@ -136,6 +136,29 @@ public class HardwareMemoryProviderAccountingTest {
 		Assert.assertEquals(1, provider.freed.get());
 	}
 
+	/**
+	 * Releasing a block again after its backend has freed it does nothing, even though such a
+	 * block cannot report its address, and its bytes are returned only once.
+	 */
+	@Test(timeout = 30000)
+	public void releasingAFreedBlockAgainDoesNothing() {
+		SimulatedMemoryProvider provider = new SimulatedMemoryProvider(MAX);
+		RAM held = provider.allocate(300);
+		RAM block = provider.allocate(400);
+
+		provider.deallocate(400, block);
+		Assert.assertFalse(block.isActive());
+		Assert.assertTrue(provider.isReleased(block));
+
+		provider.deallocate(400, block);
+		Assert.assertEquals(1, provider.freed.get());
+		Assert.assertEquals(300, provider.getAllocatedMemory());
+		Assert.assertEquals(1, provider.getAllocatedCount());
+
+		provider.deallocate(300, held);
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+	}
+
 	/** Blocks retained past {@link HardwareMemoryProvider#destroy()} count until they are released. */
 	@Test(timeout = 30000)
 	public void retainedBlocksCountAfterDestroy() {

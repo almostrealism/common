@@ -348,6 +348,20 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A block is limited to {@link Integer#MAX_VALUE} bytes in both modes, the most that
+	 * {@link Malloc} can be asked for and the largest capacity of a direct buffer, so a larger
+	 * one is rejected here, before anything is reserved for it.</p>
+	 *
+	 * @throws ArithmeticException if the block would exceed {@link Integer#MAX_VALUE} bytes
+	 */
+	@Override
+	protected long getAllocationSize(int size) {
+		return Math.toIntExact(super.getAllocationSize(size));
+	}
+
+	/**
 	 * Creates a block, as a {@link NativeBuffer} in direct mode and a {@link NativeMemory} in
 	 * calloc mode.
 	 *
@@ -360,8 +374,6 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 *
 	 * @param size the number of elements to allocate
 	 * @return the new block
-	 * @throws ArithmeticException if a calloc block would exceed {@link Integer#MAX_VALUE} bytes,
-	 *                             the most {@link Malloc} can be asked for
 	 */
 	@Override
 	protected RAM createMemory(int size) {
@@ -379,7 +391,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 						shared && getMemoryName() != null ? getMemoryName().apply(size) : null);
 			} else {
 				if (malloc == null) malloc = new Malloc(compiler());
-				mem = new NativeMemory(this, malloc.apply(Math.toIntExact(bytes)), bytes);
+				mem = new NativeMemory(this, malloc.apply((int) bytes), bytes);
 			}
 
 			allocationSizes.addEntry(bytes);

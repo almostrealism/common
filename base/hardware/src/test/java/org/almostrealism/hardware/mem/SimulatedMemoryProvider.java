@@ -18,6 +18,9 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.MemoryProvider;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -50,15 +53,25 @@ class SimulatedMemoryProvider extends HardwareMemoryProvider<RAM> {
 		super(memoryMax);
 	}
 
+	/**
+	 * Whether the block at each address has been freed, kept apart from the blocks themselves so
+	 * that the collector can still find a block unreachable.
+	 */
+	private final Map<Long, AtomicBoolean> released = new ConcurrentHashMap<>();
+
 	@Override
 	protected RAM createMemory(int size) {
 		onCreate.run();
-		return new Block(this, nextAddress.getAndAdd(0x1_0000_0000L), size + excess);
+		long address = nextAddress.getAndAdd(0x1_0000_0000L);
+		AtomicBoolean state = new AtomicBoolean();
+		released.put(address, state);
+		return new Block(this, address, size + excess, state);
 	}
 
 	@Override
 	protected void deallocate(NativeRef<RAM> ref) {
 		onFree.run();
+		released.remove(ref.getAddress()).set(true);
 		freed.incrementAndGet();
 	}
 
@@ -77,7 +90,10 @@ class SimulatedMemoryProvider extends HardwareMemoryProvider<RAM> {
 	@Override
 	public String getName() { return "simulated"; }
 
-	/** A block with no memory behind it. */
+	/**
+	 * A block with no memory behind it. Like a block of a backend whose handle is invalid once
+	 * freed, it cannot report its address after it has been freed.
+	 */
 	private static class Block extends RAM {
 		/** The provider that created this block. */
 		private final MemoryProvider<RAM> provider;
@@ -88,21 +104,32 @@ class SimulatedMemoryProvider extends HardwareMemoryProvider<RAM> {
 		/** The block's size in bytes. */
 		private final long size;
 
+		/** Whether the backend has freed this block. */
+		private final AtomicBoolean released;
+
 		/**
 		 * Creates a block.
 		 *
 		 * @param provider the owning provider
 		 * @param address  the block's address
 		 * @param size     the block's size in bytes
+		 * @param released whether the backend has freed the block, set when it does
 		 */
-		Block(MemoryProvider<RAM> provider, long address, long size) {
+		Block(MemoryProvider<RAM> provider, long address, long size, AtomicBoolean released) {
 			this.provider = provider;
 			this.address = address;
 			this.size = size;
+			this.released = released;
 		}
 
 		@Override
-		public long getContentPointer() { return address; }
+		public boolean isActive() { return !released.get(); }
+
+		@Override
+		public long getContentPointer() {
+			if (released.get()) throw new IllegalStateException("The block has been freed");
+			return address;
+		}
 
 		@Override
 		public long getSize() { return size; }
