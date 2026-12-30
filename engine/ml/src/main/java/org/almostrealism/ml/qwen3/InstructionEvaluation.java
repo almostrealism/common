@@ -113,15 +113,23 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	/**
 	 * Returns the metrics an adapter records of its tuning: the held-out figures before it
 	 * ({@link #BEFORE_PREFIX}) and after it ({@link #AFTER_PREFIX}), and the last training loss
-	 * ({@link #FINAL_TRAIN_LOSS}).
+	 * ({@link #FINAL_TRAIN_LOSS}). A tuning that diverged has none: its adapters are not to be
+	 * kept, so a program that records the metrics as it saves them never saves such adapters.
 	 *
 	 * @param before         the held-out figures before tuning
 	 * @param after          the held-out figures after tuning
 	 * @param finalTrainLoss the average loss of the last training epoch
 	 * @return the metrics, in a stable order
+	 * @throws IllegalArgumentException if the training loss or the mean negative log likelihood
+	 *                                  after tuning is not finite
 	 */
 	public static Map<String, Double> comparison(InstructionEvaluation before, InstructionEvaluation after,
 												 double finalTrainLoss) {
+		if (!Double.isFinite(finalTrainLoss) || !Double.isFinite(after.meanNegativeLogLikelihood())) {
+			throw new IllegalArgumentException("The tuning diverged: the last training loss is " + finalTrainLoss
+					+ " and the held-out figures after it are " + after);
+		}
+
 		Map<String, Double> metrics = new LinkedHashMap<>(before.toMetrics(BEFORE_PREFIX));
 		metrics.putAll(after.toMetrics(AFTER_PREFIX));
 		metrics.put(FINAL_TRAIN_LOSS, finalTrainLoss);

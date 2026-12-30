@@ -498,6 +498,9 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @param epochs passes over the training examples
 	 * @param output the file to write the adapter bundle to
 	 * @throws IOException if the bundle cannot be written
+	 * @throws IllegalArgumentException if the training diverged, as
+	 *                                  {@link InstructionEvaluation#comparison} finds; nothing is
+	 *                                  written then
 	 */
 	public void tune(InstructionTuning tuning, int epochs, Path output) throws IOException {
 		Prepared prepared = prepare(tuning, read -> { });

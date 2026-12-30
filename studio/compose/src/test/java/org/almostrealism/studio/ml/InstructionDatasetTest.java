@@ -220,6 +220,22 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A tuning whose last loss or held-out figures are not finite has no metrics to save an adapter
+	 * with.
+	 */
+	@Test(timeout = 60000)
+	public void aDivergedTuningHasNoMetrics() {
+		InstructionEvaluation before = new InstructionEvaluation(5, 0.4, 0.6, 2.5);
+		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
+		InstructionEvaluation undefined = new InstructionEvaluation(5, 0.0, 0.6, Double.NaN);
+
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, undefined, 0.75));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, Double.POSITIVE_INFINITY));
+	}
+
+	/**
 	 * A folder with examples of one split is refused as such only when nothing else is wrong with it.
 	 *
 	 * @throws IOException if a folder cannot be written
