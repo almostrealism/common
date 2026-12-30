@@ -52,6 +52,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Instruction fine-tuning of an audio-to-text captioner through {@link InstructionTuning}, on a
@@ -467,8 +469,8 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An example whose prompt and answer do not fit in the tuning's sequence is refused with its
-	 * name and length, and so are adapters trained on another checkpoint.
+	 * An example whose prompt and answer do not fit in the tuning's sequence, or whose clip is too
+	 * short, is refused with its name, and so are adapters trained on another checkpoint.
 	 *
 	 * @throws IOException if the bundle cannot be written
 	 */
@@ -480,9 +482,15 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			try {
 				tuning.cache(List.of(example("long", 440.0, 0.8, "yes" + " and on".repeat(20)))).destroy();
 				Assert.fail("An example longer than the sequence was cached");
-			} catch (IllegalArgumentException expected) {
+			} catch (InstructionRefusedException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Example long takes"));
 			}
+
+			InstructionExample tooShort = new InstructionExample("brief",
+					List.of(new PackedCollection(1)), QUESTION, "yes");
+			InstructionRefusedException refusal = Assert.assertThrows(InstructionRefusedException.class,
+					() -> tuning.cache(List.of(tooShort)));
+			Assert.assertTrue(refusal.getMessage(), refusal.getMessage().contains("Example brief has a clip"));
 
 			ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(), adapters(), "another-checkpoint")
 					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
@@ -494,6 +502,52 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			}
 		} finally {
 			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * A {@link InstructionTuning#setCancellation cancellation} stops caching before the example at
+	 * which it answers {@code true}, releasing that example, and stops training and scoring before
+	 * their first example, leaving the adapters untrained; it applies whether it is set before or
+	 * after the optimizer is made, and once it answers {@code false} the same tuning works again.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void cancellationStopsEveryStep() {
+		InstructionTuning tuning = tuning();
+		InstructionCache training = null;
+		InstructionCache heldOut = null;
+		try {
+			List<InstructionExample> examples = trainingExamples();
+			AtomicInteger asked = new AtomicInteger();
+			tuning.setCancellation(() -> asked.incrementAndGet() > 1);
+			Assert.assertThrows(CancellationException.class, () -> tuning.cache(examples));
+			Assert.assertEquals("asked before each of the first two examples", 2, asked.get());
+			Assert.assertTrue("the example it stopped at is released",
+					examples.get(1).getClips().get(0).isDestroyed());
+			Assert.assertFalse("the next example was never reached",
+					examples.get(2).getClips().get(0).isDestroyed());
+			examples.subList(2, examples.size()).forEach(InstructionExample::destroy);
+
+			tuning.setCancellation(() -> false);
+			InstructionCache cachedTraining = training = tuning.cache(trainingExamples());
+			InstructionCache cachedHeldOut = heldOut = tuning.cache(heldOutExamples());
+			InstructionEvaluation untrained = tuning.score(heldOut, training);
+
+			tuning.setCancellation(() -> true);
+			Assert.assertThrows(CancellationException.class, () -> tuning.score(cachedHeldOut, cachedTraining));
+			Assert.assertThrows(CancellationException.class, () -> tuning.train(cachedTraining, 1));
+
+			tuning.setCancellation(() -> false);
+			Assert.assertEquals("nothing was trained", untrained, tuning.score(heldOut, training));
+			Assert.assertEquals(1, tuning.train(training, 1).getEpochsCompleted());
+
+			tuning.setCancellation(() -> true);
+			Assert.assertThrows("the optimizer already made is told too",
+					CancellationException.class, () -> tuning.train(cachedTraining, 1));
+		} finally {
+			if (training != null) training.destroy();
+			if (heldOut != null) heldOut.destroy();
 			tuning.destroy();
 		}
 	}

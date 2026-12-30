@@ -35,6 +35,7 @@ import org.almostrealism.optimize.ModelOptimizer;
 import org.almostrealism.optimize.TrainingProgress;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.time.SignalTooShortException;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -287,9 +288,10 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *
 	 * @param examples the examples
 	 * @return the cache, owned by the caller
-	 * @throws IllegalArgumentException if an example's sequence is longer than {@link #getSeqLen()}
-	 *                                  positions, or the captioner refuses one of its clips
-	 * @throws CancellationException    if the cancellation asked for caching to stop
+	 * @throws InstructionRefusedException if an example's sequence is longer than {@link #getSeqLen()}
+	 *                                     positions, or one of its clips is too short for the
+	 *                                     captioner's features
+	 * @throws CancellationException       if the cancellation asked for caching to stop
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
 		InstructionCache cache = new InstructionCache();
@@ -321,7 +323,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		int[] tokens = captioner.exchange(example.getQuestion(), example.getAnswer(), rows);
 		int promptLength = captioner.prompt(example.getQuestion(), rows).length;
 		if (tokens.length > seqLen) {
-			throw new IllegalArgumentException("Example " + example.getName() + " takes " + tokens.length
+			throw new InstructionRefusedException("Example " + example.getName() + " takes " + tokens.length
 					+ " positions, more than the " + seqLen + " the tuning was prepared for");
 		}
 
@@ -337,7 +339,14 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		lengths.fill(prompt, length, verdictToken);
 		labelling().run();
 
-		List<PackedCollection> encodings = captioner.encode(example.getClips());
+		List<PackedCollection> encodings;
+		try {
+			encodings = captioner.encode(example.getClips());
+		} catch (SignalTooShortException e) {
+			throw new InstructionRefusedException("Example " + example.getName()
+					+ " has a clip that is too short: " + e.getMessage(), e);
+		}
+
 		PackedCollection embedded = null;
 		PackedCollection hidden = new PackedCollection(lower.getInputShape());
 		PackedCollection targets = new PackedCollection(labelTargets.getShape());

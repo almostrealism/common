@@ -17,6 +17,7 @@
 package org.almostrealism.studio.ml;
 
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
+import org.almostrealism.ml.qwen3.InstructionRefusedException;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -134,6 +135,8 @@ public class InstructionDatasetTest extends TestSuiteBase {
 				TRAIN.replace("clips/a.wav", "/tmp/a.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:1: audio: clips/../../a.wav is not a path inside the dataset folder",
 				MANIFEST, TRAIN.replace("clips/a.wav", "clips/../../a.wav") + "\n" + HELD_OUT);
+		assertRefused("examples.jsonl:1: audio: not a path", MANIFEST,
+				TRAIN.replace("clips/a.wav", "clips/\\u0000.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:2: the audio file clips/c.wav does not exist", MANIFEST,
 				TRAIN + "\n" + HELD_OUT.replace("clips/b.wav", "clips/c.wav"));
 		assertRefused("examples.jsonl has no held_out examples", MANIFEST, TRAIN);
@@ -246,7 +249,7 @@ public class InstructionDatasetTest extends TestSuiteBase {
 				TRAIN.replace("a.wav", "c.wav"), false).entrySet()) {
 			Path folder = folder(MANIFEST, examples.getKey());
 			try {
-				IllegalArgumentException refusal = Assert.assertThrows(IllegalArgumentException.class,
+				InstructionRefusedException refusal = Assert.assertThrows(InstructionRefusedException.class,
 						() -> new InstructionDataset(folder));
 				Assert.assertEquals(refusal.getMessage(), examples.getValue(),
 						refusal instanceof InstructionDataset.MissingSplitException);
@@ -270,7 +273,7 @@ public class InstructionDatasetTest extends TestSuiteBase {
 		try {
 			new InstructionDataset(folder);
 			Assert.fail("A folder was accepted that should be refused with: " + message);
-		} catch (IllegalArgumentException expected) {
+		} catch (InstructionRefusedException expected) {
 			Assert.assertTrue("\"" + expected.getMessage() + "\" does not begin with \"" + message + "\"",
 					expected.getMessage().startsWith(message));
 		} finally {

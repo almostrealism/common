@@ -25,6 +25,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.qwen3.InstructionCache;
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
 import org.almostrealism.ml.qwen3.InstructionExample;
+import org.almostrealism.ml.qwen3.InstructionRefusedException;
 import org.almostrealism.ml.qwen3.InstructionTuning;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 import org.almostrealism.optimize.TrainingResult;
@@ -33,6 +34,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -182,7 +184,7 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * there is nothing to train on or nothing to evaluate on. Every other fault is found first, so a
 	 * caller that keeps folders of one split can tell that such a folder has no other.
 	 */
-	public static class MissingSplitException extends IllegalArgumentException {
+	public static class MissingSplitException extends InstructionRefusedException {
 		/**
 		 * Creates the exception.
 		 *
@@ -201,14 +203,14 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @throws IOException if the manifest or the examples file cannot be read
 	 * @throws MissingSplitException if there are no examples of one of the splits and nothing else
 	 *                               is wrong
-	 * @throws IllegalArgumentException if the folder does not follow the format, naming the file,
-	 *                                  the line and what is wrong
+	 * @throws InstructionRefusedException if the folder does not follow the format, naming the file,
+	 *                                     the line and what is wrong
 	 */
 	public InstructionDataset(Path directory) throws IOException {
 		this.directory = directory.toAbsolutePath().normalize();
 		Path manifestFile = this.directory.resolve(MANIFEST);
 		if (!Files.isRegularFile(manifestFile)) {
-			throw new IllegalArgumentException("The dataset folder " + this.directory + " has no " + MANIFEST);
+			throw new InstructionRefusedException("The dataset folder " + this.directory + " has no " + MANIFEST);
 		}
 
 		ObjectMapper json = new ObjectMapper();
@@ -216,12 +218,12 @@ public class InstructionDataset implements ConsoleFeatures {
 		requireMembers(manifest, MANIFEST_MEMBERS, MANIFEST);
 		String format = text(manifest, FORMAT_MEMBER, MANIFEST);
 		if (!FORMAT.equals(format)) {
-			throw new IllegalArgumentException(MANIFEST + ": format is \"" + format + "\", not \"" + FORMAT + "\"");
+			throw new InstructionRefusedException(MANIFEST + ": format is \"" + format + "\", not \"" + FORMAT + "\"");
 		}
 
 		JsonNode version = manifest.get(FORMAT_VERSION_MEMBER);
 		if (!version.isInt() || version.intValue() != FORMAT_VERSION) {
-			throw new IllegalArgumentException(MANIFEST + ": format_version is " + version
+			throw new InstructionRefusedException(MANIFEST + ": format_version is " + version
 					+ "; this reader reads version " + FORMAT_VERSION);
 		}
 
@@ -230,7 +232,7 @@ public class InstructionDataset implements ConsoleFeatures {
 		String examplesName = text(manifest, EXAMPLES, MANIFEST);
 		Path examplesFile = inside(examplesName, MANIFEST + ": examples");
 		if (!Files.isRegularFile(examplesFile)) {
-			throw new IllegalArgumentException(MANIFEST + ": the examples file " + examplesName + " does not exist");
+			throw new InstructionRefusedException(MANIFEST + ": the examples file " + examplesName + " does not exist");
 		}
 
 		this.entries = read(json, examplesName, Files.readAllLines(examplesFile));
@@ -252,34 +254,34 @@ public class InstructionDataset implements ConsoleFeatures {
 		Set<String> ids = new HashSet<>();
 		for (int i = 0; i < last; i++) {
 			String where = name + ":" + (i + 1);
-			if (lines.get(i).isBlank()) throw new IllegalArgumentException(where + ": blank line");
+			if (lines.get(i).isBlank()) throw new InstructionRefusedException(where + ": blank line");
 
 			JsonNode example = parse(json, lines.get(i), where);
 			requireMembers(example, EXAMPLE_MEMBERS, where);
 			String id = text(example, ID, where);
-			if (!ids.add(id)) throw new IllegalArgumentException(where + ": the id " + id + " is repeated");
+			if (!ids.add(id)) throw new InstructionRefusedException(where + ": the id " + id + " is repeated");
 
 			String split = text(example, SPLIT, where);
 			if (!TRAIN.equals(split) && !HELD_OUT.equals(split)) {
-				throw new IllegalArgumentException(where + ": split is \"" + split + "\", not \""
+				throw new InstructionRefusedException(where + ": split is \"" + split + "\", not \""
 						+ TRAIN + "\" or \"" + HELD_OUT + "\"");
 			}
 
 			JsonNode audio = example.get(AUDIO);
 			if (!audio.isArray() || audio.isEmpty() || audio.size() > SampleQuestion.MAX_SAMPLES) {
-				throw new IllegalArgumentException(where + ": audio must be an array of one to "
+				throw new InstructionRefusedException(where + ": audio must be an array of one to "
 						+ SampleQuestion.MAX_SAMPLES + " paths");
 			}
 
 			List<File> files = new ArrayList<>();
 			for (JsonNode path : audio) {
 				if (!path.isTextual() || path.textValue().isEmpty()) {
-					throw new IllegalArgumentException(where + ": audio holds " + path + ", not a path");
+					throw new InstructionRefusedException(where + ": audio holds " + path + ", not a path");
 				}
 
 				Path file = inside(path.textValue(), where + ": audio");
 				if (!Files.isRegularFile(file)) {
-					throw new IllegalArgumentException(where + ": the audio file " + path.textValue() + " does not exist");
+					throw new InstructionRefusedException(where + ": the audio file " + path.textValue() + " does not exist");
 				}
 
 				files.add(file.toFile());
@@ -306,10 +308,16 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @return the resolved path
 	 */
 	private Path inside(String path, String where) {
-		Path given = Path.of(path);
+		Path given;
+		try {
+			given = Path.of(path);
+		} catch (InvalidPathException e) {
+			throw new InstructionRefusedException(where + ": not a path: " + e.getMessage(), e);
+		}
+
 		Path resolved = directory.resolve(given).normalize();
 		if (given.isAbsolute() || !resolved.startsWith(directory) || resolved.equals(directory)) {
-			throw new IllegalArgumentException(where + ": " + path + " is not a path inside the dataset folder");
+			throw new InstructionRefusedException(where + ": " + path + " is not a path inside the dataset folder");
 		}
 
 		return resolved;
@@ -327,12 +335,12 @@ public class InstructionDataset implements ConsoleFeatures {
 		try {
 			JsonNode node = json.readTree(text);
 			if (node == null || !node.isObject()) {
-				throw new IllegalArgumentException(where + ": not a JSON object");
+				throw new InstructionRefusedException(where + ": not a JSON object");
 			}
 
 			return node;
 		} catch (JsonProcessingException e) {
-			throw new IllegalArgumentException(where + ": malformed JSON: " + e.getOriginalMessage(), e);
+			throw new InstructionRefusedException(where + ": malformed JSON: " + e.getOriginalMessage(), e);
 		}
 	}
 
@@ -345,11 +353,11 @@ public class InstructionDataset implements ConsoleFeatures {
 	 */
 	private static void requireMembers(JsonNode object, Set<String> members, String where) {
 		object.fieldNames().forEachRemaining(field -> {
-			if (!members.contains(field)) throw new IllegalArgumentException(where + ": unknown member " + field);
+			if (!members.contains(field)) throw new InstructionRefusedException(where + ": unknown member " + field);
 		});
 
 		for (String member : members) {
-			if (!object.has(member)) throw new IllegalArgumentException(where + ": missing member " + member);
+			if (!object.has(member)) throw new InstructionRefusedException(where + ": missing member " + member);
 		}
 	}
 
@@ -364,7 +372,7 @@ public class InstructionDataset implements ConsoleFeatures {
 	private static String text(JsonNode object, String member, String where) {
 		JsonNode value = object.get(member);
 		if (!value.isTextual() || value.textValue().isBlank()) {
-			throw new IllegalArgumentException(where + ": " + member + " must be a non-empty string, not " + value);
+			throw new InstructionRefusedException(where + ": " + member + " must be a non-empty string, not " + value);
 		}
 
 		return value.textValue();
@@ -533,8 +541,8 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @param reached told, as each example is reached, how many were read before it, the training
 	 *                examples counting first; the count of each split is {@link #ids}'s size
 	 * @return the cached examples with their tuning, owned by the caller
-	 * @throws IllegalArgumentException if the tuning refuses an example, as
-	 *                                  {@link InstructionTuning#cache} does
+	 * @throws InstructionRefusedException if the tuning refuses an example, as
+	 *                                     {@link InstructionTuning#cache} does
 	 */
 	public Prepared prepare(InstructionTuning tuning, IntConsumer reached) {
 		Qwen3OmniCaptioner captioner = tuning.getCaptioner();
