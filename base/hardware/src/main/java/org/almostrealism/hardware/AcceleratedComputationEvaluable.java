@@ -63,7 +63,7 @@ import java.util.function.IntFunction;
  * PackedCollection output = PackedCollection.create(1000);
  *
  * // Compute directly into output (zero-copy)
- * producer.get().into(output).evaluate();
+ * producer.into(output).evaluate();
  *
  * // output now contains the result
  * }</pre>
@@ -162,7 +162,7 @@ import java.util.function.IntFunction;
  * <h3>In-Place Evaluation</h3>
  * <pre>{@code
  * PackedCollection buffer = PackedCollection.create(1000);
- * transform.get().into(buffer).evaluate();
+ * transform.into(buffer).evaluate();
  * // buffer modified in-place
  * }</pre>
  *
@@ -303,7 +303,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * <p>Example:</p>
 	 * <pre>{@code
 	 * PackedCollection buffer = PackedCollection.create(1000);
-	 * producer.get().into(buffer).evaluate();
+	 * producer.into(buffer).evaluate();
 	 * // buffer now contains the result
 	 * }</pre>
 	 *

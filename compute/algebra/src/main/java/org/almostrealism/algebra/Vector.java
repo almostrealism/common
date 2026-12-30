@@ -545,7 +545,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * This modifies the vector to point in the same direction with length 1.
 	 *
 	 * <p>
-	 * Uses hardware-accelerated computation via {@link VectorFeatures#normalize(Producer)}.
+	 * Uses hardware-accelerated computation via {@link VectorFeatures#normalize(Producer)}. Every
+	 * component of the result depends on the length, and so on every component of this vector, so
+	 * the result is evaluated into memory of its own and then copied over this vector.
 	 * </p>
 	 *
 	 * @deprecated evaluates a kernel per call from computation code; use
@@ -553,7 +555,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 */
 	@Deprecated(forRemoval = true)
 	public void normalize() {
-		normalize(cp(this)).into(this).evaluate();
+		try (PackedCollection normalized = normalize(cp(this)).evaluate()) {
+			setFrom(0, normalized);
+		}
 	}
 
 	/**

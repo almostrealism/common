@@ -201,11 +201,12 @@ public class MyProcessor implements CodeFeatures {
 **Using `into()` Pattern for Evaluated Results:**
 
 ```java
-// Evaluate producer directly into existing collection
-producer.get().into(destination).evaluate();
+// Evaluate producer directly into existing collection (optimizes, like evaluate())
+producer.into(destination).evaluate();
 
-// Example: normalize and store in-place
-normalize(cp(vector)).into(vector).evaluate();
+// Example: normalize into a separate destination. Every element of the result reads the
+// whole input, so the destination must not be the memory of the input
+normalize(cp(vector)).into(normalized).evaluate();
 ```
 
 > **Performance Note:** `setFrom(MemoryData)` is significantly more efficient than element-by-element loops. Always use bulk region copies when copying between collections; reserve `setMem(int, double)` / `setMem(int, float)` for scalar indexed updates and `set(int, double...)` for whole-content literal writes.

@@ -102,7 +102,7 @@ import io.almostrealism.uml.Multiple;
  * Producer<PackedCollection> scaled = multiply(inputProducer, c(2.0));
  *
  * // Write results back to output bank
- * scaled.get().into(output.traverseEach()).evaluate();
+ * scaled.into(output.traverseEach()).evaluate();
  * }</pre>
  *
  * <h3>Memory Bank as Temporary Storage</h3>

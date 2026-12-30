@@ -358,4 +358,25 @@ public class VectorMathTest extends TestSuiteBase {
 			}
 		}
 	}
+
+	/**
+	 * Tests that {@link Vector#normalize()}, which replaces the vector it reads, divides
+	 * every component by the length of the original vector rather than by a length computed after
+	 * some of the components were replaced.
+	 */
+	@Test(timeout = 60000)
+	public void normalizeInPlaceUsesOriginalLength() {
+		double[][] vectors = { { 3.0, 4.0, 12.0 }, { -12.0, 3.0, 4.0 }, { 0.0, -8.0, 6.0 }, { 100.0, 0.0, 0.0 } };
+		double[] lengths = { 13.0, 13.0, 10.0, 100.0 };
+
+		for (int i = 0; i < vectors.length; i++) {
+			Vector v = new Vector(vectors[i][0], vectors[i][1], vectors[i][2]);
+			v.normalize();
+
+			for (int j = 0; j < 3; j++) {
+				Assert.assertEquals("vector " + i + " component " + j,
+						vectors[i][j] / lengths[i], v.toDouble(j), 1e-6);
+			}
+		}
+	}
 }
