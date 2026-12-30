@@ -38,6 +38,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -620,7 +621,8 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	 * Layers written as one graph, each of which normalizes its input, reads the result through
 	 * four projections and adds the normalized sum of them to its input. Every level has several
 	 * paths to the one before, so evaluating a result for each path that leads to it takes minutes
-	 * at a depth of three.
+	 * at a depth of three. The optimizer chooses every kernel boundary here, and the result is
+	 * compared with the same layers computed on the host, where nothing is shared.
 	 */
 	@Test(timeout = 240000)
 	public void residualLayersDispatchLinearlyInDepth() {
@@ -647,10 +649,68 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 
 			PackedCollection result = measure("residual layers=" + layers[i], counts, state::evaluate);
 			Assert.assertEquals(0, result.count(v -> Double.isNaN(v)));
+			Assert.assertArrayEquals(residualLayers(input.toArray(), weights.toArray(), columns, layers[i]),
+					result.toArray(), 1e-3);
 			kernels[i] = dispatches;
 		}
 
 		Assert.assertTrue("Twice the layers required " + kernels[1] + " dispatches rather than " + kernels[0],
 				kernels[1] <= 2 * kernels[0] + 4);
+	}
+
+	/**
+	 * Computes the layers of {@link #residualLayersDispatchLinearlyInDepth()} on the host. The four
+	 * projections of a layer multiply the same product by one to four, so their sum is ten times it.
+	 *
+	 * @param input   the input of the first layer, by row
+	 * @param weights the projection, by row
+	 * @param columns the number of columns of the input, and of rows and columns of the projection
+	 * @param layers  the number of layers
+	 * @return the output of the last layer, by row
+	 */
+	private double[] residualLayers(double[] input, double[] weights, int columns, int layers) {
+		double[] state = input.clone();
+
+		for (int layer = 0; layer < layers; layer++) {
+			double[] normalized = normalizeRows(state, columns);
+			double[] projected = new double[state.length];
+
+			for (int i = 0; i < state.length; i++) {
+				int row = i - i % columns;
+				for (int k = 0; k < columns; k++) {
+					projected[i] += 10.0 * normalized[row + k] * weights[k * columns + i % columns];
+				}
+			}
+
+			double[] update = normalizeRows(projected, columns);
+			for (int i = 0; i < state.length; i++) {
+				state[i] += update[i];
+			}
+		}
+
+		return state;
+	}
+
+	/**
+	 * Shifts each row of a matrix to zero mean and scales it to unit variance, on the host.
+	 *
+	 * @param values  the matrix, by row
+	 * @param columns the number of columns
+	 * @return the normalized matrix, by row
+	 */
+	private double[] normalizeRows(double[] values, int columns) {
+		double[] result = new double[values.length];
+
+		for (int row = 0; row < values.length; row += columns) {
+			double mean = Arrays.stream(values, row, row + columns).average().orElseThrow();
+			double variance = Arrays.stream(values, row, row + columns)
+					.map(v -> (v - mean) * (v - mean)).average().orElseThrow();
+
+			for (int i = row; i < row + columns; i++) {
+				result[i] = (values[i] - mean) / Math.sqrt(variance + 1e-5);
+			}
+		}
+
+		return result;
 	}
 }

@@ -363,4 +363,31 @@ public class LayerTrackingTest extends TestSuiteBase {
 		Assert.assertNull("A destroyed layer should not create an input buffer", layer.getInput());
 		Assert.assertNull("A destroyed layer should not create an output buffer", layer.getOutput());
 	}
+
+	/**
+	 * Tests that turning input tracking off releases the input buffer and provides none, and that
+	 * turning it on again provides a new buffer, which is kept until tracking is turned off.
+	 */
+	@Test(timeout = 120000)
+	public void testInputBufferFollowsTracking() {
+		DefaultCellularLayer layer = (DefaultCellularLayer) dense(4, 3).apply(shape(4));
+
+		try {
+			layer.setInputTracking(true);
+			PackedCollection first = layer.getInput();
+			Assert.assertEquals(shape(4).getTotalSize(), first.getMemLength());
+			Assert.assertSame("The input buffer should be created once", first, layer.getInput());
+
+			layer.setInputTracking(false);
+			Assert.assertTrue("The input buffer should be released", first.isDestroyed());
+			Assert.assertNull("An untracked layer should not provide an input buffer", layer.getInput());
+
+			layer.setInputTracking(true);
+			PackedCollection second = layer.getInput();
+			Assert.assertNotSame("A released input buffer should be replaced", first, second);
+			Assert.assertFalse("The new input buffer should have memory", second.isDestroyed());
+		} finally {
+			layer.destroy();
+		}
+	}
 }

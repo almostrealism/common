@@ -326,9 +326,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * pass. No cell rebuild is needed.</p>
 	 *
 	 * <p>Turning tracking off releases the input buffer, and turning it on again lets a new one be
-	 * created when it is next needed. A backward cell that reads the recorded input must therefore obtain it from
-	 * {@link #getInput()} when it is pushed, as the {@link BackPropagationCell}s wired by
-	 * {@link LayerFeatures} do, rather than keep the buffer it saw when it was wired.</p>
+	 * created when it is next needed. A backward cell that reads the recorded input must therefore
+	 * obtain it from {@link #getInput()} when it is pushed, as the {@link BackPropagationCell}s
+	 * wired by {@link LayerFeatures} do, rather than keep the buffer it saw when it was wired.</p>
 	 *
 	 * <p>Must be called before the computation graph is optimized (i.e., before
 	 * {@code Process.optimize()} or {@code OperationList.flatten().optimize()}).
@@ -353,9 +353,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/** Destroys the input buffer, if one has been created, so that the next one is created anew. */
 	private void releaseInput() {
-		if (input == null) return;
-
-		input.destroy();
+		Destroyable.destroy(input);
 		input = null;
 	}
 

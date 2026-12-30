@@ -250,14 +250,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * implying exclusive use once argument evaluation became asynchronous). Controlled by
 	 * {@code AR_HARDWARE_DESTINATION_REUSE}.
 	 *
-	 * <p><b>Defaults to disabled</b> because the completion-gated release path can deadlock a
-	 * multi-channel real-scene render on the Metal backend: the release callback runs on the
-	 * device-completion pool and needs the {@link AcceleratedProcessDetails} monitor, which
-	 * another thread already holds while synchronously awaiting that same device completion, so
-	 * the completion can never be delivered. See
-	 * {@link AcceleratedProcessDetails#releaseDestinationLeases()} for the full lock-ordering
-	 * hazard. Re-enable (set {@code AR_HARDWARE_DESTINATION_REUSE=enabled}) only once the leasing
-	 * no longer participates in that lock.</p>
+	 * <p><b>Defaults to disabled</b> because reuse once deadlocked a multi-channel real-scene
+	 * render on the Metal backend: the release callback ran on the device-completion pool and
+	 * needed the {@link AcceleratedProcessDetails} monitor, which another thread held while
+	 * synchronously awaiting that same completion. The monitor is no longer held while a thread
+	 * waits (see {@link AcceleratedProcessDetails#releaseDestinationLeases()}), but reuse has not
+	 * been verified on Metal since, so it stays disabled until it is.</p>
+	 *
+	 * <p>This flag governs only the reuse of slots. The release callbacks themselves
+	 * ({@link AcceleratedProcessDetails#addDestinationLease(Runnable)}) are used whatever its
+	 * value: an {@link EvaluationPass} releases each reader's hold on a shared result through
+	 * them.</p>
 	 */
 	public static boolean enableDestinationReuse =
 			SystemUtils.isEnabled("AR_HARDWARE_DESTINATION_REUSE").orElse(false);

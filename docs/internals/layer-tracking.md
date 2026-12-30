@@ -45,25 +45,25 @@ The input copy is eliminated entirely. The entry cell becomes a simple pass-thro
 The tracking decision is made at compilation time in `CompiledModel.compile()`:
 
 1. **Training** (`backprop=true`): `CompiledModel` turns input tracking back on (`setInputTracking(true)`) on every `DefaultCellularLayer`, unless `Layer.ioTracking` is globally off. The `BackPropagationCell` reads the layer's *current* input buffer during the backward pass — it holds a `Supplier<PackedCollection>` (set via `setForwardInput`) that it consults each time the backward pass is pushed, rather than a buffer captured when the cell was wired. Because tracking is re-established on each backprop compile, a model compiled for inference can later be compiled for training on the same `Model`, and the backward cells still read a live buffer rather than one that was released. This does not lift the lifecycle restriction on recompiling: while a `CompiledModel` returned by an earlier compile is still in use, the `Model` it was compiled from cannot be compiled again, because an inference compile's `MemorySharingRegime` shares the memory of layer outputs and a later push of such a layer throws. Destroy the inference `CompiledModel` before compiling the same `Model` for training.
-2. **Inference** (`backprop=false`): `CompiledModel` calls `setInputTracking(false)` on every `DefaultCellularLayer` before building and optimizing the forward chain. This releases and nulls the input buffer, so the entry cell's runtime check takes the pass-through path.
+2. **Inference** (`backprop=false`): `CompiledModel` calls `setInputTracking(false)` on every `DefaultCellularLayer` before building and optimizing the forward chain. This releases the input buffer, if one was created, and `getInput()` then returns null, so the entry cell takes the pass-through path.
 
 ### How It Works
 
-The entry cell uses a runtime check on `this.input` to decide its behavior:
+The entry cell calls `getInput()` each time it is pushed to decide its behavior:
 
-- When `this.input != null` (training): copies input into the tracking buffer, then forwards
-- When `this.input == null` (inference): passes input directly to the forward cell
+- With input tracking enabled (training), `getInput()` returns the input buffer, creating it if this is the first time it is needed: the cell copies its input into that buffer, then forwards
+- With input tracking disabled (inference), `getInput()` returns null: the cell passes its input directly to the forward cell
 
-Because the optimizer evaluates the lambda at optimization time, it only sees the result of the branch that was actually taken. When `this.input` is null, the optimizer receives the simple pass-through operation and can fully optimize the forward chain without tracking overhead.
+No buffer is allocated when a layer is initialized, so a model that is only ever compiled for inference never allocates any input buffer. Because the decision is made when the cell is pushed, before the graph is optimized, the optimizer only sees the branch that was taken. When tracking is disabled, the optimizer receives the simple pass-through operation and can fully optimize the forward chain without tracking overhead.
 
 ## `setInputTracking(boolean)`
 
 `DefaultCellularLayer.setInputTracking(boolean)` updates the tracking state:
 
 1. Updates the `inputTrackingEnabled` flag
-2. Allocates or destroys the input buffer as needed
+2. Destroys the input buffer when tracking is turned off; when it is turned on, `getInput()` creates a new buffer the next time one is needed
 
-The entry cell's lambda checks `this.input` at evaluation time, so no cell rebuild is needed. This must be called **before** the computation graph is optimized. `CompiledModel.compile()` ensures this by setting the tracking state before `forward.flatten().optimize()`: it calls `model.setInputTracking(false)` for an inference compile, and `model.setInputTracking(true)` for a backprop compile (unless `Layer.ioTracking` is off).
+The entry cell consults `getInput()` each time it is pushed, so no cell rebuild is needed. This must be called **before** the computation graph is optimized. `CompiledModel.compile()` ensures this by setting the tracking state before `forward.flatten().optimize()`: it calls `model.setInputTracking(false)` for an inference compile, and `model.setInputTracking(true)` for a backprop compile (unless `Layer.ioTracking` is off).
 
 ## Performance Impact
 
