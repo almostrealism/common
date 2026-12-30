@@ -739,6 +739,45 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that a spectrogram is the log magnitude of the transform relative to its peak, with
+	 * time across, the lowest frequency in the last row and the same value in every color.
+	 */
+	@Test(timeout = 120000)
+	public void spectrogramIsNormalizedLogMagnitude() {
+		WaveData audio = new WaveData(new PackedCollection(3 * WaveData.FFT_BINS).randnFill(), TEST_SAMPLE_RATE);
+		PackedCollection spectrum = audio.fft(0, false);
+		int slices = spectrum.getShape().length(0);
+		int bins = spectrum.getShape().length(1);
+		double[] magnitude = spectrum.toArray();
+
+		double peak = 0.0;
+		for (double m : magnitude) peak = Math.max(peak, m);
+		Assert.assertTrue(peak > 0.0);
+
+		PackedCollection image = audio.spectrogram(0, false);
+		Assert.assertArrayEquals(new int[] { bins, slices, 3 }, image.getShape().extent());
+
+		double[] pixels = image.toArray();
+		for (int b = 0; b < bins; b++) {
+			for (int t = 0; t < slices; t++) {
+				double expected = Math.log1p(magnitude[t * bins + b]) / Math.log1p(peak);
+				for (int c = 0; c < 3; c++) {
+					Assert.assertEquals(expected, pixels[((bins - 1 - b) * slices + t) * 3 + c], 1e-5);
+				}
+			}
+		}
+	}
+
+	/** Tests that the spectrogram of silence is black. */
+	@Test(timeout = 120000)
+	public void spectrogramOfSilenceIsBlack() {
+		WaveData silence = new WaveData(new PackedCollection(2 * WaveData.FFT_BINS), TEST_SAMPLE_RATE);
+		for (double pixel : silence.spectrogram(0, false).toArray()) {
+			Assert.assertEquals(0.0, pixel, 0.0);
+		}
+	}
+
+	/**
 	 * Tests that {@link WaveData#signature()} depends only on the audio: two
 	 * separately built instances holding the same samples have the same signature,
 	 * which {@link Signature#of(Object)} reports too, and it is a 64-character

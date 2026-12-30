@@ -18,7 +18,6 @@ package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.DataCollectionConfig;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -248,7 +247,7 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 	 */
 	protected WaveData normalizeAmplitude(WaveData audio) {
 		PackedCollection data = audio.getData();
-		Process.optimized(scaleToPeak(cp(data), 0.0, 1.0)).get().into(data).evaluate();
+		scaleToPeak(cp(data), 0.0, 1.0).into(data).evaluate();
 		return audio;
 	}
 

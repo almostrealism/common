@@ -176,6 +176,54 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that a remainder is completed by the places above it when dividing the index gives
+	 * them a form that no longer mentions it, as {@code (k / 5) / 6} is {@code k / 30}, in every
+	 * order and grouping of the places.
+	 */
+	@Test(timeout = 30000)
+	public void remainderIsCompletedBySimplifiedHigherPlaces() {
+		KernelIndex k = kernel();
+		DefaultIndex y = new DefaultIndex("y", 4);
+		Expression<?>[] indices = { k.divide(5), k.imod(96).divide(4), k.multiply(4).add(y) };
+
+		for (Expression<?> index : indices) {
+			for (int[] radix : new int[][] { { 4, 12 }, { 2, 8 }, { 4, 16 } }) {
+				Expression<?> upper = index.divide(radix[1]).multiply(radix[1]);
+				Expression<?> middle = index.imod(radix[1]).divide(radix[0]).multiply(radix[0]);
+				Expression<?> lower = index.imod(radix[0]);
+
+				Assert.assertEquals(index, Sum.of(upper, index.imod(radix[1])));
+				Assert.assertEquals(index, Sum.of(upper, middle, lower));
+				Assert.assertEquals(index, Sum.of(lower, middle, upper));
+				Assert.assertEquals(index, Sum.of(Sum.of(upper, lower), middle));
+				Assert.assertEquals(index, Sum.of(Sum.of(upper, middle), lower));
+			}
+		}
+	}
+
+	/**
+	 * Tests that the places of many separate integers in one sum are all joined, in a time that
+	 * does not grow with the cube of their number.
+	 */
+	@Test(timeout = 30000)
+	public void placesOfManyIntegersAreJoined() {
+		int count = 2048;
+		Expression<?>[] terms = new Expression[2 * count];
+		HashSet<Expression<?>> expected = new HashSet<>();
+
+		for (int i = 0; i < count; i++) {
+			DefaultIndex index = new DefaultIndex("i" + i, 1000);
+			terms[i] = index.divide(3).multiply(3);
+			terms[terms.length - 1 - i] = index.imod(3);
+			expected.add(index);
+		}
+
+		Expression<?> sum = Sum.of(terms);
+		Assert.assertEquals(count, sum.getChildren().size());
+		Assert.assertEquals(expected, new HashSet<>(sum.getChildren()));
+	}
+
+	/**
 	 * Tests that adding an {@link ArithmeticGenerator} to another expression is one request
 	 * whichever operand is added to the other, whether the sum is requested from the operand or
 	 * from {@link Sum#of(Expression...)}, and whether or not a zero is among the terms.

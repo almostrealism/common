@@ -500,7 +500,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		MeshData tdata = new MeshData(tcache.length);
 		PackedCollection points = getMeshPointData();
 		TriangleFeatures tf = TriangleFeatures.getInstance();
-		tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
+		tf.triangle(tf.c(tf.p(points))).into(tdata.traverse(1)).evaluate();
   		return tdata;
 	}
 

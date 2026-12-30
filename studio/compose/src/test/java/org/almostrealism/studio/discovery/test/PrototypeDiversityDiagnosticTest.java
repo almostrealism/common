@@ -272,7 +272,8 @@ public class PrototypeDiversityDiagnosticTest extends TestSuiteBase implements G
 			return null;
 		}
 
-		PackedCollection audio = wave.conform(wave.getSampleRate(), 2, samples).evaluate();
+		PackedCollection audio = wave.conform(wave.getSampleRate(), 2, samples)
+				.into(new PackedCollection(2, samples)).evaluate();
 		PackedCollection latent = encoder.encode(cp(audio.reshape(1, 2, samples))).evaluate();
 		int bins = latent.getShape().length(1);
 		int frames = latent.getShape().length(2);

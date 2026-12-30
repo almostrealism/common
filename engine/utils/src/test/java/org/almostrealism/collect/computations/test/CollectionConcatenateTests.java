@@ -403,7 +403,7 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 		Assert.assertSame(row, concat(0, row));
 		Assert.assertSame(row, concat(shape(1, 3), row));
 		Assert.assertEquals(1, shape(concat(shape(1, 3).traverse(1), row)).getTraversalAxis());
-		Assert.assertThrows(UnsupportedOperationException.class, () -> concat(shape(1, 3), row, row));
+		Assert.assertThrows(IllegalArgumentException.class, () -> concat(shape(1, 3), row, row));
 	}
 
 	/**

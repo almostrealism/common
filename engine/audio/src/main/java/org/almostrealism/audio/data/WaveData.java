@@ -802,6 +802,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * stays in the same computation as the conforming, so a fixed-size model input is produced in
 	 * one evaluation.</p>
 	 *
+	 * <p>When the source has {@code channels} channels and at least {@code frames} frames at the
+	 * given rate, this is the same computation as {@link #atRate(int, int)}.</p>
+	 *
 	 * <p>The result is a producer; the caller evaluates it where the samples are needed. As with
 	 * {@link CollectionProducer#reshape}, when these samples are already at the given rate and
 	 * have the requested size the result may read them in place, so a caller that needs its own
@@ -822,12 +825,14 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		CollectionProducer audio = converted(cp(getData()).reshape(shape(sourceChannels, getFrameCount())),
 				sampleRate, frames);
 
-		CollectionProducer rows = audio.subset(shape(Math.min(channels, sourceChannels), copy), 0, 0);
+		CollectionProducer rows = audio;
 
-		if (channels > sourceChannels) {
+		if (channels < sourceChannels) {
+			rows = audio.subset(shape(channels, copy), 0, 0);
+		} else if (channels > sourceChannels) {
 			CollectionProducer last = audio.subset(shape(1, copy), sourceChannels - 1, 0);
 			int extra = channels - sourceChannels;
-			rows = concat(0, rows, repeat(0, extra, last).reshape(extra, copy));
+			rows = concat(0, audio, repeat(0, extra, last).reshape(extra, copy));
 		}
 
 		return pad(shape(channels, frames), rows, 0, 0);
@@ -1207,50 +1212,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		int timeSlices = spectrum.getShape().length(0);
 		int bins = spectrum.getShape().length(1);
 
-		// Find max value using hardware-accelerated max operation
-		double maxVal = cp(spectrum).max().evaluate().toDouble(0);
+		// Brightness is log(1 + x) / log(1 + max), and silence is black
+		// The spectrum is flattened, since max reduces each traversed item separately
+		CollectionProducer peak = c(1.0).add(cp(spectrum).reshape(timeSlices * bins).max()).log();
+		CollectionProducer scale = greaterThan(peak, c(0.0), c(1.0).divide(peak), c(0.0));
+		CollectionProducer brightness = c(1.0).add(cp(spectrum).reshape(timeSlices, bins)).log().multiply(scale);
 
-		if (maxVal <= 0) {
-			// Return black image if no signal
-			return new PackedCollection(bins, timeSlices, 3);
-		}
-
-		// Compute log(1 + maxVal) for normalization denominator
-		double logMaxPlusOne = Math.log1p(maxVal);
-
-		// Transpose spectrum from (time, bins, 1) to (bins, time) for proper memory layout
-		// and flip vertically (low frequencies at bottom = high Y index)
-		PackedCollection transposed = cp(spectrum).reshape(timeSlices, bins).transpose().evaluate();
-		// transposed now has shape (bins, timeSlices) with frequency bins as rows
-
-		// Normalize: log(1 + x) / log(1 + max) for all values
-		CollectionProducer normalized = c(1.0).add(cp(transposed)).log().divide(c(logMaxPlusOne));
-		PackedCollection normalizedData = normalized.evaluate();
-
-		// Flip vertically: row 0 becomes row (bins-1), etc.
-		PackedCollection flipped = new PackedCollection(bins, timeSlices);
-		for (int b = 0; b < bins; b++) {
-			int srcBin = bins - 1 - b;  // Flip: low frequencies at bottom
-			flipped.setFrom(b * timeSlices, normalizedData, srcBin * timeSlices, timeSlices);
-		}
-
-		// Create RGB image by repeating grayscale values across 3 channels
-		// Output shape: (bins, timeSlices, 3)
-		PackedCollection image = new PackedCollection(bins, timeSlices, 3);
-
-		// Use hardware-accelerated repeat operation
-		// Reshape flipped to (bins * timeSlices, 1) and repeat 3x for RGB channels
-		CollectionProducer gray = cp(flipped).reshape(bins * timeSlices, 1);
-		CollectionProducer rgb = gray.repeat(3).reshape(bins, timeSlices, 3);
-
-		rgb.into(image).evaluate();
-
-		// Clean up intermediate collections
-		transposed.destroy();
-		normalizedData.destroy();
-		flipped.destroy();
-
-		return image;
+		// One row for each bin, the lowest frequency last
+		CollectionProducer gray = reverse(0, brightness.transpose()).reshape(bins * timeSlices, 1);
+		return gray.traverse(1).repeat(3).reshape(bins, timeSlices, 3)
+				.into(new PackedCollection(bins, timeSlices, 3)).evaluate();
 	}
 
 	@Override

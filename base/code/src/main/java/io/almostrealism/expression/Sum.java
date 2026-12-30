@@ -32,7 +32,9 @@ import org.almostrealism.io.Console;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -666,66 +668,174 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Joins two terms of a sum that hold {@link Places places} of one integer, wherever they are
+	 * Joins the terms of a sum that hold {@link Places places} of one integer, wherever they are
 	 * among the terms and in either order: {@code (x / n) * n + x % n} is {@code x} when
 	 * {@code x} is not negative, and so {@code x + (x / n) * -n} is {@code x % n}. With
 	 * {@code y % m} for {@code x}, it follows that {@code ((y % m) / n) * n + y % n} is
 	 * {@code y % m} when {@code n} divides {@code m}. An index that is separated into a position
-	 * and assembled again takes this form, as one term per axis; creating the sum of the result
-	 * joins the remaining places in turn. The lowest places are joined first, since with the units
-	 * they give the integer itself, while higher places alone have to be divided again.
+	 * and assembled again takes this form, as one term per axis, so two terms are joined at a time
+	 * until none are left to join. The lowest places are joined first, since with the units they
+	 * give the integer itself, while higher places alone have to be divided again.
+	 *
+	 * <p>Joined places that are a constant, a sum or a like term of another have to be merged with
+	 * the other terms before anything more is joined. The terms are then returned as they are, for
+	 * {@link #create(Expression[])} to merge and join the rest.</p>
 	 *
 	 * <p>Terms are joined only if the sum is still {@link #isWidthKept(List, List) as wide} with
 	 * the result in their place, which {@code x % n} for {@code x} does not guarantee.</p>
 	 *
 	 * <p>The integer that completes higher places may itself be a sum, whose terms are then terms
-	 * of this one, since nested sums are merged. It is recognised when all of them are present.</p>
+	 * of this one, since nested sums are merged. It is recognised when all of them are present, as
+	 * are the places above a remainder in whatever form dividing the integer gives them.</p>
 	 *
 	 * @param terms the terms of the sum
-	 * @return the terms with those that {@link Places#join(Places) join} replaced by one, or
-	 *         {@code null} if none do
+	 * @return the terms with those that {@link Places#join(Places) join} replaced by their sums,
+	 *         or {@code null} if none do
 	 */
 	private static List<Expression<?>> joinPlaces(List<Expression<?>> terms) {
 		if (terms.size() < 2) return null;
 
-		Places[] places = terms.stream().map(Places::of).toArray(Places[]::new);
+		List<Expression<?>> result = terms;
+		List<Places> places = new ArrayList<>();
+		terms.forEach(e -> places.add(Places.of(e)));
+		List<Places[]> pairs = completedPairs(places);
 
-		Places joined = null;
-		List<Expression<?>> result = null;
+		while (true) {
+			int[] pair = firstJoined(result, places, pairs);
 
-		for (int i = 0; i < places.length; i++) {
-			for (int j = i + 1; j < places.length; j++) {
-				if (places[i] == null || places[j] == null) continue;
+			if (pair == null || !places.get(pair[1]).isUnits()) {
+				List<Expression<?>> completed = completeWithTerms(result, places);
+				if (completed != null) return completed;
+				if (pair == null) return result == terms ? null : result;
+			}
 
-				Places candidate = places[i].join(places[j]);
-				if (candidate == null) candidate = places[j].join(places[i]);
+			result = replacePair(result, places, pair);
 
-				if (candidate != null && (joined == null || candidate.startsBelow(joined))) {
-					List<Expression<?>> replaced = new ArrayList<>(terms);
-					replaced.set(i, candidate.result());
-					replaced.remove(j);
-					if (!isWidthKept(terms, replaced)) continue;
+			// Only distinct terms that are not sums can be searched again as they are
+			int position = Math.min(pair[0], pair[1]);
+			Expression<?> joined = result.get(position);
+			if (result.size() < 3 || joined instanceof Sum || joined.doubleValue().isPresent()) return result;
 
-					joined = candidate;
-					result = replaced;
-				}
+			Term term = Term.of(joined);
+			if (result.stream().anyMatch(e -> e != joined && term.isLike(Term.of(e)))) return result;
+
+			// The other pairs are still those of the terms unless the joined places form another
+			Places added = places.get(position);
+			if (places.stream().anyMatch(p -> p != null && (p.isCompletedBy(added) || added.isCompletedBy(p)))) {
+				pairs = completedPairs(places);
+			}
+		}
+	}
+
+	/**
+	 * Returns the first of the given pairs that {@link Places#join(Places) joins} and keeps the
+	 * width of the sum, passing over a pair of which either has already been joined.
+	 *
+	 * @param terms  the terms of the sum
+	 * @param places the places each term holds, or {@code null} for a term that holds none
+	 * @param pairs  the pairs of places, in the order they are preferred in
+	 * @return the position of the higher places, followed by the position of those that join them,
+	 *         or {@code null} if no pair joins
+	 */
+	private static int[] firstJoined(List<Expression<?>> terms, List<Places> places, List<Places[]> pairs) {
+		for (Places[] candidate : pairs) {
+			int[] pair = { places.indexOf(candidate[0]), places.indexOf(candidate[1]) };
+			if (pair[0] < 0 || pair[1] < 0 || candidate[0].join(candidate[1]) == null) continue;
+			if (isWidthKept(terms, replacePair(terms, new ArrayList<>(places), pair))) return pair;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Returns the pairs of places of which the second hold the integer that
+	 * {@link Places#complement() completes} the first, which are the only ones that can
+	 * {@link Places#join(Places) join}: those whose joined places start lowest first, and of those
+	 * the pair that comes first among the terms.
+	 *
+	 * @param places the places each term of a sum holds, or {@code null} for a term that holds none
+	 * @return the pairs, each of the higher places followed by those that may join them
+	 */
+	private static List<Places[]> completedPairs(List<Places> places) {
+		Map<Expression<?>, List<Integer>> positions = new HashMap<>();
+		for (int i = 0; i < places.size(); i++) {
+			if (places.get(i) == null) continue;
+			positions.computeIfAbsent(places.get(i).dividend, e -> new ArrayList<>()).add(i);
+		}
+
+		List<int[]> pairs = new ArrayList<>();
+		for (int i = 0; i < places.size(); i++) {
+			Expression<?> complement = places.get(i) == null ? null : places.get(i).complement();
+			if (complement == null) continue;
+
+			for (int j : positions.getOrDefault(complement, List.of())) {
+				if (i != j) pairs.add(new int[] { i, j });
 			}
 		}
 
-		for (int i = 0; i < places.length && (joined == null || !joined.isUnits()); i++) {
-			Expression<?> complement = places[i] == null ? null : places[i].complement();
-			if (!(complement instanceof Sum)) continue;
+		pairs.sort(Comparator.<int[]>comparingLong(pair -> places.get(pair[1]).low)
+				.thenComparingInt(pair -> Math.min(pair[0], pair[1]))
+				.thenComparingInt(pair -> Math.max(pair[0], pair[1]))
+				.thenComparingInt(pair -> pair[0]));
+
+		return pairs.stream().map(pair -> new Places[] { places.get(pair[0]), places.get(pair[1]) })
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Replaces two terms that join with the expression of the {@link Places#join(Places) joined}
+	 * places, at the position of the earlier one.
+	 *
+	 * @param terms  the terms of the sum, which are not changed
+	 * @param places the places each term holds, which become those of the returned terms
+	 * @param pair   the position of the higher places, followed by that of those that join them
+	 * @return the terms of the sum with one in place of the two
+	 */
+	private static List<Expression<?>> replacePair(List<Expression<?>> terms, List<Places> places, int[] pair) {
+		Expression<?> joined = places.get(pair[0]).join(places.get(pair[1])).result();
+		int position = Math.min(pair[0], pair[1]);
+		int removed = Math.max(pair[0], pair[1]);
+
+		List<Expression<?>> replaced = new ArrayList<>(terms);
+		replaced.set(position, joined);
+		replaced.remove(removed);
+		places.set(position, Places.of(joined));
+		places.remove(removed);
+		return replaced;
+	}
+
+	/**
+	 * Completes the first integer whose other places are among the terms of the sum in a form that
+	 * is not recognised as its places. The places below may be a sum, whose terms are then
+	 * separate terms of this one, and the places {@link Places#above(Expression) above} a remainder
+	 * have the form {@link Quotient} gives them, which may not mention the integer: those of
+	 * {@code k / 5} above its remainder by 6 are {@code (k / 30) * 6}.
+	 *
+	 * @param terms  the terms of the sum, which are not changed
+	 * @param places the places each term holds, or {@code null} for a term that holds none
+	 * @return the terms with the completed integer in place of its parts, or {@code null} if no
+	 *         places are completed
+	 */
+	private static List<Expression<?>> completeWithTerms(List<Expression<?>> terms, List<Places> places) {
+		for (int i = 0; i < places.size(); i++) {
+			if (places.get(i) == null) continue;
+
+			Places above = Places.above(terms.get(i));
+			Expression<?> complement = above == null ? places.get(i).complement() : above.result();
+			if (complement == null) continue;
 
 			// The place is held open while the others are removed, so the result takes its position
 			List<Expression<?>> others = new ArrayList<>(terms);
 			others.set(i, null);
-			if (!complement.getChildren().stream().allMatch(others::remove)) continue;
+			List<Expression<?>> parts = complement instanceof Sum ? complement.getChildren() : List.of(complement);
+			if (!parts.stream().allMatch(others::remove)) continue;
 
-			others.set(others.indexOf(null), places[i].completed().result());
+			Expression<?> completed = above == null ? places.get(i).completed().result() : above.dividend;
+			others.set(others.indexOf(null), completed);
 			if (isWidthKept(terms, others)) return others;
 		}
 
-		return result;
+		return null;
 	}
 
 	/**
@@ -903,6 +1013,22 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
+		 * Returns the places that complete a remainder {@code x % n} to the integer {@code x}:
+		 * those of {@code x} from {@code n} upward.
+		 *
+		 * @param e the expression
+		 * @return the places above the remainder, or {@code null} if the expression is not the
+		 *         remainder of an integer by a constant, or that integer may be negative
+		 */
+		private static Places above(Expression<?> e) {
+			if (!(e instanceof Mod) || e.isFP()) return null;
+
+			Expression<?> dividend = e.getChildren().get(0);
+			long divisor = e.getChildren().get(1).longValue().orElse(0);
+			return divisor > 1 && !dividend.isPossiblyNegative() ? new Places(dividend, divisor, false) : null;
+		}
+
+		/**
 		 * Returns the integer that the places below these belong to, {@code dividend % low}, in
 		 * the form {@link Mod} gives it, which may no longer mention the dividend: the units of
 		 * {@code 4 * k + i} by 4 are {@code i} when {@code i} is below 4. It is the dividend with
@@ -931,6 +1057,15 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		/**
+		 * Returns whether other places are of the integer that is the {@link #complement()
+		 * complement} of these.
+		 *
+		 * @param other the other places
+		 * @return {@code true} if the integers are equal
+		 */
+		private boolean isCompletedBy(Places other) { return other.dividend.equals(complement()); }
+
+		/**
 		 * Returns what these places become when their {@link #complement() complement} is added to
 		 * them: the dividend, or when they are negated, the {@link #below() remainder} that is left
 		 * of it. Only places that have a complement can be completed.
@@ -949,14 +1084,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		private boolean isUnits() { return low == 1; }
 
 		/**
-		 * Returns whether the lowest of these places is below the lowest of the others.
-		 *
-		 * @param other the places to compare with
-		 * @return {@code true} if these places start lower
-		 */
-		private boolean startsBelow(Places other) { return low < other.low; }
-
-		/**
 		 * Joins these places with the ones directly below them, which are places of the
 		 * {@link #below() remainder} {@code dividend % low}. When these are the negation of the
 		 * places, they join with the integer itself instead, which leaves that remainder.
@@ -970,7 +1097,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		 */
 		private Places join(Places other) {
 			if (other.negated || low % other.low != 0) return null;
-			if (!other.dividend.equals(complement())) return null;
+			if (!isCompletedBy(other)) return null;
 			if (other.isUnits()) return completed();
 			if (negated) return null;
 

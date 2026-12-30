@@ -449,6 +449,34 @@ public class CollectionPadTests extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The gradient of a {@link PackedCollectionPad} built directly over an output traversed along
+	 * any axis is that of the pad requested through {@code pad}: 1 where an output element is an
+	 * input element, and 0 elsewhere.
+	 */
+	@Test(timeout = 60000)
+	public void padGradientTraversedAlongAnyAxis() {
+		PackedCollection data = new PackedCollection(shape(2, 3)).randFill();
+
+		for (int axis = 0; axis <= 2; axis++) {
+			CollectionProducer direct = new PackedCollectionPad(shape(4, 5).traverse(axis),
+					new TraversalPolicy(true, 1, 1), cp(data).traverse(axis));
+			CollectionProducer requested = pad(shape(4, 5).traverse(axis),
+					new TraversalPolicy(true, 1, 1), cp(data).traverse(axis));
+
+			double[] gradient = direct.delta(cp(data)).evaluate().toArray();
+			Assert.assertEquals(20 * 6, gradient.length);
+			Assert.assertArrayEquals(gradient, requested.delta(cp(data)).evaluate().toArray(), 0.0);
+
+			for (int out = 0; out < 20; out++) {
+				for (int in = 0; in < 6; in++) {
+					double expected = out == (in / 3 + 1) * 5 + in % 3 + 1 ? 1.0 : 0.0;
+					assertEquals(expected, gradient[out * 6 + in]);
+				}
+			}
+		}
+	}
+
 	/** A pad regenerated over an input that is zero is zero, as a pad requested over that input is. */
 	@Test(timeout = 30000)
 	public void padRegeneratedOverZerosIsZero() {

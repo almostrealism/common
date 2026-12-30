@@ -267,6 +267,21 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 		}
 	}
 
+	/**
+	 * The operator gives the same output when it is evaluated without being optimized, where the
+	 * sum is part of the kernel that adds the bias, so its isolation is not needed for its values.
+	 */
+	@Test(timeout = 120000)
+	public void unoptimizedOutput() {
+		try (Case cropped = new Case(shape(1, 2, 2, 3, 3), shape(2, 2, 3, 4, 4),
+				new int[] { 2, 2, 2 }, new int[] { 1, 1, 1 }, new int[] { 1, 1, 1 })) {
+			double[] output = convTransposeOperator(cropped.inputShape, cropped.filters, cropped.biases,
+					cropped.strides, cropped.cropBefore, cropped.cropAfter)
+					.getResultant(cp(cropped.input)).get().evaluate().toArray();
+			assertClose("unoptimized", cropped.expected(), output);
+		}
+	}
+
 	/** A kernel shorter than the stride leaves positions that hold only the bias. */
 	@Test(timeout = 120000)
 	public void kernelShorterThanStride() {

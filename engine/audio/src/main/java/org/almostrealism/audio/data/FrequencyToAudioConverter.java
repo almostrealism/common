@@ -5,7 +5,6 @@
 
 package org.almostrealism.audio.data;
 
-import io.almostrealism.compute.Process;
 import io.almostrealism.error.Try;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
@@ -253,7 +252,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			// Fixed-position buffers for the inverse transform, so one compiled operation serves every frame
 			transformed = new PackedCollection(shape(fftSize, 2));
 			frameSamples = new PackedCollection(fftSize);
-			Evaluable inverse = new FourierTransform(1, fftSize, true, cp(frameSpectrum)).get().into(transformed);
+			Evaluable inverse = new FourierTransform(1, fftSize, true, cp(frameSpectrum)).into(transformed);
 			Evaluable realPart = realPart(transformed, fftSize).into(frameSamples.traverseEach());
 
 			// Fixed-position buffers for the overlap-add, for the same reason: one for the
@@ -557,13 +556,9 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * Normalizes audio to prevent clipping, scaling any signal that is not silent
 	 * to a peak of 0.9 with {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}.
 	 *
-	 * <p>The scale is evaluated through {@link Process#optimized(java.util.function.Supplier)}
-	 * rather than by calling {@link io.almostrealism.relation.Producer#into(Object)}
-	 * directly. Isolation is only consulted during optimization, so an unoptimized
-	 * consumer embeds the whole-collection peak reduction at every element and the
-	 * expression depth grows with the length of the buffer, exceeding
-	 * {@code ScopeSettings.maxDepth} once the audio is long enough. Deciding where
-	 * to split belongs to the process tree, not to this method.</p>
+	 * <p>The scale is one computation, and {@link io.almostrealism.relation.Producer#into(Object)}
+	 * optimizes it, which gives the whole-collection peak reduction a kernel of its own instead
+	 * of embedding it at every element.</p>
 	 *
 	 * <p>This is the last step that runs before the audio buffer is handed to the
 	 * {@link WaveDetails}, so a subclass may override it to post-process the audio in
@@ -572,7 +567,6 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * @param audio the audio to normalize in place
 	 */
 	protected void normalizeAudio(PackedCollection audio) {
-		Evaluable scale = Process.optimized(scaleToPeak(cp(audio), 1e-6, 0.9)).get();
-		scale.into(audio.traverseEach()).evaluate();
+		scaleToPeak(cp(audio), 1e-6, 0.9).into(audio.traverseEach()).evaluate();
 	}
 }

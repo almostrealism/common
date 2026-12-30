@@ -812,7 +812,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randFill() {
-		rand(getShape()).get().into(this).evaluate();
+		rand(getShape()).into(this).evaluate();
 		return this;
 	}
 
@@ -823,7 +823,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randFill(Random source) {
-		rand(getShape(), source).get().into(this).evaluate();
+		rand(getShape(), source).into(this).evaluate();
 		return this;
 	}
 
@@ -833,7 +833,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randnFill() {
-		randn(getShape()).get().into(this).evaluate();
+		randn(getShape()).into(this).evaluate();
 		return this;
 	}
 
@@ -844,7 +844,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randnFill(Random source) {
-		randn(getShape(), source).get().into(this).evaluate();
+		randn(getShape(), source).into(this).evaluate();
 		return this;
 	}
 
