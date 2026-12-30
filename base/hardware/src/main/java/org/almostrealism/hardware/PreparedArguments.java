@@ -58,20 +58,6 @@ class PreparedArguments {
 	private final boolean complete;
 
 	/**
-	 * Captures a fully resolved argument snapshot.
-	 *
-	 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
-	 * @param args Positional arguments the snapshot was prepared for
-	 * @param kernelSize Resolved kernel size for the invocation
-	 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
-	 * @param kernelArgEvaluables {@link Evaluable} for each argument slot not covered by kernelArgs
-	 */
-	PreparedArguments(MemoryBank output, Object args[], long kernelSize,
-							  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
-		this(output, args, kernelSize, kernelArgs, kernelArgEvaluables, true);
-	}
-
-	/**
 	 * Captures an argument snapshot.
 	 *
 	 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
