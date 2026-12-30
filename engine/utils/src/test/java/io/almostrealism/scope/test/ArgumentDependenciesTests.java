@@ -225,4 +225,36 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		Assert.assertTrue(new Variable<>("a10", Double.class).compareName(new Variable<>("b1", Double.class)) < 0);
 		Assert.assertEquals(0, new Variable<>("x12", Double.class).compareName(new Variable<>("x12", Double.class)));
 	}
+
+	/**
+	 * Only ASCII digits are read as numbers in names. Digits of another script, such as the
+	 * Arabic-Indic three, compare as ordinary characters; reading them as numbers would make
+	 * {@code "z" < "\u0663"} and {@code "\u0663" < "15"} while {@code "15" < "z"}, a cycle that
+	 * breaks the contract of the sort.
+	 */
+	@Test(timeout = 30000)
+	public void compareNameReadsOnlyAsciiDigits() {
+		Variable<Double, ?> arabicThree = new Variable<>("\u0663", Double.class);
+		Variable<Double, ?> fifteen = new Variable<>("15", Double.class);
+		Variable<Double, ?> z = new Variable<>("z", Double.class);
+
+		Assert.assertTrue(fifteen.compareName(z) < 0);
+		Assert.assertTrue(z.compareName(arabicThree) < 0);
+		Assert.assertTrue(fifteen.compareName(arabicThree) < 0);
+		Assert.assertTrue(arabicThree.compareName(fifteen) > 0);
+
+		Assert.assertEquals(new Variable<>("x", Double.class).nameShapeHash(),
+				new Variable<>("x12", Double.class).nameShapeHash());
+		Assert.assertNotEquals(new Variable<>("x", Double.class).nameShapeHash(),
+				new Variable<>("x\u0663", Double.class).nameShapeHash());
+
+		List<Argument<?>> args = new ArrayList<>();
+		for (String name : new String[] { "z", "\u0663", "15", "\u0663\u0661", "2", "a\u0662" }) {
+			args.add(new Argument<>(new Variable<>(name, Double.class), Expectation.WILL_EVALUATE));
+		}
+
+		Argument.sort(args);
+		Assert.assertEquals(Arrays.asList("2", "15", "a\u0662", "z", "\u0663", "\u0663\u0661"),
+				args.stream().map(Argument::getName).collect(Collectors.toList()));
+	}
 }

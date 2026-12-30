@@ -127,7 +127,7 @@ public interface Named {
 
 	/**
 	 * Returns the hash of the shape of the {@link #getName() name}: the name with every digit
-	 * removed. Generated names are often numbered from a global counter ({@code _v12},
+	 * removed (see {@link #isAsciiDigit(char)}). Generated names are often numbered from a global counter ({@code _v12},
 	 * {@code ci_3}), so their numbers depend on how many names were created before rather than
 	 * on what is named. Anything that must not depend on that numbering, such as a canonical
 	 * order of generated code, can compare this instead of the name. Names that differ in more
@@ -142,7 +142,7 @@ public interface Named {
 		int hash = 0;
 		for (int i = 0; i < name.length(); i++) {
 			char ch = name.charAt(i);
-			if (!Character.isDigit(ch)) hash = 31 * hash + ch;
+			if (!isAsciiDigit(ch)) hash = 31 * hash + ch;
 		}
 
 		return hash;
@@ -150,7 +150,7 @@ public interface Named {
 
 	/**
 	 * Orders the {@link #getName() name} of this object against the name of {@code other},
-	 * reading every run of digits as a number, so {@code _v9} orders before {@code _v10}. Names
+	 * reading every run of ASCII digits as a number, so {@code _v9} orders before {@code _v10}. Names
 	 * numbered from one counter then keep the order in which they were numbered, whatever the
 	 * counter had reached; a plain text comparison would reverse that order whenever the numbers
 	 * cross into another digit count. A missing name orders as the empty name.
@@ -169,12 +169,11 @@ public interface Named {
 			char a = name.charAt(i);
 			char b = otherName.charAt(j);
 
-			// TODO(review): Character.isDigit admits non-ASCII digits, which make this order non-transitive; test '0'..'9' only.
-			if (Character.isDigit(a) && Character.isDigit(b)) {
+			if (isAsciiDigit(a) && isAsciiDigit(b)) {
 				int endA = i;
-				while (endA < name.length() && Character.isDigit(name.charAt(endA))) endA++;
+				while (endA < name.length() && isAsciiDigit(name.charAt(endA))) endA++;
 				int endB = j;
-				while (endB < otherName.length() && Character.isDigit(otherName.charAt(endB))) endB++;
+				while (endB < otherName.length() && isAsciiDigit(otherName.charAt(endB))) endB++;
 
 				int startA = i;
 				while (startA < endA - 1 && name.charAt(startA) == '0') startA++;
@@ -197,6 +196,20 @@ public interface Named {
 		}
 
 		return Integer.compare(name.length() - i, otherName.length() - j);
+	}
+
+	/**
+	 * Returns whether {@code ch} is one of the ASCII digits {@code '0'} to {@code '9'}, which are
+	 * the only digits {@link #compareName(Named)} reads as numbers and {@link #nameShapeHash()}
+	 * removes. Digits of other scripts are compared as ordinary characters, because reading them
+	 * as numbers while a digit and a letter compare by character code would make the order of
+	 * {@link #compareName(Named)} non-transitive.
+	 *
+	 * @param ch the character to test
+	 * @return {@code true} if {@code ch} is an ASCII digit
+	 */
+	static boolean isAsciiDigit(char ch) {
+		return ch >= '0' && ch <= '9';
 	}
 
 	/**
