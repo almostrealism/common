@@ -32,8 +32,8 @@ import java.util.List;
  * Tests the order in which a {@link Sum} adds its terms.
  *
  * <p>Floating-point addition is not associative, so a floating-point sum must keep the terms in
- * the order they were written: through creation, through the like-term pass of a sum wider than
- * {@link Sum#maxCoefficientExtractionWidth}, through {@link Sum#flatten()} of nested sums and
+ * the order they were written: through creation, through the like-term pass of a wide sum,
+ * through {@link Sum#flatten()} of nested sums and
  * through {@link Expression#simplify()}. An integer sum is still put in depth order, so integer
  * sums of the same terms share one form.</p>
  */
@@ -105,12 +105,11 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
-	 * A floating-point sum with more distinct terms than the like-term pass examines keeps
-	 * them in order, rather than moving the examined terms behind the rest.
+	 * A floating-point sum of many distinct terms keeps them in the order they are written.
 	 */
 	@Test(timeout = 30000)
 	public void wideFloatingPointSumIsNotRotated() {
-		int count = Sum.maxCoefficientExtractionWidth + 3;
+		int count = 11;
 		List<String> expected = new ArrayList<>();
 		Expression<?>[] terms = new Expression[count];
 		for (int i = 0; i < count; i++) {

@@ -16,6 +16,7 @@
 
 package org.almostrealism.color;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
@@ -98,11 +99,17 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	 * <p>An optional argument of type {@link Pair} may be passed to specify the top-left pixel
 	 * offset (default {@code (0, 0)}). The result is a 2D {@code RGB[width][height]} array.</p>
 	 *
+	 * <p>The color source is optimized and compiled once, by this method, and every evaluation
+	 * of the result runs that same compiled source.</p>
+	 *
 	 * @return an {@link Evaluable} producing a 2D array of {@link RGB} pixels
 	 */
 	// TODO  This should be Evaluable<PackedCollection>
 	@Override
 	public Evaluable<RGB[][]> get() {
+		Evaluable<PackedCollection> colors =
+				source == null ? null : (Evaluable<PackedCollection>) Process.optimized(source).get();
+
 		return args -> {
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
@@ -120,8 +127,8 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 			PackedCollection input = generateKernelInput(x, y, w, h);
 			PackedCollection output = RGB.bank(size);
 
-			if (source != null) {
-				source.into(output).evaluate(input);
+			if (colors != null) {
+				colors.into(output).evaluate(input);
 			} else if (func != null) {
 				RGB result[] = input.stream().map(p -> func.apply((Pair) p)).toArray(RGB[]::new);
 				for (int i = 0; i < result.length; i++) output.set(i, result[i]);

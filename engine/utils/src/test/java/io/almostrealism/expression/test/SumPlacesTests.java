@@ -177,6 +177,36 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that like terms are combined, and a place divided over several of them is joined,
+	 * whatever the number of terms and wherever the like terms are among them.
+	 */
+	@Test(timeout = 30000)
+	public void likeTermsOfWideSumAreCombined() {
+		KernelIndex k = kernel();
+		Expression<?> row = k.imod(6).divide(3);
+
+		for (int width : new int[] { 2, 7, 8, 9, 40 }) {
+			Expression<?>[] terms = new Expression[width + 3];
+			Expression<?>[] combined = new Expression[width + 1];
+
+			for (int i = 0; i < width; i++) {
+				terms[i + 1] = combined[i + 1] = new DefaultIndex("i" + i, 10 + i);
+			}
+
+			terms[0] = row.multiply(2);
+			terms[width + 1] = k.imod(3);
+			terms[width + 2] = row;
+			combined[0] = k.imod(6);
+			assertSameTerms(Sum.of(combined), Sum.of(terms));
+
+			terms[0] = terms[width + 1] = k.divide(5);
+			terms[width + 2] = k.divide(5).multiply(3);
+			combined[0] = k.divide(5).multiply(5);
+			assertSameTerms(Sum.of(combined), Sum.of(terms));
+		}
+	}
+
+	/**
 	 * Tests that a remainder is completed by the places above it when dividing the index gives
 	 * them a form that no longer mentions it, as {@code (k / 5) / 6} is {@code k / 30}, in every
 	 * order and grouping of the places.

@@ -16,10 +16,14 @@
 
 package org.almostrealism.color.test;
 
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.color.RGB;
 import org.almostrealism.color.RGBFeatures;
+import org.almostrealism.color.RealizableImage;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -30,6 +34,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests for image processing operations.
@@ -139,6 +144,39 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures, Compilatio
 		Assert.assertTrue("largest saveRgb kernel " + saved.getMaxSourceChars()
 						+ " chars, unoptimized kernel " + unoptimized.getMaxSourceChars() + " chars",
 				saved.getMaxSourceChars() < unoptimized.getMaxSourceChars());
+	}
+
+	/**
+	 * Tests that a {@link RealizableImage} compiles its color source once, when it is compiled
+	 * itself, and that rendering it repeatedly gives the colors of the source without compiling
+	 * anything further.
+	 */
+	@Test(timeout = 60000)
+	public void realizableImageCompilesItsSourceOnce() {
+		int width = 4;
+		int height = 3;
+		int size = width * height * 3;
+		CollectionProducer colors = integers(0, size).divide(c((double) size))
+				.reshape(shape(width * height, 3)).traverse(1);
+
+		AtomicInteger compilations = new AtomicInteger();
+		Producer<PackedCollection> source = () -> {
+			compilations.incrementAndGet();
+			return colors.get();
+		};
+
+		Evaluable<RGB[][]> image = new RealizableImage(source, new Pair(width, height)).get();
+		Assert.assertEquals(1, compilations.get());
+
+		for (int n = 0; n < 2; n++) {
+			double total = 0.0;
+			for (RGB[] column : image.evaluate()) {
+				for (RGB pixel : column) total += pixel.getRed() + pixel.getGreen() + pixel.getBlue();
+			}
+
+			Assert.assertEquals((size - 1) / 2.0, total, 1e-3);
+			Assert.assertEquals(1, compilations.get());
+		}
 	}
 
 	/**

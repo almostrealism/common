@@ -244,12 +244,11 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 		// Release the raw WaveData now that we have copied its samples
 		audio.destroy();
 
-		// Normalize amplitude using hardware acceleration
-		PackedCollection normalizedData = normalizeAmplitude(audioData);
-		if (normalizedData != audioData) {
-			audioData.destroy();
-			audioData = normalizedData;
-		}
+		// Scale any audio that is not silent to a peak of 1, in memory of its own
+		CollectionFeatures cf = CollectionFeatures.getInstance();
+		PackedCollection normalizedData = cf.scaleToPeak(cf.cp(audioData), 0.0, 1.0).evaluate();
+		audioData.destroy();
+		audioData = normalizedData;
 
 		// Split into segments and encode
 		int offset = 0;
@@ -279,19 +278,6 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 		// Release the normalized audio data
 		audioData.destroy();
 		return latents;
-	}
-
-	/**
-	 * Normalizes audio amplitude to the range [-1, 1] using hardware acceleration.
-	 *
-	 * <p>Always returns a freshly allocated {@link PackedCollection}. The caller is
-	 * responsible for destroying the original {@code data}. Callers should not rely
-	 * on reference identity with the input. Any audio that is not silent is scaled to
-	 * a peak of 1 with {@link CollectionFeatures#scaleToPeak}.</p>
-	 */
-	private static PackedCollection normalizeAmplitude(PackedCollection data) {
-		CollectionFeatures cf = CollectionFeatures.getInstance();
-		return cf.scaleToPeak(cf.cp(data), 0.0, 1.0).evaluate();
 	}
 
 	/**
