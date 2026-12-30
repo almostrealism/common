@@ -30,7 +30,6 @@ import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
-import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
@@ -231,7 +230,6 @@ import java.util.stream.Stream;
  * @see MemoryReplacementManager
  */
 public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetails>, Countable, Memoizing, ConsoleFeatures {
-	// TODO(review): over the 1500-line recommendation after the merge; split argument resolution out
 	/** If true, infer kernel size from the first MemoryBank argument when not derivable from output. Pending removal. */
 	public static boolean enableArgumentKernelSize = true;
 	/** If true, infer kernel size from arguments that reference a ProducerArgumentReference. Pending removal. */
@@ -283,10 +281,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/** Declared number of parallel work items (kernel size) for fixed-count operations. */
 	private int count;
 
-	/** Evaluates {@link ArrayVariable} producers into {@link Evaluable} instances for kernel dispatch. */
-	private ProcessArgumentEvaluator evaluator;
 	/** Ordered list of array variables representing kernel arguments, including output. */
 	private List<ArrayVariable<? extends T>> arguments;
+	/** Resolves the {@link Evaluable} of each of the {@link #arguments} for kernel dispatch. */
+	private final ArgumentEvaluables<T> evaluables;
 	/** Index of the output argument in {@link #arguments}; negative if no output is used. */
 	private int outputArgIndex;
 	/** Offset of the result within the output argument, stamped on every constructed {@link AcceleratedProcessDetails}. */
@@ -305,13 +303,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * no caller can observe argument state that is only partially resolved.</p>
 	 */
 	private PreparedArguments prepared;
-
-	/**
-	 * The evaluables of the arguments that are not bound to an invocation, indexed like
-	 * {@link #arguments}, once {@link #prepareEvaluables()} has resolved them; {@code null}
-	 * before that, or after the evaluator changed or this factory was {@link #reset()}.
-	 */
-	private volatile Evaluable[] resolved;
 
 	/** Executor used to dispatch asynchronous kernel execution when {@link Hardware#isAsync()} is true. */
 	private Executor executor;
@@ -399,14 +390,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		this.fixedCount = fixedCount;
 		this.count = count;
 
-		this.evaluator = new ProcessArgumentEvaluator() {
-			@Override
-			public <T> Evaluable<? extends Multiple<T>> getEvaluable(ArrayVariable<T> argument) {
-				return argument.getProducer().get();
-			}
-		};
-
 		this.arguments = arguments;
+		this.evaluables = new ArgumentEvaluables<>(arguments);
 		this.outputArgIndex = outputArgIndex;
 		this.outputOffset = outputOffset;
 
@@ -420,7 +405,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	@Override
 	public long getCountLong() { return count; }
 
-	public ProcessArgumentEvaluator getEvaluator() { return evaluator; }
+	public ProcessArgumentEvaluator getEvaluator() { return evaluables.getEvaluator(); }
 
 	/**
 	 * Sets the evaluator that resolves argument {@link Evaluable}s. A snapshot prepared with
@@ -430,12 +415,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param evaluator the evaluator
 	 */
 	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) {
+		if (evaluables.getEvaluator() != evaluator) {
 			replacePrepared(null);
-			resolved = null;
+			evaluables.setEvaluator(evaluator);
 		}
-
-		this.evaluator = evaluator;
 	}
 
 	/**
@@ -447,42 +430,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@code get()} compiles it, so its first run costs what later runs do.
 	 */
 	public void prepareEvaluables() {
-		if (resolved == null) resolveEvaluables();
-	}
-
-	/** Resolves the evaluables for {@link #prepareEvaluables()}, unless another thread did. */
-	private synchronized void resolveEvaluables() {
-		if (resolved != null) return;
-
-		Evaluable[] evaluables = new Evaluable[arguments.size()];
-		for (int i = 0; i < arguments.size(); i++) {
-			ArrayVariable<? extends T> argument = arguments.get(i);
-			if (argument == null || argument.getProducerArgumentReference() != null) continue;
-
-			evaluables[i] = getEvaluator().getEvaluable(argument);
-
-			// The kernel of a computation is created on first use otherwise, at every level
-			// of wrapping
-			Evaluable kernel = evaluables[i];
-			while (kernel instanceof HardwareEvaluable<?>) {
-				kernel = ((HardwareEvaluable<?>) kernel).getKernel().getValue();
-			}
-		}
-
-		resolved = evaluables;
-	}
-
-	/**
-	 * Returns the {@link Evaluable} of an argument: the one {@link #prepareEvaluables()}
-	 * resolved, when it has, otherwise a new one from the evaluator.
-	 *
-	 * @param index the index of the argument in {@link #arguments}
-	 * @return the argument's evaluable
-	 */
-	private Evaluable evaluableFor(int index) {
-		Evaluable[] evaluables = resolved;
-		Evaluable evaluable = evaluables == null ? null : evaluables[index];
-		return evaluable != null ? evaluable : getEvaluator().getEvaluable(arguments.get(index));
+		evaluables.prepare();
 	}
 
 	/**
@@ -560,7 +508,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
 			boolean carried = kernelArgEvaluables[i] != null;
 			if (!carried) {
-				kernelArgEvaluables[i] = evaluableFor(i);
+				kernelArgEvaluables[i] = evaluables.get(i);
 			}
 
 			if (kernelArgEvaluables[i] == null) {
@@ -724,7 +672,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
 		if (arguments.get(outputArgIndex).getProducerArgumentReference() != null) return null;
 
-		Evaluable evaluable = evaluableFor(outputArgIndex);
+		Evaluable evaluable = evaluables.get(outputArgIndex);
 		if (evaluable == null || evaluable instanceof FixedEvaluable) return null;
 
 		MemoryData output = (MemoryData) evaluable.createDestination(Math.toIntExact(ownKernelSize(args)));
@@ -752,20 +700,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return true if at least one argument is computed for each invocation
 	 */
 	public boolean hasComputedArguments() {
-		for (int i = 0; i < arguments.size(); i++) {
-			ArrayVariable<? extends T> argument = arguments.get(i);
-			if (argument == null || argument.getProducerArgumentReference() != null) continue;
-
-			Evaluable evaluable = evaluableFor(i);
-			if (evaluable == null || evaluable instanceof FixedEvaluable
-					|| evaluable instanceof MemoryDataDestination || evaluable.isConstant()) {
-				continue;
-			}
-
-			return true;
-		}
-
-		return false;
+		return evaluables.hasComputed();
 	}
 
 	/**
@@ -809,7 +744,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	public void reset() {
 		replacePrepared(null);
-		this.resolved = null;
+		evaluables.reset();
 	}
 
 	/**

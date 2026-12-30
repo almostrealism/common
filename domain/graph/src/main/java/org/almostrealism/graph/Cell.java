@@ -17,8 +17,6 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.error.Try;
-import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
@@ -218,10 +216,9 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * output, so releasing it releases what both have memoized.</p>
 	 *
 	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
-	 * resolved for each evaluation instead. Nothing refers to the evaluable of that output
-	 * afterwards, so what it has memoized is released as soon as it has been evaluated. If that
-	 * evaluation fails, its failure is the one thrown, with any failure of the release attached
-	 * to it as suppressed.</p>
+	 * resolved for each evaluation instead, by {@link Producer#evaluate(Object...)}, which optimizes
+	 * it and releases what its evaluable has memoized, since nothing refers to that evaluable
+	 * afterwards.</p>
 	 *
 	 * @return a factor representing this cell's transformation
 	 */
@@ -232,24 +229,12 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 
 			Supplier<Runnable> push = push(input);
 			SuppliedRunnable operation = new SuppliedRunnable(() -> Process.optimized(push).get());
-			Function<Producer<T>, Evaluable<T>> compile = output -> (Evaluable<T>) Process.optimized(output).get();
-			Evaluable<T> result = Optional.ofNullable(capture.getReceipt()).map(compile).orElse(null);
+			Evaluable<T> result = Optional.ofNullable(capture.getReceipt())
+					.map(output -> (Evaluable<T>) Process.optimized(output).get()).orElse(null);
 
 			return new CompositeEvaluable<>(args -> {
 				operation.run();
-				Evaluable<T> late = result == null ? compile.apply(capture.getReceipt()) : null;
-				Evaluable<T> output = result == null ? late : result;
-				T value;
-
-				try {
-					value = output.evaluate(args);
-				} catch (RuntimeException | Error e) {
-					Try.runAfterFailure(e, () -> Memoizing.releaseMemoized(late));
-					throw e;
-				}
-
-				Memoizing.releaseMemoized(late);
-				return value;
+				return result == null ? capture.getReceipt().evaluate(args) : result.evaluate(args);
 			}, operation, result);
 		};
 	}
