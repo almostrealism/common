@@ -135,9 +135,12 @@ public final class ProcessTree implements ConsoleFeatures {
     }
 
     /**
-     * Creates the tree rooted at {@code root}, a process this JVM did not
-     * launch itself (such as the shell of a tmux pane), and records its
-     * descendants as they are now.
+     * Creates the tree rooted at {@code root} and records its descendants as
+     * they are now. Ending the tree destroys {@code root} through its handle
+     * and leaves every stream to it open. This is the tree of a root that
+     * has no {@link Process} in this JVM (such as the shell of a tmux pane),
+     * and of a launched process whose output its caller goes on reading after
+     * the tree is ended.
      *
      * @param root the root process
      */

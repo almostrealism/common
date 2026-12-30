@@ -322,10 +322,10 @@ public final class AgentProcessRunner {
      * Runs the command inside a {@link TmuxSession} so the child has a real tty.
      *
      * <p>Like {@link #runInProcess}, returns only once the session's whole
-     * process tree has ended: the tree is rooted at the pane's process and
-     * ended, after the tmux session is closed, by {@link ProcessTree#end(String)}.
-     * When the pane's process id could not be determined there is no tree to
-     * end, and a warning says so.</p>
+     * process tree has ended: {@link TmuxSession#close()}, which both the
+     * watchdogs' kill action and the end of this method call, ends the
+     * pane's whole tree. When the pane's process id could not be determined
+     * there is no tree to end, and a warning says so.</p>
      */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,
@@ -341,8 +341,6 @@ public final class AgentProcessRunner {
         String sessionName = "agent-" + sanitizeSessionName(taskId);
         long startNanos = 0L;
         boolean started = false;
-        ProcessTree tree = null;
-        String ending = "the session's output ended and it exited";
         try (TmuxSession session = TmuxSession.create(sessionName)) {
             Map<String, String> env = pb.environment();
             // Defensive defaults: the child sees a real tty under tmux. Many CLIs
@@ -357,8 +355,7 @@ public final class AgentProcessRunner {
             started = true;
             long pid = session.getPid();
             logger.log("Process started (PID: " + pid + ") in tmux session " + session.getName());
-            tree = ProcessHandle.of(pid).map(ProcessTree::new).orElse(null);
-            if (tree == null) {
+            if (pid <= 0) {
                 logger.warn("The pane process of tmux session " + session.getName()
                         + " is unknown; processes it leaves running are not ended with it");
             }
@@ -389,14 +386,11 @@ public final class AgentProcessRunner {
             exitCode = session.waitFor(-1);
             logger.log("Completed with exit code: " + exitCode);
         } catch (IOException | InterruptedException | RuntimeException | Error e) {
-            ending = "the runner's read loop ended with " + e;
             accountFor(e, killed.get() || loopKilled.get(), logger);
         } finally {
             if (monitor != null) {
                 monitor.interrupt();
             }
-            // The tmux session is closed by now; anything its pane left running ends here.
-            if (tree != null) tree.end(ending);
         }
         long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
         return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);

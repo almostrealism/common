@@ -126,6 +126,12 @@ public final class TmuxSession implements AutoCloseable {
     /** Cached pane pid (PID of the bash wrapper) once {@link #start(List)} returns. */
     private volatile long panePid = -1L;
 
+    /**
+     * The process tree rooted at the pane's process, ended by {@link #close()};
+     * {@code null} before {@link #start(List)} or when the pane's process id is unknown.
+     */
+    private volatile ProcessTree tree;
+
     /** Use {@link #create()} or {@link #create(String)}. */
     private TmuxSession(String sessionName) throws IOException {
         this.sessionName = sessionName;
@@ -301,7 +307,6 @@ public final class TmuxSession implements AutoCloseable {
         try {
             runOrFail(List.of(TMUX, "pipe-pane", "-t", target(),
                     "cat >> " + shellQuote(outputLog.toString())));
-            runOrFail(List.of(TMUX, "wait-for", "-S", readySignal));
 
             try {
                 String pidStr = runCapture(List.of(TMUX, "display-message", "-t", target(),
@@ -312,6 +317,10 @@ public final class TmuxSession implements AutoCloseable {
             } catch (Exception ignored) {
                 // pane_pid lookup is best effort
             }
+            // Observed from before the ready signal, so every process the command starts is seen.
+            if (panePid > 0) tree = ProcessHandle.of(panePid).map(ProcessTree::new).orElse(null);
+
+            runOrFail(List.of(TMUX, "wait-for", "-S", readySignal));
 
             started = true;
             handedOff = true;
@@ -322,6 +331,7 @@ public final class TmuxSession implements AutoCloseable {
                 } catch (IOException ignored) {
                     // best-effort cleanup of the orphaned session
                 }
+                if (tree != null) tree.end("tmux session " + sessionName + " failed to start");
             }
         }
     }
@@ -408,12 +418,18 @@ public final class TmuxSession implements AutoCloseable {
     }
 
     /**
-     * Kills the tmux session if it is still running. Idempotent.
+     * Kills the tmux session if it is still running and ends the pane's whole
+     * process tree, returning only once none of it is running. Idempotent.
      *
      * <p>{@code tmux kill-session} sends {@code SIGHUP} to the pane's
-     * processes, which propagates to descendants. After {@link #close()},
-     * {@link #isAlive()} returns false and {@link #captureOutput()} readers
-     * will drain remaining bytes and then report EOF.</p>
+     * processes, but a process the command started in a session or process
+     * group of its own does not receive it, and one that was re-parented is no
+     * longer a descendant of the pane. The {@link ProcessTree} rooted at the
+     * pane's process, observed since the session started, ends those. When the
+     * pane's process id could not be determined there is no tree, and only the
+     * tmux session is killed. After {@link #close()}, {@link #isAlive()}
+     * returns false and {@link #captureOutput()} readers will drain remaining
+     * bytes and then report EOF.</p>
      */
     @Override
     public synchronized void close() {
@@ -425,6 +441,7 @@ public final class TmuxSession implements AutoCloseable {
             } catch (IOException ignored) {
                 // best effort
             }
+            if (tree != null) tree.end("tmux session " + sessionName + " closed");
         }
     }
 
