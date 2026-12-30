@@ -96,10 +96,12 @@ public class LibraryFiles {
 	 * @return the provider, or {@code null} if no file in the tree has that content
 	 */
 	WaveDataProvider find(String identifier) {
-		return providers()
-				.filter(f -> Objects.equals(identifier, f.getIdentifier()))
-				.findFirst()
-				.orElse(null);
+		return holding(identifier).findFirst().orElse(null);
+	}
+
+	/** Returns the providers of the tree whose content identifier is the given one, hashing files as they are reached. */
+	private Stream<FileWaveDataProvider> holding(String identifier) {
+		return providers().filter(f -> Objects.equals(identifier, f.getIdentifier()));
 	}
 
 	/**
@@ -109,17 +111,25 @@ public class LibraryFiles {
 	 * @param identifier the content identifier to resolve
 	 * @return the file, or {@code null} if the identifier is blank, unknown, or names a file that is gone
 	 */
-	public File fileFor(String identifier) {
+	public File fileFor(String identifier) { return fileFor(identifier, file -> true); }
+
+	/**
+	 * Resolves a content identifier to an existing file backing it that a caller accepts, from the
+	 * index when it holds one and by searching the tree otherwise. A copy the caller does not accept
+	 * never hides one it does, whether the index or the tree holds them.
+	 *
+	 * @param identifier the content identifier to resolve
+	 * @param included   which files the caller accepts
+	 * @return the file, or {@code null} if the identifier is blank or no existing accepted file has it
+	 */
+	File fileFor(String identifier, Predicate<File> included) {
 		if (identifier == null || identifier.isBlank()) return null;
 
-		File indexed = index.fileFor(identifier);
+		File indexed = index.fileFor(identifier, included);
 		if (indexed != null) return indexed;
 
-		WaveDataProvider provider = find(identifier);
-		if (provider == null) return null;
-
-		File file = new File(provider.getKey());
-		return file.isFile() ? file : null;
+		return holding(identifier).map(provider -> new File(provider.getKey()))
+				.filter(File::isFile).filter(included).findFirst().orElse(null);
 	}
 
 	/**
@@ -145,13 +155,27 @@ public class LibraryFiles {
 	}
 
 	/**
+	 * Indexes the tree unless a walk of it (by {@link #indexFiles()} or {@link #rescan}) is
+	 * already in the index. A caller that arrives while another is indexing here waits for
+	 * that walk rather than making its own.
+	 */
+	synchronized void ensureIndexed() {
+		if (!index.isComplete()) indexFiles();
+	}
+
+	/**
 	 * Indexes a single file under its content identifier, without walking the tree.
+	 * The identifier is read from the bytes the file holds now: whatever
+	 * {@link FileWaveDataProvider} cached for its path (under any spelling) is forgotten
+	 * first, since a file being indexed has usually just been written, possibly where
+	 * another file (or an unreadable one) was read before.
 	 *
 	 * @param file the file to index; {@code null} indexes nothing
 	 * @return the identifier it was indexed under, or {@code null} if none
 	 */
 	String indexFile(File file) {
 		if (file == null) return null;
+		FileWaveDataProvider.forgetFile(file);
 		String identifier = new FileWaveDataProvider(file).getIdentifier();
 		index.put(identifier, file);
 		return identifier;
