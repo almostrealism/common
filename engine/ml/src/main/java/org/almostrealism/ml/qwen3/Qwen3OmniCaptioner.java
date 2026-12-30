@@ -30,12 +30,10 @@ import org.almostrealism.model.Model;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -43,6 +41,8 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -96,6 +96,9 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/** The name of the audio encoder's model in {@link #ENCODER_RESOURCE}. */
 	static final String ENCODER_MODEL = "qwen3_omni_audio";
+
+	/** The most bytes of a checkpoint file hashed between two looks at the cancellation. */
+	private static final int HASH_BLOCK = 1 << 20;
 
 	/** The checkpoint's group holding the decoder's weights, and the audio encoder's under its own group. */
 	private static final String DECODER_GROUP = "thinker";
@@ -210,7 +213,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *                       ({@code thinker.model.layers...}, {@code thinker.audio_tower...})
 	 * @param config         the checkpoint's {@code config.json}
 	 * @param tokenizer      the checkpoint's tokenizer
-	 * @param checkpointHash the identity of the checkpoint, returned by {@link #getCheckpointHash()}
+	 * @param checkpointHash the identity of the checkpoint, returned by {@link #getCheckpointHash}
 	 * @param seconds        the longest clip to be described, in seconds, as for
 	 *                       {@link #load(String, double, int)}
 	 * @param tokens         the most tokens a caption may have, as for
@@ -367,7 +370,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * checkpoint {@link StateDictionary#overlay overlaid} with the replacements, so every other weight,
 	 * the audio encoder's among them, is read where this captioner reads it, at no further memory;
 	 * only the compiled decoder and its caches are its own. It describes clips of the same length in
-	 * answers of the same length, and has the same {@link #getCheckpointHash() identity}: that of the
+	 * answers of the same length, and has the same {@link #getCheckpointHash identity}: that of the
 	 * checkpoint the replacements were made for.
 	 *
 	 * <p>Destroying it releases its compiled decoder and nothing of the checkpoint. This captioner and
@@ -395,14 +398,18 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * Returns the identity of the checkpoint: the hash given when it was loaded from memory, or for a
 	 * checkpoint loaded from a directory the hexadecimal SHA-256 of {@code config.json} followed by
 	 * every {@code .safetensors} shard in name order. The shards are read in full the first time this
-	 * is called, which takes as long as reading the checkpoint once; the result is kept.
+	 * is called, which takes as long as reading the checkpoint once; the result is kept. Only that
+	 * reading can be cancelled: once the hash is known it is returned without asking.
 	 *
+	 * @param cancellation asked, as the shards are read, whether to stop
 	 * @return the checkpoint's hash
-	 * @throws UncheckedIOException if a file of the checkpoint cannot be read
+	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop; nothing is kept
+	 *                               of it, and the next call starts again
 	 */
-	public synchronized String getCheckpointHash() {
+	public synchronized String getCheckpointHash(BooleanSupplier cancellation) {
 		if (checkpointHash == null) {
-			checkpointHash = contentHash(directory);
+			checkpointHash = contentHash(directory, cancellation);
 		}
 
 		return checkpointHash;
@@ -410,7 +417,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/**
 	 * Returns the files of a checkpoint directory whose contents make its
-	 * {@link #getCheckpointHash() identity}: {@value #CHECKPOINT_CONFIG} followed by every
+	 * {@link #getCheckpointHash identity}: {@value #CHECKPOINT_CONFIG} followed by every
 	 * {@code .safetensors} shard in name order. Nothing is read but the directory's listing, so a
 	 * program can tell cheaply whether those files changed (by their sizes and times) without
 	 * hashing them.
@@ -431,16 +438,25 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/**
 	 * Hashes the {@link #checkpointFiles files} of a checkpoint directory.
 	 *
-	 * @param directory the checkpoint directory
+	 * @param directory    the checkpoint directory
+	 * @param cancellation asked before each block is read whether to stop
 	 * @return the hexadecimal SHA-256 of the files' contents, in that order
-	 * @throws UncheckedIOException if a file cannot be read
+	 * @throws UncheckedIOException  if a file cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop
 	 */
-	private static String contentHash(Path directory) {
+	static String contentHash(Path directory, BooleanSupplier cancellation) {
 		try {
 			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			byte[] block = new byte[HASH_BLOCK];
 			for (Path file : checkpointFiles(directory)) {
-				try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
-					in.transferTo(OutputStream.nullOutputStream());
+				try (InputStream in = Files.newInputStream(file)) {
+					for (int read = 0; read >= 0; read = in.read(block)) {
+						if (cancellation.getAsBoolean()) {
+							throw new CancellationException("Hashing the checkpoint was cancelled");
+						}
+
+						digest.update(block, 0, read);
+					}
 				}
 			}
 

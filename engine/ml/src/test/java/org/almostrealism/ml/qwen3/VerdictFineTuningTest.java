@@ -334,7 +334,7 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			String base = captioner().caption(clip, 8);
 
 			same = captioner().overlay(zero);
-			Assert.assertEquals(CHECKPOINT_HASH, same.getCheckpointHash());
+			Assert.assertEquals(CHECKPOINT_HASH, same.getCheckpointHash(() -> true));
 			Assert.assertEquals("untrained adapters merge to the checkpoint's own weights",
 					base, same.caption(clip, 8));
 

@@ -118,6 +118,30 @@ public class InstructionDataset implements ConsoleFeatures {
 	/** The manifest member, and provenance key, of the version of the question template. */
 	public static final String TEMPLATE_VERSION = "template_version";
 
+	/** The manifest member of the format's name. */
+	public static final String FORMAT_MEMBER = "format";
+
+	/** The manifest member of the format's version. */
+	public static final String FORMAT_VERSION_MEMBER = "format_version";
+
+	/** The manifest member of the examples file's path. */
+	public static final String EXAMPLES = "examples";
+
+	/** The example member of the example's id. */
+	public static final String ID = "id";
+
+	/** The example member of the paths of the audio files. */
+	public static final String AUDIO = "audio";
+
+	/** The example member of the question. */
+	public static final String QUESTION = "question";
+
+	/** The example member of the answer. */
+	public static final String ANSWER = "answer";
+
+	/** The example member of the split, {@link #TRAIN} or {@link #HELD_OUT}. */
+	public static final String SPLIT = "split";
+
 	/** The split of the examples trained on. */
 	public static final String TRAIN = "train";
 
@@ -126,10 +150,10 @@ public class InstructionDataset implements ConsoleFeatures {
 
 	/** The members of the manifest. */
 	private static final Set<String> MANIFEST_MEMBERS =
-			Set.of("format", "format_version", DATASET_VERSION, TEMPLATE_VERSION, "examples");
+			Set.of(FORMAT_MEMBER, FORMAT_VERSION_MEMBER, DATASET_VERSION, TEMPLATE_VERSION, EXAMPLES);
 
 	/** The members of an example. */
-	private static final Set<String> EXAMPLE_MEMBERS = Set.of("id", "audio", "question", "answer", "split");
+	private static final Set<String> EXAMPLE_MEMBERS = Set.of(ID, AUDIO, QUESTION, ANSWER, SPLIT);
 
 	/** The folder. */
 	private final Path directory;
@@ -190,12 +214,12 @@ public class InstructionDataset implements ConsoleFeatures {
 		ObjectMapper json = new ObjectMapper();
 		JsonNode manifest = parse(json, Files.readString(manifestFile), MANIFEST);
 		requireMembers(manifest, MANIFEST_MEMBERS, MANIFEST);
-		String format = text(manifest, "format", MANIFEST);
+		String format = text(manifest, FORMAT_MEMBER, MANIFEST);
 		if (!FORMAT.equals(format)) {
 			throw new IllegalArgumentException(MANIFEST + ": format is \"" + format + "\", not \"" + FORMAT + "\"");
 		}
 
-		JsonNode version = manifest.get("format_version");
+		JsonNode version = manifest.get(FORMAT_VERSION_MEMBER);
 		if (!version.isInt() || version.intValue() != FORMAT_VERSION) {
 			throw new IllegalArgumentException(MANIFEST + ": format_version is " + version
 					+ "; this reader reads version " + FORMAT_VERSION);
@@ -203,7 +227,7 @@ public class InstructionDataset implements ConsoleFeatures {
 
 		this.datasetVersion = text(manifest, DATASET_VERSION, MANIFEST);
 		this.templateVersion = text(manifest, TEMPLATE_VERSION, MANIFEST);
-		String examplesName = text(manifest, "examples", MANIFEST);
+		String examplesName = text(manifest, EXAMPLES, MANIFEST);
 		Path examplesFile = inside(examplesName, MANIFEST + ": examples");
 		if (!Files.isRegularFile(examplesFile)) {
 			throw new IllegalArgumentException(MANIFEST + ": the examples file " + examplesName + " does not exist");
@@ -232,16 +256,16 @@ public class InstructionDataset implements ConsoleFeatures {
 
 			JsonNode example = parse(json, lines.get(i), where);
 			requireMembers(example, EXAMPLE_MEMBERS, where);
-			String id = text(example, "id", where);
+			String id = text(example, ID, where);
 			if (!ids.add(id)) throw new IllegalArgumentException(where + ": the id " + id + " is repeated");
 
-			String split = text(example, "split", where);
+			String split = text(example, SPLIT, where);
 			if (!TRAIN.equals(split) && !HELD_OUT.equals(split)) {
 				throw new IllegalArgumentException(where + ": split is \"" + split + "\", not \""
 						+ TRAIN + "\" or \"" + HELD_OUT + "\"");
 			}
 
-			JsonNode audio = example.get("audio");
+			JsonNode audio = example.get(AUDIO);
 			if (!audio.isArray() || audio.isEmpty() || audio.size() > SampleQuestion.MAX_SAMPLES) {
 				throw new IllegalArgumentException(where + ": audio must be an array of one to "
 						+ SampleQuestion.MAX_SAMPLES + " paths");
@@ -261,8 +285,8 @@ public class InstructionDataset implements ConsoleFeatures {
 				files.add(file.toFile());
 			}
 
-			read.add(new Entry(id, new SampleQuestion(text(example, "question", where), files),
-					text(example, "answer", where), HELD_OUT.equals(split)));
+			read.add(new Entry(id, new SampleQuestion(text(example, QUESTION, where), files),
+					text(example, ANSWER, where), HELD_OUT.equals(split)));
 		}
 
 		for (String split : List.of(TRAIN, HELD_OUT)) {

@@ -225,7 +225,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Sets what tells {@link #cache}, {@link #train} and {@link #score} to stop. It is asked
-	 * before each example (each sample, for training); once it answers {@code true}, the work
+	 * before each example (each sample, for training), and while {@link #save} or {@link #loadAdapter}
+	 * reads a checkpoint not hashed yet; once it answers {@code true}, the work
 	 * stops with a {@link CancellationException}. A cache being built is released; training
 	 * leaves the adapters with the updates of the examples trained so far, part way through an
 	 * epoch.
@@ -411,7 +412,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Writes the adapters as a {@link ModelBundle} of type {@link ModelBundle#TYPE_LORA_ADAPTER},
-	 * whose base model is the captioner's {@link Qwen3OmniCaptioner#getCheckpointHash() checkpoint
+	 * whose base model is the captioner's {@link Qwen3OmniCaptioner#getCheckpointHash checkpoint
 	 * hash} and whose configuration records the adapters' rank, scale and targets, the adapted
 	 * layers and the sequence length, together with the given provenance (such as the versions of
 	 * the dataset and of its question templates).
@@ -421,11 +422,13 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @param metrics    figures to record, such as the {@link InstructionEvaluation#toMetrics} of an
 	 *                   evaluation
 	 * @throws IOException if the file cannot be written
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for the
+	 *                               checkpoint's hashing, needed the first time, to stop
 	 */
 	public void save(Path file, Map<String, String> provenance, Map<String, Double> metrics) throws IOException {
 		AdapterConfig adapters = upper.getAdapterConfig();
 		ModelBundle.Builder bundle = ModelBundle.forAdapter(upper.getAdapterWeights(), adapters,
-						captioner.getCheckpointHash())
+						captioner.getCheckpointHash(cancellation))
 				.config(ADAPTED_LAYERS, String.valueOf(upper.getLastLayer() - upper.getFirstLayer()))
 				.config(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()))
 				.config(SEQ_LEN, String.valueOf(seqLen))
@@ -445,15 +448,20 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers or
 	 *                                  another rank
 	 * @throws IllegalArgumentException if its matrices do not match the adapters
+	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for the
+	 *                                  checkpoint's hashing, needed the first time, to stop
 	 */
 	public void loadAdapter(Path file) throws IOException {
 		ModelBundle bundle = ModelBundle.load(file);
 		try {
 			if (!bundle.isAdapterBundle()) {
 				throw new IOException(file + " holds a " + bundle.getModelType() + " bundle, not adapters");
-			} else if (!captioner.getCheckpointHash().equals(bundle.getBaseModelId())) {
+			}
+
+			String checkpoint = captioner.getCheckpointHash(cancellation);
+			if (!checkpoint.equals(bundle.getBaseModelId())) {
 				throw new BundleMismatchException("The adapters of " + file + " were trained on checkpoint "
-						+ bundle.getBaseModelId() + ", not " + captioner.getCheckpointHash());
+						+ bundle.getBaseModelId() + ", not " + checkpoint);
 			}
 
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
