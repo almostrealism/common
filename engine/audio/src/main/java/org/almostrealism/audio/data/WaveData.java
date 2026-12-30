@@ -830,9 +830,8 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		if (channels < sourceChannels) {
 			rows = audio.subset(shape(channels, copy), 0, 0);
 		} else if (channels > sourceChannels) {
-			CollectionProducer last = audio.subset(shape(1, copy), sourceChannels - 1, 0);
-			int extra = channels - sourceChannels;
-			rows = concat(0, audio, repeat(0, extra, last).reshape(extra, copy));
+			CollectionProducer last = audio.subset(shape(1, copy), sourceChannels - 1, 0).reshape(copy);
+			rows = concat(0, audio, repeatItems(shape(channels - sourceChannels, copy), last));
 		}
 
 		return pad(shape(channels, frames), rows, 0, 0);
