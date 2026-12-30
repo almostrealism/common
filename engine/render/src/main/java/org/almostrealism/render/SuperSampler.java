@@ -33,7 +33,6 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.DoubleStream;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -142,18 +141,30 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 	 * @return the evaluable of the bank of sample positions
 	 */
 	private Evaluable<PackedCollection> positions(int w, int h) {
-		double[] offsets = IntStream.range(0, w * h).boxed()
-				.flatMapToDouble(k -> DoubleStream.of((double) (k / h) / w, (double) (k % h) / h))
-				.toArray();
+		Producer<PackedCollection>[] offsets = IntStream.range(0, w * h)
+				.mapToObj(k -> offset(k / h, k % h).reshape(1, 2))
+				.toArray(Producer[]::new);
 		Producer<PackedCollection> pixel = Input.value(Pair.shape(), 0);
 		return (Evaluable<PackedCollection>) Process.optimized(
-				c(shape(w * h, 2), offsets).add(repeat(w * h, pixel))).get();
+				concat(shape(w * h, 2), offsets).add(repeat(w * h, pixel))).get();
+	}
+
+	/**
+	 * Returns the offset of the sample at {@code (i, j)} of {@link #samples} from the position
+	 * of its pixel. Both single-pixel and batch evaluation place their samples with it.
+	 *
+	 * @param i the horizontal index of the sample
+	 * @param j the vertical index of the sample
+	 * @return the producer of the sub-pixel offset
+	 */
+	private CollectionProducer offset(int i, int j) {
+		return c((double) i / samples.length, (double) j / samples[i].length);
 	}
 
 	/**
 	 * Averages the samples at one pixel position with {@code combine}. A sample that produces
-	 * no color contributes black, which is created for this evaluation. That and the sample
-	 * positions are destroyed after it.
+	 * no color contributes black: one zero-filled allocation, shared by every missing sample of
+	 * this evaluation. That and the sample positions are destroyed after it.
 	 *
 	 * @param ev        the evaluables of the samples
 	 * @param positions the evaluable from {@link #positions(int, int)} for every sample
@@ -167,6 +178,7 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 		PackedCollection samplePositions = positions.evaluate(pixel);
 		List<PackedCollection> scratch = new ArrayList<>(List.of(samplePositions));
 		List<PackedCollection> colors = new ArrayList<>();
+		PackedCollection black = null;
 
 		try {
 			for (int i = 0; i < ev.length; i++) {
@@ -175,8 +187,12 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 							new Pair(samplePositions, 2 * colors.size()));
 
 					if (result == null) {
-						result = new RGB(0.0, 0.0, 0.0);
-						scratch.add(result);
+						if (black == null) {
+							black = new PackedCollection(RGB.shape());
+							scratch.add(black);
+						}
+
+						result = black;
 					}
 
 					colors.add(result.range(RGB.shape()));
@@ -225,9 +241,7 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 				for (int j = 0; j < ev[i].length; j++) {
 					// Offset every sample pair by this kernel's sub-pixel position
 					Destroyable.runOnce(Process.optimized(a(cp(allSamples.traverse(1)),
-							cp(((PackedCollection) args[0]).traverse(1)).add(c(
-									(double) i / (double) ev.length,
-									(double) j / (double) ev[i].length)))).get());
+							cp(((PackedCollection) args[0]).traverse(1)).add(offset(i, j)))).get());
 
 					out[i][j] = RGB.bank(allSamples.getCount());
 					ev[i][j].into(out[i][j]).evaluate(allSamples);
