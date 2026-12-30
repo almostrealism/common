@@ -16,6 +16,7 @@
 
 package org.almostrealism.render.test;
 
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
@@ -61,6 +62,23 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 			assertEquals(0.5, result.toDouble(i), 1e-5);
 		}
 
+		Assert.assertEquals(4, releases.get());
+	}
+
+	/**
+	 * Releasing the evaluable that writes a batch into a bank of colors releases each sample once,
+	 * as releasing the sampler's own evaluable does.
+	 */
+	@Test(timeout = 60000)
+	public void batchEvaluableReleasesSamples() {
+		AtomicInteger releases = new AtomicInteger();
+		Producer<PackedCollection>[][] samples = new Producer[][] {
+				{ sample(releases, 0.2), sample(releases, 0.4) },
+				{ sample(releases, 0.6), sample(releases, 0.8) }
+		};
+
+		Evaluable<PackedCollection> batch = new SuperSampler(samples).get().into(RGB.bank(2));
+		Memoizing.releaseMemoized(batch);
 		Assert.assertEquals(4, releases.get());
 	}
 

@@ -157,9 +157,9 @@ public class CompositeEvaluableTest extends TestSuiteBase {
 		AtomicInteger releases = new AtomicInteger();
 		IllegalStateException first = new IllegalStateException("first");
 		IllegalArgumentException second = new IllegalArgumentException("second");
-		Memoizing failsFirst = () -> { releases.incrementAndGet(); throw first; };
+		Memoizing failsFirst = new ReleaseCountingEvaluable<>(args -> null, releases, first);
 		Memoizing succeeds = releases::incrementAndGet;
-		Memoizing failsSecond = () -> { releases.incrementAndGet(); throw second; };
+		Memoizing failsSecond = new ReleaseCountingEvaluable<>(args -> null, releases, second);
 
 		try {
 			Memoizing.releaseMemoized(Arrays.asList(failsFirst, succeeds, failsSecond));

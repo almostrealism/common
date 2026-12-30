@@ -33,6 +33,7 @@ import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -248,10 +249,8 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		List<PackedCollection> outputs = new ArrayList<>();
 		AtomicInteger evaluables = new AtomicInteger();
 		AtomicInteger releases = new AtomicInteger();
-		Memoizing failingRelease = () -> {
-			releases.incrementAndGet();
-			throw new IllegalArgumentException("Simulated release failure");
-		};
+		Memoizing failingRelease = new ReleaseCountingEvaluable<>(args -> null, releases,
+				new IllegalArgumentException("Simulated release failure"));
 
 		try {
 			factory.setEvaluator(new ProcessArgumentEvaluator() {
