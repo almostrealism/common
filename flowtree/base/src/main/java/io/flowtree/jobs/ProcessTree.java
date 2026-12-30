@@ -22,10 +22,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The process tree of a launched command: the root process and every
@@ -265,7 +268,7 @@ public final class ProcessTree implements ConsoleFeatures {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return !handle.isAlive();
-        } catch (Exception e) {
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
             return !handle.isAlive();
         }
     }

@@ -643,6 +643,24 @@ class CommitMessageBuilder {
     }
 
     /**
+     * Deletes a {@code commit.txt} left from an earlier session, so the message a
+     * session leaves is one it wrote itself. Callers that must keep an earlier
+     * message capture it first with {@link #captureCommitTxt(CodingAgentJob)}.
+     *
+     * @param job the orchestrator whose working directory holds {@code commit.txt}
+     */
+    static void deleteStaleCommitTxt(CodingAgentJob job) {
+        Path commitFile = job.resolveWorkingPath("commit.txt");
+        if (commitFile == null || !Files.exists(commitFile)) return;
+        try {
+            Files.delete(commitFile);
+            job.log("Removed stale commit.txt");
+        } catch (IOException e) {
+            job.warn("Failed to remove stale commit.txt: " + e.getMessage());
+        }
+    }
+
+    /**
      * Restores a captured {@code commit.txt} unconditionally, overwriting whatever a session wrote
      * in between. Used when a session must never own the commit message — the object-oriented
      * design review fixes code and records a verdict, but the message describes the job's work, not

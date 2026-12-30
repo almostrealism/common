@@ -167,6 +167,36 @@ public class CorrectionSessionTest extends TestSuiteBase {
         assertEquals("running the review session", job.execution().stage());
     }
 
+    /**
+     * Every agent session, not only a correction session, names its stage after
+     * the {@link io.flowtree.jobs.agent.Phase} its activity resolves to: a rule
+     * name is reported as its phase, and a primary session that throws leaves
+     * the stage naming the primary session.
+     */
+    @Test(timeout = 30000)
+    public void executionStageNamesThePhaseOfEverySession() {
+        job.execution().enter("running the job's work");
+        runner.failure = new IllegalStateException("maven session exploded");
+        try {
+            CorrectionSession.run(job, "undo it", "no-maven-dependency-changes");
+            fail("the runner's failure must propagate");
+        } catch (IllegalStateException expected) {
+            assertEquals("maven session exploded", expected.getMessage());
+        }
+        assertEquals("running the maven-dependency-protection session", job.execution().stage());
+
+        job.execution().enter("running the job's work");
+        job.setCurrentActivity(null);
+        runner.failure = new IllegalStateException("primary session exploded");
+        try {
+            job.executeSingleRun();
+            fail("the runner's failure must propagate");
+        } catch (IllegalStateException expected) {
+            assertEquals("primary session exploded", expected.getMessage());
+        }
+        assertEquals("running the primary session", job.execution().stage());
+    }
+
     /** A runner that records each session and can write a commit message or throw. */
     private final class ScriptedRunner implements AgentRunner {
 

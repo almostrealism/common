@@ -51,9 +51,9 @@ final class CorrectionSession {
     /**
      * Runs a correction session on {@code job} with the given prompt and
      * activity tag, restoring the job's prompt, activity, and (when
-     * appropriate) commit message afterward. While the session runs, the job's
-     * {@link JobRun} stage names it, so a failure that ends the job here is
-     * recorded as having ended it during this session.
+     * appropriate) commit message afterward. The activity is the session's one
+     * label: {@link CodingAgentJob#executeSingleRun()} derives the job's
+     * {@link JobRun} stage from it.
      *
      * @param job              the job whose agent session is being corrected
      * @param correctionPrompt the focused prompt for this session
@@ -69,13 +69,10 @@ final class CorrectionSession {
 
         boolean reviewing = "review".equals(activity) && job.getActiveReviewRule() != null;
         if (reviewing) job.getActiveReviewRule().captureBefore(job);
-        String previousStage = job.execution().enter("running the " + activity + " session");
         try {
             job.setPrompt(correctionPrompt);
             job.executeSingleRun();
             if (reviewing) job.getActiveReviewRule().recordOutcome(job);
-            // The stage is restored only when the session ended normally, so a failure names it.
-            job.execution().enter(previousStage);
         } finally {
             job.setPrompt(originalPrompt);
             job.setCurrentActivity(previousActivity);

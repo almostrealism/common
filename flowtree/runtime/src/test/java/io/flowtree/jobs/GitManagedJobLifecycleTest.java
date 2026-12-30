@@ -229,6 +229,56 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         assertEquals("The commit step never ran. The job ended while waiting to start.", reason);
     }
 
+    /**
+     * A job whose only change is a file the staging guardrails refuse is told
+     * that no changed file passed them, and which file was refused and why.
+     */
+    @Test(timeout = 120000)
+    public void guardrailRefusalIsTheCommitStepsAccount() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-guarded", work, true, (j, repo) -> {
+            repo.write("server.pem", "not a real key\n");
+            j.authored = true;
+        }));
+        job.run();
+
+        assertEquals(1, job.events.size());
+        String step = job.commitHandler().describeCommitStep();
+        assertTrue(step, step.startsWith("The commit step ran: none of the 1 changed files in "));
+        assertTrue(step, step.contains("passed the staging guardrails (server.pem (excluded pattern))"));
+        assertEquals(step, job.workOutcome().describeWhyNotCommitted());
+    }
+
+    /**
+     * A job whose work was committed gives the commit it made as the commit
+     * step's account, naming the same commit its completion reports.
+     */
+    @Test(timeout = 120000)
+    public void committedWorkIsTheCommitStepsAccount() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-committed", work, true, (j, repo) -> {
+            repo.write("work.txt", "committed work\n");
+            repo.write("commit.txt", "Do the work\n");
+            j.authored = true;
+        }));
+        job.run();
+
+        assertEquals(1, job.events.size());
+        String hash = job.commitHandler().getCommitHash();
+        assertTrue("a commit was made", hash != null && !hash.isEmpty());
+        assertEquals("The commit step ran: committed " + hash + " in " + work.dir() + ".",
+                job.commitHandler().describeCommitStep());
+    }
+
+    /**
+     * A commit step that was created but never completed in the primary
+     * repository says so, rather than claiming an account it does not have.
+     */
+    @Test(timeout = 30000)
+    public void unfinishedCommitStepSaysItDidNotFinish() {
+        LifecycleJob job = configure(new LifecycleJob("job-unfinished", work, true, (j, repo) -> { }));
+        assertEquals("The commit step began but did not finish in the primary repository.",
+                new GitCommitHandler(job).describeCommitStep());
+    }
+
     /** Points {@code job} at the working copy and a status URL whose posts it records. */
     private LifecycleJob configure(LifecycleJob job) {
         job.setWorkingDirectory(work.dir().toString());
