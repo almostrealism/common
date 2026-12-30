@@ -400,20 +400,21 @@ public class InstructionPromptBuilder {
         sb.append("## Earlier Work in Dependent Repositories\n");
         sb.append("The branch `").append(targetBranch).append("` already existed in the ");
         sb.append("following dependent repositories, from an earlier round of work, and carries ");
-        sb.append("commits that origin/").append(baseBranch).append(" does not have. The harness ");
-        sb.append("kept them and merged origin/").append(baseBranch).append(" in; they will be ");
+        sb.append("commits that the repository's base branch does not have. The harness ");
+        sb.append("kept them and merged the base branch in; they will be ");
         sb.append("published together with your work:\n");
         for (DependentLeftoverWork leftover : dependentLeftovers) {
-            sb.append("   - `").append(leftover.repoPath()).append("` (earlier pull request: ");
+            sb.append("   - `").append(leftover.repoPath()).append("` (base branch: `");
+            sb.append(leftover.remoteBase()).append("`; earlier pull request: ");
             sb.append(leftover.pullRequestState().toLowerCase()).append(")\n");
             for (String commit : leftover.commits()) {
                 sb.append("      - ").append(commit).append('\n');
             }
         }
-        sb.append("If origin/").append(baseBranch).append(" has since made the same change ");
+        sb.append("If the base branch has since made the same change ");
         sb.append("differently, or the earlier work no longer belongs, edit the affected files ");
-        sb.append("so they match origin/").append(baseBranch).append(" (for example with ");
-        sb.append("`git show origin/").append(baseBranch).append(":<path>`); do not reset, ");
+        sb.append("so they match the base branch (for example with ");
+        sb.append("`git show <base branch>:<path>`); do not reset, ");
         sb.append("rebase or rewrite the branch.\n\n");
     }
 
@@ -1053,14 +1054,15 @@ public class InstructionPromptBuilder {
                 sb.append("\n");
             }
             if (dependentConflicts) {
-                sb.append("A merge from origin/").append(baseBranch);
+                sb.append("A merge from the repository's base branch");
                 sb.append(" into the same-named branch is ").append(hasMergeConflicts ? "ALSO " : "");
                 sb.append("ALREADY IN PROGRESS in the ");
                 sb.append("following dependent repositories. Resolve each one in that ");
                 sb.append("repository's working directory; do NOT run `git merge` or ");
                 sb.append("`git merge --abort` there").append(hasMergeConflicts ? " either" : "").append(":\n");
                 for (DependentMergeConflict conflict : dependentMergeConflicts) {
-                    sb.append("   - `").append(conflict.repoPath()).append("`:\n");
+                    sb.append("   - `").append(conflict.repoPath()).append("` (merging `");
+                    sb.append(conflict.remoteBase()).append("`):\n");
                     for (String file : conflict.conflictFiles()) {
                         sb.append("      - `").append(file).append("`\n");
                     }

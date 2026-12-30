@@ -829,6 +829,67 @@ public class GitOperationsTest extends TestSuiteBase {
                 git.hasOriginRemote());
     }
 
+    /**
+     * The revision, ancestry and ref-existence queries answer from the
+     * repository's refs, and report an unknown name as absent rather than failing.
+     */
+    @Test(timeout = 30000)
+    public void revisionQueriesAnswerFromTheRepositorysRefs() throws Exception {
+        Path repo = initRepo();
+        GitOperations git = new GitOperations(repo.toString(), "test");
+        gitRun(repo, "commit", "-q", "--allow-empty", "-m", "first");
+        String first = requireGit(git, "rev-parse", "HEAD").trim();
+        gitRun(repo, "branch", "older");
+        gitRun(repo, "commit", "-q", "--allow-empty", "-m", "second");
+
+        Assert.assertEquals(first, git.revision("older"));
+        Assert.assertEquals("an unknown revision has no hash", "", git.revision("no-such-branch"));
+        assertTrue(git.isAncestor("older", "HEAD"));
+        assertTrue("a commit counts as its own ancestor", git.isAncestor("HEAD", "HEAD"));
+        assertFalse(git.isAncestor("HEAD", "older"));
+        assertTrue(git.refExists("refs/heads/older"));
+        assertFalse("only the fully qualified ref counts", git.refExists("older"));
+        assertFalse("an absent ref is an answer", git.refExists("refs/heads/no-such-branch"));
+        assertTrue(git.branchExists("older"));
+        assertFalse(git.branchExists("no-such-branch"));
+    }
+
+    /**
+     * The remote's default branch is read from {@code origin/HEAD}, by its
+     * remote-tracking name, and is absent when {@code origin/HEAD} is not set.
+     */
+    @Test(timeout = 30000)
+    public void originDefaultBranchFollowsOriginHead() throws Exception {
+        Path repo = initRepo();
+        GitOperations git = new GitOperations(repo.toString(), "test");
+        gitRun(repo, "commit", "-q", "--allow-empty", "-m", "first");
+        Assert.assertNull("no origin/HEAD is set", git.originDefaultBranch());
+
+        gitRun(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+        gitRun(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+        Assert.assertEquals("origin/trunk", git.originDefaultBranch());
+    }
+
+    /**
+     * A query git could not answer throws. Read as "no", it would let a caller
+     * reset or publish a branch on the strength of a failure.
+     */
+    @Test(timeout = 30000)
+    public void failedRevisionQueriesAreNotAnswers() throws Exception {
+        GitOperations git = new GitOperations(initRepo().toString(), "test");
+        Assert.assertThrows("an unknown revision", IOException.class,
+                () -> git.isAncestor("no-such-branch", "HEAD"));
+
+        Path plain = Files.createTempDirectory("not-a-repository");
+        try {
+            GitOperations outside = new GitOperations(plain.toString(), "test");
+            Assert.assertThrows(IOException.class, () -> outside.revision("HEAD"));
+            Assert.assertThrows(IOException.class, () -> outside.refExists("refs/heads/master"));
+        } finally {
+            Files.delete(plain);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -925,25 +986,25 @@ public class GitOperationsTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void repositorySlugNormalizesUrlForms() {
         Assert.assertEquals("almostrealism/common",
-                GitOperations.repositorySlug("git@github.com:almostrealism/common.git"));
+                new RepositoryUrl("git@github.com:almostrealism/common.git").getSlug());
         Assert.assertEquals("almostrealism/common",
-                GitOperations.repositorySlug("https://github.com/almostrealism/common.git"));
+                new RepositoryUrl("https://github.com/almostrealism/common.git").getSlug());
         Assert.assertEquals("almostrealism/common",
-                GitOperations.repositorySlug("https://github.com/almostrealism/common"));
+                new RepositoryUrl("https://github.com/almostrealism/common").getSlug());
         Assert.assertEquals("almostrealism/common",
-                GitOperations.repositorySlug("ssh://git@github.com/almostrealism/common.git"));
+                new RepositoryUrl("ssh://git@github.com/almostrealism/common.git").getSlug());
         Assert.assertEquals("almostrealism/common",
-                GitOperations.repositorySlug("  https://github.com/almostrealism/common/  "));
+                new RepositoryUrl("  https://github.com/almostrealism/common/  ").getSlug());
     }
 
     /** A URL that is not a repository URL has no slug. */
     @Test(timeout = 10000)
     public void repositorySlugRejectsUnrecognisedInput() {
-        Assert.assertNull(GitOperations.repositorySlug(null));
-        Assert.assertNull(GitOperations.repositorySlug(""));
-        Assert.assertNull(GitOperations.repositorySlug("   "));
-        Assert.assertNull(GitOperations.repositorySlug("not-a-url"));
-        Assert.assertNull(GitOperations.repositorySlug("https://github.com/almostrealism"));
+        Assert.assertNull(new RepositoryUrl(null).getSlug());
+        Assert.assertNull(new RepositoryUrl("").getSlug());
+        Assert.assertNull(new RepositoryUrl("   ").getSlug());
+        Assert.assertNull(new RepositoryUrl("not-a-url").getSlug());
+        Assert.assertNull(new RepositoryUrl("https://github.com/almostrealism").getSlug());
     }
 
     /**
@@ -955,19 +1016,19 @@ public class GitOperationsTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void repositoryHostExtractsHostForRecognisedForms() {
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("git@github.com:almostrealism/common.git"));
+                new RepositoryUrl("git@github.com:almostrealism/common.git").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("https://github.com/almostrealism/common.git"));
+                new RepositoryUrl("https://github.com/almostrealism/common.git").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("https://github.com/almostrealism/common"));
+                new RepositoryUrl("https://github.com/almostrealism/common").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("ssh://git@github.com/almostrealism/common.git"));
+                new RepositoryUrl("ssh://git@github.com/almostrealism/common.git").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("  https://github.com/almostrealism/common/  "));
+                new RepositoryUrl("  https://github.com/almostrealism/common/  ").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("https://x-access-token:secret@github.com/almostrealism/common.git"));
+                new RepositoryUrl("https://x-access-token:secret@github.com/almostrealism/common.git").getHost());
         Assert.assertEquals("gitlab.com",
-                GitOperations.repositoryHost("https://gitlab.com/acme/repo.git"));
+                new RepositoryUrl("https://gitlab.com/acme/repo.git").getHost());
     }
 
     /**
@@ -978,11 +1039,11 @@ public class GitOperationsTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void repositoryHostExcludesPort() {
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("https://github.com:443/almostrealism/common.git"));
+                new RepositoryUrl("https://github.com:443/almostrealism/common.git").getHost());
         Assert.assertEquals("github.com",
-                GitOperations.repositoryHost("ssh://git@github.com:22/almostrealism/common.git"));
+                new RepositoryUrl("ssh://git@github.com:22/almostrealism/common.git").getHost());
         Assert.assertEquals("github.com.evil.example",
-                GitOperations.repositoryHost("https://github.com.evil.example/almostrealism/common.git"));
+                new RepositoryUrl("https://github.com.evil.example/almostrealism/common.git").getHost());
     }
 
     /**
@@ -995,49 +1056,49 @@ public class GitOperationsTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void repositoryHostCapturesBracketedIpv6Authority() {
         Assert.assertEquals("[2001:db8::1]",
-                GitOperations.repositoryHost("https://[2001:db8::1]/owner/repo.git"));
+                new RepositoryUrl("https://[2001:db8::1]/owner/repo.git").getHost());
         Assert.assertEquals("[2001:db8::1]",
-                GitOperations.repositoryHost("https://[2001:db8::1]:443/owner/repo.git"));
+                new RepositoryUrl("https://[2001:db8::1]:443/owner/repo.git").getHost());
 
         // The host guard and the slug must not disagree about whether a URL is a repository.
-        Assert.assertNotNull(GitOperations.repositoryHost("https://[2001:db8::1]/owner/repo.git"));
-        Assert.assertNotNull(GitOperations.repositorySlug("https://[2001:db8::1]/owner/repo.git"));
+        Assert.assertNotNull(new RepositoryUrl("https://[2001:db8::1]/owner/repo.git").getHost());
+        Assert.assertNotNull(new RepositoryUrl("https://[2001:db8::1]/owner/repo.git").getSlug());
     }
 
     /** A URL that is not a repository URL has no host. */
     @Test(timeout = 10000)
     public void repositoryHostRejectsUnrecognisedInput() {
-        Assert.assertNull(GitOperations.repositoryHost(null));
-        Assert.assertNull(GitOperations.repositoryHost(""));
-        Assert.assertNull(GitOperations.repositoryHost("   "));
-        Assert.assertNull(GitOperations.repositoryHost("not-a-url"));
-        Assert.assertNull(GitOperations.repositoryHost("https://github.com/almostrealism"));
+        Assert.assertNull(new RepositoryUrl(null).getHost());
+        Assert.assertNull(new RepositoryUrl("").getHost());
+        Assert.assertNull(new RepositoryUrl("   ").getHost());
+        Assert.assertNull(new RepositoryUrl("not-a-url").getHost());
+        Assert.assertNull(new RepositoryUrl("https://github.com/almostrealism").getHost());
     }
 
     /** Equivalent forms of one repository are the same repository. */
     @Test(timeout = 10000)
     public void sameRepositoryAcrossUrlForms() {
-        assertTrue(GitOperations.isSameRepository(
-                "git@github.com:almostrealism/common.git",
-                "https://github.com/almostrealism/common"));
-        assertTrue(GitOperations.isSameRepository(
-                "https://github.com/AlmostRealism/Common.git",
-                "git@github.com:almostrealism/common"));
+        assertTrue(new RepositoryUrl(
+                "git@github.com:almostrealism/common.git").isSameRepository(
+                new RepositoryUrl("https://github.com/almostrealism/common")));
+        assertTrue(new RepositoryUrl(
+                "https://github.com/AlmostRealism/Common.git").isSameRepository(
+                new RepositoryUrl("git@github.com:almostrealism/common")));
     }
 
     /** Different repositories, absent URLs, and unparseable URLs do not match. */
     @Test(timeout = 10000)
     public void differentRepositoriesDoNotMatch() {
-        assertFalse(GitOperations.isSameRepository(
-                "git@github.com:almostrealism/common.git",
-                "git@github.com:almostrealism/other.git"));
-        assertFalse(GitOperations.isSameRepository(
-                null, "git@github.com:almostrealism/common.git"));
-        assertFalse(GitOperations.isSameRepository(
-                "git@github.com:almostrealism/common.git", null));
-        assertFalse(GitOperations.isSameRepository("not-a-url", "also-not-a-url"));
+        assertFalse(new RepositoryUrl(
+                "git@github.com:almostrealism/common.git").isSameRepository(
+                new RepositoryUrl("git@github.com:almostrealism/other.git")));
+        assertFalse(new RepositoryUrl(null).isSameRepository(
+                new RepositoryUrl("git@github.com:almostrealism/common.git")));
+        assertFalse(new RepositoryUrl("git@github.com:almostrealism/common.git").isSameRepository(
+                new RepositoryUrl(null)));
+        assertFalse(new RepositoryUrl("not-a-url").isSameRepository(new RepositoryUrl("also-not-a-url")));
         assertTrue("An unparseable URL still matches itself",
-                GitOperations.isSameRepository("not-a-url", "not-a-url"));
+                new RepositoryUrl("not-a-url").isSameRepository(new RepositoryUrl("not-a-url")));
     }
 
     /** A step that succeeds on the first attempt runs exactly once and returns 0. */
