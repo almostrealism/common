@@ -24,9 +24,12 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.midi.MidiNotes;
+import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.studio.persistence.AudioLayerGroupLibrary;
+import org.almostrealism.studio.persistence.AudioLayerPitch;
 import org.almostrealism.studio.persistence.ProtobufLayerGroupStore;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.util.TestSuiteBase;
@@ -755,6 +758,40 @@ public class AudioLayerGroupLibraryTest extends TestSuiteBase {
 			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "A#3", 233.1));
 
 			assertEveryLibraryFileClaimed(ctx, 2);
+		} finally {
+			ctx.close();
+		}
+	}
+
+	/**
+	 * A captured sample's pitch is found by its file however the file is named, since the
+	 * lookup goes by canonical path; a file nothing was captured to, and no file, have none.
+	 */
+	@Test(timeout = 180000)
+	public void capturedPitchIsFoundHoweverTheFileIsNamed() throws Exception {
+		Ctx ctx = new Ctx(true);
+
+		try {
+			ctx.rescan();
+			saveCapture(ctx, captureSources("Synth", "C3", 130.8, "A#3", 233.1));
+
+			File low = libraryRoot.resolve("Synth C3.wav").toFile();
+			File high = libraryRoot.resolve("Synth A#3.wav").toFile();
+			KeyPosition<?> c3 = AudioLayerPitch.midiToKeyPosition(MidiNotes.parseNoteName("C3").getAsInt());
+			KeyPosition<?> aSharp3 = AudioLayerPitch.midiToKeyPosition(MidiNotes.parseNoteName("A#3").getAsInt());
+
+			Assert.assertEquals(c3, ctx.coordinator.capturedPitch(low));
+			Assert.assertEquals(aSharp3, ctx.coordinator.capturedPitch(high));
+
+			File indirect = new File(new File(libraryRoot.toFile(), "."), "Synth C3.wav");
+			Assert.assertNotEquals("The two names must differ for this to test anything", low, indirect);
+			Assert.assertEquals(c3, ctx.coordinator.capturedPitch(indirect));
+
+			Path link = Files.createSymbolicLink(stagingDir.resolve("link.wav"), low.toPath());
+			Assert.assertEquals(c3, ctx.coordinator.capturedPitch(link.toFile()));
+
+			Assert.assertNull(ctx.coordinator.capturedPitch(libraryRoot.resolve("Other C3.wav").toFile()));
+			Assert.assertNull(ctx.coordinator.capturedPitch(null));
 		} finally {
 			ctx.close();
 		}
