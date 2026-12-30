@@ -178,6 +178,52 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * Evaluables resolved ahead of the first invocation are used by it rather than obtained
+	 * again, and {@link ProcessDetailsFactory#reset()} discards them along with the prepared
+	 * snapshot, so the invocation after a reset obtains every one of them again.
+	 */
+	@Test(timeout = 120000)
+	public void resetDiscardsResolvedEvaluables() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		AtomicInteger lookups = new AtomicInteger();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					lookups.incrementAndGet();
+					return original.getEvaluable(argument);
+				}
+			});
+
+			factory.prepareEvaluables();
+			int resolved = lookups.get();
+			assertTrue("the operation resolves no argument through its evaluator", resolved > 0);
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertEquals(resolved, lookups.get());
+
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			assertTrue("the evaluables were not obtained again after the reset", lookups.get() > resolved);
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
 	 * Constructing from the prepared snapshot after its constant values were released, as a
 	 * single evaluation of a shared operation releases them, evaluates the constants again
 	 * and binds the output the snapshot was prepared for, rather than binding the released
