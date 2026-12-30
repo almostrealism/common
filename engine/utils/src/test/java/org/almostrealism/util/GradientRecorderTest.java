@@ -136,6 +136,27 @@ public class GradientRecorderTest extends TestSuiteBase implements ModelTestFeat
 		Assert.assertFalse(weight.isDestroyed());
 	}
 
+	/**
+	 * A caller's list that already holds a collection does not shift the names onto the wrong
+	 * gradients, and destroying the recorder releases only the gradients it allocated.
+	 */
+	@Test(timeout = 60000)
+	public void ignoresWhatTheCallersListAlreadyHolds() {
+		PackedCollection existing = PackedCollection.of(9.0, 9.0);
+		List<PackedCollection> recorded = new ArrayList<>(List.of(existing));
+		GradientRecorder recorder = gradientRecorder(recorded);
+		recorder.apply("w", p(new PackedCollection(shape(2))), p(PackedCollection.of(1.0, -1.0))).get().run();
+
+		Assert.assertEquals(2, recorded.size());
+		Assert.assertEquals(List.of("w"), recorder.getNames());
+		Assert.assertArrayEquals(new double[] {1.0, -1.0}, recorder.gradientOf("w"), 1e-6);
+		Assert.assertArrayEquals(new double[] {1.0, -1.0}, recorder.gradientOfSize(2), 1e-6);
+
+		recorder.destroy();
+		Assert.assertTrue(recorded.get(1).isDestroyed());
+		Assert.assertFalse(existing.isDestroyed());
+	}
+
 	/** A gradient within the relative tolerance of a non-trivial estimate passes. */
 	@Test(timeout = 60000)
 	public void acceptsAMatchingGradient() {

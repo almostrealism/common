@@ -539,22 +539,24 @@ public class RegistrationGateTest extends TestSuiteBase {
     }
 
     /**
-     * A dependent-repo candidate whose primary repository has no open pull
-     * request on the branch does not cover it, so the gated call is not
-     * answered with it and goes through the gate as a new registration.
+     * A dependent-repo owner whose primary repository has no open pull request
+     * on the branch still owns it — its jobs commit to the branch either way —
+     * so the gated call is answered with that owner before the gate: no token
+     * is issued, nothing is created, and the reuse is recorded as EXISTING.
      */
     @Test(timeout = 10000)
-    public void uncoveredDependentRepoCandidateStillGoesThroughTheGate() {
-        coveringDownstream("feature/audio-codec");
+    public void dependentRepoOwnerWithoutOpenPullRequestIsReusedBeforeTheGate() {
+        Workstream downstream = coveringDownstream("feature/audio-codec");
 
         WorkstreamRegistrationHandler.Registration result = handler(msg -> { }, (repo, branch) -> List.of())
                 .register(body("feature/audio-codec", JUSTIFICATION, null, null), "feature/audio-codec");
 
-        assertNull(result.workstream());
-        assertEquals(Response.Status.CONFLICT, result.failure().getStatus());
-        assertEquals("confirmation-required", json(result.failure()).path("refusal").asText());
-        assertTrue(ledger.entries(Kind.EXISTING).isEmpty());
-        assertEquals(1, ledger.entries(Kind.ATTEMPT).size());
+        assertNull(result.failure());
+        assertTrue(result.matchedAsDependentRepo());
+        assertEquals(downstream.getWorkstreamId(), result.workstream().getWorkstreamId());
+        assertEquals(1, notifier.getWorkstreams().size());
+        assertEquals(1, ledger.entries(Kind.EXISTING).size());
+        assertTrue(ledger.entries(Kind.ATTEMPT).isEmpty());
     }
 
     /** A statement long enough to confirm when no workstream was listed. */

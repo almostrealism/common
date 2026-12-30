@@ -101,7 +101,8 @@ public class MemoryRegionList {
 	 * the tree touches. It did not when the operation walked is not a {@link Process}, or a node
 	 * of its tree reports {@link Process#getDestinations() destinations} that are not
 	 * {@link ProcessCollection#isComplete() complete} (a
-	 * {@link MemoryDataCopy} of raw suppliers, for example, or a producer that closes over a
+	 * copy between raw suppliers, whose operands are
+	 * {@link org.almostrealism.hardware.DynamicProducerForMemoryData}, for example, or a producer that closes over a
 	 * collection) or has a missing child: such a node may read or write memory that is not in
 	 * this list. A provider of
 	 * {@link MemoryData} is not descended into, so it is exposed by its own region.

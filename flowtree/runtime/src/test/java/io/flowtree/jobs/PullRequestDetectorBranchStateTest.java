@@ -80,6 +80,18 @@ public class PullRequestDetectorBranchStateTest extends TestSuiteBase {
                 detector.classifyBranchState(body));
     }
 
+    /**
+     * A listing sorted by last update may put an older pull request first (a
+     * comment on it moves it up); the newest is still the one that decides.
+     */
+    @Test(timeout = 30000)
+    public void newestIsTheHighestNumberWhateverTheOrder() {
+        String body = "[{\"number\":7,\"state\":\"closed\",\"merged_at\":null},"
+                + "{\"number\":9,\"state\":\"closed\",\"merged_at\":\"2026-11-20T00:00:00Z\"}]";
+        Assert.assertEquals(PullRequestDetector.BranchPullRequestState.MERGED,
+                detector.classifyBranchState(body));
+    }
+
     /** A body that does not parse as JSON is reported as UNKNOWN, not misclassified. */
     @Test(timeout = 30000)
     public void unparseableBodyIsUnknown() {

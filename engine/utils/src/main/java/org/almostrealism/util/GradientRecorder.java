@@ -25,8 +25,8 @@ import org.almostrealism.layers.ParameterUpdate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * A {@link ParameterUpdate} that leaves every weight unchanged and instead records the gradient it
@@ -55,11 +55,14 @@ import java.util.stream.IntStream;
  */
 public class GradientRecorder implements ParameterUpdate<PackedCollection>, CodeFeatures, Destroyable {
 
-	/** The recorded gradients, one per weight, in the order the model wired their updates. */
-	private final List<PackedCollection> gradients;
+	/**
+	 * The gradients this recorder allocated, one per weight in the order the model wired their
+	 * updates, each with the name the weight was wired with.
+	 */
+	private final List<Map.Entry<String, PackedCollection>> recorded;
 
-	/** The name each weight was wired with, in the order of {@link #gradients}. */
-	private final List<String> names;
+	/** The caller's list that each allocated gradient is also added to. */
+	private final List<PackedCollection> sink;
 
 	/** Creates a recorder that holds the gradients it records itself. */
 	public GradientRecorder() {
@@ -72,11 +75,14 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 * that list in the order the model wired the weights; it is not public, so that a new caller holds
 	 * no alias to the recorded gradients and asks {@link #gradientOfSize} for them instead.
 	 *
+	 * <p>Lookups by size or name, and {@link #destroy()}, use only the gradients this recorder
+	 * allocated, whatever else the list holds.</p>
+	 *
 	 * @param gradients the list receiving one gradient collection per weight
 	 */
 	GradientRecorder(List<PackedCollection> gradients) {
-		this.gradients = gradients;
-		this.names = new ArrayList<>();
+		this.recorded = new ArrayList<>();
+		this.sink = gradients;
 	}
 
 	/**
@@ -92,8 +98,8 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	public Supplier<Runnable> apply(String name, Producer<PackedCollection> weights,
 									Producer<PackedCollection> gradient) {
 		PackedCollection buffer = new PackedCollection(shape(weights));
-		gradients.add(buffer);
-		names.add(name);
+		recorded.add(Map.entry(name, buffer));
+		sink.add(buffer);
 		return a(name + " (recorded gradient)", p(buffer.each()),
 				c(gradient).reshape(buffer.getShape()).each());
 	}
@@ -109,7 +115,8 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 * @throws AssertionError unless exactly one recorded gradient has {@code size} values
 	 */
 	public double[] gradientOfSize(int size) {
-		return only("weight of " + size + " values", gradients.stream()
+		return only("weight of " + size + " values", recorded.stream()
+				.map(Map.Entry::getValue)
 				.filter(gradient -> gradient.getShape().getTotalSize() == size)
 				.toList());
 	}
@@ -123,9 +130,9 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 * @throws AssertionError unless exactly one weight was wired with {@code name}
 	 */
 	public double[] gradientOf(String name) {
-		return only("weight named " + name, IntStream.range(0, names.size())
-				.filter(i -> names.get(i).equals(name))
-				.mapToObj(gradients::get)
+		return only("weight named " + name, recorded.stream()
+				.filter(entry -> entry.getKey().equals(name))
+				.map(Map.Entry::getValue)
 				.toList());
 	}
 
@@ -134,7 +141,7 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	 *
 	 * @return the names, which a caller cannot modify
 	 */
-	public List<String> getNames() { return List.copyOf(names); }
+	public List<String> getNames() { return recorded.stream().map(Map.Entry::getKey).toList(); }
 
 	/**
 	 * Returns the values of the only gradient that matches a description.
@@ -156,11 +163,11 @@ public class GradientRecorder implements ParameterUpdate<PackedCollection>, Code
 	}
 
 	/**
-	 * Releases the recorded gradients. The model that was wired with this recorder must not run
-	 * another backward pass.
+	 * Releases the gradients this recorder allocated. The model that was wired with this
+	 * recorder must not run another backward pass.
 	 */
 	@Override
 	public void destroy() {
-		Try.runAll(gradients.stream().map(gradient -> (Runnable) gradient::destroy).toList());
+		Try.runAll(recorded.stream().map(entry -> (Runnable) entry.getValue()::destroy).toList());
 	}
 }

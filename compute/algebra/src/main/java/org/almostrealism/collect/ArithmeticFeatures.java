@@ -135,12 +135,12 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		if (operands.stream().allMatch(o -> Algebraic.getConstant(o).isPresent())) {
 			double value = operands.stream().mapToDouble(o -> Algebraic.getConstant(o).getAsDouble()).sum();
 
-			return CollectionFeatures.getInstance().compute((shape, args) -> new SingleConstantComputation(shape, value),
+			return compute((shape, args) -> new SingleConstantComputation(shape, value),
 					args -> String.join(" + ", CollectionFeatures.getInstance().applyParentheses(args)),
 					operands.toArray(new Producer[0]));
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) -> {
+		return compute((shape, args) -> {
 					Producer[] p = args.stream().filter(Predicate.not(Algebraic::isZero)).toArray(Producer[]::new);
 
 					if (p.length == 0) {
@@ -329,7 +329,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} that generates the element-wise product
 	 */
 	default CollectionProducer product(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute((shape, args) -> {
+		return compute((shape, args) -> {
 					if (args.stream().anyMatch(Algebraic::isZero)) {
 						// Mathematical optimization: anything * 0 = 0
 						// Returns CollectionZerosComputation to avoid unnecessary computation
@@ -418,7 +418,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			return zeros(outputShape(a, b));
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionQuotientComputation(shape, args.get(0), args.get(1)),
 				args -> String.join(" / ", CollectionFeatures.getInstance().applyParentheses(args)), a, b);
 	}
@@ -541,7 +541,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			console.warn("Computing power of constants");
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionExponentComputation(shape, args.get(0), args.get(1)),
 				args -> CollectionFeatures.getInstance().applyParentheses(args.get(0)) + " ^ " + CollectionFeatures.getInstance().applyParentheses(args.get(1)),
 				base, exp);

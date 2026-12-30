@@ -2,7 +2,8 @@
 
 Loaded by file location (the script's name has a hyphen). ``dispatch`` takes an
 injected GitHub reader and controller client, so each guard — fork, draft,
-not-dirty, mergeable-unknown, same-SHA dedupe, remediation cap, dependent-repo,
+not-dirty, mergeable-unknown, same-SHA dedupe, remediation cap, a companion
+branch worked through its owner,
 in-flight, submit failure — and the one happy path are driven with
 recorded-shaped payloads and fakes, with no network.
 """
@@ -91,6 +92,7 @@ class FakeController:
         self._idle = idle
         self._submit_ok = submit_ok
         self.submitted = []
+        self.idle_checked = []
 
     def accepts_automated(self):
         return self._accepts
@@ -102,6 +104,7 @@ class FakeController:
         return (self._workstream_id, self._matched_dependent)
 
     def idle(self, workstream_id):
+        self.idle_checked.append(workstream_id)
         return self._idle
 
     def submit(self, branch, head_sha):
@@ -214,10 +217,34 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual("remediation-cap", reasons(summary)["capped"])
 
     def test_a_dependent_repo_workstream_is_skipped(self):
+        # A companion branch whose owner the controller does not name is
+        # skipped: nothing is dispatched when the owner cannot be determined.
         github = FakeGitHub([pr(branch="dep")], details={1: detail()})
-        controller = FakeController(matched_dependent=True)
+        controller = FakeController(workstream_id=None, matched_dependent=True)
         summary = run(github, controller)
-        self.assertEqual("dependent-repo", reasons(summary)["dep"])
+        self.assertEqual("register-failed", reasons(summary)["dep"])
+        self.assertEqual([], controller.submitted)
+
+    def test_a_companion_branch_is_worked_through_its_owner(self):
+        # A companion branch is dispatched (the controller routes the job to
+        # the owning workstream), after an in-flight check made on the owner.
+        github = FakeGitHub([pr(branch="dep", sha="s")],
+                            details={1: detail(sha="s")})
+        controller = FakeController(workstream_id="ws-owner",
+                                    matched_dependent=True)
+        summary = run(github, controller)
+        self.assertEqual(["dep"], summary["dispatched"])
+        self.assertEqual(["ws-owner"], controller.idle_checked)
+        self.assertEqual([("dep", "s")], controller.submitted)
+
+    def test_a_companion_branch_whose_owner_is_busy_is_skipped(self):
+        # The one-job-in-flight rule applies on the owning workstream.
+        github = FakeGitHub([pr(branch="dep")], details={1: detail()})
+        controller = FakeController(workstream_id="ws-owner",
+                                    matched_dependent=True, idle=False)
+        summary = run(github, controller)
+        self.assertEqual("in-flight", reasons(summary)["dep"])
+        self.assertEqual(["ws-owner"], controller.idle_checked)
         self.assertEqual([], controller.submitted)
 
     def test_registered_only_dispatches_a_registered_branch(self):

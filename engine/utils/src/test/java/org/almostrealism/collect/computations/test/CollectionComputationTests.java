@@ -414,6 +414,22 @@ public class CollectionComputationTests extends TestSuiteBase {
 		}
 	}
 
+	/** A single input that already has the output shape is its own concatenation. */
+	@Test(timeout = 30000)
+	public void concatOfOneInputIsTheInput() {
+		PackedCollection a = new PackedCollection(shape(2, 3)).randnFill();
+		PackedCollection output = concat(shape(2, 3), cp(a)).evaluate();
+		Assert.assertArrayEquals(new int[] { 2, 3 }, output.getShape().extent());
+		Assert.assertArrayEquals(a.toArray(), output.toArray(), 0.0);
+	}
+
+	/** Several inputs that each already have the output shape cannot be concatenated into it. */
+	@Test(timeout = 30000)
+	public void concatOfSeveralFullInputsIsRejected() {
+		PackedCollection a = new PackedCollection(shape(2, 3)).randnFill();
+		Assert.assertThrows(IllegalArgumentException.class, () -> concat(shape(2, 3), cp(a), cp(a)));
+	}
+
 	/**
 	 * Tests concatenation of multiplied collections.
 	 */

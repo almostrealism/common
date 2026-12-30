@@ -37,7 +37,6 @@ import org.almostrealism.hardware.computations.DelegatedProducer;
 import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.ExecutionStep;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -45,6 +44,7 @@ import org.junit.Test;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * Tests {@link OperationList#getExecutionSteps()}: the units a list runs one after another,
@@ -239,24 +239,25 @@ public class ExecutionStepTest extends TestSuiteBase {
 	 * A copy reports its target as overwritten only when the target is a provider, or a reshape
 	 * of one with no ordering, and the copy covers all of its memory. A computed target exposes
 	 * the provider beneath it but evaluates to other memory, a repeated view writes some elements
-	 * twice and others never, and a shorter copy leaves the tail untouched, so none of them is
-	 * reported.
+	 * twice and others never, and a copy into the leading part of the target leaves the tail
+	 * untouched, so none of them is reported.
 	 */
 	@Test(timeout = 60000)
 	public void copyOverwritesOnlyAWholeProvider() {
 		PackedCollection src = new PackedCollection(8);
 		PackedCollection dst = new PackedCollection(8);
 
-		Assert.assertEquals(1, new MemoryDataCopy("direct", p(src), p(dst), 8).getDestinations().size());
-		Assert.assertEquals(1, new MemoryDataCopy("reshaped", p(src),
-				reshape(shape(2, 4), p(dst)), 8).getDestinations().size());
-		Assert.assertTrue(new MemoryDataCopy("computed", p(src),
-				cp(dst).add(1.0), 8).getDestinations().isEmpty());
-		Assert.assertTrue(new MemoryDataCopy("repeated", p(src),
-				repeat(2, subset(shape(4), p(dst), 0)), 8).getDestinations().isEmpty());
-		Assert.assertTrue(new MemoryDataCopy("short", p(src), p(dst), 4).getDestinations().isEmpty());
+		Assert.assertEquals(1, destinationsOf(copy("direct", p(src), p(dst), 8)).size());
+		Assert.assertEquals(1, destinationsOf(copy("reshaped", p(src),
+				reshape(shape(2, 4), p(dst)), 8)).size());
+		Assert.assertTrue(destinationsOf(copy("computed", p(src),
+				cp(dst).add(1.0), 8)).isEmpty());
+		Assert.assertTrue(destinationsOf(copy("repeated", p(src),
+				repeat(2, subset(shape(4), p(dst), 0)), 8)).isEmpty());
+		Assert.assertTrue(destinationsOf(copy("short", subset(shape(4), p(src), 0),
+				subset(shape(4), p(dst), 0), 4)).isEmpty());
 
-		ExecutionStep computed = new ExecutionStep(new MemoryDataCopy("computed", p(src), cp(dst).add(1.0), 8));
+		ExecutionStep computed = new ExecutionStep(copy("computed", p(src), cp(dst).add(1.0), 8));
 		Assert.assertTrue(computed.getWritten().getRegions().isEmpty());
 		Assert.assertFalse(computed.isOverwrittenBeforeRead(dst));
 	}
@@ -449,30 +450,51 @@ public class ExecutionStepTest extends TestSuiteBase {
 
 	/**
 	 * A copy reads its source and writes its target, so it exposes what it touches only when both
-	 * are processes. A source produced by a producer that is not a process is absent from the
-	 * copy's children; the copy then reports incomplete destinations, and a step over it is not resolvable,
-	 * even though its target is visible.
+	 * are processes. A source or target produced by a producer that is not a process is a child of
+	 * the copy that reports incomplete destinations, so a step over the copy is not resolvable,
+	 * even though the other operand is visible. The same holds for a copy between suppliers, whose
+	 * operands are opaque too.
 	 */
 	@Test(timeout = 60000)
 	public void copyWithOpaqueOperandIsIncomplete() {
 		PackedCollection src = new PackedCollection(8);
 		PackedCollection dst = new PackedCollection(8);
 
-		MemoryDataCopy visible = new MemoryDataCopy("visible", p(src), p(dst), 8);
+		Assignment<?> visible = (Assignment<?>) copy("visible", p(src), p(dst), 8);
 		Assert.assertTrue(visible.getDestinations().isComplete());
 		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
 
 		Producer<PackedCollection> closure = () -> args -> src;
-		MemoryDataCopy opaqueSource = new MemoryDataCopy("opaqueSource", closure, p(dst), 8);
-		Assert.assertEquals(1, opaqueSource.getChildren().size());
-		Assert.assertFalse(opaqueSource.getDestinations().isComplete());
+		Assignment<?> opaqueSource = (Assignment<?>) copy("opaqueSource", closure, p(dst), 8);
+		Assert.assertEquals(2, opaqueSource.getChildren().size());
+		Assert.assertTrue(hasIncompleteChild(opaqueSource));
 		Assert.assertFalse(new ExecutionStep(opaqueSource).isResolvable());
 
-		MemoryDataCopy opaqueTarget = new MemoryDataCopy("opaqueTarget", p(src), closure, 8);
-		Assert.assertFalse(opaqueTarget.getDestinations().isComplete());
+		Assignment<?> opaqueTarget = (Assignment<?>) copy("opaqueTarget", p(src), closure, 8);
+		Assert.assertTrue(hasIncompleteChild(opaqueTarget));
 		Assert.assertFalse(new ExecutionStep(opaqueTarget).isResolvable());
 
-		Assert.assertFalse(new MemoryDataCopy("fixed", src, dst).getDestinations().isComplete());
+		Assert.assertFalse(new ExecutionStep(copy("fixed", () -> src, () -> dst, 8)).isResolvable());
+	}
+
+	/**
+	 * Returns the destinations of the given copy, which is a {@link Process}.
+	 *
+	 * @param copy a copy made by {@code copy(...)}
+	 * @return the destinations the copy reports
+	 */
+	private static ProcessCollection destinationsOf(Supplier<Runnable> copy) {
+		return ((Process<?, ?>) copy).getDestinations();
+	}
+
+	/**
+	 * Returns whether a child of the given process reports incomplete destinations.
+	 *
+	 * @param process the process whose children are inspected
+	 * @return true when a child hides memory a walk of the tree cannot find
+	 */
+	private static boolean hasIncompleteChild(Process<?, ?> process) {
+		return process.getChildren().stream().anyMatch(c -> !c.getDestinations().isComplete());
 	}
 
 	/**
