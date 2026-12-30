@@ -26,7 +26,6 @@ import org.almostrealism.io.SystemUtils;
 
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * A feature interface providing convenient factory methods and utilities for hardware-accelerated
@@ -180,22 +179,20 @@ public interface HardwareFeatures extends MemoryDataFeatures, ConsoleFeatures {
 	/**
 	 * Creates a looping operation that executes the given computation the specified number of times.
 	 *
-	 * <p>If the computation is a non-compilable {@link OperationList}, wraps it in a Java-level
-	 * loop. Otherwise creates a compiled {@link Loop}.</p>
+	 * <p>If the computation cannot be compiled into a loop kernel ({@link Loop#isCompilable(Object)}),
+	 * the supplier given is not a computation, and the {@link Loop} it runs repeats the
+	 * computation from Java ({@link Loop#get()}). Otherwise creates a compiled {@link Loop}.</p>
 	 *
 	 * @param c          The computation to execute repeatedly
 	 * @param iterations Number of times to execute the computation
 	 * @return A supplier that produces the looping runnable
 	 */
 	default Supplier<Runnable> loop(Computation<Void> c, int iterations) {
-		if (c instanceof OperationList && !((OperationList) c).isComputation()) {
-			return () -> {
-				Runnable r = ((OperationList) c).get();
-				return () -> IntStream.range(0, iterations).forEach(i -> r.run());
-			};
-		} else {
-			return new Loop(c, iterations);
-		}
+		if (Loop.isCompilable(c)) return new Loop(c, iterations);
+
+		// Not a computation, so that a list holding it is not compiled into one kernel either
+		Loop loop = new Loop(c, iterations);
+		return loop::get;
 	}
 
 	default Supplier<Runnable> lp(Computation<Void> c, int iterations) { return loop(c, iterations); }
