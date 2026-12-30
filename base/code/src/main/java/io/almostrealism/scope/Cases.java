@@ -168,7 +168,7 @@ public class Cases<T> extends Scope<T> {
 	 */
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
 
 		for (int i = 0; i < getChildren().size(); i++) {
@@ -193,18 +193,16 @@ public class Cases<T> extends Scope<T> {
 	}
 
 	/**
-	 * {@inheritDoc}
+	 * Creates a simplified version of this cases scope.
+	 * <p>Simplifies both the conditions and the child scopes using the provided context.</p>
 	 *
-	 * <p>Simplifies the branch conditions, whose branches are the simplified children.</p>
-	 *
-	 * @param simplified the simplified cases scope, without its conditions
-	 * @param context    the kernel structure context providing simplification rules
-	 * @param depth      the current recursion depth
-	 * @return the simplified cases scope
+	 * @param context the kernel structure context providing simplification rules
+	 * @param depth   the current recursion depth
+	 * @return a new simplified cases scope
 	 */
 	@Override
-	protected Scope<T> completeSimplification(Scope<T> simplified, KernelStructureContext context, int depth) {
-		Cases<T> scope = (Cases<T>) simplified;
+	public Scope<T> simplify(KernelStructureContext context, int depth) {
+		Cases<T> scope = (Cases<T>) super.simplify(context, depth);
 		scope.getConditions().addAll(getConditions().stream().map(c -> c.simplify(context, depth + 1)).collect(Collectors.toList()));
 		return scope;
 	}

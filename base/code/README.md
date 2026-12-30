@@ -87,8 +87,14 @@ simplifies into, which is a statement or a `Scope` that does the same thing; the
 statement ran, for every kind of statement: the statements before it stay statements of the
 scope, and the scope it became, followed by the statements after it gathered into scopes of their
 own, run before the children (`StatementSimplification`). A `Repeated` or `Cases` scope runs its
-children repeatedly or selectively, so it is replaced by a plain stand-in scope that runs its
-statements, then those scopes, then the loop or the choice (`Scope.createStandIn`). Every scope and
+children repeatedly or selectively, so those statements are not placed in it: `Scope.simplify`
+always returns a scope of the type being simplified, so that a subclass overrides `simplify`, calls
+`super.simplify` and builds on the result, and the statements are then placed ahead of it by
+`Scope.placeSimplifiedStatements`, in a plain stand-in scope that runs the statements, then those
+scopes, then the loop or the choice (`Scope.createStandIn`). The caller of `simplify` places them:
+the parent scope for its children and required scopes, and `simplify(context)` at the root. A scope
+whose statements were left unplaced is refused when it is written, so a caller that skips the
+placement fails rather than rendering a kernel without them. Every scope and
 variable a statement introduces this way is named from `OperationAdapter.functionName`, the counter
 that names functions, so that its names are unique in the kernel.
 

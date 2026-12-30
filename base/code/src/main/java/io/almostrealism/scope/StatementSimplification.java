@@ -32,11 +32,10 @@ import java.util.List;
  * statements run.
  *
  * <p>A statement may simplify into a statement or into a {@link Scope} that does the same thing.
- * The statements that run before the first such scope are the {@link #getLeading() leading}
- * statements, which remain statements of the simplified scope. Everything from that scope onward
- * is {@link #getFollowing() following}: each scope a statement became, in its place, and each run of
- * statements between or after them gathered into a scope of its own, so that the order in which
- * everything runs is the order of the statements. No position or count is assumed: a statement
+ * The statements that run before the first such scope are the leading statements, which remain
+ * statements. Everything from that scope onward is following: each scope a statement became, in
+ * its place, and each run of statements between or after them gathered into a scope of its own,
+ * so that the order in which everything runs is the order of the statements. No position or count is assumed: a statement
  * may become a scope or not, and the statements that follow it keep their places either way.</p>
  *
  * <p>When no statement becomes a scope, every statement is a leading statement and nothing
@@ -45,8 +44,12 @@ import java.util.List;
  * <p>A scope gathering a run of statements is named by
  * {@link OperationAdapter#functionName(Class)}, so its name and the names of the variables
  * declared for it, which are formed from its name, are unique within the kernel. The common
- * sub-expressions of the run are replaced within it ({@link Scope#processReplacements}), as those
- * of the leading statements are by the scope being simplified.</p>
+ * sub-expressions of the run are replaced within it ({@link Scope#processReplacements}), and those
+ * of the leading statements by the scope being simplified.</p>
+ *
+ * <p>Where the simplified statements go is decided by {@link #placeWithin(Scope)} and
+ * {@link #placeAhead(Scope)}, which {@link Scope#simplify(KernelStructureContext, int)} and
+ * {@link Scope#placeSimplifiedStatements()} use.</p>
  *
  * @param <T> the return type of the scope whose statements these are
  * @see Scope#simplify(KernelStructureContext, int)
@@ -104,22 +107,50 @@ class StatementSimplification<T> {
 			run.getStatements().addAll(run.processReplacements(statements,
 					ExpressionCache::getCurrentFrequentExpressions));
 		}
+
+		List<Statement<?>> statements = new ArrayList<>(leading);
+		leading.clear();
+		leading.addAll(scope.processReplacements(statements, ExpressionCache::getCurrentFrequentExpressions));
 	}
 
 	/**
-	 * Returns the statements that run before the first scope a statement became: all of them when
-	 * none became a scope.
+	 * Places the simplified statements within {@code simplified}, the simplified version of the
+	 * scope whose statements these are, when that is where they run: the leading statements become
+	 * its statements and the following scopes its first children. That is so when no statement
+	 * became a scope, and when the scope is a {@link Scope#isSequence() sequence}, which runs its
+	 * children once each after its statements. A scope that is not a sequence repeats or chooses
+	 * among its children, so the following scopes cannot be among them; the statements are then
+	 * not placed, and {@link #placeAhead(Scope)} places them once the scope is complete.
 	 *
-	 * @return the leading statements, in order, whose common sub-expressions are not yet replaced
+	 * @param simplified the simplified scope, which has no statements yet
+	 * @return true if the statements were placed, false if they must be placed ahead of the scope
 	 */
-	List<Statement<?>> getLeading() { return leading; }
+	boolean placeWithin(Scope<T> simplified) {
+		if (!following.isEmpty() && !simplified.isSequence()) return false;
+
+		simplified.getStatements().addAll(leading);
+		simplified.getChildren().addAll(0, following);
+		return true;
+	}
 
 	/**
-	 * Returns the scopes that run after the {@link #getLeading() leading statements}, in order.
+	 * Returns a plain scope that runs the leading statements, then the following scopes, and then
+	 * {@code simplified}, a complete simplified version of the scope whose statements these are,
+	 * when {@link #placeWithin(Scope)} could not place them in it. The result
+	 * {@link Scope#createStandIn(Scope) stands in} for {@code simplified}. The code
+	 * {@code simplified} itself renders before its children, such as declarations hoisted out of a
+	 * loop, runs after the following scopes, as it would run after the statements.
 	 *
-	 * @return the following scopes, empty when no statement became a scope
+	 * @param simplified the complete simplified scope
+	 * @return the scope that runs the statements and then {@code simplified}
 	 */
-	List<Scope<T>> getFollowing() { return following; }
+	Scope<T> placeAhead(Scope<T> simplified) {
+		Scope<T> standIn = simplified.createStandIn(simplified);
+		standIn.getStatements().addAll(leading);
+		standIn.getChildren().addAll(following);
+		standIn.add(simplified);
+		return standIn;
+	}
 
 	/**
 	 * Simplifies one statement, recording how long it took if {@link Scope#timing} is set.

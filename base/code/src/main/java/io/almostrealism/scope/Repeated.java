@@ -263,7 +263,7 @@ public class Repeated<T> extends Scope<T> {
 
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
@@ -278,16 +278,15 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Simplifies the {@link #getInterval() interval} and {@link #getCondition() condition} of
-	 * the loop, and then performs loop-invariant
+	 * <p>In addition to standard simplification, this method performs loop-invariant
 	 * code motion (LICM) when {@link #enableLoopInvariantHoisting} is true. Declaration
 	 * statements whose expressions do not reference the loop index variable are hoisted
 	 * from child scopes to this scope's statements list, where they execute once before
 	 * the loop rather than on every iteration.</p>
 	 */
 	@Override
-	protected Scope<T> completeSimplification(Scope<T> simplified, KernelStructureContext context, int depth) {
-		Repeated<T> scope = (Repeated<T>) simplified;
+	public Scope<T> simplify(KernelStructureContext context, int depth) {
+		Repeated<T> scope = (Repeated<T>) super.simplify(context, depth);
 		scope.setInterval(getInterval().simplify(context, depth + 1));
 		scope.setCondition(getCondition().simplify(context, depth + 1));
 
@@ -503,6 +502,8 @@ public class Repeated<T> extends Scope<T> {
 		// a plain Scope wrapper, not a Repeated — generate() would reproduce this loop's own type
 		// and render a for-loop with the null condition and interval this wrapper does not carry.
 		Scope<T> result = createStandIn(loop);
+		result.getStatements().addAll(getStatements());
+		loop.getStatements().clear();
 
 		// Seed the accumulators before the loop and store them back after it closes.
 		Scope<T> stores = new Scope<>(getName() + "_stores");

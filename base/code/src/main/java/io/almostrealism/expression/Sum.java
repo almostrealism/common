@@ -29,19 +29,15 @@ import io.almostrealism.sequence.KernelSeries;
 import io.almostrealism.kernel.KernelStructureContext;
 import org.almostrealism.io.Console;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Deque;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -468,31 +464,14 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Finds a floating-point sum of more than the given number of terms in an expression, looking
-	 * at the expression itself before what it is made of.
+	 * {@inheritDoc}
 	 *
-	 * <p>Only what the expression {@link #getUnconditionalChildren() always evaluates} is searched, so
-	 * that the sum may be computed ahead of it. A sum in a branch of a {@link Conditional} is not
-	 * found: its condition may be all that keeps the terms from reading outside an array, as it is
-	 * for the padding around a collection.</p>
-	 *
-	 * @param expression the expression to search
-	 * @param maxTerms   the most terms of a sum that is not wide
-	 * @return a wide sum, or empty if the expression always evaluates none
+	 * <p>A sum is wide when it adds floating-point values and has more than {@code maxTerms}
+	 * terms.</p>
 	 */
-	public static Optional<Expression<?>> findWide(Expression<?> expression, int maxTerms) {
-		Set<Expression<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		Deque<Expression<?>> remaining = new ArrayDeque<>();
-		remaining.push(expression);
-
-		while (!remaining.isEmpty()) {
-			Expression<?> e = remaining.pop();
-			if (e.countNodes() <= maxTerms || !visited.add(e)) continue;
-			if (e instanceof Sum && e.isFP() && e.getChildren().size() > maxTerms) return Optional.of(e);
-			e.getUnconditionalChildren().forEach(remaining::push);
-		}
-
-		return Optional.empty();
+	@Override
+	public boolean isWideSum(int maxTerms) {
+		return isFP() && getChildren().size() > maxTerms;
 	}
 
 	/**

@@ -337,7 +337,7 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 				position.multiply(position.add(i + 1))));
 		assertTrue(integers.getChildren().size() > ScopeSettings.maxSumTerms);
 		assertFalse(integers.isFP());
-		assertTrue(Sum.findWide(integers, ScopeSettings.maxSumTerms).isEmpty());
+		assertTrue(integers.findWideSum(ScopeSettings.maxSumTerms).isEmpty());
 
 		StaticReference<Integer> destination = new StaticReference<>(Integer.class, "integerTotal");
 		Object simplified = new ExpressionAssignment(destination, integers)
@@ -345,7 +345,7 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 		assertTrue(simplified instanceof ExpressionAssignment);
 
 		Expression<?> wide = sumOf(terms(2 * ScopeSettings.maxSumTerms, this::element));
-		assertEquals(wide, Sum.findWide(Exp.of(wide), ScopeSettings.maxSumTerms).orElseThrow());
+		assertEquals(wide, Exp.of(wide).findWideSum(ScopeSettings.maxSumTerms).orElseThrow());
 	}
 
 	/**
@@ -411,7 +411,7 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	private int verifyDivided(Scope<Void> scope) {
 		List<Expression<?>> roots = new ArrayList<>();
 		scope.getStatements().forEach(s -> s.appendExpressionRoots(roots));
-		roots.forEach(e -> assertTrue(Sum.findWide(e, ScopeSettings.maxSumTerms).isEmpty()));
+		roots.forEach(e -> assertTrue(e.findWideSum(ScopeSettings.maxSumTerms).isEmpty()));
 
 		int loops = scope instanceof Repeated ? 1 : 0;
 		for (Scope<Void> child : scope.getChildren()) loops += verifyDivided(child);

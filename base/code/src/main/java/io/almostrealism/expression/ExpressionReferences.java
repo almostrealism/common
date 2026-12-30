@@ -23,8 +23,13 @@ import io.almostrealism.scope.VariableReferenceSupport;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.Index;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -43,7 +48,7 @@ import java.util.Set;
  * {@link io.almostrealism.sequence.IndexChild}) match their own name; {@link StaticReference}
  * and {@link InstanceReference} match their own referent; and {@link StaticReference} and
  * {@link io.almostrealism.sequence.IndexChild} contribute their own name to the referenced
- * names. {@link Expression} implements this interface, so every expression exposes these
+ * names; and {@link Sum} reports whether it is {@link #isWideSum(int) wide}. {@link Expression} implements this interface, so every expression exposes these
  * queries.</p>
  *
  * <p>Each query visits the children of every node it reaches, and compilation evaluates them
@@ -67,6 +72,48 @@ public interface ExpressionReferences extends VariableReferenceSupport {
 	 * @return the children whose evaluation does not depend on a condition, all of them by default
 	 */
 	default List<Expression<?>> getUnconditionalChildren() { return getChildren(); }
+
+	/**
+	 * Finds a {@link #isWideSum(int) wide sum} in this expression tree, looking at each node before
+	 * what it is made of.
+	 *
+	 * <p>Only what the tree {@link #getUnconditionalChildren() always evaluates} is searched, so
+	 * that the sum may be computed ahead of it. A sum in a branch of a {@link Conditional} is not
+	 * found: its condition may be all that keeps the terms from reading outside an array, as it is
+	 * for the padding around a collection. A subtree that is shared by several parents is searched
+	 * once, and one of no more than {@code maxTerms} nodes not at all, since it cannot hold a wide
+	 * sum.</p>
+	 *
+	 * @param maxTerms the most terms of a sum that is not wide
+	 * @return a wide sum, or empty if the tree always evaluates none
+	 */
+	default Optional<Expression<?>> findWideSum(int maxTerms) {
+		Set<Expression<?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<Expression<?>> remaining = new ArrayDeque<>();
+		remaining.push(self());
+
+		while (!remaining.isEmpty()) {
+			Expression<?> e = remaining.pop();
+			if (e.countNodes() <= maxTerms || !visited.add(e)) continue;
+			if (e.isWideSum(maxTerms)) return Optional.of(e);
+			e.getUnconditionalChildren().forEach(remaining::push);
+		}
+
+		return Optional.empty();
+	}
+
+	/**
+	 * Returns whether this node is a sum too wide for a kernel to add in one statement: one that
+	 * adds floating-point values and has more than {@code maxTerms} terms. This base implementation
+	 * answers {@code false}, since a node of its kind is not a sum; {@link Sum} overrides it.
+	 *
+	 * @param maxTerms the most terms of a sum that is not wide
+	 * @return true if this node is a wide sum
+	 * @see #findWideSum(int)
+	 */
+	default boolean isWideSum(int maxTerms) {
+		return false;
+	}
 
 	/**
 	 * Returns the variables this expression tree depends on.
@@ -325,5 +372,14 @@ public interface ExpressionReferences extends VariableReferenceSupport {
 		for (Expression<?> child : children) {
 			child.appendReferencedNames(names);
 		}
+	}
+
+	/**
+	 * Returns this expression as an {@link Expression}, which every implementation is.
+	 *
+	 * @return this expression
+	 */
+	private Expression<?> self() {
+		return (Expression<?>) this;
 	}
 }

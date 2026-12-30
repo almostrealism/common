@@ -18,6 +18,7 @@ package io.almostrealism.scope.test;
 
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.OperationAdapter;
+import io.almostrealism.code.Precision;
 import io.almostrealism.code.Statement;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
@@ -26,16 +27,19 @@ import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelStructure;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.kernel.NoOpKernelStructureContext;
+import io.almostrealism.lang.CodePrintWriter;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Cases;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
+import org.almostrealism.c.CPrintWriter;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -286,6 +290,133 @@ public class StatementScopeSimplificationTest extends TestSuiteBase {
 		});
 
 		Assert.assertThrows(IllegalStateException.class, () -> scope.simplify(context));
+	}
+
+	/**
+	 * A subclass that overrides {@link Scope#simplify(KernelStructureContext, int)} in the ordinary
+	 * way, calling it through {@code super}, receives a scope of its own type on which the parent's
+	 * simplification has already been done: the scope a statement became runs where the statement
+	 * ran, and the subclass adds its own work to that result. In a sequence the scopes the
+	 * statements became are already its first children, so a statement the subclass adds runs
+	 * before them, as every statement of a sequence runs before its children.
+	 */
+	@Test(timeout = 30000)
+	public void subclassBuildsOnTheParentSimplification() {
+		LabelledScope scope = new LabelledScope("labelled", "label", true);
+		scope.getStatements().add(assignment("a"));
+		scope.getStatements().add(new ExpandingStatement("e"));
+		scope.getStatements().add(assignment("b"));
+		scope.add(scopeOf("child", "d"));
+
+		Scope<Void> simplified = scope.simplify(context);
+		Assert.assertTrue(simplified instanceof LabelledScope);
+		Assert.assertEquals("label_simplified", ((LabelledScope) simplified).getLabel());
+		Assert.assertEquals(List.of("a", "s"), assigned(simplified.getStatements()));
+		Assert.assertEquals(3, simplified.getChildren().size());
+		Assert.assertEquals(List.of("a", "s", "e_0", "e_1", "b", "d"), runOrder(simplified));
+	}
+
+	/**
+	 * A subclass that is not a sequence also receives a scope of its own type from
+	 * {@code super.simplify}. The statements that became scopes cannot run among its children, so
+	 * they are placed ahead of it once its override is done, and the code it adds before its
+	 * children still runs after all of them.
+	 */
+	@Test(timeout = 30000)
+	public void subclassThatIsNotASequenceBuildsOnTheParentSimplification() {
+		LabelledScope scope = new LabelledScope("unordered", "label", false);
+		scope.getStatements().add(assignment("a"));
+		scope.getStatements().add(new ExpandingStatement("e"));
+		scope.getStatements().add(assignment("b"));
+		scope.add(scopeOf("child", "d"));
+
+		Scope<Void> own = scope.simplify(context, 0);
+		Assert.assertTrue(own instanceof LabelledScope);
+		Assert.assertEquals("label_simplified", ((LabelledScope) own).getLabel());
+		Assert.assertEquals(List.of("s"), assigned(own.getStatements()));
+
+		Scope<Void> placed = own.placeSimplifiedStatements();
+		Assert.assertEquals("unordered", placed.getName());
+		Assert.assertSame(own, placed.getChildren().get(placed.getChildren().size() - 1));
+		Assert.assertEquals(List.of("a", "e_0", "e_1", "b", "s", "d"), runOrder(placed));
+		Assert.assertSame(own, own.placeSimplifiedStatements());
+
+		Assert.assertEquals(List.of("a", "e_0", "e_1", "b", "s", "d"), runOrder(scope.simplify(context)));
+	}
+
+	/**
+	 * A scope that is not a sequence, whose simplified statements were never placed ahead of it,
+	 * is refused when it is written, rather than rendered without them. Once they are placed, the
+	 * scope that runs them is written.
+	 */
+	@Test(timeout = 30000)
+	public void unplacedStatementsAreRefusedWhenWritten() {
+		LabelledScope scope = new LabelledScope("unplaced", "label", false);
+		scope.getStatements().add(new ExpandingStatement("e"));
+
+		Scope<Void> own = scope.simplify(context, 0);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		CodePrintWriter writer = new CPrintWriter(out, "unplacedTest", Precision.FP64);
+		Assert.assertThrows(IllegalStateException.class, () -> own.write(writer));
+
+		own.placeSimplifiedStatements().write(writer);
+		writer.flush();
+		Assert.assertTrue(out.toString().contains("e_1"));
+	}
+
+	/**
+	 * A scope with a label of its own that its simplification rewrites, and a statement it adds
+	 * after the statements the parent simplified, as a subclass adds the code it renders before its
+	 * children.
+	 */
+	private static class LabelledScope extends Scope<Void> {
+		/** The label, which simplification rewrites. */
+		private String label;
+
+		/** Whether this scope runs its children once each, in order. */
+		private final boolean sequence;
+
+		/**
+		 * Creates a labelled scope.
+		 *
+		 * @param name     the name of the scope
+		 * @param label    the label
+		 * @param sequence whether the scope is a {@link Scope#isSequence() sequence}
+		 */
+		LabelledScope(String name, String label, boolean sequence) {
+			super(name);
+			this.label = label;
+			this.sequence = sequence;
+		}
+
+		/**
+		 * Returns the label.
+		 *
+		 * @return the label
+		 */
+		String getLabel() { return label; }
+
+		@Override
+		public boolean isSequence() { return sequence; }
+
+		@Override
+		protected Scope<Void> createGenerated() {
+			return new LabelledScope(getName(), label, sequence);
+		}
+
+		/**
+		 * {@inheritDoc}
+		 *
+		 * <p>Builds on the parent's result: relabels it and adds an assignment of {@code s} after
+		 * its statements.</p>
+		 */
+		@Override
+		public Scope<Void> simplify(KernelStructureContext context, int depth) {
+			LabelledScope simplified = (LabelledScope) super.simplify(context, depth);
+			simplified.label = label + "_simplified";
+			simplified.getStatements().add(assignment("s"));
+			return simplified;
+		}
 	}
 
 	/**
