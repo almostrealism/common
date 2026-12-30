@@ -366,6 +366,65 @@ public class OpencodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * A version probe whose binary exits normally does not leave behind a
+     * process the binary started in the background, and reports the version.
+     */
+    @Test(timeout = 10000)
+    public void versionProbeEndsWhatTheBinaryStarted() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 > /dev/null 2>&1 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "sleep 1\n"
+                + "echo 1.2.3\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
+     * Interrupting the version probe ends the binary with what it started,
+     * reports no version, and leaves the caller's interrupt status set.
+     */
+    @Test(timeout = 30000)
+    public void interruptedVersionProbeEndsTheBinary() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 > /dev/null 2>&1 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "wait\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        String[] version = {"unset"};
+        boolean[] interrupted = new boolean[1];
+        Thread caller = new Thread(() -> {
+            version[0] = OpencodeRunner.probeVersion(binary);
+            interrupted[0] = Thread.currentThread().isInterrupted();
+        });
+        caller.start();
+        while (!Files.exists(pidFile) || Files.readString(pidFile).isBlank()) Thread.sleep(50);
+        Thread.sleep(500);
+        caller.interrupt();
+        caller.join();
+
+        Assert.assertNull("an interrupted probe reports no version", version[0]);
+        assertTrue("the interrupt status is preserved", interrupted[0]);
+        assertBackgroundEnded(pidFile);
+    }
+
+    /** Asserts that the process whose id the stand-in binary wrote to {@code pidFile} has exited. */
+    private void assertBackgroundEnded(Path pidFile) throws Exception {
+        long pid = Long.parseLong(Files.readString(pidFile).trim());
+        assertFalse("the background process " + pid + " has been ended",
+                ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    /**
      * The synthesized config reaches opencode in {@code OPENCODE_CONFIG_CONTENT},
      * which opencode merges after the project's own {@code .opencode/opencode.json}.
      * Passed as an {@code OPENCODE_CONFIG} file instead, a project that declares

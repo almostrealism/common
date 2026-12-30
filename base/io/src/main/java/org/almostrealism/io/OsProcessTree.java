@@ -191,13 +191,13 @@ public final class OsProcessTree implements ConsoleFeatures {
      * once the root has exited, since it then starts none.
      *
      * <p>Reading the process table can fail for a moment (when the JVM has no
-     * file descriptor left to open it with, for example). Such a failure costs
-     * this one observation: the first of a run of them is logged, and the next
-     * observation is still made. An
-     * exception or error that escaped here would end every later observation of the tree,
-     * or, from the constructor, leave the launched process without a tree. One
-     * that persists reaches the caller through {@link #end(String)}, which
-     * reads the tree itself.</p>
+     * file descriptor left to open it with, for example), which the JDK reports
+     * as a {@link RuntimeException}. Such a failure costs this one observation:
+     * the first of a run of them is logged, and the next observation is still
+     * made, since an exception that escaped here would end every later
+     * observation of the tree. One that persists reaches the caller through
+     * {@link #end(String)}, which reads the tree itself. An {@link Error} is
+     * not a failure to read the process table and is never caught.</p>
      */
     private void observe() {
         try {
@@ -207,7 +207,7 @@ public final class OsProcessTree implements ConsoleFeatures {
             } else if (observation != null) {
                 observation.cancel(false);
             }
-        } catch (RuntimeException | Error e) {
+        } catch (RuntimeException e) {
             if (!unreadable) {
                 warn("Could not observe the process tree of pid " + root.pid() + "; retrying every "
                         + OBSERVE_INTERVAL_MILLIS + "ms", e);
@@ -253,10 +253,12 @@ public final class OsProcessTree implements ConsoleFeatures {
      * Ends the tree: suspends it so it can start nothing more, destroys the
      * root and every process of the tree that is still alive, and waits for each
      * of them to exit. Returns only once none of them is running, or once
-     * {@link #TERMINATION_WAIT_MILLIS} has passed, in which case the survivors
-     * are named in a warning. Such a survivor has been killed and runs no more
-     * of its program: it is held in the kernel, or has exited and not been
-     * reaped by its parent.
+     * {@link #TERMINATION_WAIT_MILLIS} has passed. A survivor the kill was
+     * delivered to runs no more of its program (it is held in the kernel, or
+     * has exited and not been reaped by its parent) and is named in a warning.
+     * A survivor the kill could not be delivered to (one the operating system
+     * does not let this JVM signal) is still running, and this method throws
+     * rather than return as though the tree had ended.
      *
      * <p>Safe to call on a tree that already ended, and from several threads:
      * a process that exited is skipped. The calling thread's interrupt status
@@ -267,8 +269,9 @@ public final class OsProcessTree implements ConsoleFeatures {
      * @return the ids of the processes that had to be destroyed; empty when
      *         the whole tree had already ended
      * @throws RuntimeException if the tree could not be read or suspended, so
-     *         that it may have members this did not find; every process known to
-     *         belong to it has been destroyed by then
+     *         that it may have members this did not find (every process known to
+     *         belong to it has been destroyed by then), or if a process of the
+     *         tree could not be killed and is still running
      */
     public List<Long> end(String reason) {
         observation.cancel(false);
@@ -343,22 +346,29 @@ public final class OsProcessTree implements ConsoleFeatures {
 
         for (ProcessHandle handle : alive) destroyed.add(handle.pid());
         warn("Process tree still running (" + reason + "); destroying pids " + destroyed);
+        Set<ProcessHandle> refused = new HashSet<>();
         for (ProcessHandle handle : alive) {
             if (process != null && handle.equals(root)) {
                 process.destroyForcibly();
-            } else {
-                handle.destroyForcibly();
+            } else if (!handle.destroyForcibly()) {
+                refused.add(handle);
             }
         }
 
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_WAIT_MILLIS);
         List<Long> survivors = new ArrayList<>();
+        List<Long> running = new ArrayList<>();
         for (ProcessHandle handle : alive) {
-            if (!awaitExit(handle, deadline)) survivors.add(handle.pid());
+            if (awaitExit(handle, deadline)) continue;
+            (refused.contains(handle) ? running : survivors).add(handle.pid());
         }
         if (!survivors.isEmpty()) {
             warn("Processes " + survivors + " did not exit within "
-                    + TERMINATION_WAIT_MILLIS + "ms of being destroyed");
+                    + TERMINATION_WAIT_MILLIS + "ms of being killed");
+        }
+        if (!running.isEmpty()) {
+            throw new IllegalStateException("Processes " + running + " of the process tree of pid "
+                    + root.pid() + " could not be killed and are still running (" + reason + ")");
         }
         return destroyed;
     }

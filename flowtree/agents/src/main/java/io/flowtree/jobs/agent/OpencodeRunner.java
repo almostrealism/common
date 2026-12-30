@@ -534,7 +534,7 @@ public class OpencodeRunner implements AgentRunner {
      * @param binary the resolved binary path
      * @return the version string or {@code null}
      */
-    private static String probeVersion(Path binary) {
+    static String probeVersion(Path binary) {
         try {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);

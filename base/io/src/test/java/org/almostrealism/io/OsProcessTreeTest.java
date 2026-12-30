@@ -294,6 +294,35 @@ public class OsProcessTreeTest {
     }
 
     /**
+     * A process of the tree that the kill cannot be delivered to is still
+     * running when the wait for it ends, and the caller is told so rather than
+     * being given a tree that looks ended.
+     */
+    @Test(timeout = 30000)
+    public void unkillableProcessIsReported() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        try {
+            ProcessHandle handle = process.toHandle();
+            ProcessHandle unkillable = (ProcessHandle) Proxy.newProxyInstance(OsProcessTreeTest.class.getClassLoader(),
+                    new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("destroyForcibly")) return false;
+                        if (method.getName().equals("equals")) return proxy == args[0];
+                        return method.invoke(handle, args);
+                    });
+            OsProcessTree tree = new OsProcessTree(unkillable);
+            try {
+                tree.end("test");
+                fail("a tree with a process that could not be killed must not be reported as ended");
+            } catch (IllegalStateException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(process.pid())));
+            }
+            assertTrue("the process the kill was not delivered to is still running", process.isAlive());
+        } finally {
+            process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
      * Returns a view of {@code handle} whose descendants cannot be read while
      * {@code failing} says so, as when the JVM has no file descriptor left to
      * read the process table with.

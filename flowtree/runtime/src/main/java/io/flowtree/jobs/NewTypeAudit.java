@@ -326,7 +326,7 @@ class NewTypeAudit {
      * @throws IOException          when the scanner cannot run, fails, or times out
      * @throws InterruptedException when interrupted while waiting
      */
-    private static String run(List<String> command, File root)
+    static String run(List<String> command, File root)
             throws IOException, InterruptedException {
         Path output = Files.createTempFile("type_equivalence", ".json");
         try {

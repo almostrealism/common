@@ -763,6 +763,56 @@ public class NewTypeAuditTest extends TestSuiteBase {
         return found.stream().map(NewTypeAssessment::describe).collect(Collectors.joining());
     }
 
+    /**
+     * A scanner that exits normally does not leave behind a process it started
+     * in the background: {@link NewTypeAudit#run(List, File)} ends the tree it
+     * observed before returning the scanner's output.
+     */
+    @Test(timeout = 60000)
+    public void finishedScannerLeavesNothingRunning() throws Exception {
+        Path pidFile = repo.resolve("background.pid");
+        String output = NewTypeAudit.run(List.of("sh", "-c",
+                "sleep 300 > /dev/null 2>&1 & echo $! > " + pidFile + "; sleep 1; echo scanned"),
+                repo.toFile());
+
+        assertEquals("scanned", output.trim());
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
+     * Interrupting the wait for the scanner ends the scanner with what it
+     * started, and the interruption reaches the caller.
+     */
+    @Test(timeout = 60000)
+    public void interruptedScannerLeavesNothingRunning() throws Exception {
+        Path pidFile = repo.resolve("background.pid");
+        Throwable[] thrown = new Throwable[1];
+        Thread caller = new Thread(() -> {
+            try {
+                NewTypeAudit.run(List.of("sh", "-c",
+                        "sleep 300 > /dev/null 2>&1 & echo $! > " + pidFile + "; wait"), repo.toFile());
+            } catch (Throwable e) {
+                thrown[0] = e;
+            }
+        });
+        caller.start();
+        while (!Files.exists(pidFile) || Files.readString(pidFile).isBlank()) Thread.sleep(50);
+        Thread.sleep(500);
+        caller.interrupt();
+        caller.join();
+
+        assertTrue("the interruption reaches the caller: " + thrown[0],
+                thrown[0] instanceof InterruptedException);
+        assertBackgroundEnded(pidFile);
+    }
+
+    /** Asserts that the process whose id the scanner wrote to {@code pidFile} has exited. */
+    private void assertBackgroundEnded(Path pidFile) throws IOException {
+        long pid = Long.parseLong(Files.readString(pidFile).trim());
+        assertFalse("the background process " + pid + " has been ended",
+                ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
     /** Locates the repository's own scanner by walking up from the working directory. */
     private static Path scannerSource() {
         File dir = new File(System.getProperty("user.dir")).getAbsoluteFile();
