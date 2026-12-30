@@ -144,6 +144,18 @@ public interface PitchSystem<T extends KeyPosition<T>> {
 	T tonic(int pitchClass, int octave);
 
 	/**
+	 * Returns the pitch class of the position at the given absolute coordinate:
+	 * the inverse of {@link #tonic(int, int)} with the octave discarded, applying
+	 * the same pitch-class origin, so {@code pitchClass(tonic(c, o).position())}
+	 * is {@code c} for every octave {@code o}.
+	 *
+	 * @param absolutePosition the absolute position (the value of
+	 *                         {@link KeyPosition#position()})
+	 * @return the pitch class, in {@code [0, period())}
+	 */
+	int pitchClass(int absolutePosition);
+
+	/**
 	 * Registers a pitch system under its {@link #protoNumber()}. Registering the
 	 * same instance again is a harmless no-op, but registering a <em>different</em>
 	 * system under a number already in use is rejected: the number is the stable
