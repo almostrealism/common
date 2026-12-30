@@ -23,6 +23,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -199,6 +200,34 @@ public class HardwareMemoryProviderCollectionTest {
 	}
 
 	/**
+	 * A collection that fails while another thread waits for its pass fails for that thread too,
+	 * rather than letting it proceed as though memory had been collected and run a pass of its own.
+	 */
+	@Test(timeout = 30000)
+	public void failedCollectionReachesJoiner() throws Exception {
+		CollectingProvider provider = new CollectingProvider(true);
+		IllegalStateException failure = new IllegalStateException("simulated");
+		provider.failure = failure;
+
+		Future<Boolean> runner = executor.submit(provider::collectReleased);
+		provider.started.await();
+
+		Future<RAM> joiner = executor.submit(() -> provider.allocate(1));
+		Thread.sleep(100);
+		Assert.assertFalse("The joiner must wait for the running pass", joiner.isDone());
+
+		provider.proceed.countDown();
+		ExecutionException runnerFailure = Assert.assertThrows(ExecutionException.class,
+				() -> runner.get(10, TimeUnit.SECONDS));
+		Assert.assertSame(failure, runnerFailure.getCause());
+		ExecutionException joinerFailure = Assert.assertThrows(ExecutionException.class,
+				() -> joiner.get(10, TimeUnit.SECONDS));
+		Assert.assertSame(failure, joinerFailure.getCause());
+		Assert.assertEquals("The joiner shared the failed pass", 1, provider.runs.get());
+		Assert.assertEquals("Nothing was reserved for the joiner", 1, provider.getAllocatedMemory());
+	}
+
+	/**
 	 * A provider filled to its ceiling that counts the collections it requests instead of running
 	 * them, and can hold the first one open so that a test can keep a pass running.
 	 */
@@ -254,7 +283,6 @@ public class HardwareMemoryProviderCollectionTest {
 			boolean first = run == 1;
 			if (run == releaseOnRun) deallocate(1, block);
 			started.countDown();
-			if (failure != null) throw failure;
 
 			if (hold && first) {
 				try {
@@ -263,6 +291,8 @@ public class HardwareMemoryProviderCollectionTest {
 					Thread.currentThread().interrupt();
 				}
 			}
+
+			if (failure != null) throw failure;
 		}
 	}
 }

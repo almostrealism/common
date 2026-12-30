@@ -295,7 +295,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 *
 	 * <p>The released bytes are taken off the count only by the caller that runs the collection,
 	 * and are restored when that collection does not complete (because the thread was
-	 * interrupted), so that no released memory drops out of the count without having been
+	 * interrupted or the collection failed), so that no released memory drops out of the count without having been
 	 * collected.</p>
 	 *
 	 * <p>A caller whose thread is already interrupted requests no collection and leaves the count
@@ -319,10 +319,14 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 				if (released < getDirectCollectionThreshold()) return false;
 			} while (!releasedDirectBytes.compareAndSet(released, 0));
 
-			if (collectReleased()) return true;
+			boolean collected = false;
 
-			releasedDirectBytes.addAndGet(released);
-			return false;
+			try {
+				collected = collectReleased();
+				return collected;
+			} finally {
+				if (!collected) releasedDirectBytes.addAndGet(released);
+			}
 		} finally {
 			directCollecting.set(false);
 		}

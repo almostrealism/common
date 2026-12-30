@@ -423,6 +423,10 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * pass, this waits for that pass to complete rather than starting another, so concurrent
 	 * reclaimers do not multiply the number of full collections requested.
 	 *
+	 * <p>A pass whose collection fails fails for every thread waiting on it: the failure is
+	 * recorded on the pass and rethrown by {@link LatchSemaphore#waitFor()}, so no waiter
+	 * proceeds as though memory had been collected.</p>
+	 *
 	 * @return {@code false} if the thread was interrupted while waiting
 	 */
 	private boolean collectionPass() {
@@ -440,6 +444,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			return false;
+		} catch (RuntimeException | Error e) {
+			pass.fail(e);
+			throw e;
 		} finally {
 			// Cleared first, so that a thread this releases cannot find the finished pass running
 			runningPass.set(null);
