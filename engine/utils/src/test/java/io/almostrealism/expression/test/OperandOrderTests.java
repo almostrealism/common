@@ -20,12 +20,14 @@ import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.NAryExpression;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -164,6 +166,35 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 
 		for (int c = 2; c < 20; c++) {
 			Expression<?> shifted = k.add(c).multiply(3);
+			Assert.assertEquals("offset " + c, progressionFirst, order.compare(shifted, other) < 0);
+			Assert.assertEquals("offset " + c, -Integer.signum(order.compare(shifted, other)),
+					Integer.signum(order.compare(other, shifted)));
+		}
+	}
+
+	/**
+	 * Reads of different arrays are different shapes, so {@code a[k + c]} keeps its place against
+	 * {@code b[k + 5]} for every {@code c}, on either side of {@code 5}, while two reads of one
+	 * array at different offsets share a shape and are ordered by the offset.
+	 */
+	@Test(timeout = 30000)
+	public void orderSeparatesArraysBeforeConstants() {
+		DefaultIndex k = new DefaultIndex("k", 1000);
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", new IntegerConstant(10000));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", new IntegerConstant(10000));
+		Expression<?> other = b.reference(k.add(5));
+		Comparator<Expression<?>> order = NAryExpression.operandOrder();
+
+		Assert.assertNotEquals(0, a.reference(k.add(5)).compareShape(other));
+		Assert.assertEquals(0, a.reference(k.add(5)).compareShape(a.reference(k.add(6))));
+		Assert.assertTrue(a.reference(k.add(5)).compareConstants(a.reference(k.add(6))) < 0);
+
+		boolean progressionFirst = order.compare(a.reference(k.add(1)), other) < 0;
+
+		for (int c = 2; c < 20; c++) {
+			Expression<?> shifted = a.reference(k.add(c));
+			Assert.assertEquals(shifted.treeDepth(), other.treeDepth());
+			Assert.assertEquals(shifted.countNodes(), other.countNodes());
 			Assert.assertEquals("offset " + c, progressionFirst, order.compare(shifted, other) < 0);
 			Assert.assertEquals("offset " + c, -Integer.signum(order.compare(shifted, other)),
 					Integer.signum(order.compare(other, shifted)));
