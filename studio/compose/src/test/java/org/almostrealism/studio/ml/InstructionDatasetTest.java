@@ -271,9 +271,9 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	private static void assertRefused(String message, String manifest, String examples) throws IOException {
 		Path folder = folder(manifest, examples);
 		try {
-			new InstructionDataset(folder);
-			Assert.fail("A folder was accepted that should be refused with: " + message);
-		} catch (InstructionRefusedException expected) {
+			InstructionRefusedException expected = Assert.assertThrows(
+					"A folder was accepted that should be refused with: " + message,
+					InstructionRefusedException.class, () -> new InstructionDataset(folder));
 			Assert.assertTrue("\"" + expected.getMessage() + "\" does not begin with \"" + message + "\"",
 					expected.getMessage().startsWith(message));
 		} finally {

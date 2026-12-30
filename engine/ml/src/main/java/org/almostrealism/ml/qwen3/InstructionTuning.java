@@ -43,6 +43,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -450,13 +451,15 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Reads adapters written by {@link #save} into this tuning's adapters, after checking that they
-	 * were trained on the same checkpoint and the same layers with adapters of the same rank.
+	 * were trained on the same checkpoint and the same layers with adapters of the same rank, scale
+	 * and targets.
 	 *
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
-	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers or
-	 *                                  another rank
-	 * @throws IllegalArgumentException if its matrices do not match the adapters
+	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers,
+	 *                                  or adapters of another rank, scale or targets
+	 * @throws IllegalArgumentException if its matrices do not match the adapters although its
+	 *                                  configuration does
 	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for the
 	 *                                  checkpoint's hashing, needed the first time, to stop
 	 */
@@ -476,6 +479,13 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
 			bundle.requireConfig(ModelBundle.RANK, String.valueOf(upper.getAdapterConfig().getRank()));
 			bundle.requireConfig(ModelBundle.ALPHA, String.valueOf(upper.getAdapterConfig().getAlpha()));
+			AdapterConfig recorded = bundle.toAdapterConfig();
+			Set<AdapterConfig.TargetLayer> targets = upper.getAdapterConfig().getTargets();
+			if (recorded == null || !targets.equals(recorded.getTargets())) {
+				throw new BundleMismatchException("The adapters of " + file + " target "
+						+ (recorded == null ? "unrecorded projections" : recorded.getTargets()) + ", not " + targets);
+			}
+
 			upper.loadAdapterWeights(bundle.getWeights());
 		} finally {
 			bundle.destroy();

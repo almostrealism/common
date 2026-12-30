@@ -17,9 +17,9 @@
 package org.almostrealism.time;
 
 /**
- * Thrown when a signal has too few samples for the features asked of it
- * ({@link SpectrogramFeatures#whisperLogMelSpectrogram}). Nothing else about the request is wrong:
- * a longer signal would be accepted.
+ * Thrown when a signal has too few samples for the features asked of it, such as
+ * {@link SpectrogramFeatures#whisperLogMelSpectrogram} or {@link SpectrogramFeatures#onsetStrength}.
+ * Nothing else about the request is wrong: a longer signal would be accepted.
  *
  * <p>It is an {@link IllegalArgumentException}, so a caller that treats every refused argument
  * alike still does, while a caller that takes clips of any length can tell this case, which is a

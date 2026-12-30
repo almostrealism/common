@@ -18,12 +18,12 @@ package org.almostrealism.time.test;
 
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.time.SignalTooShortException;
 import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
-
-import static org.junit.Assert.fail;
 
 /**
  * Tests for {@link TemporalFeatures#onsetStrength}: the log-mel spectral flux envelope peaks at a
@@ -79,13 +79,9 @@ public class OnsetStrengthTest extends TestSuiteBase implements TemporalFeatures
 	/** A signal shorter than one hop yields fewer than two frames, which is rejected rather than empty. */
 	@Test(timeout = 60000)
 	public void rejectsASignalShorterThanOneHop() {
-		try {
-			onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS, 50, 8000,
-					cp(new PackedCollection(shape(HOP - 1))));
-			fail("onsetStrength should reject a signal that produces fewer than two frames");
-		} catch (IllegalArgumentException expected) {
-			// expected
-		}
+		Assert.assertThrows("onsetStrength should reject a signal that produces fewer than two frames",
+				SignalTooShortException.class, () -> onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS,
+						50, 8000, cp(new PackedCollection(shape(HOP - 1)))));
 	}
 
 	/**

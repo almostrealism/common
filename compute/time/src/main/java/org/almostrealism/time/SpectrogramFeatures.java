@@ -971,13 +971,15 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * @param signal      the mono signal
 	 * @return the onset-strength envelope, shape {@code [frames - 1]} for a spectrogram of
 	 *         {@code frames} frames; element {@code t} is the flux into frame {@code t + 1}
+	 * @throws SignalTooShortException if the signal is shorter than one hop, so that its
+	 *                                 spectrogram has fewer than two frames
 	 */
 	default CollectionProducer onsetStrength(int fftSize, int hopSize, int sampleRate, int numMelBands,
 											 double fMin, double fMax, Producer<PackedCollection> signal) {
 		int length = shape(signal).getTotalSize();
 		int frames = 1 + length / hopSize;
 		if (frames < 2) {
-			throw new IllegalArgumentException("Onset strength needs at least two frames, got " + frames
+			throw new SignalTooShortException("Onset strength needs at least two frames, got " + frames
 					+ " for " + length + " samples at hop " + hopSize);
 		}
 

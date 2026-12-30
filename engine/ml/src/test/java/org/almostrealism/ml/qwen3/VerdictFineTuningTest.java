@@ -244,7 +244,7 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 			tuning.train(training, 3);
 			InstructionEvaluation evaluation = tuning.score(heldOut, training);
 			tuning.save(file, Map.of("dataset_version", "toy-1", "template_version", "verdict-1"),
-					evaluation.toMetrics("held_out_"));
+					evaluation.toMetrics(InstructionEvaluation.AFTER_PREFIX));
 
 			try (ModelBundle bundle = ModelBundle.load(file)) {
 				Assert.assertTrue(bundle.isAdapterBundle());
@@ -256,7 +256,7 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 				Assert.assertEquals("toy-1", bundle.getConfig().get("dataset_version"));
 				Assert.assertEquals("verdict-1", bundle.getConfig().get("template_version"));
 				Assert.assertEquals(evaluation.verdictAccuracy(),
-						bundle.getMetrics().get("held_out_verdict_accuracy"), 0.0);
+						bundle.getMetrics().get(InstructionEvaluation.AFTER_PREFIX + InstructionEvaluation.VERDICT_ACCURACY), 0.0);
 			}
 
 			loaded.loadAdapter(file);
@@ -479,12 +479,10 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 		InstructionTuning tuning = tuning();
 		Path file = Files.createTempFile("foreign-adapter", ".pb");
 		try {
-			try {
-				tuning.cache(List.of(example("long", 440.0, 0.8, "yes" + " and on".repeat(20)))).destroy();
-				Assert.fail("An example longer than the sequence was cached");
-			} catch (InstructionRefusedException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Example long takes"));
-			}
+			InstructionRefusedException oversized = Assert.assertThrows(
+					"An example longer than the sequence was cached", InstructionRefusedException.class,
+					() -> tuning.cache(List.of(example("long", 440.0, 0.8, "yes" + " and on".repeat(20)))).destroy());
+			Assert.assertTrue(oversized.getMessage(), oversized.getMessage().contains("Example long takes"));
 
 			InstructionExample tooShort = new InstructionExample("brief",
 					List.of(new PackedCollection(1)), QUESTION, "yes");
@@ -553,8 +551,8 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Adapters trained on another checkpoint, and adapters of another rank trained on this one, are
-	 * refused as a {@link BundleMismatchException}, which tells a bundle that belongs to another model
+	 * Adapters trained on another checkpoint, and adapters of another rank or other targets trained on
+	 * this one, are refused as a {@link BundleMismatchException}, which tells a bundle that belongs to another model
 	 * from any other refused argument.
 	 *
 	 * @throws IOException if a bundle cannot be written
@@ -568,7 +566,9 @@ public class VerdictFineTuningTest extends TestSuiteBase {
 				"another-checkpoint", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
 						adapters(), "another-checkpoint"),
 				"rank is " + otherRank, ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
-						adapters().rank(otherRank), CHECKPOINT_HASH));
+						adapters().rank(otherRank), CHECKPOINT_HASH),
+				"target [SELF_ATTENTION_QKV]", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters().targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV), CHECKPOINT_HASH));
 		try {
 			for (Map.Entry<String, ModelBundle.Builder> mismatch : mismatches.entrySet()) {
 				mismatch.getValue().config(InstructionTuning.FIRST_ADAPTED_LAYER,

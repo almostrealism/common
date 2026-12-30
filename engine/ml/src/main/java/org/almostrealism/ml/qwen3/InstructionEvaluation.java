@@ -76,7 +76,7 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	 * Returns the figures as named metrics, such as a {@link org.almostrealism.ml.ModelBundle}
 	 * records, each name beginning with a prefix.
 	 *
-	 * @param prefix the prefix of every name, such as {@code held_out_}
+	 * @param prefix the prefix of every name, such as {@link #AFTER_PREFIX}
 	 * @return the metrics, in a stable order
 	 */
 	public Map<String, Double> toMetrics(String prefix) {
