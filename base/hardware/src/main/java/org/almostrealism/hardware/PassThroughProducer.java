@@ -493,6 +493,23 @@ public class PassThroughProducer<T extends MemoryData> extends ProducerComputati
 	}
 
 	/**
+	 * Returns this producer unchanged: a kernel argument is already memory of its own, so
+	 * there is no computation to give a kernel of its own.
+	 *
+	 * <p>Wrapping it as {@link io.almostrealism.code.Operator#isolate()} does would only copy the
+	 * argument into a new buffer, and would hide the {@link TraversalPolicy shape} that the
+	 * computations reading it (a subset, for example) are rebuilt from when the optimizer
+	 * isolates them. For an argument with a variable count, the copy cannot even be compiled,
+	 * because its size is known only from the argument it copies.</p>
+	 *
+	 * @return this producer
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends T>> isolate() {
+		return this;
+	}
+
+	/**
 	 * Returns whether this producer matches another computation.
 	 *
 	 * <p>Matches if the other is a {@link ProducerArgumentReference} with the same argument index.</p>
