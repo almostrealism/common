@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -156,6 +157,52 @@ public class ContextSpecificScopeTest extends TestSuiteBase {
 		} finally {
 			specific.destroy();
 		}
+	}
+
+	/** Applies a visit that always fails, and checks that it reached both values and how it failed. */
+	private void assertFailingVisitReachesBoth(ContextSpecific<Object> specific) {
+		List<RuntimeException> failures = new ArrayList<>();
+		RuntimeException thrown = assertThrows(IllegalStateException.class,
+				() -> specific.forEachAvailable(value -> {
+					failures.add(new IllegalStateException("visit " + failures.size()));
+					throw failures.get(failures.size() - 1);
+				}));
+
+		assertEquals("Values visited", 2, failures.size());
+		assertSame("The first failure is thrown", failures.get(0), thrown);
+		assertSame("The second failure is suppressed", failures.get(1), thrown.getSuppressed()[0]);
+	}
+
+	/** A visit that fails for the value of one context still reaches the value of the other. */
+	@Test(timeout = 60_000)
+	public void forEachAvailableReachesEveryContextWhenOneFails() {
+		ContextSpecific<Object> specific = new DefaultContextSpecific<>(Object::new);
+		specific.init();
+
+		try {
+			specific.getValue();
+			dc(() -> {
+				Object inside = specific.getValue();
+				assertFailingVisitReachesBoth(specific);
+				return inside;
+			});
+		} finally {
+			specific.destroy();
+		}
+	}
+
+	/** A visit that fails for the value of one thread still reaches the value of the other. */
+	@Test(timeout = 60_000)
+	public void forEachAvailableReachesEveryThreadWhenOneFails() throws InterruptedException {
+		ContextSpecific<Object> specific = new ThreadLocalContextSpecific<>(Object::new);
+		specific.getValue();
+
+		Thread worker = new Thread(specific::getValue);
+		worker.start();
+		worker.join();
+
+		assertFailingVisitReachesBoth(specific);
+		specific.destroy();
 	}
 
 	/** Visiting the available values of a thread-local holder reaches the values of other threads. */

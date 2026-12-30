@@ -178,9 +178,11 @@ class PreparedArguments {
 	 * Asks the evaluable of every slot to {@link Memoizing#releaseMemoized() release} what
 	 * it memoized while producing the slot's value, if it is {@link Memoizing}. This includes the
 	 * slots evaluated anew for each invocation: such an argument is not constant itself, but
-	 * the operation that computes it may have memoized constant arguments of its own.
+	 * the operation that computes it may have memoized constant arguments of its own. Every
+	 * evaluable is asked even when releasing an earlier one fails, as by
+	 * {@link Memoizing#releaseMemoized(Iterable)}.
 	 */
 	protected void releaseEvaluables() {
-		for (Evaluable evaluable : kernelArgEvaluables) Memoizing.releaseMemoized(evaluable);
+		Memoizing.releaseMemoized(Arrays.asList(kernelArgEvaluables));
 	}
 }

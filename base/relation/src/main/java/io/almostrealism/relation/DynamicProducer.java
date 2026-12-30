@@ -20,7 +20,6 @@ import io.almostrealism.lifecycle.Memoizing;
 
 import java.util.function.Function;
 
-
 /**
  * A {@link Producer} implementation that wraps a simple function for dynamic evaluation.
  *

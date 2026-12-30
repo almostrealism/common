@@ -16,6 +16,7 @@
 
 package org.almostrealism.lifecycle;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 
 import java.util.Objects;
@@ -100,7 +101,8 @@ public class ThreadLocalSuppliedValue<T> extends SuppliedValue<T> {
 
 	/**
 	 * Applies a consumer to all thread-local values.
-	 * This operates on values from all threads, not just the current one.
+	 * This operates on values from all threads, not just the current one, and reaches every
+	 * value even when the consumer fails for an earlier one (see {@link Try#runAll(Iterable)}).
 	 *
 	 * @param consumer the consumer to apply to each value
 	 */
@@ -108,10 +110,10 @@ public class ThreadLocalSuppliedValue<T> extends SuppliedValue<T> {
 	public void applyAll(Consumer<T> consumer) {
 		if (consumer == null || values == null) return;
 
-		values.values().stream()
+		Try.runAll(values.values().stream()
 				.filter(Objects::nonNull)
 				.filter(v -> valid == null || valid.test(v))
-				.forEach(consumer);
+				.<Runnable>map(v -> () -> consumer.accept(v)).toList());
 	}
 
 	/**

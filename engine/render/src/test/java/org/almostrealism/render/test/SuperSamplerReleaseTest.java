@@ -89,6 +89,43 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Each sample is evaluated at the position of the pixel offset by its place in the grid,
+	 * the first index being horizontal, for a grid that differs in width and height.
+	 */
+	@Test(timeout = 60000)
+	public void samplesAreEvaluatedAtSubPixelPositions() {
+		int w = 2;
+		int h = 4;
+		double[][][] positions = new double[w][h][];
+		Producer<PackedCollection>[][] samples = new Producer[w][h];
+
+		for (int i = 0; i < w; i++) {
+			for (int j = 0; j < h; j++) {
+				int x = i;
+				int y = j;
+				samples[i][j] = () -> args -> {
+					Pair position = (Pair) args[0];
+					positions[x][y] = new double[] { position.getX(), position.getY() };
+					return new RGB(1.0, 1.0, 1.0);
+				};
+			}
+		}
+
+		Evaluable<PackedCollection> sampler = new SuperSampler(samples).get();
+
+		for (int pixel = 0; pixel < 2; pixel++) {
+			sampler.evaluate(new Pair(pixel + 3.0, pixel + 7.0));
+
+			for (int i = 0; i < w; i++) {
+				for (int j = 0; j < h; j++) {
+					assertEquals(pixel + 3.0 + i / 2.0, positions[i][j][0], 1e-5);
+					assertEquals(pixel + 7.0 + j / 4.0, positions[i][j][1], 1e-5);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Creates a sample of a single brightness that can also be evaluated into a bank of colors,
 	 * filling every color of the bank with that brightness.
 	 *

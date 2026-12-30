@@ -18,8 +18,11 @@ package org.almostrealism.layers;
 
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.CellularPropagation;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 
@@ -32,10 +35,11 @@ import java.util.function.Supplier;
  * delivers its gradient into the branch's own backward cell, and the main cell into whatever
  * receptor this cell is given, which is the backward cell of the preceding layer.
  *
- * <p>This cell owns both propagation cells, so destroying it destroys them and releases the
- * gradient buffers their propagations allocated.</p>
+ * <p>This cell creates both propagation cells and owns them, so destroying it destroys them and
+ * releases the gradient buffers their propagations allocated. The branch and the input records
+ * belong to others and are left alone.</p>
  */
-public class ComposedBackwardCell implements LayerFeatures.LearningCell, Destroyable {
+public class ComposedBackwardCell implements LayerFeatures.LearningCell, Destroyable, CodeFeatures {
 	/** A human-readable label for the composed layer, used to name the backward operation. */
 	private final String name;
 
@@ -51,21 +55,32 @@ public class ComposedBackwardCell implements LayerFeatures.LearningCell, Destroy
 	private final Learning branch;
 
 	/**
-	 * Creates the backward cell of a composed layer, which takes ownership of both propagation
-	 * cells.
+	 * Creates the backward cell of a composed layer, along with the propagation cell of each
+	 * operand. The auxiliary propagation delivers into the backward cell of {@code aux}.
 	 *
 	 * @param name      a human-readable label for the composed layer
-	 * @param main      propagates the gradient to the main input
-	 * @param auxiliary propagates the gradient to the auxiliary branch
-	 * @param branch    the auxiliary branch, which receives the parameter update of this cell,
-	 *                  or {@code null} if it has no parameters
+	 * @param operator  the composition of the main input and the output of the branch
+	 * @param mainInput supplies the record of the main input, read when a backward pass is pushed
+	 * @param auxInput  the record of the output of the branch
+	 * @param aux       the auxiliary branch, which receives the parameter update of this cell if
+	 *                  it is {@link Learning}
 	 */
-	public ComposedBackwardCell(String name, BackPropagationCell main,
-								BackPropagationCell auxiliary, Learning branch) {
+	public ComposedBackwardCell(String name, Composition<PackedCollection> operator,
+								Supplier<PackedCollection> mainInput, PackedCollection auxInput,
+								CellularPropagation<PackedCollection> aux) {
 		this.name = name;
-		this.main = main;
-		this.auxiliary = auxiliary;
-		this.branch = branch;
+		this.branch = aux instanceof Learning ? (Learning) aux : null;
+
+		String mainName = name + " main";
+		this.main = new BackPropagationCell(mainName,
+				DefaultGradientPropagation.create(mainName, in -> operator.compose(in, p(auxInput))));
+		this.main.setForwardInput(mainInput);
+
+		String auxName = name + " aux";
+		this.auxiliary = new BackPropagationCell(auxName,
+				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(mainInput.get()), in)));
+		this.auxiliary.setForwardInput(auxInput);
+		this.auxiliary.setReceptor(aux.getBackward());
 	}
 
 	/** Passes the parameter update to the auxiliary branch, if it learns. */

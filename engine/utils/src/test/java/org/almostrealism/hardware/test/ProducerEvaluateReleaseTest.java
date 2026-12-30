@@ -37,6 +37,7 @@ import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.DelegatedProducer;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
@@ -75,6 +76,9 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 
 	/** How long a reading may take to settle after a release, in milliseconds. */
 	private static final long SETTLE_MILLIS = 2000;
+
+	/** How long memory that must not be released is watched, in milliseconds. */
+	private static final long PERSIST_MILLIS = 200;
 
 	/** How many evaluations are repeated to show that nothing accumulates. */
 	private static final int REPEATS = 5;
@@ -284,6 +288,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	 * The operation that evaluated a constant is the only owner of its value: a {@link Heap}
 	 * stage that was active during the evaluation does not destroy it, so it remains allocated
 	 * after the stage exits exactly as it does without a stage, until the operation releases it.
+	 * A destroyed result may be freed a moment later, so each reading waits for it to settle.
 	 */
 	@Test(timeout = 120000)
 	public void constantIsNotOwnedByHeapStage() {
@@ -297,15 +302,20 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 			Memoizing.releaseMemoized(held);
 			Set<NativeRef<?>> baseline = allocatedBlocks();
 
-			assertExpectedAndDestroy(held.evaluate());
-			long cached = allocatedSince(baseline);
-			assertTrue("the operation must cache its constant", cached > 0);
+			PackedCollection result = held.evaluate();
+			long resultBytes = allocatedMemoryOf(List.of(result));
+			assertExpectedAndDestroy(result);
+			long cached = settledAllocatedSince(baseline, resultBytes, SETTLE_MILLIS);
+			assertEquals("only the constant, which is as large as the result, must remain",
+					resultBytes, cached);
 			Memoizing.releaseMemoized(held);
 			assertEquals(0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
 
 			staged.run();
 			assertEquals("the stage must not destroy the constant",
 					cached, settledAllocatedSince(baseline, cached, SETTLE_MILLIS));
+			assertEquals("the constant must stay allocated after the stage",
+					cached, settledAllocatedSince(baseline, cached - 1, PERSIST_MILLIS));
 			Memoizing.releaseMemoized(held);
 			assertEquals("the constant must be destroyed by the release",
 					0, settledAllocatedSince(baseline, 0, SETTLE_MILLIS));
@@ -417,6 +427,42 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
+	 * A {@link HardwareEvaluable} releases its compiled kernel even when releasing its
+	 * short-circuit evaluable fails, and still reports that failure.
+	 */
+	@Test(timeout = 10000)
+	public void kernelIsReleasedWhenShortCircuitReleaseFails() {
+		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
+		AtomicInteger shortCircuitReleases = new AtomicInteger();
+		ReleaseCountingEvaluable<PackedCollection> kernel = ReleaseCountingEvaluable.returning(null);
+		HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(() -> kernel, null,
+				new ReleaseCountingEvaluable<>(args -> null, shortCircuitReleases, releaseFailure), false);
+		Assert.assertSame(kernel, evaluable.getKernel().getValue());
+
+		Assert.assertSame(releaseFailure,
+				Assert.assertThrows(IllegalArgumentException.class, evaluable::releaseMemoized));
+		Assert.assertEquals(1, shortCircuitReleases.get());
+		Assert.assertEquals(1, kernel.releases().get());
+	}
+
+	/** A cell that pushes its input to its receptor only when its operation is compiled. */
+	private static class LateCell implements Cell<PackedCollection> {
+		/** The receptor pushed to when the operation is compiled. */
+		private Receptor<PackedCollection> receptor;
+
+		@Override
+		public Supplier<Runnable> setup() { return new OperationList(); }
+
+		@Override
+		public Supplier<Runnable> push(Producer<PackedCollection> protein) {
+			return () -> receptor.push(protein).get();
+		}
+
+		@Override
+		public void setReceptor(Receptor<PackedCollection> r) { this.receptor = r; }
+	}
+
+	/**
 	 * The output of a cell that pushes to its receptor only when its operation is compiled is
 	 * resolved for each evaluation, and what its evaluable memoized is released each time, since
 	 * nothing refers to that evaluable once the evaluation is over.
@@ -424,30 +470,33 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	@Test(timeout = 30000)
 	public void lateCellOutputIsReleasedAfterEachEvaluation() {
 		ReleaseCountingEvaluable<PackedCollection> output = ReleaseCountingEvaluable.returning(pack(3.0));
-
-		Cell<PackedCollection> late = new Cell<>() {
-			/** The receptor pushed to when the operation is compiled. */
-			private Receptor<PackedCollection> receptor;
-
-			@Override
-			public Supplier<Runnable> setup() { return new OperationList(); }
-
-			@Override
-			public Supplier<Runnable> push(Producer<PackedCollection> protein) {
-				return () -> receptor.push(protein).get();
-			}
-
-			@Override
-			public void setReceptor(Receptor<PackedCollection> r) { this.receptor = r; }
-		};
-
 		Producer<PackedCollection> input = () -> output;
-		Evaluable<PackedCollection> resultant = late.apply(input).get();
+		Evaluable<PackedCollection> resultant = new LateCell().apply(input).get();
 
 		for (int i = 1; i <= 2; i++) {
 			assertEquals(3.0, resultant.evaluate().toDouble(0));
 			Assert.assertEquals("each evaluation must release the output once", i, output.releases().get());
 		}
+	}
+
+	/**
+	 * When both the evaluation of a late cell output and its release fail, the failure of the
+	 * evaluation is the one thrown, carrying the failure of the release as suppressed.
+	 */
+	@Test(timeout = 30000)
+	public void lateCellOutputFailureIsNotHiddenByItsRelease() {
+		IllegalStateException evaluationFailure = new IllegalStateException("evaluation failed");
+		IllegalArgumentException releaseFailure = new IllegalArgumentException("release failed");
+		AtomicInteger releases = new AtomicInteger();
+		Producer<PackedCollection> input = () -> new ReleaseCountingEvaluable<>(args -> {
+			throw evaluationFailure;
+		}, releases, releaseFailure);
+		Evaluable<PackedCollection> resultant = new LateCell().apply(input).get();
+
+		Assert.assertSame(evaluationFailure,
+				Assert.assertThrows(IllegalStateException.class, () -> resultant.evaluate()));
+		Assert.assertArrayEquals(new Throwable[] { releaseFailure }, evaluationFailure.getSuppressed());
+		Assert.assertEquals(1, releases.get());
 	}
 
 	/**

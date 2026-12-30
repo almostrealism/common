@@ -190,13 +190,12 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Applies to the stages and to the compiled copy. Neither is destroyed, and the output
-	 * buffer, which holds a result, is left alone.</p>
+	 * <p>Applies to the stages and to the compiled copy, even when releasing the stages fails.
+	 * Neither is destroyed, and the output buffer, which holds a result, is left alone.</p>
 	 */
 	@Override
 	public synchronized void releaseMemoized() {
-		Memoizing.releaseMemoized(stages);
-		Memoizing.releaseMemoized(copy);
+		Memoizing.releaseMemoized(Arrays.asList(stages, copy));
 	}
 
 	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */

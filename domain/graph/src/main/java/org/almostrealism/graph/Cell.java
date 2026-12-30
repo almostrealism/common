@@ -17,6 +17,7 @@
 package org.almostrealism.graph;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
@@ -217,7 +218,9 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 *
 	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
 	 * resolved for each evaluation instead. Nothing refers to the evaluable of that output
-	 * afterwards, so what it has memoized is released as soon as it has been evaluated.</p>
+	 * afterwards, so what it has memoized is released as soon as it has been evaluated. If that
+	 * evaluation fails, its failure is the one thrown, with any failure of the release attached
+	 * to it as suppressed.</p>
 	 *
 	 * @return a factor representing this cell's transformation
 	 */
@@ -236,11 +239,18 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 				operation.run();
 				Evaluable<T> output = Optional.ofNullable(result).orElseGet(capture.getReceipt()::get);
 
+				Evaluable<T> late = output == result ? null : output;
+				T value;
+
 				try {
-					return output.evaluate(args);
-				} finally {
-					if (output != result) Memoizing.releaseMemoized(output);
+					value = output.evaluate(args);
+				} catch (RuntimeException | Error e) {
+					Try.runAfterFailure(e, () -> Memoizing.releaseMemoized(late));
+					throw e;
 				}
+
+				Memoizing.releaseMemoized(late);
+				return value;
 			}, operation, result);
 		};
 	}

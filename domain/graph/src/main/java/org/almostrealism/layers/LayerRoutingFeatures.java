@@ -498,8 +498,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * record, which the operator could otherwise read while another thread is still writing it. The
 	 * record is still written for the backward pass and for a branch that this pass does not reach.</p>
 	 *
-	 * <p>The backward cell of the composed layer is a {@link ComposedBackwardCell}, which owns the
-	 * two {@link BackPropagationCell}s it pushes through, one for each operand, so destroying the
+	 * <p>The backward cell of the composed layer is a {@link ComposedBackwardCell}, which creates
+	 * and owns the two {@link BackPropagationCell}s it pushes through, one for each operand, so destroying the
 	 * layer releases the gradient buffers their propagations allocated.</p>
 	 *
 	 * @param name         a human-readable label for the composed layer
@@ -563,19 +563,7 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		layer.init(inputShape, Layer.ioTracking, true);
 
-		String mainName = name + " main";
-		BackPropagationCell mainBackward = new BackPropagationCell(mainName,
-				DefaultGradientPropagation.create(mainName, in -> operator.compose(in, p(auxInput))));
-		mainBackward.setForwardInput(layer::getInput);
-
-		String auxName = name + " aux";
-		BackPropagationCell auxBackward = new BackPropagationCell(auxName,
-				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in)));
-		auxBackward.setForwardInput(auxInput);
-		auxBackward.setReceptor(aux.getBackward());
-
-		layer.setBackward(new ComposedBackwardCell(name, mainBackward, auxBackward,
-				aux instanceof Learning ? (Learning) aux : null));
+		layer.setBackward(new ComposedBackwardCell(name, operator, layer::getInput, auxInput, aux));
 		return layer;
 	}
 

@@ -19,6 +19,7 @@ package org.almostrealism.hardware.ctx;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.code.DataContext;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -259,14 +260,14 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 
 	/**
 	 * Applies {@code action} to every value this holds that has already been created, for any
-	 * context and by any thread, without creating one where none exists yet.
+	 * context and by any thread, without creating one where none exists yet. The action is
+	 * applied to every value even when it fails for an earlier one, as by
+	 * {@link Try#runAll(Iterable)}.
 	 *
 	 * @param action the action to apply to each created value
 	 */
 	public synchronized void forEachAvailable(Consumer<T> action) {
-		for (ContextValue<T> value : val) {
-			value.applyAll(action);
-		}
+		Try.runAll(val.stream().<Runnable>map(value -> () -> value.applyAll(action)).toList());
 	}
 
 	/**

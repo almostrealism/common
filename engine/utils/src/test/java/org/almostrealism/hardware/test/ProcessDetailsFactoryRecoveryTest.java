@@ -16,6 +16,8 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Multiple;
@@ -28,6 +30,7 @@ import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.Heap;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestFeatures;
@@ -40,6 +43,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 /**
  * Verifies that a failure during argument preparation does not permanently
@@ -215,6 +219,62 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			Assert.assertSame(output, details.get(1).getOutputArgument());
 		} finally {
 			details.forEach(AcceleratedProcessDetails::destroy);
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * Releasing the factory asks every argument evaluable to release what it memoized even when
+	 * destroying the factory's own constant values fails and each evaluable's release fails: the
+	 * first failure is reported, and carries the evaluables' failures as suppressed. The inputs
+	 * are too large to be folded into one argument, so there are several evaluables.
+	 */
+	@Test(timeout = 120000)
+	public void releaseReachesEveryEvaluableWhenEarlierReleasesFail() {
+		int size = MemoryDataArgumentMap.maxAggregateLength + 1;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> outputs = new ArrayList<>();
+		AtomicInteger evaluables = new AtomicInteger();
+		AtomicInteger releases = new AtomicInteger();
+		Memoizing failingRelease = () -> {
+			releases.incrementAndGet();
+			throw new IllegalArgumentException("Simulated release failure");
+		};
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					evaluables.incrementAndGet();
+					return new CompositeEvaluable<Multiple<V>>(args -> (Multiple<V>)
+							new ConstantCopy((MemoryData) evaluable.evaluate(args), true), failingRelease) {
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			RuntimeException thrown = Assert.assertThrows(RuntimeException.class, factory::releaseMemoized);
+			assertEquals(ConstantCopy.FAILED_DESTROY, thrown.getMessage());
+			assertTrue("the operation must read several arguments", evaluables.get() > 1);
+			assertEquals("every evaluable must be released", evaluables.get(), releases.get());
+			assertTrue("the evaluables' failures must be suppressed", Stream.of(thrown.getSuppressed())
+					.anyMatch(failure -> failure instanceof IllegalArgumentException));
+		} finally {
 			factory.setEvaluator(original);
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();

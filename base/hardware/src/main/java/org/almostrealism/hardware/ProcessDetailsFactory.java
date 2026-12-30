@@ -1323,13 +1323,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * <p>Called after a single evaluation of the owning operation (see
 	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}). It may run while another
 	 * invocation of the operation is in progress, on any thread: the values that invocation bound
-	 * are destroyed only once it has finished (see {@link SharedResources}).</p>
+	 * are destroyed only once it has finished (see {@link SharedResources}). A failure to destroy
+	 * a value does not prevent the argument evaluables from being released.</p>
 	 */
 	@Override
 	public void releaseMemoized() {
 		PreparedArguments current = prepared;
-		replacePrepared(current == null ? null : current.withoutConstants());
-		if (current != null) current.releaseEvaluables();
+		Try.runAll(List.of(() -> replacePrepared(current == null ? null : current.withoutConstants())),
+				() -> { if (current != null) current.releaseEvaluables(); });
 	}
 
 	/**
