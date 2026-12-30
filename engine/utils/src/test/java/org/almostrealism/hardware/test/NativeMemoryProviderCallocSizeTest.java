@@ -18,7 +18,6 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Precision;
 import org.almostrealism.hardware.mem.RAM;
-import org.almostrealism.nio.NativeBuffer;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -86,14 +85,23 @@ public class NativeMemoryProviderCallocSizeTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A buffer created without going through a provider's allocation is refused at the same size,
-	 * including one whose size in bytes would overflow to a small positive number.
+	 * A direct buffer whose size in bytes would overflow to a small positive number is refused,
+	 * rather than created with that small capacity, and leaves nothing counted.
 	 */
 	@Test(timeout = 120000)
 	public void bufferWhoseSizeOverflowsIsRefused() {
-		Assert.assertThrows(ArithmeticException.class,
-				() -> NativeBuffer.create(provider, Integer.MAX_VALUE / 4 + 1, null));
-		Assert.assertThrows(ArithmeticException.class,
-				() -> NativeBuffer.create(provider, (1 << 30) + 1, null));
+		int elements = (1 << 30) + 1;
+		Assert.assertTrue((int) (4L * elements) > 0);
+
+		NativeMemoryProvider direct =
+				new NativeMemoryProvider(Precision.FP32, Long.MAX_VALUE, false, null, true);
+
+		try {
+			Assert.assertThrows(ArithmeticException.class, () -> direct.allocate(elements));
+			Assert.assertEquals(0, direct.getAllocatedMemory());
+			Assert.assertEquals(0, direct.getAllocatedCount());
+		} finally {
+			direct.destroy();
+		}
 	}
 }

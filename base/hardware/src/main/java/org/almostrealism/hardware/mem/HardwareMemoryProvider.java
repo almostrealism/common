@@ -428,7 +428,10 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	private boolean collectionPass() {
 		LatchSemaphore pass = new LatchSemaphore(1);
 		LatchSemaphore running = runningPass.compareAndExchange(null, pass);
-		if (running != null) return running.awaitCountDown();
+		if (running != null) {
+			running.waitFor();
+			return !Thread.currentThread().isInterrupted();
+		}
 
 		try {
 			collectGarbage();
@@ -455,7 +458,11 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	protected boolean collectReleased() {
 		LatchSemaphore running = runningPass.get();
-		if (running != null && !running.awaitCountDown()) return false;
+		if (running != null) {
+			running.waitFor();
+			if (Thread.currentThread().isInterrupted()) return false;
+		}
+
 		return collectionPass();
 	}
 

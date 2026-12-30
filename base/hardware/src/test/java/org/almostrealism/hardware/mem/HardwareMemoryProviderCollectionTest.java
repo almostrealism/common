@@ -109,6 +109,31 @@ public class HardwareMemoryProviderCollectionTest {
 	}
 
 	/**
+	 * An allocation that joins a pass already running retries after a pass that starts once the
+	 * joined one has finished, so memory that pass finds released is reserved, rather than the
+	 * allocation failing because the only pass it waited for began too early.
+	 */
+	@Test(timeout = 30000)
+	public void retryAfterJoinedPassRunsFreshPass() throws Exception {
+		HardwareMemoryProvider.reclaimAttempts = 2;
+		CollectingProvider provider = new CollectingProvider(true);
+		provider.releaseOnRun = 2;
+
+		Future<Boolean> runner = executor.submit(provider::collectReleased);
+		provider.started.await();
+
+		Future<RAM> joiner = executor.submit(() -> provider.allocate(1));
+		Thread.sleep(100);
+		Assert.assertFalse("The joiner must wait for the running pass", joiner.isDone());
+
+		provider.proceed.countDown();
+		Assert.assertTrue(runner.get(10, TimeUnit.SECONDS));
+		Assert.assertEquals(1, joiner.get(10, TimeUnit.SECONDS).getSize());
+		Assert.assertEquals("The retry ran a pass of its own", 2, provider.runs.get());
+		Assert.assertEquals(1, provider.getAllocatedMemory());
+	}
+
+	/**
 	 * A thread interrupted while waiting for another's pass gives up with its interrupt status
 	 * kept, and the running pass still completes.
 	 */
@@ -190,6 +215,12 @@ public class HardwareMemoryProviderCollectionTest {
 		/** Whether the first collection waits for {@link #proceed}. */
 		private final boolean hold;
 
+		/**
+		 * The collection that finds the ceiling's block released, as a collection finds
+		 * unreachable memory, or zero for none.
+		 */
+		private volatile int releaseOnRun;
+
 		/** Thrown by each collection, if set. */
 		private RuntimeException failure;
 
@@ -219,7 +250,9 @@ public class HardwareMemoryProviderCollectionTest {
 
 		@Override
 		protected void collectGarbage() {
-			boolean first = runs.incrementAndGet() == 1;
+			int run = runs.incrementAndGet();
+			boolean first = run == 1;
+			if (run == releaseOnRun) deallocate(1, block);
 			started.countDown();
 			if (failure != null) throw failure;
 
