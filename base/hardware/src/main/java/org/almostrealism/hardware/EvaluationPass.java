@@ -229,8 +229,7 @@ class EvaluationPass implements AutoCloseable {
 		 */
 		private Kernel resolveNext() {
 			int index = next++;
-			AcceleratedComputationEvaluable<?> source =
-					prepared.getResolved(index) != null ? null : factory.getArgumentKernel(index);
+			AcceleratedComputationEvaluable<?> source = prepared.getKernel(index);
 			if (source == null) return null;
 
 			Evaluable<?> evaluable = factory.getComputedArgument(index);

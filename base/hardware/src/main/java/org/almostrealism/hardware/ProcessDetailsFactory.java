@@ -409,8 +409,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	public ProcessArgumentEvaluator getEvaluator() { return evaluator; }
 
 	/**
-	 * Sets the evaluator that resolves argument {@link Evaluable}s. A snapshot prepared with
-	 * another evaluator is discarded, since {@link #prepare} carries a snapshot's evaluables over.
+	 * Sets the evaluator that resolves argument {@link Evaluable}s. When it differs from the current
+	 * one, this factory is {@link #reset()}: the evaluables obtained from the previous evaluator, and
+	 * the snapshot whose constants were computed with them, are both discarded.
 	 *
 	 * @param evaluator the evaluator
 	 */
@@ -472,7 +473,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * the evaluables this factory has already obtained, and carries the constants over from the
 	 * previous snapshot, rather than compiling and evaluating them again. An operation evaluated
 	 * into a different destination on every invocation would otherwise allocate a new copy of each
-	 * constant argument every time.</p>
+	 * constant argument every time. A constant whose memory has been released since it was
+	 * evaluated is evaluated again.</p>
 	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
@@ -772,7 +774,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot, and the evaluables {@link #prepareEvaluables()} resolved, so
+	 * Clears the prepared argument snapshot, and the evaluables this factory has obtained, so
 	 * the next {@link #init} call obtains every argument's evaluable again and fully re-evaluates it.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
@@ -951,7 +953,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			AcceleratedProcessDetails details = constructDetails(prepared, dependsOn);
 
 			// Results are delivered in order, so a failure always precedes the delivery of the last
-			IntStream.range(0, arguments.size()).filter(i -> isProvidedByPass(prepared, i)).max()
+			IntStream.range(0, arguments.size()).filter(i -> prepared.getKernel(i) != null).max()
 					.ifPresent(last -> new Thread(() -> details.request(last, () -> {
 						try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
 							prepared.withResults(pass.evaluateArguments()).deliverResults(details);
@@ -964,18 +966,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
 			return constructDetails(prepared.withResults(pass.evaluateArguments()), dependsOn);
 		}
-	}
-
-	/**
-	 * Returns whether an {@link EvaluationPass} provides an argument: whether it is the result of a
-	 * compiled kernel and was not resolved when the snapshot was prepared.
-	 *
-	 * @param prepared the argument snapshot
-	 * @param index    the argument index
-	 * @return true if the argument is delivered by a pass rather than requested
-	 */
-	private boolean isProvidedByPass(PreparedArguments prepared, int index) {
-		return prepared.getResolved(index) == null && getArgumentKernel(index) != null;
 	}
 
 	/**
@@ -1014,7 +1004,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		boolean[] provided = new boolean[arguments.size()];
 
 		i: for (int i = 0; i < arguments.size(); i++) {
-			provided[i] = isProvidedByPass(prepared, i);
+			provided[i] = prepared.getKernel(i) != null;
 			if (kernelArgs[i] != null || provided[i]) continue i;
 
 			// A fixed value is bound directly (see this method's javadoc)

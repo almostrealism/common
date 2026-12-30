@@ -107,6 +107,31 @@ public class TreeDistinctNodesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Tree#findRepeatedNodes} tells apart trees with the same number of distinct nodes that
+	 * hold them in different places, treats the nodes its argument identifies as the same, and
+	 * visits each node object once.
+	 */
+	@Test(timeout = 10000)
+	public void repeatedNodesAreFoundInTheirPlaces() {
+		Labelled a = new Labelled("a", List.of());
+		Labelled b = new Labelled("b", List.of());
+		Labelled equalToA = new Labelled("a", List.of());
+
+		Labelled first = new Labelled("root", List.of(a, equalToA, b));
+		Labelled second = new Labelled("root", List.of(a, b, b));
+		Assert.assertEquals(first.countDistinctNodes(), second.countDistinctNodes());
+		Assert.assertEquals(List.of(2, 1), first.findRepeatedNodes(node -> node));
+		Assert.assertEquals(List.of(3, 2), second.findRepeatedNodes(node -> node));
+
+		Labelled distinct = new Labelled("root", List.of(a, b));
+		Assert.assertEquals(List.of(), distinct.findRepeatedNodes(node -> node));
+		Assert.assertEquals(List.of(2, 1),
+				distinct.findRepeatedNodes(node -> node.getChildren().isEmpty()));
+
+		Assert.assertEquals(120, Labelled.sharedChain(60).findRepeatedNodes(node -> node).size());
+	}
+
+	/**
 	 * {@link Tree#countDistinctInstances(Collection)} counts node objects by identity across
 	 * several roots: equal but separate objects are counted separately, an object shared by two
 	 * roots is counted once, and a {@code null} root is skipped.

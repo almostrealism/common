@@ -815,6 +815,25 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	}
 
 	/**
+	 * Returns the object that decides which argument of a kernel the given producer is bound to,
+	 * applying the rule {@link #get(Supplier)} uses when the argument is mapped: every provider
+	 * of memory with the same root shares one argument, so a provider of {@link MemoryData} is
+	 * represented by its {@link Memory}, and any other producer represents itself. Two producers
+	 * with equal results are read through one argument.
+	 *
+	 * <p>Like {@link #isAggregationTarget(Supplier)}, this evaluates nothing and is meant to be
+	 * called before compilation, so that a signature can identify the producers that share an
+	 * argument.</p>
+	 *
+	 * @param producer the producer of the argument
+	 * @return the memory the producer provides, or the producer if it does not provide memory
+	 */
+	public static Object argumentIdentity(Supplier<?> producer) {
+		MemoryData value = Provider.valueOf(producer, MemoryData.class);
+		return value == null || value.getMem() == null ? producer : value.getMem();
+	}
+
+	/**
 	 * Returns how many standalone arguments a kernel that reads the given input declares for it,
 	 * before the kernel is compiled: none when the input is
 	 * {@link #isAggregationTarget(Supplier) folded} into the aggregate argument, one when the

@@ -20,6 +20,7 @@ import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
 import java.util.Arrays;
+import java.util.stream.IntStream;
 
 /**
  * Immutable snapshot of the argument state prepared for one combination of
@@ -110,6 +111,18 @@ class PreparedArguments {
 	 */
 	Evaluable getEvaluable(int index) { return kernelArgEvaluables[index]; }
 
+	/**
+	 * Returns the compiled kernel an {@link EvaluationPass} evaluates to provide an argument slot:
+	 * the {@link ProcessDetailsFactory#getArgumentKernel(int) kernel} of the argument, unless the
+	 * slot was resolved when this snapshot was prepared.
+	 *
+	 * @param index the argument slot
+	 * @return the kernel, or null if a pass does not provide the slot
+	 */
+	AcceleratedComputationEvaluable<?> getKernel(int index) {
+		return getResolved(index) == null ? factory.getArgumentKernel(index) : null;
+	}
+
 	/** Returns whether this snapshot carries the arguments an {@link EvaluationPass} evaluated. */
 	boolean hasResults() { return results != null; }
 
@@ -132,7 +145,9 @@ class PreparedArguments {
 
 	/**
 	 * Returns true if this snapshot was prepared for exactly the given output
-	 * and argument identities.
+	 * and argument identities, and every constant it evaluated still has its memory. A constant
+	 * evaluated within a {@link org.almostrealism.hardware.mem.Heap} stage is destroyed with the
+	 * stage, after which the arguments must be prepared again.
 	 *
 	 * @param output Output {@link MemoryBank} for the invocation being prepared
 	 * @param args Positional arguments for the invocation being prepared
@@ -140,7 +155,8 @@ class PreparedArguments {
 	 */
 	protected boolean matches(MemoryBank output, Object args[]) {
 		return output == this.output &&
-				Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
+				Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1) &&
+				IntStream.range(0, kernelArgs.length).noneMatch(this::isConstantDestroyed);
 	}
 
 	/**
@@ -149,14 +165,25 @@ class PreparedArguments {
 	 * {@link ProcessDetailsFactory#reset() reset}. A constant does not depend on the output or the
 	 * arguments of an invocation, so a snapshot prepared for a different output or different
 	 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
-	 * it on every invocation whose output changes.
+	 * it on every invocation whose output changes. A constant that has been destroyed since it was
+	 * evaluated is not returned, so that it is evaluated again.
 	 *
 	 * @param index the argument slot
 	 * @return the constant value, or null if this snapshot resolved the slot without
-	 *         evaluating its evaluable
+	 *         evaluating its evaluable, or if the value has been destroyed
 	 */
 	protected MemoryData getConstant(int index) {
-		// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
-		return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
+		return kernelArgEvaluables[index] == null || isConstantDestroyed(index) ? null : kernelArgs[index];
+	}
+
+	/**
+	 * Returns whether an argument slot holds a constant this snapshot evaluated whose memory has
+	 * been released since.
+	 *
+	 * @param index the argument slot
+	 * @return true if the slot holds a destroyed constant
+	 */
+	private boolean isConstantDestroyed(int index) {
+		return kernelArgEvaluables[index] != null && kernelArgs[index] != null && kernelArgs[index].isDestroyed();
 	}
 }
