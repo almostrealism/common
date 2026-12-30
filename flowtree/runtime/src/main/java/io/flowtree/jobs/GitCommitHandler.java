@@ -78,6 +78,9 @@ class GitCommitHandler implements ConsoleFeatures {
     /** Full SHA-1 hash of the commit created by this handler, or {@code null}. */
     private String commitHash;
 
+    /** Whether the primary repository's branch reached {@code origin}. */
+    private boolean primaryPushed;
+
     /** URL of an open pull request detected after push, or {@code null}. */
     private String pullRequestUrl;
 
@@ -169,14 +172,12 @@ class GitCommitHandler implements ConsoleFeatures {
 
     /**
      * Executes all git operations as {@link #handle(boolean)} does and, when
-     * nothing was committed, publishes the harness's own clean merge of the
-     * base branch if the job asks for it ({@link GitManagedJob#publishesBaseSync()})
-     * and {@code HEAD} is still exactly that merge
-     * ({@link GitRepositorySetup#wasBaseSynced()}). That is the cure of a job
-     * whose agent found the work already done on the base branch: the merge
-     * brings the fix onto the branch, and pushing it starts CI on a head that
-     * carries it. The merge is then reported as the job's commit. No commit
-     * the agent made is ever published this way.
+     * nothing was committed, publishes the harness's own synchronization with
+     * the base branch when {@link #publishesSyncAlone} allows it. That is the
+     * cure of a job whose agent found the work already done on the base branch:
+     * the synchronization brings the fix onto the branch, and pushing it starts
+     * CI on a head that carries it. It is then reported as the job's commit. No
+     * commit the agent made is ever published this way.
      *
      * @param repoSetup the repository setup, for the base-synchronization state,
      *                  or {@code null} to publish no merge alone
@@ -219,9 +220,10 @@ class GitCommitHandler implements ConsoleFeatures {
         }
         commitHash = committer.getCommitHash();
 
-        if (commitHash == null && publishesBaseSync(repoSetup)) {
-            commitHash = job.executeGitWithOutput("rev-parse", "HEAD").trim();
-            log("Nothing else to commit; publishing the base-branch merge " + commitHash
+        BranchSynchronization sync = repoSetup != null ? repoSetup.primarySynchronization() : null;
+        if (commitHash == null && sync != null && publishesSyncAlone(sync)) {
+            commitHash = job.gitOperations(job.getWorkingDirectory()).revision("HEAD");
+            log("Nothing else to commit; publishing the base-branch synchronization " + commitHash
                     + " because the work was already done on the base branch");
         }
         if (commitHash == null) {
@@ -231,8 +233,14 @@ class GitCommitHandler implements ConsoleFeatures {
         }
 
         // Step 3: Push if enabled.
-        if (job.isPushToOrigin() && !job.isDryRun()) {
-            push();
+        if (job.pushes()) {
+            GitPushReconciler reconciler = reconciler(job.getWorkingDirectory());
+            try {
+                reconciler.push(job.getTargetBranch());
+            } finally {
+                skippedFiles.addAll(reconciler.getSkippedFiles());
+            }
+            primaryPushed = true;
         }
 
         // Step 4: Detect open pull request.
@@ -246,30 +254,51 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
-     * Returns whether the harness's clean base-branch merge is to be published
-     * alone: the job asks for it, it pushes, and {@code HEAD} is still exactly
-     * that merge.
+     * Returns whether a repository's synchronization with its base is to be
+     * pushed although the agent changed nothing there: the job pushes,
+     * {@code HEAD} is still exactly what the harness left
+     * ({@link BranchSynchronization#isUnchanged()}), so no commit of the agent's
+     * is published this way, and {@code origin} has the branch without it.
      *
-     * @param repoSetup the repository setup, or {@code null}
-     * @return {@code true} when the merge is to be pushed as the job's commit
+     * <p>The primary repository answers to one more condition,
+     * {@link GitManagedJob#publishesBaseSync()}. A new head on the primary
+     * branch is what tells the pull request's review and CI loop that a pass
+     * changed something, so a pass that changed nothing has to leave that head
+     * where it is or the loop never settles. A dependent branch is instead
+     * read by the primary repository's build, which checks out whatever
+     * {@code origin} holds, so one left behind its base breaks that build.</p>
+     *
+     * @param sync the repository's synchronization
+     * @return {@code true} when the synchronization is to be published alone
      * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
-    private boolean publishesBaseSync(GitRepositorySetup repoSetup) throws IOException, InterruptedException {
-        return repoSetup != null && job.publishesBaseSync() && job.isPushToOrigin() && !job.isDryRun()
-                && repoSetup.wasBaseSynced();
+    private boolean publishesSyncAlone(BranchSynchronization sync) throws IOException, InterruptedException {
+        return job.pushes() && (!sync.isPrimary() || job.publishesBaseSync())
+                && sync.isUnchanged() && sync.isUnpublished();
     }
 
     /**
      * Returns the files a commit must evaluate: those {@code git status}
      * reports as changed and, while a merge is in progress, every file the
-     * merged commit changed since its merge-base with {@code HEAD}.
+     * merged commit changed since its merge-base with {@code HEAD} whose
+     * version in the merged commit differs from its version in {@code HEAD}.
      *
      * <p>The second set matters because {@code git status} compares against
      * {@code HEAD}. A file the merge brought in from the base branch, which the
      * agent then put back to the target branch's version, matches {@code HEAD}
      * and is invisible to it, yet committing it would silently revert the base
      * branch's change inside the merge commit.</p>
+     *
+     * <p>A base change that {@code HEAD} already carries is left out: both sides
+     * hold the same version, so the merge commit cannot revert it, and when
+     * {@code git status} does not list the file either, the commit records it
+     * exactly as {@code HEAD} has it. That includes a file both sides deleted,
+     * for example one the target branch changed and later removed while the
+     * base branch removed it too. Such a file is in none of the working tree,
+     * the index, {@code HEAD} and {@code MERGE_HEAD}, so there is nothing to
+     * stage for it, and offering it to staging would fail the commit over a
+     * path that is already in its intended state.</p>
      *
      * <p>The merged commit is whatever {@code MERGE_HEAD} names, trusted or not:
      * it is the commit the merge commit will record as merged, so its changes
@@ -297,8 +326,9 @@ class GitCommitHandler implements ConsoleFeatures {
             throw new IOException("Could not list the files " + mergedCommit
                     + " changed since its merge-base with HEAD");
         }
+        Set<String> divergent = gitOps.changedPaths("HEAD", mergedCommit);
         Set<String> candidates = new LinkedHashSet<>(changedFiles);
-        candidates.addAll(baseChanges);
+        baseChanges.stream().filter(divergent::contains).forEach(candidates::add);
         return new ArrayList<>(candidates);
     }
 
@@ -343,29 +373,16 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
-     * Pushes the current branch to the {@code origin} remote, reconciling
-     * against a target branch that advanced while the job was running.
+     * Returns the reconciler that pushes one repository's target branch to
+     * {@code origin}, the primary repository's and a dependent one's alike.
+     * See {@link GitPushReconciler} for how a rejected push is reconciled.
      *
-     * <p>Delegates to {@link GitPushReconciler}, which uses an explicit refspec
-     * ({@code targetBranch:targetBranch}) so the push always targets the correct
-     * remote branch regardless of inherited upstream tracking, and which fetches
-     * and merges {@code origin/<targetBranch>} (resolving conflicts via
-     * {@link GitManagedJob#onPushConflict(String, java.util.List)}) before
-     * retrying when a push is rejected as non-fast-forward.</p>
-     *
-     * @throws IOException if the git process cannot be started
-     * @throws InterruptedException if the calling thread is interrupted
-     * @throws RuntimeException if the push cannot be made to converge
+     * @param repoPath the repository's working directory, or {@code null} for
+     *                 the current directory
+     * @return the reconciler
      */
-    private void push() throws IOException, InterruptedException {
-        String repoPath = job.getWorkingDirectory() != null ? job.getWorkingDirectory() : ".";
-        GitPushReconciler reconciler = new GitPushReconciler(job, repoPath,
-                job::executeGit, job::executeGitWithOutput, flowtreeCommitWhitelist);
-        try {
-            reconciler.push(job.getTargetBranch());
-        } finally {
-            skippedFiles.addAll(reconciler.getSkippedFiles());
-        }
+    private GitPushReconciler reconciler(String repoPath) {
+        return new GitPushReconciler(job, repoPath != null ? repoPath : ".", flowtreeCommitWhitelist);
     }
 
     /**
@@ -517,14 +534,14 @@ class GitCommitHandler implements ConsoleFeatures {
      * <p>A base-branch merge the setup left in progress is committed here, by the
      * harness, through {@link #commitDependentMerge}. When that merge is no longer
      * in progress the job fails instead of publishing: the agent abandoned
-     * it ({@link GitRepositorySetup#isDependentSyncAbandoned}), leaving the branch
+     * it ({@link BranchSynchronization#isAbandoned()}), leaving the branch
      * behind its base; or the agent committed a conflicting merge itself
-     * ({@link GitRepositorySetup#isDependentMergeCommittedByAgent}); or the agent
-     * committed on top of a clean synchronization the setup completed
-     * ({@link GitRepositorySetup#isDependentCleanSyncCommittedByAgent}). Each of
+     * ({@link BranchSynchronization#isMergeCommittedByAgent()}); or the agent
+     * committed on top of the branch the setup prepared, synchronized or not
+     * ({@link BranchSynchronization#isCommittedOnByAgent()}). Each of
      * the last two produces a commit that never passed the staging guardrails,
-     * so the harness refuses to push it rather than publishing it or — as the
-     * clean-sync case did before this guard — leaving it silently local.</p>
+     * so the harness refuses to push it rather than publishing it or leaving it
+     * silently local.</p>
      *
      * <p>Each file is staged through {@link GitOperations#stage(String)}, which
      * passes the path after {@code --} (so a name beginning with {@code -} is
@@ -557,37 +574,36 @@ class GitCommitHandler implements ConsoleFeatures {
     void handleDependentRepos(GitRepositorySetup repoSetup) throws IOException, InterruptedException {
         List<String> publishable = new ArrayList<>();
         for (String depPath : repoSetup.getDependentRepoPaths()) {
-            GitOperations gitOps = job.gitOperations(depPath);
+            BranchSynchronization sync = repoSetup.dependentSynchronization(depPath);
             boolean publish;
             if (GitOperations.isMergeInProgress(depPath)) {
-                publish = commitDependentMerge(depPath, repoSetup.getDependentMergeParent(depPath),
-                        repoSetup.getDependentMergeTarget(depPath));
+                publish = commitDependentMerge(depPath, sync);
             } else {
-                if (repoSetup.isDependentSyncAbandoned(depPath)) {
+                if (sync.isAbandoned()) {
                     throw new RuntimeException("The base-branch synchronization of dependent repo "
                             + depPath + " was abandoned (HEAD no longer contains "
-                            + repoSetup.syncedBaseCommit(depPath)
+                            + sync.syncedBaseCommit()
                             + "); refusing to push a branch that is still behind its base");
                 }
-                if (repoSetup.isDependentMergeCommittedByAgent(depPath)) {
+                if (sync.isMergeCommittedByAgent()) {
                     throw new RuntimeException("The base-branch merge left in progress in dependent repo "
                             + depPath + " was committed by the agent rather than by the harness;"
                             + " refusing to push a merge commit that bypassed the staging guardrails");
                 }
-                if (repoSetup.isDependentCleanSyncCommittedByAgent(depPath)) {
-                    throw new RuntimeException("The clean base-branch synchronization of dependent repo "
+                if (sync.isCommittedOnByAgent()) {
+                    throw new RuntimeException("The branch the harness prepared in dependent repo "
                             + depPath + " carries a commit the agent made on top of it (HEAD is beyond "
-                            + repoSetup.syncedBaseCommit(depPath) + "); refusing to push a commit that"
+                            + sync.getPreparedHead() + "); refusing to push a commit that"
                             + " bypassed the staging guardrails");
                 }
-                publish = commitDependentChanges(repoSetup, depPath, gitOps);
+                publish = commitDependentChanges(sync, depPath);
             }
             if (publish) {
                 publishable.add(depPath);
             }
         }
         for (String depPath : publishable) {
-            publishDependent(repoSetup, depPath, job.gitOperations(depPath));
+            publishDependent(repoSetup, depPath);
         }
     }
 
@@ -626,12 +642,9 @@ class GitCommitHandler implements ConsoleFeatures {
      * become the merge's first parent and be pushed without passing the
      * staging guardrails.</p>
      *
-     * @param depPath     the dependent repository's working directory
-     * @param mergeParent the base commit the setup recorded for this repository's
-     *                    conflicting synchronization, or {@code null} when none was
-     *                    recorded
-     * @param mergeTarget the target-branch {@code HEAD} the setup recorded when it
-     *                    started that merge, or {@code null} when none was recorded
+     * @param depPath the dependent repository's working directory
+     * @param sync    the repository's synchronization, which recorded the base
+     *                commit and target {@code HEAD} of the merge it left in progress
      * @return {@code true}: a committed merge is always to be published
      * @throws RuntimeException if no base-branch conflict was recorded for
      *                          {@code depPath}, or the in-progress merge is not
@@ -639,8 +652,10 @@ class GitCommitHandler implements ConsoleFeatures {
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
-    private boolean commitDependentMerge(String depPath, String mergeParent, String mergeTarget)
+    private boolean commitDependentMerge(String depPath, BranchSynchronization sync)
             throws IOException, InterruptedException {
+        String mergeParent = sync.getMergeParent();
+        String mergeTarget = sync.getMergeTarget();
         log("Resolving in-progress base-branch merge in dependent repo: " + depPath);
         if (mergeParent == null) {
             throw new RuntimeException("A merge is in progress in dependent repo " + depPath
@@ -655,7 +670,7 @@ class GitCommitHandler implements ConsoleFeatures {
                     + " recorded merge and started a different one, refusing to commit and push a merge"
                     + " the harness did not initiate");
         }
-        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        String head = job.gitOperations(depPath).revision("HEAD");
         if (!head.equals(mergeTarget)) {
             throw new RuntimeException("The merge in progress in dependent repo " + depPath
                     + " is not the base-branch synchronization the harness started (HEAD is " + head
@@ -683,19 +698,19 @@ class GitCommitHandler implements ConsoleFeatures {
      * repository, staging each changed file through the size and artifact
      * guardrails and recording a failure rather than committing around a file
      * git refuses to stage or a commit silently drops. When the agent changed
-     * nothing, a base-branch merge the setup already committed is still
+     * nothing, a branch the setup brought up to date with its base is still
      * published; see {@link #recordSyncedDependent}. Nothing is pushed
      * here: the caller publishes once every dependent repository is committed.
      *
-     * @param repoSetup the repository setup, for the base-synchronization state
-     * @param depPath   the dependent repository's working directory
-     * @param gitOps    git operations bound to {@code depPath}
+     * @param sync    the repository's synchronization
+     * @param depPath the dependent repository's working directory
      * @return {@code true} when the repository holds a commit to publish
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
-    private boolean commitDependentChanges(GitRepositorySetup repoSetup, String depPath,
-                                        GitOperations gitOps) throws IOException, InterruptedException {
+    private boolean commitDependentChanges(BranchSynchronization sync, String depPath)
+            throws IOException, InterruptedException {
+        GitOperations gitOps = job.gitOperations(depPath);
         // Unstage whatever the agent staged directly, as the primary path
         // does, so the allowlist below gates the index and not only the adds.
         int resetExitCode = gitOps.execute("reset", "HEAD");
@@ -716,7 +731,7 @@ class GitCommitHandler implements ConsoleFeatures {
         }
         if (changedFiles.isEmpty()) {
             log("No changes in dependent repo: " + depPath);
-            return recordSyncedDependent(repoSetup, depPath, gitOps);
+            return recordSyncedDependent(sync, depPath);
         }
 
         // commit.txt and other harness artifacts never belong in a commit.
@@ -726,7 +741,7 @@ class GitCommitHandler implements ConsoleFeatures {
         }
         if (committable.isEmpty()) {
             log("No committable changes in dependent repo (only harness artifacts): " + depPath);
-            return recordSyncedDependent(repoSetup, depPath, gitOps);
+            return recordSyncedDependent(sync, depPath);
         }
         log("Committing " + committable.size() + " changes in dependent repo: " + depPath);
 
@@ -790,45 +805,32 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
-     * Records the clean base-synchronization merge of a dependent branch the
-     * agent did not otherwise change, and returns whether that branch is to be
-     * published. Publishing only happens when
-     * {@code HEAD} is exactly the clean base-synchronization merge the setup
-     * created ({@link GitRepositorySetup#wasDependentBaseSynced}), so no commit the
-     * agent made itself is pushed; a branch the setup reset
-     * fresh from the base, created new, or left already up to date is left alone,
-     * so an unchanged reset is never pushed over {@code origin/<target>} (which
-     * would resurrect stale work or reopen a finished pull request). When a sync
-     * merge was made and the local branch is ahead of its remote — that merge is
-     * still unpushed — it is to be pushed so {@code origin/<target>} is not left
-     * behind the base. A branch with no unpushed commit, or one with no remote to be
-     * behind, publishes nothing.
+     * Records the base synchronization of a dependent branch the agent did not
+     * change, and returns whether it is to be published: whenever
+     * {@code origin} has the branch without it ({@link #publishesSyncAlone}),
+     * whether the branch was merged with, fast-forwarded to, or continued from
+     * the base. The push is always a fast-forward; a branch {@code origin} does
+     * not have is not created by it.
      *
-     * <p>The sync merge is a real commit this handler is responsible for, so it
-     * is recorded as a dependent commit once the base-sync gate passes — before
-     * any push or dry-run gate — so {@link #hasAnyCommit()} reflects it. Without
-     * that, a dependent-only sync reads as having published nothing, and
-     * {@link JobWorkOutcome#allChangesDropped()} can report a job whose only
-     * other change was a skipped primary artifact as having dropped all its
-     * work, even though the dependent branch was pushed.</p>
+     * <p>A clean merge into a branch with work of its own is a commit this
+     * handler is responsible for, so it is recorded before any push or dry-run
+     * gate and {@link #hasAnyCommit()} reflects it. A branch that only took on
+     * the base's content delivers nothing, so it is published and reported
+     * without counting as a commit; counting it would hide work the job
+     * lost elsewhere.</p>
      *
-     * @param repoSetup the repository setup, for the base-synchronization state
-     * @param depPath   the dependent repository's working directory
-     * @param gitOps    git operations bound to {@code depPath}
-     * @return {@code true} when the unpushed sync merge is to be published
+     * @param sync    the repository's synchronization
+     * @param depPath the dependent repository's working directory
+     * @return {@code true} when the synchronization is to be published
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
-    private boolean recordSyncedDependent(GitRepositorySetup repoSetup, String depPath,
-                                          GitOperations gitOps) throws IOException, InterruptedException {
-        if (!repoSetup.wasDependentBaseSynced(depPath)) {
-            return false;
-        }
-        // Record the setup's base-sync merge before any push/dry-run gate.
-        if (!dependentRepoCommits.contains(depPath)) {
+    private boolean recordSyncedDependent(BranchSynchronization sync, String depPath)
+            throws IOException, InterruptedException {
+        if (sync.isUnchanged() && !sync.hasOnlyBaseContent() && !dependentRepoCommits.contains(depPath)) {
             dependentRepoCommits.add(depPath);
         }
-        if (!job.isPushToOrigin() || job.isDryRun() || !dependentBranchAhead(gitOps)) {
+        if (!publishesSyncAlone(sync)) {
             return false;
         }
         log("Dependent repo " + depPath + " was synced with its base but not otherwise changed;"
@@ -837,24 +839,23 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
-     * Pushes a dependent repository's target branch to {@code origin} through a
-     * {@link GitPushReconciler} and records the push as a {@link DependentRepoPush}
-     * so the controller can open or reuse a companion pull request. No-op when
+     * Pushes a dependent repository's target branch and records the push as a
+     * {@link DependentRepoPush}, so the job's result names it and the
+     * controller can open or reuse a companion pull request. No-op when
      * the job does not push or is a dry run.
      *
-     * @param repoSetup the repository setup, for the clone URL
+     * @param repoSetup the repository setup, for the clone URL and the synchronization
      * @param depPath   the dependent repository's working directory
-     * @param gitOps    git operations bound to {@code depPath}
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
-    private void publishDependent(GitRepositorySetup repoSetup, String depPath,
-                                  GitOperations gitOps) throws IOException, InterruptedException {
-        if (!job.isPushToOrigin() || job.isDryRun()) {
+    private void publishDependent(GitRepositorySetup repoSetup, String depPath)
+            throws IOException, InterruptedException {
+        if (!job.pushes()) {
             return;
         }
-        GitPushReconciler reconciler = new GitPushReconciler(job, depPath,
-                gitOps::execute, gitOps::executeWithOutput, flowtreeCommitWhitelist);
+        BranchSynchronization sync = repoSetup.dependentSynchronization(depPath);
+        GitPushReconciler reconciler = reconciler(depPath);
         try {
             reconciler.push(job.getTargetBranch());
         } finally {
@@ -864,30 +865,10 @@ class GitCommitHandler implements ConsoleFeatures {
             }
         }
         log("Pushed dependent repo: " + depPath);
-        String pushedHash = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
-        dependentRepoPushes.add(new DependentRepoPush(
-                repoSetup.getDependentRepoUrl(depPath), job.getTargetBranch(), pushedHash));
-    }
-
-    /**
-     * Returns whether a dependent repository's current branch is ahead of its
-     * {@code origin/<target>} — the remote exists and {@code HEAD} is not an
-     * ancestor of it, so there are local commits the remote does not carry.
-     *
-     * @param gitOps git operations bound to the dependent repository
-     * @return {@code true} when the branch has unpushed commits over its remote
-     * @throws IOException if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private boolean dependentBranchAhead(GitOperations gitOps)
-            throws IOException, InterruptedException {
-        String target = job.getTargetBranch();
-        boolean remoteExists = gitOps.execute("show-ref", "--verify", "--quiet",
-                "refs/remotes/origin/" + target) == 0;
-        if (!remoteExists) {
-            return false;
-        }
-        return gitOps.execute("merge-base", "--is-ancestor", "HEAD", "origin/" + target) == 1;
+        String pushedHash = job.gitOperations(depPath).revision("HEAD");
+        // A reconciliation merge moves HEAD off the sync and may add content of its own.
+        dependentRepoPushes.add(new DependentRepoPush(repoSetup.getDependentRepoUrl(depPath),
+                job.getTargetBranch(), pushedHash, sync.hasOnlyBaseContent() && sync.isUnchanged()));
     }
 
     /**
@@ -912,19 +893,17 @@ class GitCommitHandler implements ConsoleFeatures {
      *
      * @param event        the completion event to fill
      * @param targetBranch the branch the job targeted
-     * @param pushToOrigin whether the job was configured to push to origin
      */
-    void describe(JobCompletionEvent event, String targetBranch, boolean pushToOrigin) {
+    void describe(JobCompletionEvent event, String targetBranch) {
         List<String> staged = getStagedFiles();
-        boolean pushed = successful && pushToOrigin && !job.isDryRun() && !staged.isEmpty();
-        event.withGitInfo(targetBranch, commitHash, staged, getSkippedFiles(), pushed);
+        event.withGitInfo(targetBranch, commitHash, staged, getSkippedFiles(), primaryPushed);
         if (pullRequestUrl != null) {
             event.withPullRequestUrl(pullRequestUrl);
         }
         event.withDependentRepoPushes(getDependentRepoPushes());
-        event.withOnlyIgnoredChanges(pushed
+        event.withOnlyIgnoredChanges(event.isPrimaryPushed()
                 && getSkippedFiles().isEmpty()
-                && getDependentRepoPushes().isEmpty()
+                && !event.hasPushedDependentWork()
                 && FtignoreMatcher.allIgnored(trustedMarkerDirectories(), staged));
     }
 

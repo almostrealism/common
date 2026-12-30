@@ -67,6 +67,6 @@ public class DependentRepoPushTest extends TestSuiteBase {
 	 * @return a push carrying that URL
 	 */
 	private static DependentRepoPush push(String repoUrl) {
-		return new DependentRepoPush(repoUrl, "feature/x", "abc123");
+		return new DependentRepoPush(repoUrl, "feature/x", "abc123", false);
 	}
 }
