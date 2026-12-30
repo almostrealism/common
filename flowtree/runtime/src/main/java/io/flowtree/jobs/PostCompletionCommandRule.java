@@ -17,7 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.git.GitOperations;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.File;
 import java.io.IOException;
@@ -288,7 +288,7 @@ class PostCompletionCommandRule implements EnforcementRule {
      * <p>The command runs in the job's managed environment
      * ({@link EnvironmentManagedJob#applyEnvironmentTo}), so a Maven build it
      * starts resolves what the agent installed for this job. However the command
-     * ends — finished, timed out or interrupted — its whole {@link ProcessTree}
+     * ends — finished, timed out or interrupted — its whole {@link OsProcessTree}
      * is ended with it, so nothing the command started, in the foreground or the
      * background, keeps running into that space after the job releases it.</p>
      *
@@ -298,11 +298,11 @@ class PostCompletionCommandRule implements EnforcementRule {
     private void runCommand(CodingAgentJob job) {
         String effectiveWorkingDir = workingDir != null ? workingDir : job.getWorkingDirectory();
         File outputFile = null;
-        ProcessTree tree = null;
+        OsProcessTree tree = null;
         String ending = "the post-completion command was interrupted";
         try {
             outputFile = File.createTempFile("post-completion-", ".log");
-            ProcessBuilder pb = new ProcessBuilder(ProcessTree.grouped(List.of("sh", "-c", command)));
+            ProcessBuilder pb = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c", command)));
             if (effectiveWorkingDir != null) {
                 pb.directory(new File(effectiveWorkingDir));
             }
@@ -312,7 +312,7 @@ class PostCompletionCommandRule implements EnforcementRule {
             job.applyEnvironmentTo(pb.environment());
 
             Process process = pb.start();
-            tree = new ProcessTree(process);
+            tree = new OsProcessTree(process);
             lastTimedOut = false;
 
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);

@@ -755,13 +755,13 @@ public class CodingAgentJob extends GitManagedJob {
     Instant getSessionStartedAt() { return sessionStartedAt; }
 
     /**
-     * Overrides the job's start instant.
+     * Overrides the instant at which the job's agent work began.
      *
      * <p>Exists so a test can age a job past the wall-clock ceiling without
      * waiting for real time to pass; {@link #doWork()} stamps this itself in
      * normal operation.</p>
      *
-     * @param sessionStartedAt the instant to treat as the job's start
+     * @param sessionStartedAt the instant to treat as the start of the agent work
      */
     void setSessionStartedAt(Instant sessionStartedAt) {
         this.sessionStartedAt = sessionStartedAt;

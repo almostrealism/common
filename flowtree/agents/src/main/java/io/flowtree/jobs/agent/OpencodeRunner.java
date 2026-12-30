@@ -22,7 +22,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.jobs.AgentProcessRunner;
 import io.flowtree.jobs.TmuxSession;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.FileWriter;
 import java.io.IOException;
@@ -539,15 +539,15 @@ public class OpencodeRunner implements AgentRunner {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);
             Process p = pb.start();
-            ProcessTree tree = new ProcessTree(p);
-            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
-            if (!finished) {
-                tree.end("opencode --version did not finish in 5s");
-                return null;
+            OsProcessTree tree = new OsProcessTree(p);
+            try {
+                if (!p.waitFor(5, TimeUnit.SECONDS)) return null;
+                byte[] data = p.getInputStream().readAllBytes();
+                String text = new String(data, StandardCharsets.UTF_8).trim();
+                return text.isEmpty() ? null : text;
+            } finally {
+                tree.end("opencode --version finished, was interrupted or did not finish in 5s");
             }
-            byte[] data = p.getInputStream().readAllBytes();
-            String text = new String(data, StandardCharsets.UTF_8).trim();
-            return text.isEmpty() ? null : text;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

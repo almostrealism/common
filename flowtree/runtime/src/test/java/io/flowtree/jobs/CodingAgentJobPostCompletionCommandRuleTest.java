@@ -117,6 +117,24 @@ public class CodingAgentJobPostCompletionCommandRuleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A command that succeeds but leaves a process in the background must not
+	 * leave it running: it is ended with the command, and the command still
+	 * counts as a success.
+	 */
+	@Test(timeout = 30000)
+	public void postCompletionSuccessLeavesNothingRunning() throws Exception {
+		File pidFile = File.createTempFile("post-completion-left-", ".pid");
+		pidFile.deleteOnExit();
+		PostCompletionCommandRule rule = new PostCompletionCommandRule(
+				"sleep 60 >/dev/null 2>&1 & echo $! > " + pidFile.getAbsolutePath(), null);
+		assertFalse("the command succeeds", rule.isViolated(new CodingAgentJob("t1", "do something")));
+
+		long background = Long.parseLong(Files.readString(pidFile.toPath()).trim());
+		assertFalse("the background process must not outlive the command",
+				ProcessHandle.of(background).map(ProcessHandle::isAlive).orElse(false));
+	}
+
+	/**
 	 * After {@link PostCompletionCommandRule#onCorrectionAttempted}, the next
 	 * {@link PostCompletionCommandRule#isViolated} call must re-run the command.
 	 * This test uses a shell command that succeeds on the second invocation by

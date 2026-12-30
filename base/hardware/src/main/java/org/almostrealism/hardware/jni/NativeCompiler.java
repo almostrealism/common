@@ -28,7 +28,7 @@ import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.hardware.OperatorPoolExhaustedException;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.io.TimingMetric;
 
@@ -586,7 +586,7 @@ private static final String REDUCED_OPT_PRAGMA = "#if defined(__OPTIMIZE__)\n#pr
 	 * <p>The consumer starts the process using {@link ProcessBuilder}, inherits its I/O, waits for
 	 * completion, and throws a {@link HardwareException} if the exit value is non-zero.</p>
 	 *
-	 * <p>The compiler is observed as a {@link ProcessTree} from the moment it starts, because a
+	 * <p>The compiler is observed as an {@link OsProcessTree} from the moment it starts, because a
 	 * compiler driver such as gcc or clang runs its work in child processes (cc1, as, ld) that a
 	 * kill of the driver alone leaves running. An interrupt while waiting ends the compilation: the
 	 * whole tree is destroyed and awaited rather than left running unattended, where it would keep
@@ -607,13 +607,13 @@ private static final String REDUCED_OPT_PRAGMA = "#if defined(__OPTIMIZE__)\n#pr
 				throw new HardwareException(e.getMessage(), new UnsupportedOperationException(e));
 			}
 
-			ProcessTree tree = new ProcessTree(process);
+			OsProcessTree tree = new OsProcessTree(process);
 
 			try {
 				process.waitFor();
 			} catch (InterruptedException e) {
-				tree.end("compilation of native code for " + name + " was interrupted");
 				Thread.currentThread().interrupt();
+				tree.end("compilation of native code for " + name + " was interrupted");
 				throw new HardwareException("Interrupted while compiling native code for " + name,
 						new UnsupportedOperationException(e));
 			}

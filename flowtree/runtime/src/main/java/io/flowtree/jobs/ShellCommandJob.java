@@ -19,7 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.git.GitOperations;
 import io.flowtree.job.Job;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 import org.almostrealism.io.Truncation;
 
 import java.io.File;
@@ -216,7 +216,7 @@ public class ShellCommandJob extends GitManagedJob {
 	 * command installs into and resolves from this job's own
 	 * {@link MavenInstallSpace} rather than the node's shared repository. However
 	 * the command ends — finished, timed out or interrupted — its whole
-	 * {@link ProcessTree} is ended with it, not only the {@code sh} wrapper, so no
+	 * {@link OsProcessTree} is ended with it, not only the {@code sh} wrapper, so no
 	 * {@code mvn} it started, in the foreground or the background, outlives the
 	 * job and keeps writing into that space after {@link #releaseEnvironment()}
 	 * has deleted it.</p>
@@ -236,13 +236,13 @@ public class ShellCommandJob extends GitManagedJob {
 
 		File outFile = null;
 		File errFile = null;
-		ProcessTree tree = null;
+		OsProcessTree tree = null;
 		String ending = "the command was interrupted";
 		try {
 			outFile = File.createTempFile("shellcmd-out-", ".log");
 			errFile = File.createTempFile("shellcmd-err-", ".log");
 
-			ProcessBuilder pb = new ProcessBuilder(ProcessTree.grouped(List.of("sh", "-c", command)));
+			ProcessBuilder pb = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c", command)));
 			if (getWorkingDirectory() != null) {
 				pb.directory(new File(getWorkingDirectory()));
 			}
@@ -253,7 +253,7 @@ public class ShellCommandJob extends GitManagedJob {
 			applyEnvironmentTo(pb.environment());
 
 			Process process = pb.start();
-			tree = new ProcessTree(process);
+			tree = new OsProcessTree(process);
 			boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			ending = finished ? "the command finished" : "the command timed out";
 			if (!finished) tree.end(ending);

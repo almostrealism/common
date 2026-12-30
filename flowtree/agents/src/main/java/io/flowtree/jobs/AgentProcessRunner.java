@@ -19,7 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.git.GitOperations;
 import io.flowtree.jobs.agent.AgentRunRequest;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -240,12 +240,13 @@ public final class AgentProcessRunner {
      * Runs the command directly as a child {@link Process}.
      *
      * <p>Returns, or throws, only once the session's whole process tree has
-     * ended (see {@link ProcessTree}): a read loop that fails, a wait that
+     * ended (see {@link OsProcessTree}): a read loop that fails, a wait that
      * is interrupted, or an unexpected exception ends the tree first, and so
      * does a launched process that exits leaving a background descendant
      * running. The caller treats this method's return as the end of the phase,
-     * so it must never return while the agent can still change the working
-     * tree.</p>
+     * so it must not return while the agent can still change the working tree.
+     * What the tree can miss, a process started and re-parented between two
+     * observations, is stated by {@link OsProcessTree}.</p>
      */
     private static Result runInProcess(ProcessBuilder pb,
                                        long inactivityTimeoutMillis,
@@ -261,13 +262,13 @@ public final class AgentProcessRunner {
         Thread monitor = null;
         long startNanos = 0L;
         boolean started = false;
-        ProcessTree tree = null;
+        OsProcessTree tree = null;
         String ending = "the session's output ended and it exited";
         try {
             Process process = pb.start();
             startNanos = System.nanoTime();
             started = true;
-            ProcessTree session = new ProcessTree(process);
+            OsProcessTree session = new OsProcessTree(process);
             tree = session;
             long pid = process.pid();
             logger.log("Process started (PID: " + pid + ")");
@@ -325,8 +326,7 @@ public final class AgentProcessRunner {
      * <p>Like {@link #runInProcess}, returns only once the session's whole
      * process tree has ended: {@link TmuxSession#close()}, which both the
      * watchdogs' kill action and the end of this method call, ends the
-     * pane's whole tree. When the pane's process id could not be determined
-     * there is no tree to end, and a warning says so.</p>
+     * pane's whole tree.</p>
      */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,
@@ -356,10 +356,6 @@ public final class AgentProcessRunner {
             started = true;
             long pid = session.getPid();
             logger.log("Process started (PID: " + pid + ") in tmux session " + session.getName());
-            if (pid <= 0) {
-                logger.warn("The pane process of tmux session " + session.getName()
-                        + " is unknown; processes it leaves running are not ended with it");
-            }
 
             Runnable killAction = session::close;
 

@@ -16,7 +16,7 @@
 
 package io.flowtree.controller;
 
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -108,15 +108,15 @@ public final class CiPromptScript {
         }
         Path output = Files.createTempFile(temporaryDirectory, "ci-prompt-", ".txt");
         Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
-        ProcessTree tree = null;
+        OsProcessTree tree = null;
         try {
-            ProcessBuilder builder = new ProcessBuilder(ProcessTree.grouped(
+            ProcessBuilder builder = new ProcessBuilder(OsProcessTree.grouped(
                     List.of("bash", script.toString(), output.toString())));
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
             Process process = builder.start();
-            tree = new ProcessTree(process);
+            tree = new OsProcessTree(process);
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Prompt builder timed out: " + script.getFileName());
             }

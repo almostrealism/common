@@ -552,20 +552,26 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
             // Capture is isolated so its failure cannot skip the cleanup below.
             try {
                 workOutcome.capture(workspaceHeld, error);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 warn("Could not capture the job's work outcome: " + e.getMessage(), e);
-                if (error == null) {
-                    error = e;
+                if (error == null) error = execution.failure(e);
+                if (fatal == null && e instanceof Error) fatal = (Error) e;
+            }
+            try {
+                releaseEnvironment();
+            } finally {
+                workspaceLock.release();
+                execution.finish();
+                try {
+                    fireJobCompleted(error);
+                } finally {
+                    heartbeat.stop();
+                    future.complete(null);
+                    // Thrown here so that a failure of the steps above cannot replace it
+                    if (fatal != null) throw fatal;
                 }
             }
-            releaseEnvironment();
-            workspaceLock.release();
-            execution.finish();
-            fireJobCompleted(error);
-            heartbeat.stop();
-            future.complete(null);
         }
-        if (fatal != null) throw fatal;
     }
 
     /**

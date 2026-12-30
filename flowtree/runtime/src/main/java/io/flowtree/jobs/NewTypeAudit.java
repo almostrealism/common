@@ -20,7 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.uml.Signature;
 import io.flowtree.git.GitOperations;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.File;
 import java.io.IOException;
@@ -334,10 +334,13 @@ class NewTypeAudit {
                     .redirectOutput(output.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
-            ProcessTree tree = new ProcessTree(process);
-            if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                tree.end("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
-                throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
+            OsProcessTree tree = new OsProcessTree(process);
+            try {
+                if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
+                }
+            } finally {
+                tree.end("the scanner finished, was interrupted or timed out");
             }
             if (process.exitValue() != 0) {
                 throw new IOException("scanner exited with " + process.exitValue());

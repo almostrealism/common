@@ -105,6 +105,22 @@ public class ShellCommandJobTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Verifies that a process the command leaves in the background is not running
+	 * once the command has finished and the job reports it, and that ending it does
+	 * not change the command's exit code.
+	 */
+	@Test(timeout = 30000)
+	public void testFinishedCommandLeavesNothingRunning() {
+		ShellCommandJob job = new ShellCommandJob("exec-background",
+				"sleep 60 >/dev/null 2>&1 & echo $!; exit 4");
+		job.doWork();
+		assertEquals(4, job.getExitCode());
+		long background = Long.parseLong(job.getStdout().trim());
+		assertFalse("the background process must not outlive the command",
+				ProcessHandle.of(background).map(ProcessHandle::isAlive).orElse(false));
+	}
+
 	/** Verifies a command's non-zero exit code is captured. */
 	@Test(timeout = 30000)
 	public void testExecuteNonZeroExit() {

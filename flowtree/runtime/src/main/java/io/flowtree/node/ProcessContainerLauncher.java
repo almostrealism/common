@@ -17,17 +17,19 @@
 package io.flowtree.node;
 
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A {@link ContainerLauncher} that starts each worker by running one host command and
@@ -119,12 +121,35 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 *         not finish in {@link #COMMAND_TIMEOUT_MINUTES}; the message carries its output.
 	 */
 	String execute(List<String> command, String input) throws IOException {
+		return execute(command, input, Duration.ofMinutes(COMMAND_TIMEOUT_MINUTES));
+	}
+
+	/**
+	 * Runs a host command as {@link #execute(List, String)} does, allowing it the given
+	 * time. A command that takes longer is ended with everything it started, and is
+	 * reported as not having finished rather than by the exit status its kill gave it. One
+	 * whose wait is interrupted, or whose output cannot be read, is ended the same way. What
+	 * a command that exits by itself left running is kept, since a command that starts a
+	 * container machine leaves the machine behind on purpose.
+	 *
+	 * @param command  the command line, starting with the executable.
+	 * @param input    what the command reads from standard input.
+	 * @param timeout  how long the command may take.
+	 * @return  the command's combined output.
+	 * @throws IOException  If the command cannot be started, exits with a failure, or does
+	 *         not finish in {@code timeout}; the message carries its output.
+	 */
+	String execute(List<String> command, String input, Duration timeout) throws IOException {
+		String unfinished = command.get(0) + " did not finish in " + timeout.toSeconds() + " seconds";
 		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
 		// Rooted at the handle, not the Process, whose destruction would close the output still being read
-		ProcessTree tree = new ProcessTree(process.toHandle());
-		CompletableFuture<Void> deadline = CompletableFuture.runAsync(
-				() -> tree.end(command.get(0) + " did not finish in " + COMMAND_TIMEOUT_MINUTES + " minutes"),
-				CompletableFuture.delayedExecutor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES));
+		OsProcessTree tree = new OsProcessTree(process.toHandle());
+		// Set before the tree is ended, since the command's exit can be seen here before end returns
+		AtomicBoolean timedOut = new AtomicBoolean();
+		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {
+			timedOut.set(true);
+			tree.end(unfinished);
+		}, CompletableFuture.delayedExecutor(timeout.toMillis(), TimeUnit.MILLISECONDS));
 
 		try {
 			IOException undelivered = null;
@@ -136,9 +161,9 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 
 			String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
 			int exit = process.waitFor();
-			if (!deadline.cancel(false)) {
-				throw new IOException(command.get(0) + " did not finish in "
-						+ COMMAND_TIMEOUT_MINUTES + " minutes: " + output.trim());
+			if (timedOut.get()) {
+				deadline.join(); // The command has exited, but what it started may not have yet
+				throw new IOException(unfinished + ": " + output.trim());
 			}
 			if (exit != 0) {
 				throw new IOException(command.get(0) + " exited with " + exit + ": "
@@ -150,6 +175,7 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 			throw new IOException("Interrupted while waiting for " + command.get(0), e);
 		} finally {
 			deadline.cancel(false);
+			if (process.isAlive()) tree.end("waiting for " + command.get(0) + " was abandoned");
 		}
 	}
 

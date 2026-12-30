@@ -1,0 +1,356 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.io;
+
+import org.junit.Test;
+
+import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+/**
+ * Verifies that an {@link OsProcessTree} ends a command together with every
+ * process the command started, including one that was re-parented away from
+ * it, and that a command launched through {@link OsProcessTree#grouped(List)}
+ * leaves nothing running when it exits by itself.
+ */
+public class OsProcessTreeTest {
+
+    /**
+     * A grouped command that starts a background process and exits at once,
+     * before any observation could see the process, does not leave it behind.
+     */
+    @Test(timeout = 30000)
+    public void groupedCommandEndsWhatItLeftRunning() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c",
+                    "sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"", pidFile.toString()))).start();
+            OsProcessTree tree = new OsProcessTree(process);
+            assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue());
+
+            long background = readPid(pidFile);
+            assertFalse("the background process must not outlive the grouped command", isAlive(background));
+            assertTrue("nothing is left for the tree to end", tree.end("test").isEmpty());
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * Running a command through {@link OsProcessTree#grouped(List)} adds nothing
+     * to what it writes and keeps its exit status.
+     */
+    @Test(timeout = 30000)
+    public void groupedCommandIsTransparent() throws Exception {
+        Process process = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c",
+                "echo out; echo err >&2; exit 3"))).start();
+        OsProcessTree tree = new OsProcessTree(process);
+        String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String err = new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+        tree.end("test");
+
+        assertEquals("out\n", out);
+        assertEquals("err\n", err);
+        assertEquals(3, process.exitValue());
+    }
+
+    /**
+     * A background process whose parent exited, so it no longer descends from
+     * the root, is still ended with the tree, because the tree observed it
+     * while it did. The command prints nothing, so only the tree's own
+     * observation can have found it.
+     */
+    @Test(timeout = 30000)
+    public void reparentedDescendantEndsWithTheTree() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = new ProcessBuilder("sh", "-c",
+                    "sh -c 'sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"; sleep 1' \"$0\"; sleep 1",
+                    pidFile.toString()).start();
+            OsProcessTree tree = new OsProcessTree(process);
+            assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+
+            long background = readPid(pidFile);
+            assertTrue("the background process outlives its parent until the tree ends", isAlive(background));
+            List<Long> destroyed = tree.end("test");
+            assertTrue("the re-parented process is destroyed", destroyed.contains(background));
+            assertFalse("the re-parented process must not outlive the tree", isAlive(background));
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * Ending a tree whose command is still running destroys the command and
+     * its children, and returns only once they have exited.
+     */
+    @Test(timeout = 30000)
+    public void runningTreeIsDestroyed() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "sleep 60 & sleep 60").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        awaitChildren(process.toHandle(), 2);
+        List<ProcessHandle> children = process.descendants().collect(Collectors.toList());
+
+        List<Long> destroyed = tree.end("test");
+
+        assertTrue("the root is destroyed", destroyed.contains(process.pid()));
+        assertFalse("the root has exited", process.isAlive());
+        for (ProcessHandle child : children) {
+            assertTrue("each child is destroyed", destroyed.contains(child.pid()));
+            assertFalse("each child has exited", child.isAlive());
+        }
+    }
+
+    /**
+     * Ending a tree that already ended destroys nothing, however often it is
+     * called.
+     */
+    @Test(timeout = 30000)
+    public void endedTreeNeedsNothing() throws Exception {
+        Process process = new ProcessBuilder("true").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        assertTrue(process.waitFor(20, TimeUnit.SECONDS));
+
+        assertTrue(tree.end("test").isEmpty());
+        assertTrue(tree.end("test again").isEmpty());
+    }
+
+    /**
+     * A pending interrupt does not cut the wait for the destroyed processes
+     * short, and is still set when {@link OsProcessTree#end(String)} returns.
+     */
+    @Test(timeout = 30000)
+    public void interruptIsPreserved() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        OsProcessTree tree = new OsProcessTree(process);
+
+        Thread.currentThread().interrupt();
+        try {
+            tree.end("test");
+            assertTrue("the interrupt is preserved", Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertFalse("the process has exited", process.isAlive());
+    }
+
+    /**
+     * Interrupts that keep arriving while the destroyed processes are being
+     * awaited do not make {@link OsProcessTree#end(String)} return early:
+     * every process of the tree has exited when it does.
+     */
+    @Test(timeout = 60000)
+    public void interruptsDuringTheWaitDoNotCutItShort() throws Exception {
+        int count = 100;
+        Process process = new ProcessBuilder("sh", "-c",
+                "i=0; while [ $i -lt " + count + " ]; do sleep 60 & i=$((i + 1)); done; wait").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        awaitChildren(process.toHandle(), count);
+        List<ProcessHandle> children = process.descendants().collect(Collectors.toList());
+
+        Thread ending = Thread.currentThread();
+        AtomicBoolean ended = new AtomicBoolean();
+        Thread interrupter = new Thread(() -> {
+            do {
+                ending.interrupt();
+                Thread.onSpinWait();
+            } while (!ended.get());
+        });
+        interrupter.start();
+
+        List<ProcessHandle> survivors;
+        boolean interrupted;
+        try {
+            tree.end("test");
+            survivors = children.stream().filter(ProcessHandle::isAlive).collect(Collectors.toList());
+        } finally {
+            ended.set(true);
+            while (interrupter.isAlive()) Thread.onSpinWait();
+            interrupted = Thread.interrupted();
+        }
+
+        assertEquals("every child has exited when end returns", List.of(), survivors);
+        assertFalse("the root has exited", process.isAlive());
+        assertTrue("the interrupt is preserved", interrupted);
+    }
+
+    /**
+     * A tree that is still starting processes while it is ended leaves none of
+     * them behind. Several shells go on forking, as a parallel build does, so a
+     * process started between the last scan of the tree and the kill of its
+     * parent would be re-parented and missed.
+     */
+    @Test(timeout = 60000)
+    public void processesStartedWhileEndingAreEnded() throws Exception {
+        for (int run = 0; run < 15; run++) {
+            String mark = "5.0" + ProcessHandle.current().pid() + run;
+            Process process = new ProcessBuilder("sh", "-c", "j=0; while [ $j -lt 4 ]; do "
+                    + "(i=0; while [ $i -lt 300 ]; do sleep " + mark
+                    + " & i=$((i + 1)); sleep 0.01; done) & j=$((j + 1)); done; wait").start();
+            OsProcessTree tree = new OsProcessTree(process);
+            awaitChildren(process.toHandle(), 60);
+            tree.end("test");
+            Thread.sleep(100L); // Long enough for a child forked just before to have become sleep
+
+            List<ProcessHandle> escaped = ProcessHandle.allProcesses()
+                    .filter(handle -> List.of(handle.info().arguments().orElse(new String[0])).contains(mark))
+                    .collect(Collectors.toList());
+            escaped.forEach(ProcessHandle::destroyForcibly);
+            assertEquals("run " + run + " leaves nothing running", List.of(), escaped);
+        }
+    }
+
+    /**
+     * What a re-parented process starts after it has left the root's descendants
+     * belongs to the tree as well, and is ended with it.
+     */
+    @Test(timeout = 30000)
+    public void childOfReparentedProcessEndsWithTheTree() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = new ProcessBuilder("sh", "-c",
+                    "sh -c '(sleep 2; sleep 60 & echo $! > \"$0\"; wait) >/dev/null 2>&1 & sleep 1' \"$0\"; sleep 60",
+                    pidFile.toString()).start();
+            OsProcessTree tree = new OsProcessTree(process);
+            long started = readPid(pidFile);
+            List<Long> destroyed = tree.end("test");
+            assertTrue("the process it started is destroyed", destroyed.contains(started));
+            assertFalse("the process it started must not outlive the tree", isAlive(started));
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * A failure to read the process table costs one observation, not all the
+     * later ones: a process started afterwards, whose parent then exits, is
+     * still observed and ended.
+     */
+    @Test(timeout = 30000)
+    public void observationContinuesAfterAFailedScan() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = new ProcessBuilder("sh", "-c",
+                    "sleep 1.5; sh -c 'sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"; sleep 1' \"$0\"; sleep 1",
+                    pidFile.toString()).start();
+            AtomicInteger scans = new AtomicInteger();
+            OsProcessTree tree = new OsProcessTree(unreadable(process.toHandle(), () -> scans.incrementAndGet() <= 3));
+            assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+
+            long background = readPid(pidFile);
+            assertTrue("the re-parented process is destroyed", tree.end("test").contains(background));
+            assertFalse("the re-parented process must not outlive the tree", isAlive(background));
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * A tree that cannot be read when it is ended has its known processes
+     * destroyed, and the failure reaches the caller, which must not take the
+     * tree to have ended.
+     */
+    @Test(timeout = 30000)
+    public void unreadableTreeIsDestroyedAndReported() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        OsProcessTree tree = new OsProcessTree(unreadable(process.toHandle(), () -> true));
+        try {
+            tree.end("test");
+            fail("a tree that could not be read must not be reported as ended");
+        } catch (IllegalStateException e) {
+            assertEquals("Unable to open /proc", e.getMessage());
+        }
+        assertFalse("the root is destroyed all the same", process.isAlive());
+    }
+
+    /**
+     * Returns a view of {@code handle} whose descendants cannot be read while
+     * {@code failing} says so, as when the JVM has no file descriptor left to
+     * read the process table with.
+     *
+     * @param handle  the process
+     * @param failing asked before each read
+     * @return the view
+     */
+    private static ProcessHandle unreadable(ProcessHandle handle, BooleanSupplier failing) {
+        return (ProcessHandle) Proxy.newProxyInstance(OsProcessTreeTest.class.getClassLoader(),
+                new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("descendants") && failing.getAsBoolean()) {
+                        throw new IllegalStateException("Unable to open /proc");
+                    }
+                    if (method.getName().equals("equals")) return proxy == args[0];
+                    return method.invoke(handle, args);
+                });
+    }
+
+    /**
+     * Waits until {@code root} has at least {@code count} descendants.
+     *
+     * @param root  the process whose descendants to count
+     * @param count the number to wait for
+     * @throws InterruptedException if the wait is interrupted
+     */
+    private static void awaitChildren(ProcessHandle root, int count) throws InterruptedException {
+        while (root.descendants().count() < count) {
+            Thread.sleep(50L);
+        }
+    }
+
+    /**
+     * Reads the process id a command wrote to {@code pidFile}, waiting for it
+     * to be written.
+     *
+     * @param pidFile the file
+     * @return the process id
+     * @throws IOException          if the file cannot be read
+     * @throws InterruptedException if the wait is interrupted
+     */
+    private static long readPid(Path pidFile) throws IOException, InterruptedException {
+        String text = Files.readString(pidFile, StandardCharsets.UTF_8).trim();
+        while (text.isEmpty()) {
+            Thread.sleep(50L);
+            text = Files.readString(pidFile, StandardCharsets.UTF_8).trim();
+        }
+        return Long.parseLong(text);
+    }
+
+    /**
+     * Returns whether the process {@code pid} is still running.
+     *
+     * @param pid the process id
+     * @return {@code true} when it is alive
+     */
+    private static boolean isAlive(long pid) {
+        return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+    }
+}

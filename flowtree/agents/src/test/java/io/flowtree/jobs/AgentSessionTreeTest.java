@@ -17,7 +17,7 @@
 package io.flowtree.jobs;
 
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.io.ProcessTree;
+import org.almostrealism.io.OsProcessTree;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -90,7 +90,7 @@ public class AgentSessionTreeTest extends TestSuiteBase {
 
     /**
      * A session the inactivity watchdog kills is ended with its whole tree,
-     * through the same {@link ProcessTree} the runner ends every session with.
+     * through the same {@link OsProcessTree} the runner ends every session with.
      */
     @Test(timeout = 60000)
     public void inactivityKillEndsTheWholeTree() {

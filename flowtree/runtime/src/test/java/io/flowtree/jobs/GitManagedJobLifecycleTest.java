@@ -77,6 +77,9 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         /** Whether the job reports that its agent authored a commit message. */
         private volatile boolean authored;
 
+        /** Whether posting the status event fails. */
+        private volatile boolean postFails;
+
         /** Every status event the job posted. */
         private final List<JsonNode> events = new CopyOnWriteArrayList<>();
 
@@ -125,6 +128,7 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         protected void postJson(String url, String json) {
             try {
                 JsonNode node = new ObjectMapper().readTree(json);
+                if (node.has("status") && postFails) throw new IllegalStateException("the post failed");
                 if (node.has("status")) events.add(node);
             } catch (IOException e) {
                 throw new IllegalStateException(e);
@@ -198,6 +202,43 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         Assert.assertEquals("the work is rescued", "the primary session's work\n", origin.show(rescue, "work.txt"));
         assertTrue("the run returned only after its completion was settled",
                 job.getCompletableFuture().isDone());
+    }
+
+    /**
+     * An {@link Error} while the work's outcome is captured does not skip the
+     * finalisation: the completion is still reported, FAILED and naming the
+     * error, the job's future is completed, and the error reaches the worker.
+     */
+    @Test(timeout = 120000)
+    public void errorDuringCaptureIsReportedAndRethrown() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-capture", work, true, (j, repo) -> { }));
+        job.setWorkOutcome(new JobWorkOutcome(job) {
+            @Override
+            void capture(boolean locked, Exception error) {
+                throw new NoClassDefFoundError("io/flowtree/jobs/Missing");
+            }
+        });
+        Assert.assertThrows(NoClassDefFoundError.class, job::run);
+
+        assertEquals(1, job.events.size());
+        assertEquals("FAILED", job.events.get(0).get("status").asText());
+        String message = job.events.get(0).get("errorMessage").asText();
+        assertTrue(message, message.contains("java.lang.NoClassDefFoundError: io/flowtree/jobs/Missing"));
+        assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
+    }
+
+    /**
+     * A failure while the completion is reported neither replaces the
+     * {@link Error} that ended the job nor leaves the job's future incomplete.
+     */
+    @Test(timeout = 120000)
+    public void failedReportDoesNotReplaceTheError() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-report", work, true, (j, repo) -> {
+            throw new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        }));
+        job.postFails = true;
+        Assert.assertThrows(NoClassDefFoundError.class, job::run);
+        assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
     }
 
     /**
