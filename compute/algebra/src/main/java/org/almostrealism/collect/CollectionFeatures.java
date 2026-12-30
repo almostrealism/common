@@ -494,8 +494,10 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
-			if (producers.length != 1) throw new UnsupportedOperationException();
-			return pad(shape, producers[0], new int[shape.getDimensions()]);
+			// Every input already has the output's shape: only a single input can fill it
+			if (producers.length == 1) return pad(shape, producers[0], new int[shape.getDimensions()]);
+			throw new IllegalArgumentException("The inputs already have the output shape " + shape
+					+ ", so they cannot be concatenated into it");
 		}
 
 		int total = 0;
