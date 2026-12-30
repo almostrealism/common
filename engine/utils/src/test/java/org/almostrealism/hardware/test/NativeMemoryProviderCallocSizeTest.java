@@ -26,8 +26,9 @@ import org.junit.Test;
 
 /**
  * A {@link NativeMemoryProvider} in calloc mode can only ask {@code Malloc} for a block of up to
- * {@link Integer#MAX_VALUE} bytes, and a direct buffer can hold no more. A larger block must be refused, rather than allocated at a
- * size that overflowed, and refused before any bytes are reserved for it.
+ * {@link Integer#MAX_VALUE} bytes, and a direct buffer can hold no more. A larger block must be
+ * refused, rather than allocated at a size that overflowed, and refused before any bytes are
+ * reserved for it.
  */
 public class NativeMemoryProviderCallocSizeTest extends TestSuiteBase {
 	/** The provider under test, with a ceiling that never refuses an allocation. */

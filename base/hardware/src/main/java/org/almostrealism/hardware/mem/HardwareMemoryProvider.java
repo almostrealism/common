@@ -482,8 +482,8 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * without being counted (see "Memory Accounting" above). The block's
 	 * {@link #getAllocationSize(int) bytes} are reserved first, reclaiming unreachable
 	 * allocations if they do not fit; the backend is then asked for the block through
-	 * {@link #createMemory(int, long)}; and the block is registered. If creating or registering it
-	 * fails, the bytes are returned before the failure is rethrown.</p>
+	 * {@link #createMemory(int, long)}; and the block is registered. When the allocation fails, the
+	 * bytes are returned unless the backend is left with a block that has not been freed.</p>
 	 *
 	 * <p>A {@link #beginAllocation() lease} is held throughout, so a concurrent
 	 * {@link #destroy()} cannot cause the backend resources this depends on to be released until
@@ -534,8 +534,9 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	protected abstract T createMemory(int size, long bytes);
 
 	/**
-	 * Creates and registers a block whose bytes have been reserved, returning the reservation
-	 * if the block cannot be created or is refused.
+	 * Creates and registers a block whose bytes have been reserved. The reservation is returned
+	 * if the block cannot be created, or once it has been refused and freed. If the block exists
+	 * but the reference it would be freed through cannot be built, the bytes stay counted.
 	 *
 	 * @param size  the number of elements the block holds
 	 * @param bytes the bytes reserved for it
@@ -545,16 +546,15 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	private T createReserved(int size, long bytes) {
 		T mem;
-		NativeRef<T> ref;
 
 		try {
 			mem = createMemory(size, bytes);
-			ref = nativeRef(mem);
 		} catch (RuntimeException | Error e) {
 			budget.release(bytes);
 			throw e;
 		}
 
+		NativeRef<T> ref = nativeRef(mem);
 		if (ref.getSize() != bytes) {
 			budget.revise(bytes, ref.getSize());
 			throw discard(ref, new IllegalStateException(

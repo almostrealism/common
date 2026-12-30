@@ -66,6 +66,23 @@ public class HardwareMemoryProviderAccountingTest {
 		}
 	}
 
+	/**
+	 * When the reference a block would be freed through cannot be built, the backend's block still
+	 * exists, so its bytes stay counted rather than being returned for another allocation to use.
+	 */
+	@Test(timeout = 30000)
+	public void blockWithoutReferenceStaysCounted() {
+		OutOfMemoryError failure = new OutOfMemoryError("simulated");
+		SimulatedMemoryProvider provider = new SimulatedMemoryProvider(MAX) {
+			@Override
+			protected NativeRef<RAM> nativeRef(RAM ram) { throw failure; }
+		};
+
+		Assert.assertSame(failure, Assert.assertThrows(Throwable.class, () -> provider.allocate(400)));
+		Assert.assertEquals(0, provider.freed.get());
+		Assert.assertEquals(400, provider.getAllocatedMemory());
+	}
+
 	/** A block that is not the size reserved for it is refused, freed, and leaves nothing counted. */
 	@Test(timeout = 30000)
 	public void blockOfAnotherSizeIsRefused() {
