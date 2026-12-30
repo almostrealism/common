@@ -328,18 +328,6 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					+ " positions, more than the " + seqLen + " the tuning was prepared for");
 		}
 
-		nextTokens.clear();
-		// Each next token is copied on the device from its offset in tokenIds, one copy per position.
-		for (int r = 0; r + 1 < tokens.length; r++) {
-			nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
-		}
-
-		double prompt = promptLength;
-		double length = tokens.length;
-		double verdictToken = tokens[promptLength];
-		lengths.fill(prompt, length, verdictToken);
-		labelling().run();
-
 		List<PackedCollection> encodings;
 		try {
 			encodings = captioner.encode(example.getClips());
@@ -353,6 +341,18 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		PackedCollection targets = new PackedCollection(labelTargets.getShape());
 		PackedCollection verdict = new PackedCollection(labelVerdicts.getShape());
 		try {
+			nextTokens.clear();
+			// Each next token is copied on the device from its offset in tokenIds, one copy per position.
+			for (int r = 0; r + 1 < tokens.length; r++) {
+				nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
+			}
+
+			double prompt = promptLength;
+			double length = tokens.length;
+			double verdictToken = tokens[promptLength];
+			lengths.fill(prompt, length, verdictToken);
+			labelling().run();
+
 			embedded = captioner.embed(tokens, encodings, seqLen);
 			hidden.setFrom(0, lowerCompiled().forward(embedded));
 			targets.setFrom(0, labelTargets);

@@ -18,6 +18,7 @@ package org.almostrealism.studio.ml;
 
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
 import org.almostrealism.ml.qwen3.InstructionRefusedException;
+import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -25,6 +26,7 @@ import org.junit.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -208,7 +210,7 @@ public class InstructionDatasetTest extends TestSuiteBase {
 		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
 		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(before.toMetrics("x_"), "x_"));
 
-		Map<String, Double> metrics = InstructionEvaluation.comparison(before, after, 0.75);
+		Map<String, Double> metrics = InstructionEvaluation.comparison(before, after, training(1.5, 0.75));
 		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.BEFORE_PREFIX));
 		Assert.assertEquals(Optional.of(after), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.AFTER_PREFIX));
 		Assert.assertEquals(0.75, metrics.get(InstructionEvaluation.FINAL_TRAIN_LOSS), 0);
@@ -223,8 +225,8 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A tuning whose last loss or held-out figures are not finite has no metrics to save an adapter
-	 * with.
+	 * A tuning whose training is not finite in every epoch, whose training stopped as divergent, or
+	 * whose held-out figures after it are not finite has no metrics to save an adapter with.
 	 */
 	@Test(timeout = 60000)
 	public void aDivergedTuningHasNoMetrics() {
@@ -233,9 +235,26 @@ public class InstructionDatasetTest extends TestSuiteBase {
 		InstructionEvaluation undefined = new InstructionEvaluation(5, 0.0, 0.6, Double.NaN);
 
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> InstructionEvaluation.comparison(before, undefined, 0.75));
+				() -> InstructionEvaluation.comparison(before, undefined, training(0.75)));
 		Assert.assertThrows(IllegalArgumentException.class,
-				() -> InstructionEvaluation.comparison(before, after, Double.POSITIVE_INFINITY));
+				() -> InstructionEvaluation.comparison(before, after, training(Double.POSITIVE_INFINITY)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, training(Double.NaN, 0.75)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, new TrainingResult(List.of(0.75, 1.5),
+						List.of(), 2, 0, Double.MAX_VALUE, Duration.ZERO, true, true)));
+	}
+
+	/**
+	 * Returns the report of a training that ran every epoch it was asked for, with the given
+	 * epoch-average losses.
+	 *
+	 * @param losses the loss of each epoch, in order
+	 * @return the report
+	 */
+	private static TrainingResult training(Double... losses) {
+		return new TrainingResult(List.of(losses), List.of(), losses.length, 0, Double.MAX_VALUE,
+				Duration.ZERO, false);
 	}
 
 	/**

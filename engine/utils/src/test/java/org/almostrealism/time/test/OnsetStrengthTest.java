@@ -25,6 +25,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import static org.junit.Assert.fail;
+
 /**
  * Tests for {@link TemporalFeatures#onsetStrength}: the log-mel spectral flux envelope peaks at a
  * synthetic note onset and is negligible during steady state.
@@ -79,6 +81,21 @@ public class OnsetStrengthTest extends TestSuiteBase implements TemporalFeatures
 	/** A signal shorter than one hop yields fewer than two frames, which is rejected rather than empty. */
 	@Test(timeout = 60000)
 	public void rejectsASignalShorterThanOneHop() {
+		try {
+			onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS, 50, 8000,
+					cp(new PackedCollection(shape(HOP - 1))));
+			fail("onsetStrength should reject a signal that produces fewer than two frames");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
+	/**
+	 * The refusal of a signal shorter than one hop is a {@link SignalTooShortException}, the same
+	 * type every other too-short-signal refusal in {@link TemporalFeatures} uses.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsASignalShorterThanOneHopAsSignalTooShort() {
 		Assert.assertThrows("onsetStrength should reject a signal that produces fewer than two frames",
 				SignalTooShortException.class, () -> onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS,
 						50, 8000, cp(new PackedCollection(shape(HOP - 1)))));

@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml.qwen3;
 
+import org.almostrealism.optimize.TrainingResult;
+
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -112,27 +114,30 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 
 	/**
 	 * Returns the metrics an adapter records of its tuning: the held-out figures before it
-	 * ({@link #BEFORE_PREFIX}) and after it ({@link #AFTER_PREFIX}), and the last training loss
-	 * ({@link #FINAL_TRAIN_LOSS}). A tuning that diverged has none: its adapters are not to be
-	 * kept, so a program that records the metrics as it saves them never saves such adapters.
+	 * ({@link #BEFORE_PREFIX}) and after it ({@link #AFTER_PREFIX}), and the
+	 * {@link TrainingResult#getFinalTrainLoss() last training loss} ({@link #FINAL_TRAIN_LOSS}). A
+	 * tuning that diverged has none: its adapters are not to be kept, so a program that records the
+	 * metrics as it saves them never saves such adapters. The training diverged when its result is
+	 * not {@link TrainingResult#isFinite() finite} in every epoch or
+	 * {@link TrainingResult#isDiverged() stopped as divergent}; the figures after it diverged when
+	 * their mean negative log likelihood is not finite.
 	 *
-	 * @param before         the held-out figures before tuning
-	 * @param after          the held-out figures after tuning
-	 * @param finalTrainLoss the average loss of the last training epoch
+	 * @param before   the held-out figures before tuning
+	 * @param after    the held-out figures after tuning
+	 * @param training the report of the training between them
 	 * @return the metrics, in a stable order
-	 * @throws IllegalArgumentException if the training loss or the mean negative log likelihood
-	 *                                  after tuning is not finite
+	 * @throws IllegalArgumentException if the training or the held-out figures after it diverged
 	 */
 	public static Map<String, Double> comparison(InstructionEvaluation before, InstructionEvaluation after,
-												 double finalTrainLoss) {
-		if (!Double.isFinite(finalTrainLoss) || !Double.isFinite(after.meanNegativeLogLikelihood())) {
-			throw new IllegalArgumentException("The tuning diverged: the last training loss is " + finalTrainLoss
+												 TrainingResult training) {
+		if (!training.isFinite() || training.isDiverged() || !Double.isFinite(after.meanNegativeLogLikelihood())) {
+			throw new IllegalArgumentException("The tuning diverged: the training is " + training
 					+ " and the held-out figures after it are " + after);
 		}
 
 		Map<String, Double> metrics = new LinkedHashMap<>(before.toMetrics(BEFORE_PREFIX));
 		metrics.putAll(after.toMetrics(AFTER_PREFIX));
-		metrics.put(FINAL_TRAIN_LOSS, finalTrainLoss);
+		metrics.put(FINAL_TRAIN_LOSS, training.getFinalTrainLoss());
 		return metrics;
 	}
 }

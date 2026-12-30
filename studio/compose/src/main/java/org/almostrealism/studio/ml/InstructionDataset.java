@@ -521,7 +521,7 @@ public class InstructionDataset implements ConsoleFeatures {
 			log("After " + epochs + " epochs, held out: " + after + ", training losses: "
 					+ result.getTrainLossHistory());
 
-			prepared.save(output, InstructionEvaluation.comparison(before, after, result.getFinalTrainLoss()));
+			prepared.save(output, InstructionEvaluation.comparison(before, after, result));
 			log("Saved the adapters to " + output);
 		} finally {
 			prepared.destroy();
