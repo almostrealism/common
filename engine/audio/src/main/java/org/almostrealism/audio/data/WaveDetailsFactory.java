@@ -17,8 +17,8 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
 import org.almostrealism.audio.AnalysisKind;
@@ -26,14 +26,11 @@ import org.almostrealism.audio.TagValidationKeys;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.line.OutputLine;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.DoubleStream;
 
 /**
@@ -90,9 +87,11 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 *       with the frames of a longer sound.</li>
 	 *   <li>{@code 1}: frames in which only one of the two sounds is sounding count as
 	 *       zero.</li>
+	 *   <li>{@code 2}: a pair's score does not depend on the other targets of its batch. A
+	 *       short target used to shorten the comparison of every pair in the batch.</li>
 	 * </ul>
 	 */
-	public static final int SIMILARITY_VERSION = 1;
+	public static final int SIMILARITY_VERSION = 2;
 
 	/**
 	 * Number of library items a similarity search reads and passes to
@@ -100,9 +99,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * targets that method compares with the query in one kernel.
 	 */
 	public static final int SIMILARITY_BATCH_SIZE = 100;
-
-	/** Per-(frames, bins) cache of compiled cosine similarity evaluables. */
-	private static final Map<Long, Evaluable<PackedCollection>> cosineCalc = new ConcurrentHashMap<>();
 
 	/** Audio sample rate in Hz used when loading and analyzing audio data. */
 	private final int sampleRate;
@@ -459,7 +455,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Computes the {@link #getFeatureProvider() feature provider}'s features of the given audio
 	 * into the given details, when the details hold none for the provider's model yet, and makes
-	 * that model the active one. Audio shorter than the provider's
+	 * that model the active one, dropping features of the models the provider
+	 * {@link WaveDataFeatureProvider#getReplacedModelIdentifiers() replaces}. Audio shorter than the provider's
 	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum} is padded with trailing
 	 * silence for the analysis alone. Requires a feature provider.
 	 *
@@ -479,6 +476,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		details.setActiveModelIdentifier(modelId);
+		details.removeFeatures(featureProvider.getReplacedModelIdentifiers());
 	}
 
 	/**
@@ -501,7 +499,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 	public WaveDetails forClip(WaveDataProvider provider) {
 		if (provider == null || !provider.isReadable()) return null;
 
-		// WaveDataProvider.get(int) returns the shared native data at the same rate, else a new copy
+		// By the contract of WaveDataProvider.get(int), only a resampled result belongs to the caller
 		boolean resampled = provider.getSampleRate() != getSampleRate();
 		WaveData data;
 		try {
@@ -743,12 +741,18 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
-	 * Computes similarity between two audio samples using cached evaluables
-	 * and pre-computed norms to avoid redundant computation object creation.
+	 * Computes the similarity of two audio samples from their features, over the frames of
+	 * the shorter of the two. Samples whose features have different numbers of bins cannot be
+	 * compared, nor can a sample without features unless frequency data is used in their place
+	 * ({@link #enableFreqSimilarity}).
+	 *
+	 * @param a the first sample
+	 * @param b the second sample
+	 * @return the similarity, or {@code -Double.MAX_VALUE} if the samples cannot be compared
 	 */
 	public double similarity(WaveDetails a, WaveDetails b) {
 		if (a.getFeatureData() != null && b.getFeatureData() != null) {
-			return cachedProductSimilarity(a, b);
+			return featureSimilarity(a, b);
 		} else if (enableFreqSimilarity && a.getFreqData() != null && b.getFreqData() != null) {
 			return -WaveDetails.differenceSimilarity(a.getFreqData(0), b.getFreqData(0));
 		} else {
@@ -757,20 +761,22 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
-	 * Computes cosine similarity using a cached evaluable that is compiled
-	 * once per (frames, bins) combination and reused for all comparisons
-	 * with matching dimensions. This eliminates the overhead of creating
-	 * ~12 Computation objects and calling alignTraversalAxes ~9 times
-	 * per comparison.
+	 * Computes the similarity of two samples that both have features, over the frames of
+	 * the shorter of the two.
+	 *
+	 * @param a the first sample
+	 * @param b the second sample
+	 * @return the similarity, or {@code -Double.MAX_VALUE} if their numbers of bins differ
 	 */
-	private double cachedProductSimilarity(WaveDetails a, WaveDetails b) {
+	private double featureSimilarity(WaveDetails a, WaveDetails b) {
 		PackedCollection dataA = a.getFeatureData();
-		PackedCollection dataB = b.getFeatureData();
+		int bins = dataA.getShape().length(1);
+		PackedCollection dataB = comparableFeatures(b, bins);
+		if (dataB == null) return -Double.MAX_VALUE;
 
 		int framesA = dataA.getShape().length(0);
 		int framesB = dataB.getShape().length(0);
 		int frames = Math.min(framesA, framesB);
-		int bins = dataA.getShape().length(1);
 
 		TraversalPolicy rangeShape = new TraversalPolicy(frames, bins, 1);
 		PackedCollection inputA = frames < framesA ? dataA.range(rangeShape) : dataA;
@@ -783,9 +789,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Computes the cosine similarity of each pair of corresponding frames of two feature
 	 * tensors: element {@code i} of the result is the cosine of row {@code i} of {@code a}
-	 * and row {@code i} of {@code b}. The arithmetic runs through the same compiled graph
-	 * the factory's similarity uses, cached per {@code (frames, bins)}, so a caller that
-	 * stacks many pairs into one tensor pays for one evaluation.
+	 * and row {@code i} of {@code b}, as defined by
+	 * {@link org.almostrealism.collect.ArithmeticFeatures#cosineSimilarity(int, Producer, Producer)}.
+	 * A caller that stacks many pairs into one tensor pays for one evaluation.
 	 *
 	 * @param a      the first tensor, holding exactly {@code frames * bins} values laid out
 	 *               as {@code [frames, bins]}; to compare the leading frames of a longer
@@ -794,10 +800,16 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * @param frames the number of frames (rows) to compare
 	 * @param bins   the number of values in each frame
 	 * @return the {@code frames} per-frame cosines; a frame that is zero in either tensor
-	 *         has no direction and yields {@code NaN}
+	 *         has no direction and yields 0
 	 */
 	public static double[] frameCosines(PackedCollection a, PackedCollection b, int frames, int bins) {
-		return cosineSimilarityEvaluable(frames, bins).evaluate(a, b).doubleStream().toArray();
+		TraversalPolicy shape = new TraversalPolicy(frames, bins);
+		Producer<PackedCollection> cosines = Ops.o().cosineSimilarity(1,
+				Ops.o().cp(a.reshape(shape)), Ops.o().cp(b.reshape(shape)));
+
+		try (PackedCollection result = cosines.evaluate()) {
+			return result.doubleStream().toArray();
+		}
 	}
 
 	/**
@@ -806,94 +818,68 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * {@link #SIMILARITY_BATCH_SIZE}, computing multiple cosine similarities
 	 * in a single kernel call to reduce per-comparison launch overhead.
 	 *
-	 * <p>Each batch stacks the query and the targets into two buffers that are
-	 * released once the batch is evaluated, and compares them with the same
-	 * two-argument per-frame cosine kernel as {@link #similarity}. A kernel that
-	 * instead takes every target as its own argument and concatenates them
-	 * costs tens of seconds on its first use on Metal (for 20 targets), which
-	 * an interactive similarity search cannot afford. The features of all
-	 * items in a batch are compared over the number of frames of the shortest of
-	 * them. For targets without feature data or with incompatible bin counts,
-	 * the result is {@code -Double.MAX_VALUE}.</p>
+	 * <p>Each target is compared with the query over the frames of the shorter of
+	 * the two, whatever else is in its batch, so its score is the one
+	 * {@link #similarity} gives the pair. For targets without feature data or with
+	 * incompatible bin counts, the result is {@code -Double.MAX_VALUE}.</p>
+	 *
+	 * <p>The query is repeated for every target within the kernel. The targets are
+	 * instead copied into one buffer first, which works around a defect: they should
+	 * be arguments of the kernel, joined with
+	 * {@link org.almostrealism.collect.CollectionFeatures#concat(TraversalPolicy, Producer[]) concat}.
+	 * A concatenation is computed by a chain of conditionals as long as its list of
+	 * inputs, and a reduction that is unrolled over the bins embeds that chain once
+	 * per bin, so the kernel takes too long to compile for an interactive search.
+	 * The copy is to be removed once such a concatenation compiles quickly.</p>
 	 *
 	 * @param query   the query WaveDetails
 	 * @param targets list of target WaveDetails to compare against
 	 * @return array of similarity scores, one per target, in the same order
 	 */
 	public double[] batchSimilarity(WaveDetails query, List<WaveDetails> targets) {
-		if (targets.isEmpty()) return new double[0];
+		double[] results = new double[targets.size()];
+		Arrays.fill(results, -Double.MAX_VALUE);
 
 		PackedCollection queryData = query.getFeatureData();
-		if (queryData == null) {
-			double[] results = new double[targets.size()];
-			Arrays.fill(results, -Double.MAX_VALUE);
-			return results;
-		}
+		if (queryData == null) return results;
 
-		int queryFrames = queryData.getShape().length(0);
+		int frames = queryData.getShape().length(0);
 		int bins = queryData.getShape().length(1);
-		double[] results = new double[targets.size()];
+		int elementsPerItem = frames * bins;
+		TraversalPolicy stacked = new TraversalPolicy(SIMILARITY_BATCH_SIZE * frames, bins);
 
-		int batchSize = SIMILARITY_BATCH_SIZE;
-		int batchStart = 0;
+		for (int start = 0; start < targets.size(); start += SIMILARITY_BATCH_SIZE) {
+			List<WaveDetails> batch = targets.subList(start,
+					Math.min(start + SIMILARITY_BATCH_SIZE, targets.size()));
+			double[] cosines;
 
-		while (batchStart < targets.size()) {
-			int batchEnd = Math.min(batchStart + batchSize, targets.size());
-			int actualBatch = batchEnd - batchStart;
-
-			int frames = queryFrames;
-			for (int i = batchStart; i < batchEnd; i++) {
-				PackedCollection targetData = comparableFeatures(targets.get(i), bins);
-				if (targetData != null) {
-					frames = Math.min(frames, targetData.getShape().length(0));
-				}
-			}
-
-			int totalFrames = batchSize * frames;
-			int elementsPerItem = frames * bins;
-			TraversalPolicy rangeShape = new TraversalPolicy(frames, bins, 1);
-			PackedCollection queryRange = frames < queryFrames
-					? queryData.range(rangeShape) : queryData;
-
-			// The stacked inputs are native memory owned by this batch alone; they are
-			// released once evaluated so repeated searches do not accumulate them
-			PackedCollection stackedQuery = new PackedCollection(shape(totalFrames, bins, 1));
-			PackedCollection stackedTargets = new PackedCollection(shape(totalFrames, bins, 1));
-			double[] allValues;
-
-			try {
-				for (int b = 0; b < batchSize; b++) {
-					stackedQuery.setFrom(b * elementsPerItem, queryRange, 0, elementsPerItem);
-				}
-
-				for (int b = 0; b < actualBatch; b++) {
-					PackedCollection targetData = comparableFeatures(targets.get(batchStart + b), bins);
+			try (PackedCollection stackedTargets = new PackedCollection(stacked)) {
+				for (int b = 0; b < batch.size(); b++) {
+					PackedCollection targetData = comparableFeatures(batch.get(b), bins);
 					if (targetData == null) continue;
 
-					int targetFrames = targetData.getShape().length(0);
-					PackedCollection targetRange = frames < targetFrames
-							? targetData.range(rangeShape) : targetData;
-					stackedTargets.setFrom(b * elementsPerItem, targetRange, 0, elementsPerItem);
+					int targetFrames = Math.min(frames, targetData.getShape().length(0));
+					stackedTargets.setFrom(b * elementsPerItem, targetData, 0, targetFrames * bins);
 				}
 
-				allValues = frameCosines(stackedQuery, stackedTargets, totalFrames, bins);
-			} finally {
-				stackedQuery.destroy();
-				stackedTargets.destroy();
+				Producer<PackedCollection> repeatedQuery = repeat(SIMILARITY_BATCH_SIZE,
+						cp(queryData.reshape(frames, bins))).reshape(stacked);
+
+				try (PackedCollection result = cosineSimilarity(1, repeatedQuery, cp(stackedTargets)).evaluate()) {
+					cosines = result.doubleStream().toArray();
+				}
 			}
 
-			for (int b = 0; b < actualBatch; b++) {
-				WaveDetails target = targets.get(batchStart + b);
-				if (comparableFeatures(target, bins) == null) {
-					results[batchStart + b] = -Double.MAX_VALUE;
-					continue;
-				}
+			for (int b = 0; b < batch.size(); b++) {
+				WaveDetails target = batch.get(b);
+				PackedCollection targetData = comparableFeatures(target, bins);
+				if (targetData == null) continue;
 
-				results[batchStart + b] = soundingSimilarity(allValues, b * frames, frames,
+				// Only the frames the target has are read; those past its end were never filled
+				int targetFrames = Math.min(frames, targetData.getShape().length(0));
+				results[start + b] = soundingSimilarity(cosines, b * frames, targetFrames,
 						query.getValidFeatureFrameCount(), target.getValidFeatureFrameCount());
 			}
-
-			batchStart = batchEnd;
 		}
 
 		return results;
@@ -971,41 +957,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
-	 * Encodes a (frames, bins) pair into a single long key for cache lookup.
-	 * Frames occupy the upper 32 bits, bins the lower 32 bits.
-	 */
-	private static long shapeKey(int frames, int bins) {
-		return ((long) frames << 32) | bins;
-	}
-
-	/**
-	 * Returns a cached evaluable that computes per-frame cosine similarity
-	 * between two feature tensors of shape (frames, bins, 1). The evaluable
-	 * is optimized and compiled once, then reused for all comparisons with
-	 * matching dimensions, so it agrees with an {@code evaluate()} of the same graph.
-	 */
-	private static Evaluable<PackedCollection> cosineSimilarityEvaluable(int frames, int bins) {
-		TraversalPolicy shape = new TraversalPolicy(frames, bins, 1);
-		return cosineCalc.computeIfAbsent(shapeKey(frames, bins), k ->
-				(Evaluable<PackedCollection>) Process.optimized(
-						Ops.op(o -> frameCosines(o.cv(shape, 0), o.cv(shape, 1)))).get());
-	}
-
-	/**
-	 * The per-frame cosine similarity of two collections of shape (frames, bins, 1). Each
-	 * frame's norm is its magnitude over the bins of that frame ({@code magnitude(1)},
-	 * shape (frames, 1)), matching the per-frame dot product ({@code sum(1)}), so every
-	 * value is a true cosine in [-1, 1].
-	 *
-	 * @param a the first collection
-	 * @param b the second collection, of the same shape
-	 * @return the cosine of each frame, shape (frames, 1)
-	 */
-	private static CollectionProducer frameCosines(CollectionProducer a, CollectionProducer b) {
-		return a.multiply(b).sum(1).divide(a.magnitude(1).multiply(b.magnitude(1)));
-	}
-
-	/**
 	 * Aggregates a raw pooled FFT result into scaled frequency bins and stores them in the output.
 	 *
 	 * <p>A final window that the FFT does not fill is copied into a scratch buffer this
@@ -1040,23 +991,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		return output;
-	}
-
-	/**
-	 * Computes feature vectors for the given audio provider using the configured feature provider.
-	 *
-	 * @param provider audio data provider to compute features for
-	 * @return PackedCollection of shape (frames, bins) containing feature vectors
-	 * @throws IllegalArgumentException if the resulting feature collection has fewer than 1 frame
-	 */
-	protected PackedCollection prepareFeatures(WaveDataProvider provider) {
-		PackedCollection features = featureProvider.computeFeatures(provider);
-
-		if (features.getShape().length(0) < 1) {
-			throw new IllegalArgumentException();
-		}
-
-		return features;
 	}
 
 	/**

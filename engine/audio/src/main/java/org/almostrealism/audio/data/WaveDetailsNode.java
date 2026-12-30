@@ -70,7 +70,7 @@ import java.util.stream.Collectors;
  * node has as many children as it may list or the library has no more to give.
  * <p>
  * The root need not be an item of the library: details describing any clip
- * ({@link AudioLibrary#describeClip(WaveDataProvider)}) give a tree whose first
+ * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}) give a tree whose first
  * level is the library's items that sound most like that clip, with the clip's
  * own file (if any) as the root's resource path. Such a root has no identifier,
  * so no score against it is stored on the library's items. A root made by
@@ -281,7 +281,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 
 	/**
 	 * Describes a clip that need not belong to the library
-	 * ({@link AudioLibrary#describeClip(WaveDataProvider)}) and returns a root for it
+	 * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}) and returns a root for it
 	 * whose first level, the library's items that sound most like the clip, is already
 	 * computed. Nothing is added to the library. When the clip has a file, the library's
 	 * own copies of that file, under any name, are left out of the tree as a library
@@ -302,7 +302,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 */
 	public static WaveDetailsNode forClip(AudioLibrary library, WaveDataProvider provider,
 										  String resourcePath, int childLimit) {
-		WaveDetails query = library.describeClip(provider);
+		WaveDetails query = library.getWaveDetailsFactory().forClip(provider);
 		if (query == null) return null;
 
 		// The details have no identifier, so that no score is stored against them; the file's

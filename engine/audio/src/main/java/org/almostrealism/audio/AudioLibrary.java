@@ -348,6 +348,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Releases a record this library handed over, once its receiver is finished with it: a library
+	 * with a store hands over a copy that is the receiver's own, which is released whole, and a
+	 * library without one shares its own instance, which is kept ({@link RecordOwnership}).
+	 *
+	 * @param details the record, or {@code null} for none; its data must not be read afterwards
+	 */
+	public void release(WaveDetails details) { records.releaseRead(details); }
+
+	/**
 	 * Returns the WaveDetailsFactory used to compute audio analysis for each file.
 	 *
 	 * @return the WaveDetailsFactory
@@ -1097,25 +1106,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Describes the audio supplied by a provider (for example a file outside the library, or
-	 * audio just captured) so it can be compared with the library's items, without adding it to
-	 * the library: see {@link WaveDetailsFactory#forClip(WaveDataProvider)}. The result can be
-	 * passed to {@link #getNearestSimilarities(WaveDetails, int, Set)} or {@link SimilaritySearch#ranked},
-	 * or used as the root of a {@link org.almostrealism.audio.data.WaveDetailsNode}.
-	 *
-	 * @param provider the audio to describe
-	 * @return the query details, or {@code null} if the provider supplies no audio
-	 * @throws IllegalStateException if no feature provider is configured
-	 */
-	public WaveDetails describeClip(WaveDataProvider provider) {
-		return factory.forClip(provider);
-	}
-
-	/**
-	 * Returns whether this library can {@link #describeClip describe} a clip yet: describing
-	 * needs the factory's feature provider, which may not be configured until a feature model
-	 * has loaded. Checking this first tells a library that is not ready apart from a clip that
-	 * cannot be read.
+	 * Returns whether this library's factory can describe a clip yet
+	 * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}): describing needs the factory's
+	 * feature provider, which may not be configured until a feature model has loaded. Checking
+	 * this first tells a library that is not ready apart from a clip that cannot be read.
 	 *
 	 * @return true if a feature provider is configured to describe clips with
 	 */
@@ -1125,10 +1119,11 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/**
 	 * Returns the library's items that sound most like the audio supplied by a provider, which
-	 * need not belong to the library, most similar first. The audio is
-	 * {@link #describeClip described} and ranked with {@link SimilaritySearch#ranked} (approximate
-	 * with a nearest-neighbor index); nothing is added to the library, no score is stored on its
-	 * items, and the query's feature data is released once ranked.
+	 * need not belong to the library, most similar first. The audio is described with
+	 * {@link WaveDetailsFactory#forClip(WaveDataProvider)} and ranked with
+	 * {@link SimilaritySearch#ranked} (approximate with a nearest-neighbor index); nothing is
+	 * added to the library, no score is stored on its items, and the query's feature data is
+	 * released once ranked.
 	 *
 	 * @param provider the audio to search with
 	 * @param count    how many items to return at most
@@ -1136,7 +1131,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @throws IllegalStateException if no feature provider is configured
 	 */
 	public List<WaveDetailsStore.NeighborResult> findSimilar(WaveDataProvider provider, int count) {
-		WaveDetails query = describeClip(provider);
+		WaveDetails query = factory.forClip(provider);
 		if (query == null) return Collections.emptyList();
 		try {
 			return new SimilaritySearch(this).ranked(query, count, Collections.emptySet());

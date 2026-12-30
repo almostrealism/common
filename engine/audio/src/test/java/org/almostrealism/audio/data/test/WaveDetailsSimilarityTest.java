@@ -66,7 +66,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 	 * {@link WaveDetailsFactory#frameCosines} compares row {@code i} of one tensor with row
 	 * {@code i} of the other, and only the first {@code frames} rows: identical, opposite,
 	 * orthogonal and partly aligned rows give 1, -1, 0 and their cosine, a row that is zero
-	 * in one tensor has no direction, and the rows of a longer tensor past the compared
+	 * in one tensor has no direction and gives 0, and the rows of a longer tensor past the compared
 	 * {@code range} view are not reported.
 	 */
 	@Test(timeout = 60000)
@@ -83,7 +83,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 		Assert.assertEquals("opposite rows", -1.0, cosines[1], 1e-5);
 		Assert.assertEquals("orthogonal rows", 0.0, cosines[2], 1e-5);
 		Assert.assertEquals("partly aligned rows", 24.0 / 25.0, cosines[3], 1e-5);
-		Assert.assertTrue("a zero row has no direction", Double.isNaN(cosines[4]));
+		Assert.assertEquals("a zero row has no direction", 0.0, cosines[4], 0.0);
 	}
 
 	/**
@@ -137,14 +137,13 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 	}
 
 	/**
-	 * Each batch of {@link WaveDetailsFactory#batchSimilarity} stacks the query and the targets
-	 * into two native buffers of {@link WaveDetailsFactory#SIMILARITY_BATCH_SIZE} items each. They
-	 * belong to that batch alone, so repeating a search must leave the memory the backends hold
-	 * where the first search left it, without waiting for the garbage collector; a search that
-	 * kept them would grow by two stacked buffers per run.
+	 * Whatever native memory {@link WaveDetailsFactory#batchSimilarity} uses to compare a batch
+	 * belongs to that batch alone, so repeating a search must leave the memory the backends hold
+	 * where the first search left it, without waiting for the garbage collector. Ten searches
+	 * together may not keep as much as one copy of a full batch's features.
 	 */
 	@Test(timeout = 120000)
-	public void batchSimilarityReleasesItsStackedBuffers() {
+	public void repeatedBatchSimilarityKeepsNoNativeMemory() {
 		int frames = 64;
 		int bins = 64;
 		int runs = 10;
@@ -153,7 +152,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 		List<WaveDetails> targets = List.of(query,
 				item("t1", frames, bins, 12, 1.0), item("t2", frames, bins, 13, 1.0));
 
-		// The first run compiles the kernel, so its buffers are part of the baseline
+		// The first run compiles the kernel, so what that keeps is part of the baseline
 		double[] first = factory.batchSimilarity(query, targets);
 		long baseline = allocatedMemory();
 
@@ -162,22 +161,24 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 			Assert.assertArrayEquals("run " + i + " repeats the first", first, again, 1e-9);
 		}
 
-		// Smaller than one stacked buffer at the narrowest number size, and still larger
+		// One batch's features at the narrowest number size, which is still larger
 		// than the per-run results (one value per frame, not per bin) of every run
-		long stackedBytes = (long) WaveDetailsFactory.SIMILARITY_BATCH_SIZE * frames * bins * Float.BYTES;
-		long allocated = settledAllocatedMemory(baseline + stackedBytes, 5000);
+		long batchBytes = (long) WaveDetailsFactory.SIMILARITY_BATCH_SIZE * frames * bins * Float.BYTES;
+		long allocated = settledAllocatedMemory(baseline + batchBytes, 5000);
 		Assert.assertTrue(runs + " searches grew native memory by " + (allocated - baseline)
-						+ " bytes; one stacked buffer is " + stackedBytes,
-				allocated - baseline < stackedBytes);
+						+ " bytes; the features of one batch are " + batchBytes,
+				allocated - baseline < batchBytes);
 		Assert.assertEquals("self-similarity", 1.0, first[0], 1e-4);
 	}
 
 	/**
 	 * A search over more targets than one kernel compares (so several full batches and a partial
 	 * last one) scores every target exactly as the pairwise path does, in target order, including
-	 * targets longer than the query (compared over the query's frames). A target without features,
-	 * or with a different number of bins than the query, scores {@code -Double.MAX_VALUE} wherever
-	 * it falls in a batch, and does not disturb the scores of the targets around it.
+	 * targets longer than the query (compared over the query's frames) and shorter than it
+	 * (compared over the target's frames, without shortening the comparison of any other target
+	 * of the batch). A target without features, or with a different number of bins than the query,
+	 * scores {@code -Double.MAX_VALUE} on both paths wherever it falls in a batch, and does not
+	 * disturb the scores of the targets around it.
 	 */
 	@Test(timeout = 120000)
 	public void batchSimilarityMatchesPairwiseAcrossBatches() {
@@ -195,6 +196,8 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 				targets.add(new WaveDetails("no-features", SAMPLE_RATE));
 			} else if (i == 5) {
 				targets.add(query);
+			} else if (i % 10 == 7) {
+				targets.add(item("short-" + i, frames / 4, bins, 300 + i, 1.0));
 			} else {
 				targets.add(item("t" + i, i % 2 == 0 ? frames : frames * 2, bins, 300 + i, 1.0));
 			}
@@ -204,10 +207,11 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 		Assert.assertEquals(count, batch.length);
 
 		for (int i = 0; i < count; i++) {
+			double pairwise = factory.similarity(query, targets.get(i));
 			if (i == 3 || i == 21 || i == 130) {
 				Assert.assertEquals("target " + i + " cannot be compared", -Double.MAX_VALUE, batch[i], 0.0);
+				Assert.assertEquals("target " + i + " alone", -Double.MAX_VALUE, pairwise, 0.0);
 			} else {
-				double pairwise = factory.similarity(query, targets.get(i));
 				Assert.assertEquals("target " + i, pairwise, batch[i], 1e-4);
 			}
 		}

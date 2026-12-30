@@ -34,7 +34,7 @@
  *   <li>{@link org.almostrealism.audio.similarity.SimilaritySearch} -
  *       Scores the library against one item, which may be a library item or
  *       any clip described on the fly with
- *       {@link org.almostrealism.audio.AudioLibrary#describeClip}, and ranks
+ *       {@link org.almostrealism.audio.data.WaveDetailsFactory#forClip}, and ranks
  *       the closest items</li>
  * </ul>
  *

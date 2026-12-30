@@ -16,15 +16,20 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.uml.Signature;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
+
 /**
  * Tests for {@link org.almostrealism.collect.CollectionProducer#cosineSimilarity}, which must
  * reduce over every element of its inputs so that collections of any rank (such as a
- * {@code [batch, channels, frames]} audio latent) yield a single similarity value.
+ * {@code [batch, channels, frames]} audio latent) yield a single similarity value, and of its
+ * form with an axis, which yields one value for each item of that axis.
  */
 public class CosineSimilarityTest extends TestSuiteBase {
 
@@ -106,6 +111,42 @@ public class CosineSimilarityTest extends TestSuiteBase {
 		double zeroSimilarity = cp(a).cosineSimilarity(cp(zero)).evaluate().toDouble(0);
 		Assert.assertFalse(Double.isNaN(zeroSimilarity));
 		assertEquals(0.0, zeroSimilarity);
+	}
+
+	/**
+	 * With axis 1, each row is compared with the matching row, whatever the traversal axis of
+	 * the inputs, and a zero row gives 0 rather than NaN.
+	 */
+	@Test(timeout = 60000)
+	public void axisComparesEachItem() {
+		PackedCollection a = pack(1.0, 0.0, 0.0, 2.0, 0.0, 0.0).reshape(3, 2);
+		PackedCollection b = pack(1.0, 1.0, 0.0, -3.0, 1.0, 1.0).reshape(3, 2);
+		double[] expected = { 1.0 / (Math.sqrt(2.0) + 1e-6), -6.0 / (6.0 + 1e-6), 0.0 };
+
+		for (CollectionProducer rows : List.of(cosineSimilarity(1, cp(a), cp(b)),
+				cosineSimilarity(1, cp(a).each(), cp(b).each()))) {
+			double[] result = rows.evaluate().toArray();
+			Assert.assertEquals(3, result.length);
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals(expected[i], result[i]);
+			}
+		}
+	}
+
+	/**
+	 * Comparing whole collections is the comparison at axis 0: both requests build one
+	 * computation with one {@link Signature}, the key under which a compiled kernel is shared.
+	 */
+	@Test(timeout = 60000)
+	public void wholeCollectionIsAxisZero() {
+		PackedCollection a = pack(1.0, 0.0, 0.0, 2.0).reshape(2, 2);
+		PackedCollection b = pack(1.0, 1.0, 3.0, 0.0).reshape(2, 2);
+		CollectionProducer axisZero = cosineSimilarity(0, cp(a), cp(b));
+		CollectionProducer whole = cosineSimilarity(cp(a), cp(b));
+
+		Assert.assertEquals(axisZero.getClass(), whole.getClass());
+		Assert.assertNotNull(Signature.of(axisZero));
+		Assert.assertEquals(Signature.of(axisZero), Signature.of(whole));
 	}
 
 	/**

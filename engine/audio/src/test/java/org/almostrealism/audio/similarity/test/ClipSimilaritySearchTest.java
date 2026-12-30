@@ -23,7 +23,6 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveData;
-import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -57,7 +56,7 @@ import java.util.stream.Stream;
 
 /**
  * Covers searching a library with a clip that is not part of it: describing the clip on the
- * fly ({@link WaveDetailsFactory#forClip(WaveData)}, {@link AudioLibrary#describeClip}),
+ * fly ({@link WaveDetailsFactory#forClip}),
  * ranking the library against that description ({@link SimilaritySearch#ranked},
  * {@link AudioLibrary#findSimilar}), and using it as the root of a {@link WaveDetailsNode}.
  *
@@ -340,6 +339,12 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 				failingProvider(sound, new UncheckedIOException(new IOException("truncated")))));
 		assertRejects(IllegalStateException.class, () -> factory.forClip(
 				failingProvider(sound, new IllegalStateException("not the file"))));
+
+		File otherRate = write(tempDir.resolve("OtherRate.wav"), tone(233.0), SAMPLE_RATE / 2);
+		Assert.assertNull("a file at another rate whose samples cannot be read", factory.forClip(
+				failingProvider(otherRate, new UncheckedIOException(new IOException("truncated")))));
+		assertRejects(IllegalStateException.class, () -> factory.forClip(
+				failingProvider(otherRate, new IllegalStateException("not the file"))));
 	}
 
 	/**
@@ -538,7 +543,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertEquals("asking for fewer returns the best ones",
 				List.of(matches.get(0)), library.findSimilar(new FileWaveDataProvider(query.getPath()), 1));
 
-		WaveDetails clip = described(library.describeClip(new FileWaveDataProvider(query.getPath())));
+		WaveDetails clip = described(library.getWaveDetailsFactory().forClip(new FileWaveDataProvider(query.getPath())));
 		WaveDetailsNode root = new WaveDetailsNode(library, clip, query.getPath(), 20, Set.of());
 		root.prepareChildren();
 		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
@@ -566,15 +571,10 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		boolean[] failRanking = { false };
 		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE) {
 			@Override
-			public WaveDetails describeClip(WaveDataProvider provider) {
-				WaveDetails details = super.describeClip(provider);
-				describedFeatures.add(details.getFeatureData());
-				return details;
-			}
-
-			@Override
 			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
 															  Set<String> excluded) {
+				PackedCollection features = details.getFeatureData();
+				if (describedFeatures.stream().noneMatch(known -> known == features)) describedFeatures.add(features);
 				if (failRanking[0]) throw new IllegalStateException("ranking failed");
 				return super.getNearestSimilarities(details, candidates, excluded);
 			}
