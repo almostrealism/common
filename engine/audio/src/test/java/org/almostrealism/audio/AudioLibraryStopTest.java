@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsJob;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -24,8 +25,10 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -118,6 +121,47 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 			Assert.assertTrue("a job that never ran is cancelled", waiting.getFuture().isCancelled());
 			Assert.assertTrue("so are the similarity jobs", similarities.isCompletedExceptionally());
 			Assert.assertFalse("work that follows the job does not go ahead", followed.get());
+		} finally {
+			release.countDown();
+			library.stop(1);
+		}
+	}
+
+	/**
+	 * A thread waiting for the details of a file still queued when the library stops is
+	 * told that they were cancelled, and similarity jobs given to a library that has
+	 * already stopped are refused at once rather than left waiting.
+	 */
+	@Test(timeout = 60000)
+	public void stopEndsTheWaitForAQueuedFile() throws Exception {
+		AudioLibrary library = newLibrary();
+
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+
+		try {
+			library.submitJob(interruptIgnoringJob(started, release));
+			Assert.assertTrue("Worker never started", started.await(10, TimeUnit.SECONDS));
+
+			File file = File.createTempFile("queued", ".wav");
+			file.deleteOnExit();
+			CompletableFuture<WaveDetails> waiter = CompletableFuture.supplyAsync(() ->
+					library.getDetailsForFileAwait(file.getPath(), false));
+
+			long deadline = System.currentTimeMillis() + 10000;
+			while (library.getPendingJobs() == 0 && System.currentTimeMillis() < deadline) {
+				Thread.sleep(20);
+			}
+			Assert.assertEquals("the file is queued behind the job in flight", 1, library.getPendingJobs());
+
+			library.stop(1);
+			ExecutionException failure = Assert.assertThrows(ExecutionException.class,
+					() -> waiter.get(10, TimeUnit.SECONDS));
+			Assert.assertEquals(CancellationException.class, failure.getCause().getClass());
+
+			CompletableFuture<Void> refused = library.submitSimilarityJobs(null);
+			Assert.assertTrue("a stopped library answers at once", refused.isDone());
+			Assert.assertFalse(refused.isCompletedExceptionally());
 		} finally {
 			release.countDown();
 			library.stop(1);

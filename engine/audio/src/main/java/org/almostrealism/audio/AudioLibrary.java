@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -843,6 +844,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the completed WaveDetails, or {@code null} if the file cannot be analysed or
 	 *         the wait is interrupted (see {@link #getDetailsForFile(String, boolean)},
 	 *         which reports a file that cannot be analysed as a failure)
+	 * @throws CancellationException if the library is {@link #stop(int) stopped} while the
+	 *                               file is still waiting to be analysed
 	 */
 	public WaveDetails getDetailsForFileAwait(String filePath, boolean persistent) {
 		try {
@@ -1174,7 +1177,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @param statusCallback optional callback for progress messages (may be null)
 	 * @return a future that completes when all similarity jobs are done, or exceptionally
-	 *         when the library is stopped before they are
+	 *         when the library is stopped while they are waiting. A library that has already
+	 *         stopped refuses the jobs, and the future completes at once with nothing computed.
 	 */
 	public CompletableFuture<Void> submitSimilarityJobs(Consumer<String> statusCallback) {
 		List<String> ids = new ArrayList<>(completeIdentifiers);
