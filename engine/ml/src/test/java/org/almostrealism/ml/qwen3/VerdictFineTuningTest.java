@@ -25,6 +25,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.ml.ModelBundle;
@@ -50,6 +51,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -57,6 +59,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 
 /**
@@ -466,6 +473,10 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * buffer the encoding must have released. The count is given a moment to settle, because the
 	 * temporary destinations of the last kernels are released by completion callbacks that may run
 	 * after the encoding has returned.</p>
+	 *
+	 * <p>The models that own the buffers exist only inside the encoding, so nothing here can keep a
+	 * leaked one reachable until the count is taken. The buffers are therefore recorded while the
+	 * encoding runs, and none of them may have been reclaimed by the garbage collector.</p>
 	 */
 	@Test(timeout = 30 * 60000)
 	public void encodingReleasesLayerBuffers() {
@@ -475,14 +486,21 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		try {
 			double[] first = encodeOnce(shared, example);
 			Set<NativeRef<?>> baseline = allocatedBlocks();
-			double[] second = encodeOnce(shared, example);
-
 			long bufferBytes = (long) ScopeSettings.maxConditionSize *
 					Hardware.getLocalHardware().getPrecision().bytes();
+			List<double[]> encoded = new ArrayList<>();
+			Set<NativeRef<?>> used = blocksDuring(baseline, size -> size >= bufferBytes,
+					() -> encoded.add(encodeOnce(shared, example)));
+			double[] second = encoded.get(0);
 			long left = settledBlocksSince(baseline, size -> size >= bufferBytes, 0, 2000);
 			log("left=" + left + " leftBytes=" + allocatedSince(baseline));
 			Assert.assertEquals("encoding a clip left layer buffers allocated: " +
 					describeAllocatedMemory(5), 0, left);
+			long collected = used.stream()
+					.filter(block -> block.getFreedBy() == ReleaseOrigin.COLLECTED).count();
+			log("used=" + used.size() + " collected=" + collected);
+			Assert.assertFalse("no layer buffer was seen while encoding", used.isEmpty());
+			Assert.assertEquals("layer buffers were left to garbage collection", 0, collected);
 			Assert.assertArrayEquals(first, second, 0.0);
 		} finally {
 			example.destroy();
@@ -574,6 +592,35 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		try (PackedCollection encoding = captioner.encode(example.getClips()).get(0)) {
 			return encoding.toArray();
 		}
+	}
+
+	/**
+	 * Runs {@code work} and returns the blocks allocated since {@code baseline} that were seen while
+	 * it ran, whether or not they have been released, by looking every few milliseconds.
+	 *
+	 * @param baseline the blocks allocated before the work
+	 * @param size     accepts the sizes to record, in bytes
+	 * @param work     the work to run on the calling thread
+	 * @return the blocks seen
+	 */
+	private Set<NativeRef<?>> blocksDuring(Set<NativeRef<?>> baseline, LongPredicate size, Runnable work) {
+		Set<NativeRef<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		AtomicBoolean running = new AtomicBoolean(true);
+		CompletableFuture<Void> recording = CompletableFuture.runAsync(() -> {
+			while (running.get()) {
+				seen.addAll(blocksSince(baseline, size));
+				LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+			}
+		});
+
+		try {
+			work.run();
+		} finally {
+			running.set(false);
+			recording.join();
+		}
+
+		return seen;
 	}
 
 	/**

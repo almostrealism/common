@@ -174,9 +174,9 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures, 
 	/**
 	 * A transformer whose build fails after its layers are built, here because the weight of the
 	 * final norm is missing, releases those layers, which nobody else holds, and neither the weights
-	 * nor the key/value caches, which the caller owns and lends to the build. The reading is taken at once rather than settled: nothing
-	 * can keep the failed build's layers reachable, so waiting would let garbage collection release
-	 * what the build itself should have released.
+	 * nor the key/value caches, which the caller owns and lends to the build. The reading is taken at
+	 * once rather than settled: nothing can keep the failed build's layers reachable, so waiting
+	 * would let garbage collection release what the build itself should have released.
 	 */
 	@Test(timeout = 120000)
 	public void failedTransformerBuildReleasesOnlyItsLayers() {

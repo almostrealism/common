@@ -403,6 +403,7 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		composed.destroy();
 		branch.destroy();
 		Assert.assertEquals(Set.of(), blocksSince(baseline));
+		Reference.reachabilityFence(List.of(composed, branch));
 	}
 
 	/**
@@ -423,6 +424,7 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 
 		convolutions.forEach(Block::destroy);
 		Assert.assertEquals(Set.of(), blocksSince(baseline));
+		Reference.reachabilityFence(convolutions);
 
 		for (PackedCollection supplied : List.of(g, v, bias)) {
 			Assert.assertFalse(supplied.isDestroyed());

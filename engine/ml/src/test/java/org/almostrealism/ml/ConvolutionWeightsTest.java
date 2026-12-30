@@ -26,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -146,6 +147,7 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 			Assert.assertThrows(IllegalArgumentException.class, () -> new ConvolutionWeights(block, dict, "conv"));
 			block.destroy();
 			Assert.assertEquals(map.keySet() + " left memory allocated", 0, allocatedSince(baseline));
+			Reference.reachabilityFence(block);
 		}
 	}
 
