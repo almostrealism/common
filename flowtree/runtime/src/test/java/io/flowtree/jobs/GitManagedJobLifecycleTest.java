@@ -269,6 +269,26 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
     }
 
     /**
+     * A dry run stages the work but makes no commit, and its account says so
+     * rather than naming a commit that does not exist.
+     */
+    @Test(timeout = 120000)
+    public void dryRunIsTheCommitStepsAccount() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-dry", work, true, (j, repo) -> {
+            repo.write("work.txt", "staged but not committed\n");
+            repo.write("commit.txt", "Do the work\n");
+            j.authored = true;
+        }));
+        job.setDryRun(true);
+        job.run();
+
+        assertEquals(1, job.events.size());
+        Assert.assertNull("no commit is made on a dry run", job.commitHandler().getCommitHash());
+        assertEquals("The commit step ran: dry run: the commit in " + work.dir() + " was not made.",
+                job.commitHandler().describeCommitStep());
+    }
+
+    /**
      * A commit step that was created but never completed in the primary
      * repository says so, rather than claiming an account it does not have.
      */
