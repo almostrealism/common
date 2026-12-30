@@ -527,6 +527,41 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that combining like terms does not narrow a sum. The multiples of the kernel index in
+	 * {@code 64 * k + 64 * j - 64 * k} cancel, which would leave only {@code 64 * j}, so the sum
+	 * scaled by {@code 2^14} would be multiplied in 32 bits and overflow. The value is compared with
+	 * that of the sum as it was written, in every order and grouping of its terms, including a
+	 * grouping in which the cancelling terms, or the kernel index and its opposite, are a sum of
+	 * their own. Terms that do not refer to the kernel index still cancel.
+	 */
+	@Test(timeout = 30000)
+	public void cancelledLikeTermsKeepArithmeticWidth() {
+		KernelIndex k = kernel();
+		DefaultIndex j = new DefaultIndex("j", 16384);
+		Expression<?> column = j.multiply(64);
+		Expression<?> up = k.multiply(64);
+		Expression<?> down = k.multiply(-64);
+
+		Expression<?>[] sums = {
+				Sum.of(up, column, down), Sum.of(column, down, up),
+				Sum.of(Sum.of(up, column), down), Sum.of(up, Sum.of(column, down)),
+				Sum.of(Sum.of(up, down), column), Sum.of(Sum.of(k, k.minus()).multiply(64), column)
+		};
+
+		for (Expression<?> sum : sums) {
+			Assert.assertTrue(sum.isWide());
+			Expression<?> scaled = sum.multiply(16384);
+
+			for (int i : new int[] { 0, 1, 2047, 2048, 4096, 16383 }) {
+				IndexValues values = new IndexValues().put(k, 3).put(j, i);
+				Assert.assertEquals("at " + i, i * 64L * 16384, generatedValue(scaled, values).value);
+			}
+		}
+
+		Assert.assertEquals(new IntegerConstant(0), Sum.of(j.multiply(64), j.multiply(-64)));
+	}
+
+	/**
 	 * Tests that higher places are still taken away when that does not narrow the sum: when the
 	 * integer does not refer to the kernel index, and when the remainder or another term of the sum
 	 * refers to it as well.

@@ -1189,13 +1189,14 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 *   <li>Brightness: magnitude (log-scaled for better visibility)</li>
 	 * </ul>
 	 *
-	 * <p>The returned collection has shape (height, width, 3) suitable for
-	 * saving as an RGB image. All computation is hardware-accelerated.</p>
+	 * <p>The result is a producer of shape (height, width, 3), suitable for
+	 * saving as an RGB image; the caller evaluates it, or passes it to whatever
+	 * consumes the image.</p>
 	 *
 	 * @param channel the audio channel to analyze
-	 * @return PackedCollection with shape (bins, timeSlices, 3) containing RGB data
+	 * @return a producer of shape (bins, timeSlices, 3) containing RGB data
 	 */
-	public PackedCollection spectrogram(int channel) {
+	public CollectionProducer spectrogram(int channel) {
 		return spectrogram(channel, true);
 	}
 
@@ -1204,9 +1205,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 *
 	 * @param channel the audio channel to analyze
 	 * @param pooling if true, reduces resolution for faster processing
-	 * @return PackedCollection with shape (bins, timeSlices, 3) containing RGB data
+	 * @return a producer of shape (bins, timeSlices, 3) containing RGB data
 	 */
-	public PackedCollection spectrogram(int channel, boolean pooling) {
+	public CollectionProducer spectrogram(int channel, boolean pooling) {
 		PackedCollection spectrum = fft(channel, pooling);
 
 		int timeSlices = spectrum.getShape().length(0);
@@ -1220,8 +1221,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 		// One row for each bin, the lowest frequency last
 		CollectionProducer gray = reverse(0, brightness.transpose()).reshape(bins * timeSlices, 1);
-		return gray.traverse(1).repeat(3).reshape(bins, timeSlices, 3)
-				.into(new PackedCollection(bins, timeSlices, 3)).evaluate();
+		return gray.traverse(1).repeat(3).reshape(bins, timeSlices, 3);
 	}
 
 	@Override

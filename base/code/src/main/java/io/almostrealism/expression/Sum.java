@@ -584,8 +584,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		i: if (operands.size() == 2) {
-			// A sum which contains a value and its opposite can be replaced with zero
-			if (checkOpposite(operands.get(0), operands.get(1))) {
+			// A sum which contains a value and its opposite can be replaced with zero, unless that narrows it
+			if (checkOpposite(operands.get(0), operands.get(1)) && !isWidthDropped(operands, List.of())) {
 				return (Expression) new IntegerConstant(0);
 			}
 
@@ -621,6 +621,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 		if (operands.size() > 1) {
 			// Combine any like terms
+			List<Expression<?>> terms = new ArrayList<>(operands);
 			List<Expression<?>> combinedOperands = new ArrayList<>();
 
 			for (int i = 0; i < maxCoefficientExtractionWidth && !operands.isEmpty(); i++) {
@@ -635,6 +636,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 					.filter(e -> e.doubleValue().orElse(1.0) != 0.0)
 					.forEach(operands::add);
 			operands.addAll(remaining);
+
+			if (isWidthDropped(terms, operands)) {
+				operands.clear();
+				operands.addAll(terms);
+			}
 
 			List<Expression<?>> joined = joinPlaces(operands);
 			if (joined != null) return create(joined.toArray(new Expression[0]));
@@ -854,9 +860,22 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * @return {@code true} if the rewritten terms are added in the same width
 	 */
 	private static boolean isWidthKept(List<Expression<?>> terms, List<Expression<?>> rewritten) {
-		return promotedType(terms) == promotedType(rewritten) &&
-				(rewritten.stream().anyMatch(Expression::isWide) ||
-						terms.stream().noneMatch(Expression::isWide));
+		return promotedType(terms) == promotedType(rewritten) && !isWidthDropped(terms, rewritten);
+	}
+
+	/**
+	 * Returns whether a rewrite of the terms of a sum removes every term that generated code
+	 * evaluates in 64 bits (see {@link #isWidthKept(List, List)}). Like terms that cancel, as
+	 * {@code 64 * k - 64 * k} beside {@code 64 * j}, are such a rewrite. A sum rewritten to a
+	 * constant is no exception, since it may itself be a term of a sum that is merged with others.
+	 *
+	 * @param terms     the terms of the sum
+	 * @param rewritten the terms that would replace them, with the same total
+	 * @return {@code true} if the rewritten terms would be added in a narrower width
+	 */
+	private static boolean isWidthDropped(List<Expression<?>> terms, List<Expression<?>> rewritten) {
+		return terms.stream().anyMatch(Expression::isWide) &&
+				rewritten.stream().noneMatch(Expression::isWide);
 	}
 
 	/**

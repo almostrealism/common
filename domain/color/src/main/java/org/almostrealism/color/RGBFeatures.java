@@ -17,6 +17,7 @@
 package org.almostrealism.color;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.ScalarFeatures;
@@ -231,6 +232,10 @@ public interface RGBFeatures extends ScalarFeatures {
 	/**
 	 * Creates a runnable that saves image data to a file with specified format.
 	 *
+	 * <p>The image data is optimized before it is compiled, as {@link Producer#evaluate(Object...)}
+	 * does, so a reduction that every pixel reads (the peak an image is normalized by) has a
+	 * kernel of its own rather than being computed again at every pixel.</p>
+	 *
 	 * @param file the output file
 	 * @param format the image format (e.g., "png", "jpg")
 	 * @param channelsFirst true if data is (3 x H x W), false if (H x W x 3)
@@ -241,7 +246,7 @@ public interface RGBFeatures extends ScalarFeatures {
 																		 boolean channelsFirst,
 																		 Producer<?> values) {
 		return () -> {
-			Evaluable<?> ev = values.get();
+			Evaluable<?> ev = Process.optimized(values).get();
 
 			return () -> {
 				try {

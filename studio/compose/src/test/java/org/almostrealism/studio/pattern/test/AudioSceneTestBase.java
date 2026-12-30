@@ -42,6 +42,7 @@ import org.almostrealism.music.pattern.PatternElement;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGBFeatures;
 import org.almostrealism.heredity.Genome;
@@ -802,15 +803,14 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	protected void generateSpectrogram(String wavPath, String outputPath) {
 		try {
 			WaveData waveData = WaveData.load(new File(wavPath));
-			PackedCollection spectrogram = waveData.spectrogram(0);
+			CollectionProducer spectrogram = waveData.spectrogram(0);
 
-			int bins = spectrogram.getShape().length(0);
-			int timeSlices = spectrogram.getShape().length(1);
+			int bins = shape(spectrogram).length(0);
+			int timeSlices = shape(spectrogram).length(1);
 
-			saveRgb(outputPath, cp(spectrogram)).get().run();
+			saveRgb(outputPath, spectrogram).get().run();
 			log("Generated spectrogram: " + outputPath + " (" + bins + "x" + timeSlices + ")");
 
-			spectrogram.destroy();
 			waveData.destroy();
 		} catch (Exception e) {
 			log("Failed to generate spectrogram for " + wavPath + ": " + e.getMessage());
