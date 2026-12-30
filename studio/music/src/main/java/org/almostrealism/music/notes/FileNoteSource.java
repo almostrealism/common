@@ -23,9 +23,11 @@ import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.music.pattern.PatternLayerManager;
 
 import java.io.File;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A {@link NoteAudioSource} backed by a single audio file.
@@ -103,10 +105,18 @@ public class FileNoteSource implements NoteAudioSource {
 
 	/**
 	 * Sets the root key position. A stored root is the name of a key, resolved by
-	 * {@link KeyPosition#of(String)}.
+	 * {@link KeyPosition#of(String)}. If it changed, the note already created takes the new
+	 * root, and the note audio that patterns rendered from this source is discarded at their
+	 * next render ({@link PatternLayerManager#invalidateCaches()}).
 	 */
 	@JsonDeserialize(using = KeyPositionDeserializer.Named.class)
-	public void setRoot(KeyPosition<?> root) { this.root = root; }
+	public void setRoot(KeyPosition<?> root) {
+		if (!Objects.equals(this.root, root)) {
+			this.root = root;
+			if (note != null) note.setRoot(root);
+			PatternLayerManager.invalidateCaches();
+		}
+	}
 
 	/**
 	 * Returns a singleton list containing the note provider for this file,

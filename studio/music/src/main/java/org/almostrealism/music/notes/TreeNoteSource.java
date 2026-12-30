@@ -144,8 +144,8 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 						  KeyPosition<?> root) {
 		this.filters = new ArrayList<>();
 		setForwardPlayback(true);
-		setTree(tree);
 		setRoot(root);
+		setTree(tree);
 	}
 
 	/** Returns the root key position used when building note providers. */
@@ -153,10 +153,17 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 
 	/**
 	 * Sets the root key position. A stored root is the name of a key, resolved by
-	 * {@link KeyPosition#of(String)}.
+	 * {@link KeyPosition#of(String)}. If it changed, the providers already built are built
+	 * again with the new root (see {@link #notesChanged()}).
 	 */
 	@JsonDeserialize(using = KeyPositionDeserializer.Named.class)
-	public void setRoot(KeyPosition<?> root) { this.root = root; }
+	public void setRoot(KeyPosition<?> root) {
+		if (!Objects.equals(this.root, root)) {
+			this.root = root;
+			if (providers != null) computeProviders();
+			notesChanged();
+		}
+	}
 
 	/** Returns the BPM value used for time-based splitting, or {@code null} if not set. */
 	public Double getBpm() { return bpm; }

@@ -94,6 +94,7 @@ public class SourceEditCacheEpochTest extends TestSuiteBase {
 	public void filterSourceSettingsAdvanceTheEpochOnlyWhenTheyChange() {
 		TreeNoteSource source = new TreeNoteSource();
 		Map<String, Runnable> settings = Map.of(
+				"root", () -> source.setRoot(WesternChromatic.C3),
 				"tempo", () -> source.setBpm(120.0),
 				"split", () -> source.setSplitDurationBeats(0.5),
 				"forward", () -> source.setForwardPlayback(false),
@@ -104,6 +105,16 @@ public class SourceEditCacheEpochTest extends TestSuiteBase {
 			Assert.assertTrue(name + " changed", advancesEpoch(set));
 			Assert.assertFalse(name + " did not change", advancesEpoch(set));
 		});
+	}
+
+	/** Changing the root of a single-file source advances the epoch; setting the root it has does not. */
+	@Test(timeout = 10000)
+	public void fileSourceRootAdvancesTheEpochOnlyWhenItChanges() {
+		FileNoteSource source = new FileNoteSource("/a.wav", WesternChromatic.C1);
+		Runnable set = () -> source.setRoot(WesternChromatic.C3);
+
+		Assert.assertTrue(advancesEpoch(set));
+		Assert.assertFalse(advancesEpoch(set));
 	}
 
 	/** Adding a choice puts it last and advances the epoch. */
