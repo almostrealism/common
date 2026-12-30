@@ -61,9 +61,6 @@ import java.util.stream.Stream;
  *       4x worse than alternative, unless explicit isolation targets are set.</li>
  * </ol>
  *
- * <p>When the decision is to isolate, a child whose count is not fixed is still kept inline
- * (see {@link ProcessOptimizationStrategy#generate(Process, Collection, boolean)}).</p>
- *
  * <h2>Configuration</h2>
  * <p>The behavior can be adjusted through static fields:</p>
  * <ul>

@@ -7,6 +7,7 @@ package org.almostrealism.audio.data;
 
 import io.almostrealism.error.Try;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -279,10 +280,8 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			output = new PackedCollection(outputLength);
 			PackedCollection numerator = accumulated.range(shape(outputLength));
 			PackedCollection denominator = windowSum.range(shape(outputLength));
-			cp(numerator).divide(max(cp(denominator), c(COLA_EPSILON)))
+			normalizeAudio(cp(numerator).divide(max(cp(denominator), c(COLA_EPSILON))))
 					.into(output.traverseEach()).evaluate();
-
-			normalizeAudio(output);
 
 			details.setData(output);
 
@@ -554,19 +553,17 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 	/**
 	 * Normalizes audio to prevent clipping, scaling any signal that is not silent
-	 * to a peak of 0.9 with {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}.
+	 * to a peak of 0.9 with {@link #scaleToPeak(Producer, double, double)}.
 	 *
-	 * <p>The scale is one computation, and {@link io.almostrealism.relation.Producer#into(Object)}
-	 * optimizes it, which gives the whole-collection peak reduction a kernel of its own instead
-	 * of embedding it at every element.</p>
+	 * <p>This is the last step of the computation that {@link #convert(WaveDetails)} evaluates
+	 * into the audio buffer it hands to the {@link WaveDetails}, so a subclass may override it
+	 * to post-process the audio. If the evaluation fails, {@link #convert(WaveDetails)}
+	 * releases the buffer.</p>
 	 *
-	 * <p>This is the last step that runs before the audio buffer is handed to the
-	 * {@link WaveDetails}, so a subclass may override it to post-process the audio in
-	 * place. If it throws, {@link #convert(WaveDetails)} releases the buffer.</p>
-	 *
-	 * @param audio the audio to normalize in place
+	 * @param audio the audio to normalize
+	 * @return the normalized audio
 	 */
-	protected void normalizeAudio(PackedCollection audio) {
-		scaleToPeak(cp(audio), 1e-6, 0.9).into(audio.traverseEach()).evaluate();
+	protected Producer<PackedCollection> normalizeAudio(Producer<PackedCollection> audio) {
+		return scaleToPeak(audio, 1e-6, 0.9);
 	}
 }

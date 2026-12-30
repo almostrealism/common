@@ -216,9 +216,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 
 			// Add bias if provided
 			if (bias != null) {
-				int t = outLength;
-				result = result.reshape(bs, outputChannels, t)
-						.add(cp(bias).repeat(bs).traverse(2).repeat(t));
+				TraversalPolicy channelShape = shape(bs, outputChannels, outLength);
+				result = result.reshape(channelShape)
+						.add(broadcast(channelShape, 1, cp(bias).repeat(bs)));
 			}
 
 			return result.reshape(-1, outputChannels, outLength).traverseEach();
@@ -366,9 +366,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * commonly used in decoder networks for upsampling. The output length is computed as:
 	 * {@code out_length = (seq_length - 1) * stride - 2 * padding + kernel_size}</p>
 	 *
-	 * <p>The layer applies the one-axis case of {@link #convTransposeOperator}, the computation of
+	 * <p>The layer applies
 	 * {@link #convTranspose1d(Producer, PackedCollection, PackedCollection, int, int, int)}, and
-	 * takes its output shape from {@link #convTransposeOutputShape}.</p>
+	 * takes its output shape from the computation that method returns.</p>
 	 *
 	 * @param batchSize Batch size
 	 * @param inputChannels Number of input channels
@@ -419,13 +419,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		int[] strides = { stride };
-		int[] cropBefore = { padding };
-		int[] cropAfter = { padding - outputPadding };
-		Factor<PackedCollection> operator = convTransposeOperator(inputShape, filters, bias,
-				strides, cropBefore, cropAfter);
-		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
-				strides, cropBefore, cropAfter);
+		Factor<PackedCollection> operator = input -> convTranspose1d(
+				c(input).reshape(inputShape), filters, bias, stride, padding, outputPadding);
+		TraversalPolicy outputShape = shape(operator.getResultant(zeros(inputShape)));
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
 				operator, bias != null ? List.of(filters, bias) : List.of(filters),
@@ -968,9 +964,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 							groupShape, conv, filter);
 
 			if (biases != null) {
-				int t = outHeight * outWidth;
-				result = result.reshape(bs, filterCount, t)
-						.add(cp(biases).repeat(bs).traverse(2).repeat(t));
+				TraversalPolicy channelShape = shape(bs, filterCount, outHeight * outWidth);
+				result = result.reshape(channelShape)
+						.add(broadcast(channelShape, 1, cp(biases).repeat(bs)));
 			}
 
 			return result

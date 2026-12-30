@@ -822,7 +822,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * evaluation allocate a result nothing owns, the details create the destination its evaluable
 	 * provides for the invocation's arguments
 	 * ({@link AcceleratedProcessDetails#createTemporaryDestinationFor(Evaluable, Object[])}),
-	 * when it provides one, and the argument is evaluated into it. An argument's destination
+	 * when it provides one, and the argument is evaluated into it. When this process and the
+	 * argument both have a variable count, the arguments of the invocation do not say how much of
+	 * the argument is read, so its destination is sized from the items this invocation covers
+	 * instead ({@link #argumentSize(Evaluable, int)}). An argument's destination
 	 * holds that argument's value for this invocation alone, and an output destination
 	 * allocated while the caller supplied its own output bank is internal staging, delivered
 	 * to that bank by copy-out. The one exception is an output allocated because the caller
@@ -893,7 +896,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (evaluateAhead[i]) {
 				Evaluable evaluable = kernelArgEvaluables[i];
-				MemoryData destination = details.createTemporaryDestinationFor(evaluable, prepared.args);
+				int items = argumentSize(evaluable, size);
+				MemoryData destination = items > 0 ? details.createTemporaryDestination(evaluable, items) :
+						details.createTemporaryDestinationFor(evaluable, prepared.args);
 				if (destination != null) evaluable = evaluable.into(destination);
 
 				dispatchBacked[i] = evaluable instanceof StreamingEvaluable &&
@@ -924,11 +929,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (kernelArgs[i] != null || asyncEvaluables[i] != null) continue;
 
 			MemoryData result = null;
+			int items = i == outputArgIndex ? -1 : argumentSize(kernelArgEvaluables[i], size);
+			if (items <= 0) items = size;
 
 			if (enableDestinationReuse && (i != outputArgIndex || !outputEscapes)) {
 				DestinationSlot slot = destinationSlot(i);
 				Evaluable allocator = kernelArgEvaluables[i];
-				result = slot.acquire(size,
+				result = slot.acquire(items,
 						s -> (MemoryData) allocator.createDestination(s));
 
 				if (result != null) {
@@ -941,7 +948,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				// See this method's javadoc: only an output with no caller destination escapes
 				result = Heap.addCreatedMemory((MemoryData) kernelArgEvaluables[i].createDestination(size));
 			} else if (result == null) {
-				result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
+				result = details.createTemporaryDestination(kernelArgEvaluables[i], items);
 			}
 
 			Evaluable sized = kernelArgEvaluables[i].into(result);
@@ -985,6 +992,35 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 		/* The details are ready */
 		return details;
+	}
+
+	/**
+	 * Returns the kernel size of an argument that is computed for an invocation of the given
+	 * kernel size, when both this process and the operation that computes the argument have a
+	 * variable count.
+	 *
+	 * <p>A variable count describes one item of the data an evaluation is given, so the
+	 * invocation covers as many items as its kernel size is multiples of {@link #getCount()},
+	 * and the argument must hold its own count for every one of them. The arguments of the
+	 * invocation do not determine this: the count of a batch depends on the axis it is traversed
+	 * along, so an argument sized from it may be computed for fewer items than the kernel reads.
+	 * The argument is itself evaluated into the destination this size gives it, so the arguments
+	 * it computes in turn are sized the same way.</p>
+	 *
+	 * @param evaluable the evaluable of the argument
+	 * @param size      the kernel size of the invocation that reads the argument
+	 * @return the kernel size of the argument, or {@code -1} when either count is fixed, the
+	 *         argument is not computed by an operation that can be evaluated into a destination,
+	 *         or the invocation does not cover a whole number of items
+	 */
+	private int argumentSize(Evaluable<?> evaluable, int size) {
+		if (isFixedCount() || !(evaluable instanceof HardwareEvaluable)) return -1;
+
+		Evaluable<?> operation = ((HardwareEvaluable<?>) evaluable).getDestinationOperation();
+		if (Countable.isFixedCount(operation)) return -1;
+		if (getCount() <= 0 || size % getCount() != 0) return -1;
+
+		return Math.toIntExact(Countable.countLong(operation) * (size / getCount()));
 	}
 
 	/**

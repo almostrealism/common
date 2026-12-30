@@ -16,8 +16,6 @@
 
 package io.almostrealism.compute;
 
-import io.almostrealism.relation.Countable;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -109,14 +107,6 @@ public interface ProcessOptimizationStrategy {
 	 * siblings are isolated. A constant can never usefully be a kernel of its own, and some
 	 * constants deliberately refuse direct isolation.</p>
 	 *
-	 * <p>Bulk isolation also keeps inline a child whose count is not
-	 * {@link Countable#isFixedCount() fixed}. How many elements such a child produces is known
-	 * only from the arguments of the kernel that reads it, while a kernel of its own is sized
-	 * from the count it reports when the graph is built: a subset or a product of every item of a
-	 * variable-count argument, isolated, computes only the first item, and every item of the
-	 * reader then reads that one. The strategies decide from counts, depths and scores that such
-	 * a child does not determine, so none of them has a reason to isolate it.</p>
-	 *
 	 * @param <P>             the type of child processes
 	 * @param <T>             the result type of the process
 	 * @param parent          the parent process being optimized
@@ -129,7 +119,7 @@ public interface ProcessOptimizationStrategy {
 										  	Collection<P> children,
 											boolean isolateChildren) {
 		return parent.generate(children.stream()
-				.map(c -> isolateChildren && Countable.isFixedCount(c) ? (P) parent.isolate((Process) c) : c)
+				.map(c -> isolateChildren ? (P) parent.isolate((Process) c) : c)
 				.collect(Collectors.toList()));
 	}
 

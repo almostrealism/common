@@ -222,7 +222,9 @@ public class CollectionVariable<T extends Collection<Double, ? extends Collectio
 	 * <ul>
 	 *   <li>Delegating to the underlying {@link TraversableExpression} if the producer supports it</li>
 	 *   <li>Reading element 0 of a fixed-count single-element shape for every index</li>
-	 *   <li>Applying modular arithmetic for fixed-count collections</li>
+	 *   <li>Applying modular arithmetic for fixed-count collections only, since the shape of a
+	 *       variable-count collection describes one item of it, and wrapping an index to that
+	 *       would read the first item in place of every other</li>
 	 *   <li>Transforming indices according to the shape's traversal order, reading zero for
 	 *       an index that ordering does not contain (an absent element of a compact or sparse
 	 *       ordering), as the host read path does</li>
@@ -246,7 +248,7 @@ public class CollectionVariable<T extends Collection<Double, ? extends Collectio
 
 		if (getShape().getTotalSize() == 1 && fixedCount) {
 			index = e(0);
-		} else if (getShape().getSize() != 1 || fixedCount) {
+		} else if (fixedCount) {
 			index = index.toInt().imod(getShape().getTotalSize());
 		}
 

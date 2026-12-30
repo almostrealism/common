@@ -158,7 +158,7 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 			this.ranks.add(rankCollection);
 
 			Producer rankProducer = get(i).getRank();
-			rankProducer.get().into(rankCollection.each()).evaluate(input);
+			rankProducer.into(rankCollection.each()).evaluate(input);
 		}
 	}
 

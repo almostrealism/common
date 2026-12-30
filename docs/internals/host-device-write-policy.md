@@ -90,8 +90,8 @@ improves nothing. At a multi-element site the write is usually the last statemen
 computation whose body is the surrounding host loop. The canonical example is
 `FrequencyToAudioConverter.normalizeAudio`, which used to compute a max-abs reduction and
 an elementwise scale in Java loops, costing `2 * length` reads and `length` writes across
-JNI. It is one producer expression:
-`cp(audio).multiply(c(0.9).divide(max(abs(cp(audio)))))`. Ask what the loop around the
+JNI. It is one producer expression, `scaleToPeak(audio, threshold, 0.9)`, which the
+conversion evaluates together with the division that produces the audio. Ask what the loop around the
 write is computing, not how to spell the write.
 
 ## Enforcement
