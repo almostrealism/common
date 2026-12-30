@@ -306,16 +306,14 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 		Expression<?> before = getDestination(new KernelIndex(context), ref, previous);
 		Expression<Boolean> shifted = s.greaterThan(e(0))
 				.and(isDisplaced(input, group, before, previous, candidate));
-		Expression<?> incoming = shifted.conditional(before, candidate);
-		body.getStatements().add(slot.assign(
-				isDisplaced(input, group, slot, s, candidate).conditional(incoming, slot)));
+		Expression<Boolean> displaced = isDisplaced(input, group, slot, s, candidate);
+		body.getStatements().add(slot.assign(afterInsertion(displaced, shifted, slot, before, candidate)));
 	}
 
 	/**
-	 * Returns the slots of a group after the element at the candidate position is inserted.
-	 * Slot {@code s} keeps its position unless the candidate displaces it; a displaced slot
-	 * receives the candidate if the slot before it was not displaced, and otherwise the
-	 * position the slot before it held.
+	 * Returns the slots of a group after the element at the candidate position is inserted, each
+	 * as {@link #afterInsertion} describes. Slot zero has no slot before it, so once displaced
+	 * it always receives the candidate.
 	 *
 	 * @param input     the collection searched
 	 * @param group     the position in the input of the group's first element
@@ -331,12 +329,31 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 
 		for (int s = 0; s < slots.length; s++) {
 			Expression<Boolean> displaced = isDisplaced(input, group, slots[s], e(s), candidate);
-			Expression<?> incoming = s == 0 ? candidate : previous.conditional(slots[s - 1], candidate);
-			next[s] = displaced.conditional(incoming, slots[s]);
+			next[s] = s == 0 ? displaced.conditional(candidate, slots[s]) :
+					afterInsertion(displaced, previous, slots[s], slots[s - 1], candidate);
 			previous = displaced;
 		}
 
 		return next;
+	}
+
+	/**
+	 * Returns the position a slot holds after an element is inserted, the one rule that both the
+	 * embedded search and the loop of its own kernel apply. The slot keeps its position unless the
+	 * candidate displaces it; a displaced slot receives the candidate if the slot before it was not
+	 * displaced, and otherwise the position the slot before it held.
+	 *
+	 * @param displaced whether the candidate displaces the slot
+	 * @param shifted   whether the candidate displaces the slot before it
+	 * @param held      the position the slot holds before the insertion
+	 * @param before    the position the slot before it holds before the insertion
+	 * @param candidate the position within the group of the element inserted
+	 * @return the position the slot holds after the insertion
+	 */
+	private static Expression<?> afterInsertion(Expression<Boolean> displaced, Expression<Boolean> shifted,
+												Expression<?> held, Expression<?> before,
+												Expression<?> candidate) {
+		return displaced.conditional(shifted.conditional(before, candidate), held);
 	}
 
 	/**

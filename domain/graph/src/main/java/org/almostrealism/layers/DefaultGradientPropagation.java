@@ -19,9 +19,6 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Owned;
-import io.almostrealism.profile.OperationMetadata;
-import io.almostrealism.profile.OperationWithInfo;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
@@ -64,8 +61,8 @@ import java.util.stream.Stream;
  * when it is destroyed. Each backward pass that is built has its own, so passes compiled from
  * the same layer never share them.</p>
  *
- * <p>Diagnostic flags ({@link #enableDiagnosticGrad}, {@link #enableDiagnosticWeight})
- * can be enabled to wrap operations in {@code OperationWithInfo} for profiling.</p>
+ * <p>{@link #enableDiagnosticGrad} adds the full input Jacobian to each backward pass, as further
+ * assignments of the same operation, so that a profile of the pass shows it.</p>
  *
  * @see BackPropagation
  * @see BackPropagationCell
@@ -77,19 +74,11 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	public static boolean verbose = false;
 
 	/**
-	 * When true, uses {@link io.almostrealism.compute.Process#optimized(Producer)} for the
-	 * input-gradient evaluable in diagnostic mode.
-	 */
-	public static boolean enableOptimizedDiagnostics = false;
-
-	/**
-	 * When true (or when the environment variable {@code AR_DIAGNOSTIC_GRADIENT} is set),
-	 * wraps the input-gradient computation in {@code OperationWithInfo} for profiling.
+	 * When true (or when the environment variable {@code AR_DIAGNOSTIC_GRADIENT} is enabled), each
+	 * backward pass also stores the full Jacobian of the layer with respect to its input and a copy
+	 * of the upstream gradient. The input gradient itself is computed the same way either way.
 	 */
 	public static boolean enableDiagnosticGrad = SystemUtils.isEnabled("AR_DIAGNOSTIC_GRADIENT").orElse(false);
-
-	/** When true, wraps each weight-gradient computation in {@code OperationWithInfo} for profiling. */
-	public static boolean enableDiagnosticWeight = false;
 
 	/** The differentiable forward operator whose gradients are computed during back-propagation. */
 	private final Factor<PackedCollection> operator;
@@ -218,22 +207,11 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 				PackedCollection deltaOut = allocateGradient(shape(outSize, inSize)).traverse(1);
 				Producer<PackedCollection> delta = function.get().delta(input).reshape(outSize, inSize).traverse(1);
 
-				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " delta", getName() + " (\u03B4Out/\u03B4In)"), () -> {
-					Evaluable<PackedCollection> d = delta.get();
-					Evaluable<PackedCollection> grad = enableOptimizedDiagnostics ?
-							(Evaluable) Process.optimized(deltaOutDeltaIn).get() : deltaOutDeltaIn.get();
-					Evaluable<PackedCollection> inputGrad = gradient.get();
-
-					return () -> {
-						d.into(deltaOut).evaluate();
-						inputGrad.into(gradIn).evaluate();
-						grad.into(gradOut).evaluate();
-						// deltaOut.print(r -> log(name + " delta:\n" + r));
-					};
-				}));
-			} else {
-				op.add(a(getName() + " (\u03B4Out/\u03B4In)", traverseEach(p(gradOut)), deltaOutDeltaIn));
+				op.add(a(getName() + " delta", p(deltaOut), delta));
+				op.add(a(getName() + " upstream gradient", traverseEach(p(gradIn)), traverseEach(gradient)));
 			}
+
+			op.add(a(getName() + " (\u03B4Out/\u03B4In)", traverseEach(p(gradOut)), deltaOutDeltaIn));
 		}
 
 		List<Supplier<Runnable>> weightUpdates = new ArrayList<>();
@@ -256,21 +234,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			weightUpdates.add(updates[i].apply(getName(), weightFlat, deltaOutDeltaWeight));
 		}
 
-		for (int i = 0; i < weightUpdates.size(); i++) {
-			Supplier<Runnable> weightUpdateAssignment = weightUpdates.get(i);
-
-			if (enableDiagnosticWeight) {
-				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " weights " + i, getName() + " (\u0394 weights)"),() -> {
-					Runnable wua = weightUpdateAssignment.get();
-
-					return () -> {
-						wua.run();
-					};
-				}));
-			} else {
-				op.add(weightUpdateAssignment);
-			}
-		}
+		weightUpdates.forEach(op::add);
 
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;

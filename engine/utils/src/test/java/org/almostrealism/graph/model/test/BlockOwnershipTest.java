@@ -433,12 +433,11 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 	}
 
 	/**
-	 * A learnable Snake activation owns the per-element tensors it broadcasts its per-channel
-	 * parameters into: destroying it, whether or not its setup has run, leaves no allocation behind
-	 * and does not touch the parameters it was given.
+	 * A learnable Snake activation borrows its per-channel parameters: destroying it, whether or not
+	 * its setup has run, leaves no allocation behind and does not touch the parameters it was given.
 	 */
 	@Test(timeout = 60000)
-	public void snakeReleasesItsBroadcastParameters() {
+	public void snakeReleasesItsAllocationsAndBorrowsItsParameters() {
 		PackedCollection alpha = filled(SIZE);
 		PackedCollection beta = filled(SIZE);
 		TraversalPolicy inputShape = shape(1, SIZE, 8);

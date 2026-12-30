@@ -23,7 +23,6 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.GeometryFeatures;
-import org.almostrealism.hardware.OperationList;
 
 import java.util.List;
 import java.util.function.Function;
@@ -78,8 +77,8 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * Creates a cellular layer with learnable weights, that owns the collections which were
 	 * allocated for it, and an explicit setup operation.
 	 *
-	 * <p>Declared abstractly so that the activations below, and the convolutions and normalizations
-	 * of the interfaces that extend this one, can give a layer what they allocate for it and compute
+	 * <p>Declared abstractly so that the convolutions and normalizations of the interfaces that
+	 * extend this one can give a layer what they allocate for it and compute
 	 * the values during its setup. The default implementation lives on {@link LayerFeatures}.</p>
 	 *
 	 * @param name         a human-readable label for the layer
@@ -559,11 +558,11 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * <p>For input shape (batch, channels, length), alpha and beta should have shape (channels,).
 	 * The activation is applied element-wise with channel-specific parameters.</p>
 	 *
-	 * <p>The alpha and beta tensors broadcast to the input shape are precomputed to avoid
-	 * creating large expression trees during compilation, which significantly improves
-	 * compilation performance for long sequences. The layer owns both: its setup computes them
-	 * from {@code alpha} and {@code beta}, which are borrowed and must still hold their values
-	 * then, and destroying the layer releases them.</p>
+	 * <p>Every element reads the parameters of its channel by index, inside the one element-wise
+	 * expression of the activation, so {@code alpha} and {@code beta} are borrowed and read each time
+	 * the layer runs. Whether any part of that expression is stored in a buffer is left to
+	 * {@link io.almostrealism.compute.Process#optimize()}. The layer does not register them as its
+	 * weights, so its own backward pass does not update them.</p>
 	 *
 	 * @param shape Input shape, typically (batch, channels, length)
 	 * @param alpha Per-channel frequency parameter, shape (channels,)
@@ -577,27 +576,21 @@ public interface ActivationFeatures extends GeometryFeatures {
 		int seqLen = shape.length(2);
 		int batch = shape.length(0);
 
-		PackedCollection alphaExpanded = new PackedCollection(shape(batch, channels, seqLen));
-		PackedCollection betaExpanded = new PackedCollection(shape(batch, channels, seqLen));
+		TraversalPolicy elements = shape(batch, channels, seqLen);
 
 		CollectionProducer channelIndex = mod(
-				floor(integers(0, batch * channels * seqLen).divide(c((double) seqLen))),
+				floor(integers(0, elements.getTotalSize()).divide(c((double) seqLen))),
 				c((double) channels));
-		OperationList setup = new OperationList("Snake Parameter Expansion");
-		setup.add(a(cp(alphaExpanded), c(alphaExpanded.getShape(), cp(alpha), channelIndex)));
-		setup.add(a(cp(betaExpanded), c(betaExpanded.getShape(), cp(beta), channelIndex)));
 
 		return layer("snakeLearnable", shape, shape, input -> {
 			CollectionProducer x = c(input);
-
-			// Use precomputed broadcasted tensors - no repeat() needed in expression graph
-			CollectionProducer alphaBC = cp(alphaExpanded);
-			CollectionProducer betaBC = cp(betaExpanded);
+			CollectionProducer alphaBC = c(elements, cp(alpha), channelIndex);
+			CollectionProducer betaBC = c(elements, cp(beta), channelIndex);
 
 			// f(x) = x + (1/beta) * sin^2(alpha * x)
 			CollectionProducer sinPart = sin(x.multiply(alphaBC));
 			CollectionProducer sinSquared = pow(sinPart, c(2.0));
 			return x.add(sinSquared.divide(betaBC)).traverseEach();
-		}, List.of(), List.of(alphaExpanded, betaExpanded), setup, requirements);
+		}, requirements);
 	}
 }
