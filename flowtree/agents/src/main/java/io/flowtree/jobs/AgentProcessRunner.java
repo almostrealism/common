@@ -326,7 +326,7 @@ public final class AgentProcessRunner {
      * <p>Like {@link #runInProcess}, returns only once the session's whole
      * process tree has ended: {@link TmuxSession#close()}, which both the
      * watchdogs' kill action and the end of this method call, ends the
-     * pane's whole tree.</p>
+     * command's whole tree and then kills the session.</p>
      */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,

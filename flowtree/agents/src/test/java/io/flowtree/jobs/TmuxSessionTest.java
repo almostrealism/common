@@ -111,6 +111,29 @@ public class TmuxSessionTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * waitFor on a session another thread has closed returns at once with the
+	 * killed command's status, or -1 when the wrapper had no time to record it,
+	 * instead of throwing or waiting for a command that no longer runs.
+	 */
+	@Test(timeout = 30000)
+	public void waitForReturnsOnceTheSessionIsClosed() throws Exception {
+		try (TmuxSession session = TmuxSession.create()) {
+			session.start(Arrays.asList("bash", "-c", "sleep 30"));
+			ProcessHandle command = ProcessHandle.of(session.getPid())
+					.flatMap(pane -> pane.children().findFirst())
+					.orElseThrow(() -> new AssertionError("the command runs under the pane's process"));
+			session.close();
+			assertFalse("the command must not outlive the session", command.isAlive());
+
+			long before = System.nanoTime();
+			int exit = session.waitFor(-1);
+			long waitedMillis = (System.nanoTime() - before) / 1_000_000L;
+			assertTrue("waitFor returned " + exit + ", expected 137 or -1", exit == 137 || exit == -1);
+			assertTrue("waitFor took " + waitedMillis + "ms on a closed session", waitedMillis < 1000L);
+		}
+	}
+
 	/** environment overrides are visible to the command via the set environment. */
 	@Test(timeout = 30000)
 	public void environmentOverridesAreVisibleToCommand() throws Exception {
