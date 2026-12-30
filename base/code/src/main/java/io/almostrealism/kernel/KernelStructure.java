@@ -41,7 +41,10 @@ package io.almostrealism.kernel;
  * KernelStructure<?> simplified = structure.simplify(ctx, 2);
  * }</pre>
  *
- * @param <T> the self-referential type, ensuring simplify returns the same type
+ * @param <T> the type of the simplified structure: usually the type of the structure itself,
+ *            though a structure may simplify into a different kind of structure that does the
+ *            same thing, as a {@link io.almostrealism.code.Statement} may simplify into a
+ *            {@link io.almostrealism.scope.Scope}
  *
  * @see KernelStructureContext
  *
