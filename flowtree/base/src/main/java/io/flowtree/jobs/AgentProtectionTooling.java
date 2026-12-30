@@ -187,12 +187,6 @@ public final class AgentProtectionTooling {
             }
         }
 
-        GitOperations.Result head = git.executeForStdout(
-                "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
-        String ref = head.output().trim();
-        if (head.succeeded() && !ref.isEmpty()) {
-            return ref;
-        }
-        return null;
+        return git.originDefaultBranch();
     }
 }

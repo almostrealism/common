@@ -18,6 +18,8 @@ package org.almostrealism.audio.data;
 
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.Set;
+
 /**
  * Provider of feature vectors computed from audio data.
  *
@@ -30,16 +32,6 @@ import org.almostrealism.collect.PackedCollection;
  * @see WaveDetailsFactory
  */
 public interface WaveDataFeatureProvider {
-	/**
-	 * Computes feature vectors for the given wave data provider, resampling to the expected audio sample rate.
-	 *
-	 * @param provider the audio provider to extract features from
-	 * @return feature vector as a PackedCollection
-	 */
-	default PackedCollection computeFeatures(WaveDataProvider provider) {
-		return computeFeatures(provider.get(getAudioSampleRate()));
-	}
-
 	/**
 	 * Computes feature vectors directly from the given WaveData.
 	 *
@@ -103,4 +95,20 @@ public interface WaveDataFeatureProvider {
 	 * @see WaveFeatures
 	 */
 	String getModelIdentifier();
+
+	/**
+	 * Returns the identifiers of earlier analyses this provider's features replace
+	 * because those features were wrong, such as features computed from audio at a
+	 * sample rate the model does not expect.
+	 *
+	 * <p>Features of another model are otherwise kept, so a person can return to an
+	 * application version that uses them. Features stored under one of these
+	 * identifiers are of no use to any version, so they are dropped, with the
+	 * similarities derived from them, when this provider's features are recorded.</p>
+	 *
+	 * @return the replaced identifiers; empty by default
+	 */
+	default Set<String> getReplacedModelIdentifiers() {
+		return Set.of();
+	}
 }

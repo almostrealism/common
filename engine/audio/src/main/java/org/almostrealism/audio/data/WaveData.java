@@ -453,7 +453,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/**
 	 * Returns a copy of this audio with exactly {@code frames} frames per channel: each channel
-	 * is truncated or zero-padded by {@link #conform(int, int)}, and the result keeps this
+	 * is truncated or zero-padded by {@link #conform(int, int, int)}, and the result keeps this
 	 * audio's sample rate, channel count and rank (mono stays {@code [frames]}). This is the one
 	 * length-fitting path that {@link #leading(int)} and {@link #padTo(int)} share; the result
 	 * holds its own memory, which the caller owns and releases.
@@ -467,7 +467,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
 		}
 
-		PackedCollection fitted = conform(getChannelCount(), frames);
+		PackedCollection fitted = conform(getSampleRate(), getChannelCount(), frames).evaluate();
 		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
 		return new WaveData(fitted, sampleRate);
 	}
@@ -565,6 +565,23 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 		int frames = getFrameCount();
 		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
+		return new WaveData(resampled(cp(source).reshape(shape(1, frames)), sampleRate, length)
+				.reshape(shape(length)).evaluate(), sampleRate);
+	}
+
+	/**
+	 * Returns the computation that resamples one channel at this audio's rate to the
+	 * given rate, as {@link #resample(int, int)} describes, keeping the first {@code length}
+	 * output frames. Only those frames are computed, so the cost is bounded by {@code length}
+	 * rather than by the length of the signal.
+	 *
+	 * @param signal     the channel, shaped {@code [1, frames]}
+	 * @param sampleRate the desired sample rate in Hz, other than this audio's
+	 * @param length     the number of output frames, at most the resampled frame count
+	 * @return the resampled channel, shaped {@code [1, length]}
+	 */
+	private CollectionProducer resampled(CollectionProducer signal, int sampleRate, int length) {
+		int frames = shape(signal).length(1);
 		int divisor = BigInteger.valueOf(this.sampleRate).gcd(BigInteger.valueOf(sampleRate)).intValue();
 		int advance = this.sampleRate / divisor;
 		int period = sampleRate / divisor;
@@ -613,20 +630,17 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		CollectionProducer offsets = repeat(periods, traverse(0, offsetTable));
 		CollectionProducer fractions = repeat(periods, traverse(0, fractionTable));
 
-		Producer<PackedCollection> samples = cp(source);
 		CollectionProducer floors = subset(shape(length),
 				add(origins.reshape(periods * period), offsets.reshape(periods * period)), 0);
 		CollectionProducer fraction = subset(shape(length), fractions.reshape(periods * period), 0);
 		Producer<PackedCollection> last = c((double) (frames - 1));
-		Producer<PackedCollection> left = min(floors, last);
-		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
+		CollectionProducer left = min(floors, last);
+		CollectionProducer right = min(add(floors, c(1.0)), last);
 
-		Producer<PackedCollection> leftValues = c(shape(length), samples, left);
-		Producer<PackedCollection> rightValues = c(shape(length), samples, right);
-		PackedCollection result = add(leftValues,
-				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
-
-		return new WaveData(result, sampleRate);
+		CollectionProducer samples = signal.reshape(shape(frames));
+		CollectionProducer leftValues = c(shape(length), samples, left);
+		CollectionProducer rightValues = c(shape(length), samples, right);
+		return leftValues.add(fraction.multiply(rightValues.subtract(leftValues))).reshape(shape(1, length));
 	}
 
 	/**
@@ -659,25 +673,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @throws IllegalArgumentException if either sample rate is not positive
 	 */
 	public WaveData mono(int sampleRate) {
-		if (sampleRate <= 0 || getSampleRate() <= 0) {
-			throw new IllegalArgumentException("Sample rates must be positive");
-		}
-
-		boolean filter = sampleRate < getSampleRate();
-		if (getChannelCount() == 1 && sampleRate == getSampleRate()) {
-			return this;
-		} else if (getChannelCount() == 1 && !filter) {
-			return resample(0, sampleRate);
-		}
-
-		CollectionProducer signal = filter ? c(lowPass(mono(), c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
-				getSampleRate(), ANTI_ALIASING_ORDER)) : mono();
-		WaveData mixdown = new WaveData(signal.evaluate(), getSampleRate());
-		if (sampleRate == getSampleRate()) return mixdown;
-
-		try (mixdown) {
-			return mixdown.resample(0, sampleRate);
-		}
+		return mono(sampleRate, Integer.MAX_VALUE);
 	}
 
 	/**
@@ -697,51 +693,136 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
 	 */
 	public WaveData mono(int sampleRate, int maxFrames) {
+		int frames = frameCountAt(sampleRate, maxFrames);
+		if (getChannelCount() == 1 && frames == getFrameCount() && sampleRate == getSampleRate()) return this;
+
+		return new WaveData(converted(mono().reshape(shape(1, getFrameCount())), sampleRate, maxFrames)
+				.reshape(shape(frames)).evaluate(), sampleRate);
+	}
+
+	/**
+	 * Returns the computation of at most the first {@code maxFrames} frames of this audio at the
+	 * given sample rate, keeping its channels. Each channel is converted as {@link #mono(int, int)}
+	 * converts mono audio, so content a lower rate cannot represent is attenuated rather than
+	 * folded into the band below it, and only the source frames the kept frames are computed from
+	 * are read.
+	 *
+	 * <p>The result is a computation rather than a collection, so a caller that goes on to encode,
+	 * conform or analyse the audio keeps the conversion in the same computation, and only the
+	 * caller decides where the result is needed as a collection.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to keep
+	 * @return the converted samples, shaped as this audio's ({@code [channels, frames]}, or
+	 *         {@code [frames]} for one-dimensional audio), with the
+	 *         {@link #resampledFrameCount(int, int, int) resampled frame count} or {@code maxFrames}
+	 *         frames, whichever is fewer
+	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
+	 */
+	public CollectionProducer atRate(int sampleRate, int maxFrames) {
+		int frames = frameCountAt(sampleRate, maxFrames);
+		CollectionProducer converted = converted(cp(getData()).reshape(shape(getChannelCount(), getFrameCount())),
+				sampleRate, maxFrames);
+		return getData().getShape().getDimensions() == 1 ? converted.reshape(shape(frames)) : converted;
+	}
+
+	/**
+	 * Returns the number of frames {@link #atRate(int, int)} and {@link #mono(int, int)} keep.
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to keep
+	 * @return the frame count of this audio at {@code sampleRate}, at most {@code maxFrames}
+	 * @throws IllegalArgumentException if either sample rate or {@code maxFrames} is not positive
+	 */
+	private int frameCountAt(int sampleRate, int maxFrames) {
 		if (sampleRate <= 0 || getSampleRate() <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
 		} else if (maxFrames <= 0) {
 			throw new IllegalArgumentException("Cannot keep " + maxFrames + " frames");
 		}
 
-		long needed = sampleRate == getSampleRate() ? maxFrames
-				: (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
-		WaveData source = needed < getFrameCount() ? leading((int) needed) : this;
-		WaveData converted = source.mono(sampleRate);
-		if (source != this && converted != source) source.destroy();
-		if (converted.getFrameCount() <= maxFrames) return converted;
-
-		WaveData result = converted.leading(maxFrames);
-		if (converted != this) converted.destroy();
-		return result;
+		return Math.min(maxFrames, resampledFrameCount(getFrameCount(), getSampleRate(), sampleRate));
 	}
 
 	/**
-	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
-	 * with fewer channels than {@code channels} has its last channel duplicated (so a
-	 * mono source fills every channel), a source with more is truncated to
-	 * {@code channels}, and each channel is truncated or zero-padded to {@code frames}.
+	 * Returns the computation that converts each row of a signal at this audio's rate to the
+	 * given rate, keeping at most {@code maxFrames} frames. When the rate is lower than this
+	 * audio's, each row is first low-passed at {@link #ANTI_ALIASING_CUTOFF} of the new Nyquist
+	 * frequency with a windowed-sinc filter of order {@link #ANTI_ALIASING_ORDER}, so the content
+	 * the new rate cannot represent is attenuated rather than folded into the band below it, as
+	 * {@link #resample(int, int)} alone would leave it. Only the source frames the kept frames are
+	 * computed from, plus that order, are filtered and resampled.
 	 *
-	 * <p>This reshapes the audio to a target channel count and clip length without
-	 * resampling; callers needing a different sample rate must resample first.</p>
-	 *
-	 * @param channels the target channel count
-	 * @param frames   the target frame count
-	 * @return the conformed samples, shape {@code [channels, frames]}
+	 * @param signal     the signal, shaped {@code [channels, frames]}
+	 * @param sampleRate the desired sample rate in Hz
+	 * @param maxFrames  the most frames to keep
+	 * @return the converted signal, shaped {@code [channels, n]} with {@code n} at most {@code maxFrames}
 	 */
-	public PackedCollection conform(int channels, int frames) {
-		int sourceChannels = getChannelCount();
-		int copy = Math.min(frames, getFrameCount());
-		TraversalPolicy shape = new TraversalPolicy(channels, frames);
+	private CollectionProducer converted(CollectionProducer signal, int sampleRate, int maxFrames) {
+		int channels = shape(signal).length(0);
+		int frames = shape(signal).length(1);
 
-		List<Producer<?>> rows = new ArrayList<>();
-		for (int c = 0; c < channels; c++) {
-			int sourceChannel = Math.min(c, sourceChannels - 1);
-			PackedCollection channelData =
-					getChannelData(sourceChannel).range(new TraversalPolicy(copy), 0);
-			rows.add(pad(shape, cp(channelData).reshape(1, copy), c, 0));
+		if (sampleRate == getSampleRate()) {
+			return frames <= maxFrames ? signal : subset(shape(channels, maxFrames), signal, 0, 0);
+		} else if (channels > 1) {
+			// Each channel is converted on its own, so an index is never larger than a source
+			// frame: an index into all of the channels would lose single-precision exactness
+			// that much sooner
+			CollectionProducer[] rows = new CollectionProducer[channels];
+			for (int c = 0; c < channels; c++) {
+				rows[c] = converted(subset(shape(1, frames), signal, c, 0), sampleRate, maxFrames);
+			}
+
+			return concat(shape(channels, shape(rows[0]).length(1)), rows);
 		}
 
-		return add(rows).evaluate();
+		long needed = (long) Math.ceil(maxFrames * (double) getSampleRate() / sampleRate) + ANTI_ALIASING_ORDER;
+		if (needed < frames) {
+			frames = (int) needed;
+			signal = subset(shape(1, frames), signal, 0, 0);
+		}
+
+		if (sampleRate < getSampleRate()) {
+			signal = c(lowPass(signal, c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
+					getSampleRate(), ANTI_ALIASING_ORDER));
+		}
+
+		return resampled(signal, sampleRate,
+				Math.min(maxFrames, resampledFrameCount(frames, getSampleRate(), sampleRate)));
+	}
+
+	/**
+	 * Returns the computation of these samples {@link #atRate(int, int) at the given sample
+	 * rate}, conformed to a fixed {@code [channels, frames]} tensor: a source with fewer
+	 * channels than {@code channels} has its last channel duplicated (so a mono source fills
+	 * every channel), a source with more is truncated to {@code channels}, and each channel is
+	 * truncated or zero-padded to {@code frames}. Audio already at the given rate is conformed
+	 * without any resampling.
+	 *
+	 * <p>The conversion reads only the source frames the conformed frames are computed from, and
+	 * stays in the same computation as the conforming, so a fixed-size model input is produced in
+	 * one evaluation.</p>
+	 *
+	 * @param sampleRate the sample rate in Hz the conformed samples are at
+	 * @param channels   the target channel count
+	 * @param frames     the target frame count
+	 * @return the computation of the conformed samples, shape {@code [channels, frames]}
+	 */
+	public CollectionProducer conform(int sampleRate, int channels, int frames) {
+		int sourceChannels = getChannelCount();
+		int copy = frameCountAt(sampleRate, frames);
+		CollectionProducer audio = converted(cp(getData()).reshape(shape(sourceChannels, getFrameCount())),
+				sampleRate, frames);
+
+		// Each target channel is a row of the converted audio; the rows are joined and the
+		// joined channels are zero-padded to the clip length once.
+		Producer<PackedCollection>[] rows = new Producer[channels];
+		for (int c = 0; c < channels; c++) {
+			rows[c] = subset(shape(1, copy), audio, Math.min(c, sourceChannels - 1), 0);
+		}
+
+		CollectionProducer joined = concat(shape(channels, copy), rows);
+		return copy == frames ? joined : pad(shape(channels, frames), joined, 0, 0);
 	}
 
 	/**
@@ -1024,17 +1105,10 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		int frameCount = getFrameCount();
 
 		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate(), samplerInfo)) {
-			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
-			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
-
-			for (int i = 0; i < frameCount; i++) {
-				double l = leftFrames[i];
-				double r = rightFrames[i];
-
-				wav.writeFrames(new double[][]{{l}, {r}}, 1);
-			}
-
-			return true;
+			// Each channel leaves the device in one transfer and every frame is written in one
+			// call; the file buffers its own output. Mono audio fills both channels.
+			double[][] frames = { getChannelData(0).toArray(0, frameCount), getChannelData(1).toArray(0, frameCount) };
+			return wav.writeFrames(frames, frameCount) == frameCount;
 		} catch (IOException e) {
 			Console.root().warn(e.getMessage());
 			return false;

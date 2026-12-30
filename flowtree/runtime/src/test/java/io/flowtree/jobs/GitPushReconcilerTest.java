@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.git.GitOperations;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -47,7 +48,7 @@ public class GitPushReconcilerTest extends TestSuiteBase {
      * invocation and returns exit codes / output driven by a few configurable
      * fields, so each test can describe exactly the remote behavior it wants.
      */
-    static final class FakeGit {
+    static final class FakeGit extends GitOperations {
         /** Ordered log of every command run; queries are prefixed with {@code "Q:"}. */
         final List<String> commands = new ArrayList<>();
         /** Number of {@code push} invocations so far. */
@@ -65,8 +66,20 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         /** The merged commits handed to the merge committer, in order. */
         final List<String> committedMerges = new ArrayList<>();
 
+        /** Creates the stand-in; it runs no process. */
+        FakeGit() {
+            super(null, null);
+        }
+
+        /** Runs {@link #execute(String...)} and reports its exit code with no output. */
+        @Override
+        public Result executeForResult(String... args) {
+            return new Result(List.of(args), execute(args), "");
+        }
+
         /** Executes a git command described by {@code args} and returns the simulated exit code. */
-        int exec(String... args) {
+        @Override
+        public int execute(String... args) {
             commands.add(String.join(" ", args));
             switch (args[0]) {
                 case "push":
@@ -84,7 +97,8 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         }
 
         /** Executes a git query command and returns the simulated output string. */
-        String query(String... args) {
+        @Override
+        public String executeWithOutput(String... args) {
             commands.add("Q:" + String.join(" ", args));
             if ("ls-files".equals(args[0])) return unmergedOutput;
             if ("diff".equals(args[0])) return String.join("\n", conflicted);
@@ -106,6 +120,8 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         int conflictHookCalls = 0;
         /** The list of conflicted files passed to the most recent conflict hook call. */
         List<String> lastConflictedFiles;
+        /** The git operations of every repository of this job. */
+        GitOperations git;
 
         /** Constructs a {@link StubJob} targeting the {@code feature/x} branch with task id {@code t1}. */
         StubJob() {
@@ -116,6 +132,12 @@ public class GitPushReconcilerTest extends TestSuiteBase {
         /** No-op implementation of the work body; all behavior is driven by the reconciler under test. */
         @Override
         protected void doWork() {
+        }
+
+        /** Returns the scripted stand-in, whatever the repository. */
+        @Override
+        GitOperations gitOperations(String workingDirectory) {
+            return git;
         }
 
         /** Returns a fixed stub task string for identification purposes. */
@@ -144,11 +166,12 @@ public class GitPushReconcilerTest extends TestSuiteBase {
 
     /** As {@link #reconciler(StubJob, FakeGit)}, for the repository at {@code repoPath}. */
     private static GitPushReconciler reconciler(StubJob job, FakeGit git, String repoPath) {
-        return new GitPushReconciler(job, repoPath, git::exec, git::query, Set.of()) {
+        job.git = git;
+        return new GitPushReconciler(job, repoPath, Set.of()) {
             @Override
             protected void commitMerge(String targetBranch, String mergedCommit) {
                 git.committedMerges.add(mergedCommit);
-                git.exec("commit", "-m", "merge " + mergedCommit);
+                git.execute("commit", "-m", "merge " + mergedCommit);
             }
         };
     }

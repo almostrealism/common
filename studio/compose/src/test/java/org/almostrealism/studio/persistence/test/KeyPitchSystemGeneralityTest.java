@@ -157,6 +157,11 @@ public class KeyPitchSystemGeneralityTest extends TestSuiteBase {
 		public QuarterTone tonic(int pitchClass, int octave) {
 			return new QuarterTone(octave * period() + pitchClass);
 		}
+
+		@Override
+		public int pitchClass(int absolutePosition) {
+			return Math.floorMod(absolutePosition, period());
+		}
 	}
 
 	/**
