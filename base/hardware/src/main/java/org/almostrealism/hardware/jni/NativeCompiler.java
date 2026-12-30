@@ -592,7 +592,7 @@ private static final String REDUCED_OPT_PRAGMA = "#if defined(__OPTIMIZE__)\n#pr
 	 * whole tree is destroyed and awaited rather than left running unattended, where it would keep
 	 * competing for the CPU with every compilation that follows, and a {@link HardwareException} is
 	 * thrown with the interrupt status left set. A compilation that finishes by itself also ends
-	 * its tree, so nothing it started outlives it.</p>
+	 * its tree, so nothing the tree observed outlives it.</p>
 	 *
 	 * @param name Name of the compilation target, included in error messages
 	 * @return Consumer that accepts a compiler command line and runs it

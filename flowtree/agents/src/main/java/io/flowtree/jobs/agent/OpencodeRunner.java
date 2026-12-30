@@ -542,12 +542,13 @@ public class OpencodeRunner implements AgentRunner {
             OsProcessTree tree = new OsProcessTree(p);
             try {
                 if (!p.waitFor(5, TimeUnit.SECONDS)) return null;
-                byte[] data = p.getInputStream().readAllBytes();
-                String text = new String(data, StandardCharsets.UTF_8).trim();
-                return text.isEmpty() ? null : text;
             } finally {
                 tree.end("opencode --version finished, was interrupted or did not finish in 5s");
             }
+            // Read only once the tree has ended, so nothing left running holds the output open
+            byte[] data = p.getInputStream().readAllBytes();
+            String text = new String(data, StandardCharsets.UTF_8).trim();
+            return text.isEmpty() ? null : text;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

@@ -19,6 +19,8 @@ package org.almostrealism.io;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -302,24 +304,83 @@ public class OsProcessTreeTest {
     public void unkillableProcessIsReported() throws Exception {
         Process process = new ProcessBuilder("sleep", "60").start();
         try {
-            ProcessHandle handle = process.toHandle();
-            ProcessHandle unkillable = (ProcessHandle) Proxy.newProxyInstance(OsProcessTreeTest.class.getClassLoader(),
-                    new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
-                        if (method.getName().equals("destroyForcibly")) return false;
-                        if (method.getName().equals("equals")) return proxy == args[0];
-                        return method.invoke(handle, args);
-                    });
-            OsProcessTree tree = new OsProcessTree(unkillable);
-            try {
-                tree.end("test");
-                fail("a tree with a process that could not be killed must not be reported as ended");
-            } catch (IllegalStateException e) {
-                assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(process.pid())));
-            }
-            assertTrue("the process the kill was not delivered to is still running", process.isAlive());
+            assertReportedAsRunning(new OsProcessTree(unkillable(process.toHandle())), process);
         } finally {
             process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
         }
+    }
+
+    /**
+     * The same holds for a root this JVM launched: a kill that could not be
+     * delivered to it, as when it runs as another user, reaches the caller.
+     */
+    @Test(timeout = 30000)
+    public void unkillableLaunchedRootIsReported() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        try {
+            ProcessHandle unkillable = unkillable(process.toHandle());
+            Process launched = new Process() {
+                @Override public OutputStream getOutputStream() { return process.getOutputStream(); }
+                @Override public InputStream getInputStream() { return process.getInputStream(); }
+                @Override public InputStream getErrorStream() { return process.getErrorStream(); }
+                @Override public int waitFor() throws InterruptedException { return process.waitFor(); }
+                @Override public int exitValue() { return process.exitValue(); }
+                @Override public void destroy() { }
+                @Override public Process destroyForcibly() { return this; }
+                @Override public ProcessHandle toHandle() { return unkillable; }
+            };
+            assertReportedAsRunning(new OsProcessTree(launched), process);
+        } finally {
+            process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Ending a tree whose launched root has already exited leaves the root's
+     * output readable, even when something it left running had to be ended.
+     */
+    @Test(timeout = 30000)
+    public void outputOfAnExitedRootRemainsReadable() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "sleep 60 & echo done; sleep 1").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+
+        assertEquals("the background process is destroyed", 1, tree.end("test").size());
+        assertEquals("done\n", new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Ends {@code tree} and verifies that the caller is told {@code process} is
+     * still running.
+     *
+     * @param tree    the tree, rooted at a view of {@code process} that cannot be killed
+     * @param process the process
+     */
+    private static void assertReportedAsRunning(OsProcessTree tree, Process process) {
+        try {
+            tree.end("test");
+            fail("a tree with a process that could not be killed must not be reported as ended");
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains(String.valueOf(process.pid())));
+        }
+        assertTrue("the process the kill was not delivered to is still running", process.isAlive());
+    }
+
+    /**
+     * Returns a view of {@code handle} that the operating system does not let
+     * this JVM kill.
+     *
+     * @param handle the process
+     * @return the view
+     */
+    private static ProcessHandle unkillable(ProcessHandle handle) {
+        return (ProcessHandle) Proxy.newProxyInstance(OsProcessTreeTest.class.getClassLoader(),
+                new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("destroyForcibly")) return false;
+                    if (method.getName().equals("equals")) return proxy == args[0];
+                    if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
+                    return method.invoke(handle, args);
+                });
     }
 
     /**

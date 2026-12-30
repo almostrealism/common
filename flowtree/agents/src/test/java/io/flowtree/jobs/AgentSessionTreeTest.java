@@ -24,6 +24,7 @@ import org.junit.Test;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -89,6 +90,69 @@ public class AgentSessionTreeTest extends TestSuiteBase {
     }
 
     /**
+     * Closing a tmux session that is still starting processes leaves none of
+     * them running, including those started since the tree was last observed.
+     * Each ignores {@code SIGHUP}, so the hangup tmux delivers ends only the
+     * shell that started it, which would leave it re-parented and unseen if the
+     * session were killed before its tree is read. It is run many times because a
+     * process is missed only when it is started just as its parent is ended.
+     */
+    @Test(timeout = 60000)
+    public void closingABusyTmuxSessionLeavesNothingRunning() throws Exception {
+        assertClosingEndsStarts("i=0; while [ $i -lt 500 ]; do (trap '' HUP; exec sleep "
+                + "MARK) >/dev/null 2>&1 & i=$((i + 1)); sleep 0.01; done; wait", 0L);
+    }
+
+    /**
+     * The processes that are still starting others may themselves have been re-parented
+     * away from the command. They stay in the pane's process group, so anything
+     * that made the tmux server resume that group while the session is ended
+     * would let them start more after the tree was last read.
+     */
+    @Test(timeout = 90000)
+    public void closingATmuxSessionEndsAReparentedProcessStillStartingOthers() throws Exception {
+        assertClosingEndsStarts("sh -c 'for j in 1 2 3 4 5 6 7 8; do (trap \"\" HUP; i=0; while [ $i -lt 300 ]; do "
+                + "sleep MARK & i=$((i + 1)); sleep 0.01; done; wait) >/dev/null 2>&1 & done; sleep 0.6'; exec sleep 60", 700L);
+    }
+
+    /**
+     * Closes, many times over, a tmux session whose command goes on starting
+     * processes, and verifies that none of them is running afterwards.
+     *
+     * @param script the shell script to run, which starts {@code sleep MARK}
+     *               processes; each run gives them an argument of its own
+     * @param settleMillis how long to leave the command running before the close
+     */
+    private void assertClosingEndsStarts(String script, long settleMillis) throws Exception {
+        assertTrue("tmux must be on the PATH to test the tmux session path", TmuxSession.isAvailable());
+        for (int run = 0; run < 15; run++) {
+            String mark = "30.0" + ProcessHandle.current().pid() + run;
+            try (TmuxSession session = TmuxSession.create()) {
+                session.start(List.of("sh", "-c", script.replace("MARK", mark)));
+                while (sleeping(mark).size() < 20) Thread.sleep(20L);
+                Thread.sleep(settleMillis);
+            }
+            Thread.sleep(100L); // Long enough for a child forked just before to have become sleep
+
+            List<ProcessHandle> escaped = sleeping(mark);
+            escaped.forEach(ProcessHandle::destroyForcibly);
+            assertTrue("run " + run + " leaves nothing running: " + escaped, escaped.isEmpty());
+        }
+    }
+
+    /**
+     * Returns the running processes that were given {@code argument}.
+     *
+     * @param argument an argument no other process has
+     * @return the processes
+     */
+    private static List<ProcessHandle> sleeping(String argument) {
+        return ProcessHandle.allProcesses()
+                .filter(handle -> List.of(handle.info().arguments().orElse(new String[0])).contains(argument))
+                .collect(Collectors.toList());
+    }
+
+    /**
      * A session the inactivity watchdog kills is ended with its whole tree,
      * through the same {@link OsProcessTree} the runner ends every session with.
      */
@@ -100,6 +164,26 @@ public class AgentSessionTreeTest extends TestSuiteBase {
 
         AgentProcessRunner.Result result = AgentProcessRunner.runAttempt(
                 pb, 1_000L, "inactivity-test", logger);
+
+        assertTrue("the watchdog killed the silent session", result.killedForInactivity());
+        assertFalse("the background command must not outlive the killed session",
+                isAlive(logger.pid("background=")));
+    }
+
+    /**
+     * A tmux session the inactivity watchdog kills is reported as killed, as a
+     * session run directly is, rather than failing because its session is closed
+     * by the time the runner asks for the exit code; its tree is ended as well.
+     */
+    @Test(timeout = 60000)
+    public void inactivityKillOfATmuxSessionIsReported() {
+        assertTrue("tmux must be on the PATH to test the tmux session path", TmuxSession.isAvailable());
+        RecordingLogger logger = new RecordingLogger();
+        ProcessBuilder pb = new ProcessBuilder("sh", "-c",
+                "(trap '' HUP; exec sleep 60) >/dev/null 2>&1 & echo background=$!; sleep 60");
+
+        AgentProcessRunner.Result result = AgentProcessRunner.runAttempt(
+                pb, true, 1_000L, "tmux-inactivity-test", logger);
 
         assertTrue("the watchdog killed the silent session", result.killedForInactivity());
         assertFalse("the background command must not outlive the killed session",

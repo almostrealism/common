@@ -1220,7 +1220,7 @@ public class CodingAgentJob extends GitManagedJob {
      * the earlier phases produced still reaches the commit.</p>
      *
      * <p>While the session runs, the job's {@link JobRun} stage names its
-     * {@link Phase}, the one record of which session is running; it returns to
+     * {@link Phase}, as {@link #resolveCurrentPhase()} gives it; it returns to
      * the previous stage only when the session ends normally, so a failure
      * that ends the job here is recorded as having ended it in this session.</p>
      */

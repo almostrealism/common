@@ -77,6 +77,9 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         /** Whether the job reports that its agent authored a commit message. */
         private volatile boolean authored;
 
+        /** What releasing the job's environment throws, or {@code null} when it succeeds. */
+        private volatile Error releaseError;
+
         /** Whether posting the status event fails. */
         private volatile boolean postFails;
 
@@ -107,6 +110,12 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
+        }
+
+        @Override
+        protected void releaseEnvironment() {
+            super.releaseEnvironment();
+            if (releaseError != null) throw releaseError;
         }
 
         @Override
@@ -224,6 +233,42 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
         assertEquals("FAILED", job.events.get(0).get("status").asText());
         String message = job.events.get(0).get("errorMessage").asText();
         assertTrue(message, message.contains("java.lang.NoClassDefFoundError: io/flowtree/jobs/Missing"));
+        assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
+    }
+
+    /**
+     * An {@link Error} while the job's environment is released is reported as
+     * the job's failure and rethrown, and does not leave the job unfinished.
+     */
+    @Test(timeout = 120000)
+    public void errorDuringReleaseIsReportedAndRethrown() throws Exception {
+        LifecycleJob job = configure(new LifecycleJob("job-release", work, true, (j, repo) -> { }));
+        job.releaseError = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        Assert.assertSame(job.releaseError, Assert.assertThrows(NoClassDefFoundError.class, job::run));
+
+        assertEquals(1, job.events.size());
+        assertEquals("FAILED", job.events.get(0).get("status").asText());
+        String message = job.events.get(0).get("errorMessage").asText();
+        assertTrue(message, message.contains("java.lang.NoClassDefFoundError: io/flowtree/jobs/Missing"));
+        assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
+    }
+
+    /**
+     * A failure to release the environment after the work has failed neither
+     * replaces the first failure nor is lost: it is attached to it.
+     */
+    @Test(timeout = 120000)
+    public void laterFailureIsAttachedToTheFirst() throws Exception {
+        NoClassDefFoundError first = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        LifecycleJob job = configure(new LifecycleJob("job-both", work, true, (j, repo) -> {
+            throw first;
+        }));
+        job.releaseError = new StackOverflowError("release");
+        Assert.assertSame(first, Assert.assertThrows(NoClassDefFoundError.class, job::run));
+
+        String message = job.events.get(0).get("errorMessage").asText();
+        assertTrue(message, message.contains("java.lang.NoClassDefFoundError: io/flowtree/jobs/Missing"));
+        Assert.assertArrayEquals(new Throwable[] {job.releaseError}, job.execution().failure().getSuppressed());
         assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
     }
 

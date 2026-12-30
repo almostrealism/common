@@ -24,10 +24,14 @@ import java.time.Instant;
  *
  * <p>It records the execution's true start and finish, which the job's
  * completion event carries, and keeps the job's stage — the step it is in,
- * down to the agent session that is running — so a job that ends without delivering its work
- * can say where it ended ({@link #describeEnding()}), and so a failure the job
- * thread did not expect becomes a failure that names itself
- * ({@link #failure(Throwable)}) instead of one with no reason at all.</p>
+ * down to the agent session that is running — so a job that ends without
+ * delivering its work can say where it ended ({@link #describeEnding()}), and
+ * so a failure the job thread did not expect becomes a failure that names
+ * itself ({@link #failure(Throwable)}) instead of one with no reason at all.</p>
+ *
+ * <p>An execution can fail more than once: the work fails, and then a step that
+ * finalises the job does. {@link #fail(Throwable)} takes each of them, so the
+ * first is what the job is reported to have failed with and none is lost.</p>
  *
  * @author Michael Murray
  */
@@ -41,6 +45,12 @@ final class JobRun {
 
     /** When the execution finished, or {@code null} before it did. */
     private Instant finishedAt;
+
+    /** The first failure of the execution, as it is reported, or {@code null} while there is none. */
+    private Exception failure;
+
+    /** The first {@link Error} of the execution, unchanged, or {@code null} while there is none. */
+    private Error fatal;
 
     /**
      * Records that the execution has begun.
@@ -113,6 +123,42 @@ final class JobRun {
             text += ", with its thread interrupted";
         }
         return text + ".";
+    }
+
+    /**
+     * Records that {@code thrown} ended the execution's work or a step that
+     * finalises it. The first one recorded is the execution's failure
+     * ({@link #failure()}); a later one is attached to it as suppressed. The
+     * first {@link Error} is kept as well, for the job to rethrow
+     * ({@link #fatal()}).
+     *
+     * @param thrown what was thrown
+     */
+    void fail(Throwable thrown) {
+        if (failure == null) {
+            failure = failure(thrown);
+        } else if (thrown != failure) {
+            failure.addSuppressed(thrown);
+        }
+        if (fatal == null && thrown instanceof Error) fatal = (Error) thrown;
+    }
+
+    /**
+     * Returns the failure the job is reported to have ended with.
+     *
+     * @return the first failure recorded, or {@code null} when there is none
+     */
+    Exception failure() {
+        return failure;
+    }
+
+    /**
+     * Returns the error to rethrow once the job is finalised.
+     *
+     * @return the first {@link Error} recorded, or {@code null} when there is none
+     */
+    Error fatal() {
+        return fatal;
     }
 
     /**

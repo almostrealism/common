@@ -219,7 +219,8 @@ public class ShellCommandJob extends GitManagedJob {
 	 * {@link OsProcessTree} is ended with it, not only the {@code sh} wrapper, so no
 	 * {@code mvn} it started, in the foreground or the background, outlives the
 	 * job and keeps writing into that space after {@link #releaseEnvironment()}
-	 * has deleted it.</p>
+	 * has deleted it. {@link OsProcessTree} states the one kind of process it
+	 * cannot find.</p>
 	 */
 	@Override
 	protected void doWork() {

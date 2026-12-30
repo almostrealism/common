@@ -290,7 +290,8 @@ class PostCompletionCommandRule implements EnforcementRule {
      * starts resolves what the agent installed for this job. However the command
      * ends — finished, timed out or interrupted — its whole {@link OsProcessTree}
      * is ended with it, so nothing the command started, in the foreground or the
-     * background, keeps running into that space after the job releases it.</p>
+     * background, keeps running into that space after the job releases it.
+     * {@link OsProcessTree} states the one kind of process it cannot find.</p>
      *
      * @param job the job providing the fallback working directory and the
      *            managed environment

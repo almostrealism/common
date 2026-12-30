@@ -438,8 +438,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     @Override
     public final void run() {
         execution.begin();
-        Exception error = null;
-        Error fatal = null;
         WorkspaceLock workspaceLock = new WorkspaceLock(taskId);
         // False when no lock was taken at all, and when one was attempted and
         // failed; see JobWorkOutcome#capture(boolean, Exception).
@@ -543,33 +541,37 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
             }
 
         } catch (Exception | Error e) {
-            error = execution.failure(e);
-            if (e instanceof Error) fatal = (Error) e;
-            warn("Error: " + error.getMessage(), e);
+            execution.fail(e);
+            warn("Error: " + execution.failure().getMessage(), e);
         } finally {
             // Last thing inside the lock: the completion event is built after
             // it is released, by which time the tree may belong to another job.
-            // Capture is isolated so its failure cannot skip the cleanup below.
+            // Each step is isolated so its failure is recorded and cannot skip the next.
             try {
-                workOutcome.capture(workspaceHeld, error);
+                workOutcome.capture(workspaceHeld, execution.failure());
             } catch (RuntimeException | Error e) {
                 warn("Could not capture the job's work outcome: " + e.getMessage(), e);
-                if (error == null) error = execution.failure(e);
-                if (fatal == null && e instanceof Error) fatal = (Error) e;
+                execution.fail(e);
             }
             try {
                 releaseEnvironment();
+            } catch (RuntimeException | Error e) {
+                warn("Could not release the job's environment: " + e.getMessage(), e);
+                execution.fail(e);
+            }
+            workspaceLock.release();
+            execution.finish();
+            try {
+                fireJobCompleted(execution.failure());
+            } catch (RuntimeException | Error e) {
+                warn("Could not report the job's completion: " + e.getMessage(), e);
+                execution.fail(e);
+                throw e;
             } finally {
-                workspaceLock.release();
-                execution.finish();
-                try {
-                    fireJobCompleted(error);
-                } finally {
-                    heartbeat.stop();
-                    future.complete(null);
-                    // Thrown here so that a failure of the steps above cannot replace it
-                    if (fatal != null) throw fatal;
-                }
+                heartbeat.stop();
+                future.complete(null);
+                // Thrown here so that a failure to report cannot replace it
+                if (execution.fatal() != null) throw execution.fatal();
             }
         }
     }

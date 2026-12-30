@@ -259,12 +259,15 @@ without requiring a human attached to the terminal.
    the agent command, and records its exit code. The PID in the runner's
    `Process started (PID: …)` log line is the wrapper's; the agent binary
    is its child.
-2. **The kill signal is `SIGHUP`, not `SIGKILL`.** The inactivity
-   watchdog and the lifecycle `close()` call kill the session via
-   `tmux kill-session`, which sends `SIGHUP` to the pane's process group.
-   `claude` and `opencode` both respond to that the same way they respond
-   to a `Ctrl-C`. Anything that catches `SIGHUP` and refuses to exit will
-   leak.
+2. **A kill ends the agent's whole process tree with `SIGKILL`.** The
+   inactivity watchdog and the lifecycle `close()` call end the agent's
+   `OsProcessTree` first and only then run `tmux kill-session`, whose
+   `SIGHUP` alone would miss a process that ignores it, that runs in a
+   session or process group of its own, or that was re-parented. The order
+   matters: killing the session first ends the agent's process, and with it
+   the means of finding what it had just started. The tree is rooted at the
+   agent and not at the wrapper, because the `tmux` server resumes the
+   pane's own process when that process is suspended.
 3. **Tmux sessions outlive the JVM if the JVM dies abnormally.** The
    `tmux` server is a separate process. A clean `close()` (try-with-
    resources on the `TmuxSession`) tears the session down; a `kill -9` on

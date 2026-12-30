@@ -46,8 +46,9 @@ import java.util.concurrent.TimeoutException;
  * descendants every {@link #OBSERVE_INTERVAL_MILLIS} from its creation until
  * the root exits or the tree is ended, independently of anything the command
  * prints, and {@link #end(String)} suspends whatever it observed that is still
- * alive, so that it starts nothing more, destroys it and waits for it to go. A caller creates the tree as soon as it
- * starts the command, so the whole run is observed.</p>
+ * alive, so that it starts nothing more, destroys it and waits for it to go. A
+ * caller creates the tree as soon as it starts the command, so the whole run is
+ * observed.</p>
  *
  * <p>A command that is launched through {@link #grouped(List)} is also run as
  * the leader of a process group of its own, and every process still in that
@@ -128,9 +129,9 @@ public final class OsProcessTree implements ConsoleFeatures {
 
     /**
      * Creates the tree of a process this JVM launched and records its
-     * descendants as they are now. Ending the tree destroys {@code process}
-     * itself through {@link Process#destroyForcibly()}, which also closes the
-     * streams the JVM holds to it.
+     * descendants as they are now. Ending the tree while
+     * {@code process} is running also closes the streams the JVM holds to it,
+     * through {@link Process#destroyForcibly()}.
      *
      * @param process the launched process
      */
@@ -195,9 +196,11 @@ public final class OsProcessTree implements ConsoleFeatures {
      * as a {@link RuntimeException}. Such a failure costs this one observation:
      * the first of a run of them is logged, and the next observation is still
      * made, since an exception that escaped here would end every later
-     * observation of the tree. One that persists reaches the caller through
-     * {@link #end(String)}, which reads the tree itself. An {@link Error} is
-     * not a failure to read the process table and is never caught.</p>
+     * observation of the tree. A process that is both started and re-parented
+     * while the table cannot be read is not seen, and {@link #end(String)} does
+     * not report that; it reports only a table it cannot read itself. An
+     * {@link Error} is not a failure to read the process table and is never
+     * caught.</p>
      */
     private void observe() {
         try {
@@ -314,19 +317,26 @@ public final class OsProcessTree implements ConsoleFeatures {
     /**
      * Sends {@code SIGSTOP} to {@code handles}, through the shell's own
      * {@code kill} since the JVM can only terminate a process. One that has
-     * exited in the meantime is skipped by the shell.
+     * exited in the meantime is skipped by the shell. One the operating system
+     * does not let this JVM signal is not stopped, but cannot be killed either,
+     * which {@link #destroy(String)} reports.
      *
      * @param handles  the processes to stop
      * @param deadline the {@link System#nanoTime()} by which to stop waiting for the shell
+     * @throws IllegalStateException if the shell did not get through every process
      */
     private static void stop(List<ProcessHandle> handles, long deadline) {
-        List<String> command = new ArrayList<>(List.of("sh", "-c", "kill -s STOP \"$@\"", "process-tree-stop"));
+        List<String> command = new ArrayList<>(List.of("sh", "-c",
+                "for pid; do kill -s STOP \"$pid\"; done; exit 0", "process-tree-stop"));
         for (ProcessHandle handle : handles) command.add(String.valueOf(handle.pid()));
         try {
             Process kill = new ProcessBuilder(command)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            awaitExit(kill.toHandle(), deadline);
+            // Once it has exited, join only waits for the JVM to record the exit status
+            if (!awaitExit(kill.toHandle(), deadline) || kill.onExit().join().exitValue() != 0) {
+                throw new IllegalStateException("The processes of a tree could not all be suspended");
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("Could not suspend a process tree", e);
         }
@@ -348,12 +358,10 @@ public final class OsProcessTree implements ConsoleFeatures {
         warn("Process tree still running (" + reason + "); destroying pids " + destroyed);
         Set<ProcessHandle> refused = new HashSet<>();
         for (ProcessHandle handle : alive) {
-            if (process != null && handle.equals(root)) {
-                process.destroyForcibly();
-            } else if (!handle.destroyForcibly()) {
-                refused.add(handle);
-            }
+            if (!handle.destroyForcibly()) refused.add(handle);
         }
+        // Only the handle says whether the kill was delivered; the Process also closes its streams
+        if (process != null && alive.contains(root)) process.destroyForcibly();
 
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_WAIT_MILLIS);
         List<Long> survivors = new ArrayList<>();

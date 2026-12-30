@@ -75,8 +75,9 @@ import java.util.function.BooleanSupplier;
  *
  * <p>The user-supplied command is wrapped in a small bash script that
  * captures {@code $?} into a temp file once the command returns; that file
- * is read by {@link #waitFor(long)}. A session that is killed externally
- * (for example by the inactivity monitor) yields exit code {@code -1}.</p>
+ * is read by {@link #waitFor(long)}. A session that is killed (for example by
+ * the inactivity monitor) yields the killed command's own status, such as 137,
+ * when the script had time to record it, and {@code -1} otherwise.</p>
  *
  * <h2>Thread safety</h2>
  *
@@ -91,6 +92,12 @@ public final class TmuxSession implements AutoCloseable {
 
     /** Poll interval used by the tailing reader and {@link #waitFor(long)}. */
     private static final long POLL_INTERVAL_MS = 100L;
+
+    /** How long {@link #start(List)} waits for the command's process to report its id. */
+    private static final long COMMAND_REPORT_MS = 30_000L;
+
+    /** Poll interval while waiting for the command's process to report its id. */
+    private static final long COMMAND_POLL_MS = 10L;
 
     /** Grace period after the session dies during which the tailing reader still drains buffered bytes. */
     private static final long DRAIN_GRACE_MS = 250L;
@@ -109,6 +116,9 @@ public final class TmuxSession implements AutoCloseable {
 
     /** Generated bash wrapper that synchronizes with this JVM, runs the user command, and records its exit code. */
     private final Path wrapperScript;
+
+    /** File the command's process writes its id to before it waits for the ready signal. */
+    private final Path commandPidFile;
 
     /** Synchronization channel name passed to {@code tmux wait-for} so pipe-pane is wired before the command starts. */
     private final String readySignal;
@@ -129,8 +139,11 @@ public final class TmuxSession implements AutoCloseable {
     private volatile long panePid = -1L;
 
     /**
-     * The process tree rooted at the pane's process, ended by {@link #close()};
-     * {@code null} before {@link #start(List)}.
+     * The process tree rooted at the command, ended by {@link #close()};
+     * {@code null} before {@link #start(List)}. It is not rooted at the pane's
+     * process (the wrapper) because the tmux server resumes a pane's process,
+     * with its whole process group, when it sees that process stop, which would
+     * undo the suspension {@link OsProcessTree#end(String)} relies on.
      */
     private volatile OsProcessTree tree;
 
@@ -141,6 +154,7 @@ public final class TmuxSession implements AutoCloseable {
         this.outputLog = tempDir.resolve("output.log");
         this.exitCodeFile = tempDir.resolve("exit-code");
         this.wrapperScript = tempDir.resolve("wrapper.sh");
+        this.commandPidFile = tempDir.resolve("command-pid");
         Files.createFile(outputLog);
         this.readySignal = "tmux-ready-" + sessionName;
 
@@ -149,6 +163,7 @@ public final class TmuxSession implements AutoCloseable {
         outputLog.toFile().deleteOnExit();
         exitCodeFile.toFile().deleteOnExit();
         wrapperScript.toFile().deleteOnExit();
+        commandPidFile.toFile().deleteOnExit();
     }
 
     /**
@@ -268,10 +283,11 @@ public final class TmuxSession implements AutoCloseable {
      * Starts the wrapped command inside a new detached tmux session.
      *
      * <p>The session is created with {@code pipe-pane} wired up before the
-     * user command begins, so no output is lost. tmux reports the pane's process
-     * as part of creating the session, and a session whose process cannot be
-     * identified is killed and fails to start, because {@link #close()} could
-     * not end what it runs.</p>
+     * user command begins, so no output is lost. The process that will become
+     * the command reports its id and then waits, so its tree is observed from
+     * before the command begins. A session whose command cannot be identified is
+     * killed and fails to start, because {@link #close()} could not end what it
+     * runs.</p>
      *
      * @param command the command and its arguments
      * @throws IOException           if any tmux invocation fails
@@ -314,8 +330,8 @@ public final class TmuxSession implements AutoCloseable {
         boolean handedOff = false;
         try {
             // Observed from before the ready signal, so every process the command starts is seen.
-            tree = new OsProcessTree(paneProcess(pane));
-            panePid = Long.parseLong(pane);
+            panePid = processId(pane);
+            tree = new OsProcessTree(awaitCommandProcess());
 
             runOrFail(List.of(TMUX, "pipe-pane", "-t", target(),
                     "cat >> " + shellQuote(outputLog.toString())));
@@ -326,12 +342,7 @@ public final class TmuxSession implements AutoCloseable {
             handedOff = true;
         } finally {
             if (!handedOff) {
-                try {
-                    runSilent(List.of(TMUX, "kill-session", "-t", target()));
-                } catch (IOException ignored) {
-                    // best-effort cleanup of the orphaned session
-                }
-                if (tree != null) tree.end("tmux session " + sessionName + " failed to start");
+                endSession("tmux session " + sessionName + " failed to start");
             }
         }
     }
@@ -381,15 +392,18 @@ public final class TmuxSession implements AutoCloseable {
     }
 
     /**
-     * Blocks until the wrapped command exits and returns its exit code.
+     * Blocks until the wrapped command exits and returns its exit code. A
+     * session that has been closed, by a watchdog on another thread for
+     * example, has nothing left to wait for and returns at once.
      *
      * @param timeoutMillis maximum time to wait, or a negative value to wait indefinitely
      * @return the wrapped command's exit code, or {@code -1} if the session
-     *         was killed externally before writing one, or if the wait timed out
-     * @throws InterruptedException if the calling thread is interrupted
+     *         was killed before writing one, or if the wait timed out
+     * @throws InterruptedException  if the calling thread is interrupted
+     * @throws IllegalStateException if the session was never started
      */
     public int waitFor(long timeoutMillis) throws InterruptedException {
-        ensureStarted();
+        if (!started) throw new IllegalStateException("session not started: " + sessionName);
         long deadline = (timeoutMillis < 0) ? Long.MAX_VALUE
                                             : System.currentTimeMillis() + timeoutMillis;
         while (isAlive()) {
@@ -418,44 +432,67 @@ public final class TmuxSession implements AutoCloseable {
     }
 
     /**
-     * Kills the tmux session if it is still running and ends the pane's whole
-     * process tree, returning only once none of it is running. Idempotent.
+     * Ends the command's whole process tree, returning only once none of it is
+     * running, and kills the tmux session if it is still there. Idempotent.
      *
-     * <p>{@code tmux kill-session} sends {@code SIGHUP} to the pane's
-     * processes, but a process the command started in a session or process
-     * group of its own does not receive it, and one that was re-parented is no
-     * longer a descendant of the pane. The {@link OsProcessTree} rooted at the
-     * pane's process, observed since the session started, ends those. After
-     * {@link #close()}, {@link #isAlive()} returns false and {@link #captureOutput()} readers will drain remaining
-     * bytes and then report EOF.</p>
+     * <p>{@code tmux kill-session} alone is not enough: it sends {@code SIGHUP}
+     * to the pane's processes, but a process the command started in a session or
+     * process group of its own does not receive it, and one that was re-parented
+     * is no longer a descendant of the pane. The {@link OsProcessTree} rooted at
+     * the command, observed since before it began, ends those, within the limit
+     * that class states for what it can observe. After
+     * {@link #close()}, {@link #isAlive()} returns false and
+     * {@link #captureOutput()} readers will drain remaining bytes and then report
+     * EOF.</p>
      */
     @Override
     public synchronized void close() {
         if (closed) return;
         closed = true;
         if (started) {
-            try {
-                runSilent(List.of(TMUX, "kill-session", "-t", target()));
-            } catch (IOException ignored) {
-                // best effort
-            }
-            tree.end("tmux session " + sessionName + " closed");
+            endSession("tmux session " + sessionName + " closed");
         }
     }
 
     // ---- internals ----
 
-    /** Generates the bash wrapper that waits for pipe-pane wiring, runs the command, and records its exit code. */
+    /**
+     * Ends the command's process tree, when it has one, and then kills the tmux
+     * session. The tree comes first because it is read from the command's process:
+     * killing the session ends that process at once, and whatever it had started
+     * since the tree was last observed would be re-parented and never found. The
+     * session is killed even when the tree could not be ended.
+     *
+     * @param reason why the session is being ended, for the log
+     */
+    private void endSession(String reason) {
+        try {
+            if (tree != null) tree.end(reason);
+        } finally {
+            try {
+                runSilent(List.of(TMUX, "kill-session", "-t", target()));
+            } catch (IOException ignored) {
+                // best effort: the session closes by itself once its pane's process has exited
+            }
+        }
+    }
+
+    /**
+     * Generates the bash wrapper that runs the command as its one child and
+     * records its exit code. The child reports its process id, waits for the
+     * ready signal (sent once pipe-pane is wired and the child is observed) and
+     * then replaces itself with the command, which keeps that id.
+     *
+     * @param command the command and its arguments
+     * @throws IOException if the script cannot be written
+     */
     private void writeWrapperScript(List<String> command) throws IOException {
+        String child = "echo $$ > " + shellQuote(commandPidFile.toString())
+                + "; " + TMUX + " wait-for " + shellQuote(readySignal) + "; exec \"$@\"";
         StringBuilder sb = new StringBuilder();
         sb.append("#!/bin/bash\n");
-        sb.append("tmux wait-for ").append(shellQuote(readySignal)).append("\n");
-        boolean first = true;
-        for (String arg : command) {
-            if (!first) sb.append(' ');
-            sb.append(shellQuote(arg));
-            first = false;
-        }
+        sb.append("bash -c ").append(shellQuote(child)).append(" tmux-session-command");
+        for (String arg : command) sb.append(' ').append(shellQuote(arg));
         sb.append('\n');
         sb.append("status=$?\n");
         sb.append("echo \"$status\" > ").append(shellQuote(exitCodeFile.toString())).append('\n');
@@ -500,23 +537,50 @@ public final class TmuxSession implements AutoCloseable {
     }
 
     /**
-     * Returns the process tmux reported for a new session's pane.
+     * Waits for the process that will become the command to report its id, and
+     * returns that process, which goes on waiting for the ready signal.
      *
-     * @param pane the pane's process id, as tmux printed it
-     * @return the pane's process
-     * @throws IOException if {@code pane} does not name a running process
+     * @return the command's process
+     * @throws IOException if it does not report within {@link #COMMAND_REPORT_MS},
+     *                     or is not running
      */
-    private static ProcessHandle paneProcess(String pane) throws IOException {
+    private ProcessHandle awaitCommandProcess() throws IOException {
+        long deadline = System.currentTimeMillis() + COMMAND_REPORT_MS;
+        String reported = "";
+        while (!reported.endsWith("\n")) { // The id is complete once its line is
+            if (System.currentTimeMillis() >= deadline) {
+                throw new IOException("The command of session " + sessionName + " did not report its process id");
+            }
+            try {
+                Thread.sleep(COMMAND_POLL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while starting session " + sessionName, e);
+            }
+            if (Files.exists(commandPidFile)) reported = Files.readString(commandPidFile, StandardCharsets.UTF_8);
+        }
+        long pid = processId(reported);
+        return ProcessHandle.of(pid)
+                .orElseThrow(() -> new IOException("The process " + pid + " exited before its command was started"));
+    }
+
+    /**
+     * Parses the process id that tmux or the command's process reported.
+     *
+     * @param reported the reported text
+     * @return the process id
+     * @throws IOException if {@code reported} is not a process id
+     */
+    private static long processId(String reported) throws IOException {
         try {
-            return ProcessHandle.of(Long.parseLong(pane))
-                    .orElseThrow(() -> new IOException("The pane process " + pane + " exited before it was started"));
+            return Long.parseLong(reported.trim());
         } catch (NumberFormatException e) {
-            throw new IOException("tmux did not report the pane's process id: " + pane, e);
+            throw new IOException("Not a process id: " + reported, e);
         }
     }
 
     /**
-     * Runs a tmux/bash command, treating a non-zero exit code as an {@link IOException}.
+     * Runs a tmux client command, treating a non-zero exit code as an {@link IOException}.
      *
      * @param args the command line
      * @return its merged stdout and stderr

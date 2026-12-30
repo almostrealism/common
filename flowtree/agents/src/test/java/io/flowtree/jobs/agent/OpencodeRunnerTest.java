@@ -386,6 +386,26 @@ public class OpencodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * A process the binary leaves running with the probe's output still open
+     * does not hold up the probe, which reports the version and ends it.
+     */
+    @Test(timeout = 10000)
+    public void versionProbeIsNotHeldOpenByWhatTheBinaryStarted() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "sleep 1\n"
+                + "echo 1.2.3\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
      * Interrupting the version probe ends the binary with what it started,
      * reports no version, and leaves the caller's interrupt status set.
      */

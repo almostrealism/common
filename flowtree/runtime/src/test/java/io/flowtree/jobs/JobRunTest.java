@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -120,5 +121,26 @@ public class JobRunTest extends TestSuiteBase {
         assertEquals("java.lang.OutOfMemoryError: Java heap space ended the job while running the review session",
                 recorded.getMessage());
         assertSame(error, recorded.getCause());
+    }
+
+    /**
+     * The first failure is the execution's failure and a later one is attached
+     * to it, while the first {@link Error} is kept unchanged to be rethrown.
+     */
+    @Test(timeout = 10000)
+    public void laterFailuresAreAttachedToTheFirst() {
+        JobRun run = new JobRun();
+        assertNull(run.failure());
+        assertNull(run.fatal());
+
+        IllegalStateException first = new IllegalStateException("the work failed");
+        Error later = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        run.fail(first);
+        run.fail(first);
+        run.fail(later);
+
+        assertSame(first, run.failure());
+        assertSame(later, run.fatal());
+        Assert.assertArrayEquals(new Throwable[] {later}, first.getSuppressed());
     }
 }
