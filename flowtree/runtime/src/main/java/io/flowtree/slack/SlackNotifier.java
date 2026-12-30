@@ -1290,7 +1290,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         if (event.isPrimaryPushed()) {
             parts.add(event.getStagedFiles().size() + " file(s) to the primary repository");
         }
-        for (DependentRepoPush push : event.getDependentRepoPushes()) {
+        for (DependentRepoPush push : event.getDependentWorkPushes()) {
             parts.add("to " + push.repoName());
         }
         return String.join(", ", parts);
@@ -1314,9 +1314,11 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         }
         // Dependent-repo commits that got no companion PR are unreviewed and
         // cannot merge; name each so a human can act.
-        List<DependentRepoPush> pushes = event.getDependentRepoPushes();
-        if (!pushes.isEmpty() && event.getCompanionPullRequestUrls().isEmpty()) {
-            for (DependentRepoPush push : pushes) {
+        // A branch only brought up to date has nothing to review.
+        for (DependentRepoPush push : event.getDependentRepoPushes()) {
+            if (push.onlyBaseContent()) {
+                sb.append("   Brought up to date with its base: ").append(push.describe()).append("\n");
+            } else if (event.getCompanionPullRequestUrls().isEmpty()) {
                 sb.append("   :warning: Unreviewed dependent-repo commit: ")
                         .append(push.describe()).append("\n");
             }

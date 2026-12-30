@@ -280,15 +280,16 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         Assert.assertEquals("the recorded merge parent must equal MERGE_HEAD",
                 git(depClone, "rev-parse", "MERGE_HEAD").trim(),
                 conflict.mergeParent());
+        BranchSynchronization sync = setup.dependentSynchronization(depClone.toString());
         Assert.assertEquals("the merge parent is recoverable by path",
-                conflict.mergeParent(), setup.getDependentMergeParent(depClone.toString()));
+                conflict.mergeParent(), sync.getMergeParent());
         String head = git(depClone, "rev-parse", "HEAD").trim();
         Assert.assertEquals("the recorded merge target must be the pre-merge HEAD, the merge's first parent",
-                head, setup.getDependentMergeTarget(depClone.toString()));
+                head, sync.getMergeTarget());
         Assert.assertNotEquals("the merge target must not be confused with the merged base commit",
-                conflict.mergeParent(), setup.getDependentMergeTarget(depClone.toString()));
-        Assert.assertNull("a repo with no conflicting synchronization has no recorded merge target",
-                setup.getDependentMergeTarget(depPublisher.toString()));
+                conflict.mergeParent(), sync.getMergeTarget());
+        Assert.assertNull("a path that is no dependent repo of the job has no synchronization",
+                setup.dependentSynchronization(depPublisher.toString()));
     }
 
     /**

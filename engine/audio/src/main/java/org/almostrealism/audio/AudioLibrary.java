@@ -348,6 +348,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
+	 * Releases a record this library handed over, once its receiver is finished with it: a library
+	 * with a store hands over a copy that is the receiver's own, which is released whole, and a
+	 * library without one shares its own instance, which is kept ({@link RecordOwnership}).
+	 *
+	 * @param details the record, or {@code null} for none; its data must not be read afterwards
+	 */
+	public void release(WaveDetails details) { records.releaseRead(details); }
+
+	/**
 	 * Returns the WaveDetailsFactory used to compute audio analysis for each file.
 	 *
 	 * @return the WaveDetailsFactory

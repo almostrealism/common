@@ -79,4 +79,46 @@ public class AutoEncoderFeatureProviderTest extends TestSuiteBase {
 		Assert.assertArrayEquals(new int[] { 2, 3 }, features.getShape().extent());
 		Assert.assertArrayEquals(new double[] { 1, 3, 5, 2, 4, 6 }, features.toArray(), 1e-5);
 	}
+
+	/**
+	 * Audio at another rate reaches the autoencoder at the autoencoder's rate: a tone sampled
+	 * at 48 kHz arrives as the same tone sampled at 44.1 kHz, with the same length. Its samples
+	 * unchanged, which is what the autoencoder would otherwise be given, are another tone.
+	 */
+	@Test(timeout = 60000)
+	public void resamplesToTheAutoencoderRate() {
+		int rate = 44100;
+		int frames = 4410;
+		PackedCollection[] encoded = new PackedCollection[1];
+		StubAutoEncoder autoencoder = new StubAutoEncoder(rate, 21.5, 11.0, input -> {
+			encoded[0] = input.get().evaluate().clone();
+			return cp(new PackedCollection(1, 3, 2));
+		}, input -> input);
+
+		PackedCollection source = tone(48000, 4800);
+		new AutoEncoderFeatureProvider(autoencoder, "model-x").computeFeatures(new WaveData(source, 48000));
+
+		Assert.assertEquals(frames, encoded[0].getMemLength());
+		PackedCollection expected = tone(rate, frames);
+		double error = largestDifference(expected, encoded[0], frames);
+		double unconvertedError = largestDifference(expected, source, frames);
+
+		Assert.assertTrue("resampled tone differs by " + error, error < 0.02);
+		Assert.assertTrue("unconverted tone differs by " + unconvertedError, unconvertedError > 1.0);
+		Assert.assertFalse("the caller's audio is left alone", source.isDestroyed());
+	}
+
+	/**
+	 * Returns the largest difference between two signals over their first {@code frames} frames,
+	 * leaving out the 200 at each end, which the filter's window runs past.
+	 */
+	private double largestDifference(PackedCollection a, PackedCollection b, int frames) {
+		return cp(a.range(shape(frames - 400), 200)).subtract(cp(b.range(shape(frames - 400), 200)))
+				.abs().max().evaluate().toDouble();
+	}
+
+	/** Returns a 1 kHz tone sampled at the given rate. */
+	private PackedCollection tone(int rate, int frames) {
+		return sin(integers(0, frames).multiply(2 * Math.PI * 1000.0 / rate)).evaluate();
+	}
 }
