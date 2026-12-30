@@ -127,6 +127,21 @@ public class AudioServer implements HttpHandler, CodeFeatures {
 		return handlers.containsKey(channel);
 	}
 
+	/**
+	 * Unregisters the handler for the given channel, if one is registered, and
+	 * destroys it. Afterwards the channel name may be registered again with
+	 * {@link #addStream(String, HttpAudioHandler)}.
+	 *
+	 * @param channel the channel name
+	 * @return {@code true} if a handler was registered for the channel
+	 */
+	public boolean removeStream(String channel) {
+		if (!containsStream(channel)) return false;
+
+		handlers.evict(channel);
+		return true;
+	}
+
 	@Override
 	public void handle(HttpExchange exchange) throws IOException {
 		try {

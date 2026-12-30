@@ -101,7 +101,9 @@ public class AudioDeviceManager {
 
 	/**
 	 * Opens a multi-channel {@link MultiChannelOutputLine} on the specified
-	 * device. The line is opened with the device's maximum channel count.
+	 * device. The line is opened with the device's maximum channel count. A device
+	 * that is busy, that is no longer installed, or whose channels cannot be opened
+	 * as stereo pairs is unavailable.
 	 *
 	 * @param device       the target multi-channel output device
 	 * @param bufferFrames the buffer size in frames
@@ -112,14 +114,17 @@ public class AudioDeviceManager {
 		int channels = device.maxOutputChannels();
 		AudioFormat format = LineUtilities.getDefaultFormat(channels);
 
+		SourceDataLine line = null;
+
 		try {
 			Mixer mixer = AudioSystem.getMixer(device.mixerInfo());
 			DataLine.Info info = new DataLine.Info(SourceDataLine.class, format);
-			SourceDataLine line = (SourceDataLine) mixer.getLine(info);
+			line = (SourceDataLine) mixer.getLine(info);
 			line.open(format, Math.max(1024, bufferFrames * channels * 2));
 			line.start();
-			return new MultiChannelOutputLine(line, channels, bufferFrames);
-		} catch (LineUnavailableException ex) {
+			return new MultiChannelOutputLine(line, channels, bufferFrames, device.mixerInfo());
+		} catch (LineUnavailableException | IllegalArgumentException ex) {
+			if (line != null) line.close();
 			Console.root().features(AudioDeviceManager.class)
 					.warn("Multi-channel line unavailable on "
 					+ device.name() + " (" + ex.getMessage() + ")");

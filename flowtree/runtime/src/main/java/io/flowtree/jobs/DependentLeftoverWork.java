@@ -28,15 +28,20 @@ import java.util.List;
  * with the base. See {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)}.
  *
  * @param repoPath         the dependent repository's working directory
+ * @param remoteBase       the base the branch is kept up to date with, such as
+ *                         {@code origin/main}, which need not have the name of
+ *                         the job's own base branch
  * @param pullRequestState the state of the branch's pull request, such as {@code CLOSED}
  * @param commits          the branch's commits not in the base, newest first, each as
  *                         an abbreviated hash and subject
  */
-public record DependentLeftoverWork(String repoPath, String pullRequestState, List<String> commits) {
+public record DependentLeftoverWork(String repoPath, String remoteBase, String pullRequestState,
+                                    List<String> commits) {
     /**
      * Takes an unmodifiable copy of {@code commits}; {@code null} is treated as empty.
      *
      * @param repoPath         the dependent repository's working directory
+     * @param remoteBase       the base the branch is kept up to date with
      * @param pullRequestState the state of the branch's pull request
      * @param commits          the branch's commits not in the base
      */

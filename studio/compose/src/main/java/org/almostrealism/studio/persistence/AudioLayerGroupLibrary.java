@@ -22,6 +22,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderFilter;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.tone.KeyPosition;
+import org.almostrealism.io.CompleteFileWrite;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.music.notes.GroupNoteSource;
@@ -418,6 +419,22 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 */
 	public Map<String, KeyPosition<?>> capturedPitches() {
 		return library == null ? Map.of() : capturedPitches.get();
+	}
+
+	/**
+	 * Returns the captured pitch of one file, looked up in {@link #capturedPitches()}
+	 * by the file's canonical path, so a file named any way (relative, through
+	 * {@code .} or a link) finds its pitch.
+	 *
+	 * @param file the file, or {@code null}
+	 * @return its captured pitch, or {@code null} if none is recorded or the file's
+	 *         canonical path cannot be had
+	 */
+	public KeyPosition<?> capturedPitch(File file) {
+		if (file == null) return null;
+
+		String path = canonicalPath(file);
+		return path == null ? null : capturedPitches().get(path);
 	}
 
 	/** Works out {@link #capturedPitches()} from the index and the stored groups. */
@@ -971,10 +988,15 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		return new FileWaveDataProvider(file.getAbsolutePath()).getIdentifier();
 	}
 
-	/** Copies the source WAV to the target path, replacing nothing (caller checked). */
+	/**
+	 * Copies the source WAV to the target path. The copy appears there only once complete,
+	 * so a save cut short never leaves a truncated member, and a file another writer put
+	 * there since the caller checked is never replaced: the copy, and so the save, fails.
+	 */
 	private static void copyWav(File source, File target) {
 		try {
-			Files.copy(source.toPath(), target.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
+			CompleteFileWrite.newFile(target.toPath()).write(partial ->
+					Files.copy(source.toPath(), partial, StandardCopyOption.COPY_ATTRIBUTES));
 		} catch (Exception e) {
 			throw new GroupSaveException("Could not copy " + source + " to " + target
 					+ " (" + e.getMessage() + ")");

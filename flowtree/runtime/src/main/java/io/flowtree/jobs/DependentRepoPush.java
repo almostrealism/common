@@ -25,7 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A single commit a job pushed to a dependent repository, carried from the job
+ * What a job published to a dependent repository, carried from the job
  * to the controller so the controller can open (or reuse) a companion pull
  * request for it.
  *
@@ -40,8 +40,12 @@ import java.util.List;
  * @param repoUrl    the dependent repository's clone URL
  * @param branch     the branch the push targeted (the job's target branch)
  * @param commitHash the full SHA of the pushed HEAD commit
+ * @param onlyBaseContent whether the push only brought the branch up to date and
+ *                   left it with exactly its base's content: there is nothing on
+ *                   it to review, so it is reported but is not the job's work
  */
-public record DependentRepoPush(String repoUrl, String branch, String commitHash) {
+public record DependentRepoPush(String repoUrl, String branch, String commitHash,
+                                boolean onlyBaseContent) {
 
     /** Shared Jackson mapper for {@link #listFromJson(String)}. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -51,7 +55,8 @@ public record DependentRepoPush(String repoUrl, String branch, String commitHash
 
     /**
      * Appends this push to {@code array} as a JSON object with
-     * {@code repoUrl}, {@code branch}, and {@code commitHash} members.
+     * {@code repoUrl}, {@code branch}, {@code commitHash} and
+     * {@code onlyBaseContent} members.
      *
      * @param array the array node to append to
      */
@@ -60,6 +65,7 @@ public record DependentRepoPush(String repoUrl, String branch, String commitHash
         node.put("repoUrl", repoUrl);
         node.put("branch", branch);
         node.put("commitHash", commitHash);
+        node.put("onlyBaseContent", onlyBaseContent);
     }
 
     /**
@@ -128,7 +134,8 @@ public record DependentRepoPush(String repoUrl, String branch, String commitHash
                     pushes.add(new DependentRepoPush(
                             node.path("repoUrl").asText(null),
                             node.path("branch").asText(null),
-                            node.path("commitHash").asText(null)));
+                            node.path("commitHash").asText(null),
+                            node.path("onlyBaseContent").asBoolean(false)));
                 }
             }
         } catch (Exception e) {

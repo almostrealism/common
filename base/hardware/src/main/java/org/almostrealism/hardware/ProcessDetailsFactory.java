@@ -29,6 +29,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataDestination;
@@ -39,6 +40,7 @@ import org.almostrealism.io.SystemUtils;
 
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -300,8 +302,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	private PreparedArguments prepared;
 
-	/** The evaluable obtained for each argument, indexed like {@link #arguments}; null where none has been needed. */
-	private Evaluable[] evaluables;
+	/**
+	 * The evaluable obtained for each argument, indexed like {@link #arguments}; null where none
+	 * has been needed yet, either by an invocation or by {@link #prepareEvaluables()}. Discarded
+	 * when the evaluator changes or this factory is {@link #reset()}.
+	 */
+	private volatile AtomicReferenceArray<Evaluable> evaluables;
 
 	/** Executor used to dispatch asynchronous kernel execution when {@link Hardware#isAsync()} is true. */
 	private Executor executor;
@@ -411,6 +417,28 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
 		if (this.evaluator != evaluator) reset();
 		this.evaluator = evaluator;
+	}
+
+	/**
+	 * Resolves, once, the {@link Evaluable} of every argument that does not refer to an argument
+	 * of an invocation, so that obtaining them, and compiling the kernels of those that are
+	 * computations, is done now rather than by the first invocation. Neither depends on the
+	 * output or the arguments of an invocation (see {@link #prepare}), so every invocation uses
+	 * the evaluables resolved here. An operation calls this when it is loaded, which is when
+	 * {@code get()} compiles it, so its first run costs what later runs do.
+	 */
+	public synchronized void prepareEvaluables() {
+		for (int i = 0; i < arguments.size(); i++) {
+			ArrayVariable<? extends T> argument = arguments.get(i);
+			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+
+			// The kernel of a computation is created on first use otherwise, at every level
+			// of wrapping
+			Evaluable kernel = resolveEvaluable(i);
+			while (kernel instanceof HardwareEvaluable<?>) {
+				kernel = ((HardwareEvaluable<?>) kernel).getKernel().getValue();
+			}
+		}
 	}
 
 	/**
@@ -681,21 +709,34 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * it is needed. It depends on neither the output nor the arguments of an invocation, so it is
 	 * kept until this factory is {@link #reset()} or is given another evaluator.
 	 *
+	 * <p>An evaluable already obtained is read without locking. One that is not is obtained while
+	 * this factory is locked, as {@link #prepareEvaluables()} obtains them, so that every thread
+	 * receives the same evaluable for an argument: none replaces one that another thread obtained,
+	 * or whose kernel {@link #prepareEvaluables()} compiled.</p>
+	 *
 	 * @param index the argument index
 	 * @return the evaluable the evaluator provides for the argument
 	 */
 	private Evaluable resolveEvaluable(int index) {
-		Evaluable[] resolved = evaluables;
-		if (resolved == null) {
-			resolved = new Evaluable[arguments.size()];
-			evaluables = resolved;
-		}
+		AtomicReferenceArray<Evaluable> resolved = evaluables;
+		Evaluable evaluable = resolved == null ? null : resolved.get(index);
+		if (evaluable != null) return evaluable;
 
-		if (resolved[index] == null) {
-			resolved[index] = getEvaluator().getEvaluable(arguments.get(index));
-		}
+		synchronized (this) {
+			resolved = evaluables;
+			if (resolved == null) {
+				resolved = new AtomicReferenceArray<>(arguments.size());
+				evaluables = resolved;
+			}
 
-		return resolved[index];
+			evaluable = resolved.get(index);
+			if (evaluable == null) {
+				evaluable = getEvaluator().getEvaluable(arguments.get(index));
+				resolved.set(index, evaluable);
+			}
+
+			return evaluable;
+		}
 	}
 
 	/**
@@ -731,7 +772,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot so the next {@link #init} call fully re-evaluates all arguments.
+	 * Clears the prepared argument snapshot, and the evaluables {@link #prepareEvaluables()} resolved, so
+	 * the next {@link #init} call obtains every argument's evaluable again and fully re-evaluates it.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */

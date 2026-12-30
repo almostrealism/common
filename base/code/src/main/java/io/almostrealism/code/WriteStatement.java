@@ -16,12 +16,21 @@
 
 package io.almostrealism.code;
 
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.RepeatingTerms;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.expression.Sum;
+import io.almostrealism.kernel.KernelStructure;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
+import io.almostrealism.scope.Repeated;
+import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +44,9 @@ import java.util.Set;
  * memory written, and a {@link #getValue() value}, the expression whose result is written there.
  * Its dependencies are those of both; whatever it writes or changes it writes through its
  * destination; simplifying or rewriting it simplifies or rewrites both expressions and builds a
- * statement of the same kind from the results, through {@link #create(Expression, Expression)}.</p>
+ * statement of the same kind from the results, through {@link #create(Expression, Expression)}.
+ * A write of a very wide sum, of whatever kind, simplifies into a {@link Scope} that accumulates
+ * the sum ahead of the write ({@link #simplify(KernelStructureContext, int)}).</p>
  *
  * <p>A subclass decides only what differs between kinds of write: how the statement is rendered,
  * which destinations it accepts, and what locating the destination reads
@@ -46,13 +57,12 @@ import java.util.Set;
  * rather than for this type.</p>
  *
  * @param <T> the type of the written value
- * @param <S> the concrete statement type, which {@link #simplify(KernelStructureContext, int)} and
- *            {@link #replace(Expression, Expression)} return
+ * @param <S> the concrete statement type, which {@link #replace(Expression, Expression)} returns
  *
  * @see ExpressionAssignment
  * @see AtomicAccumulation
  */
-public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implements Statement<S> {
+public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implements Statement<KernelStructure<?>> {
 	/** The expression naming the memory that receives the value. */
 	private final Expression<T> destination;
 
@@ -143,6 +153,19 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>It is the variable the destination {@link Expression#getDeclaredName() names}, whose
+	 * whole value the write replaces. An element of an array names no variable, so a write to it
+	 * replaces none.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		String name = destination == null ? null : destination.getDeclaredName();
+		if (name != null) names.add(name);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>A write adds its destination, when it has one, and then its value. This holds for every
 	 * kind of write, so an atomic accumulation contributes its expressions exactly as an ordinary
 	 * assignment does.</p>
@@ -168,15 +191,103 @@ public abstract class WriteStatement<T, S extends WriteStatement<T, S>> implemen
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Simplifies the destination and the value, each reviewed by
-	 * {@link ScopeSettings#reviewSimplification(Expression, Expression)}, and
-	 * {@link #create(Expression, Expression) creates} a statement of the same kind from them.</p>
+	 * <p>A write simplifies into a statement of the same kind whose destination and value are
+	 * simplified, each reviewed by
+	 * {@link ScopeSettings#reviewSimplification(Expression, Expression)}, unless its value then
+	 * contains a floating-point sum of more than {@link ScopeSettings#maxSumTerms} terms that it
+	 * always evaluates ({@link Expression#findWideSum(int)}). Such a write, of whatever kind,
+	 * simplifies into a {@link Scope} that does the same thing, which {@link #accumulate(Expression)} describes. When
+	 * the write is a declaration, it is made last in that scope, which runs where the declaration
+	 * ran, ahead of the code that reads the variable it declares, and
+	 * {@link Scope#collectDeclarations()} finds it there.</p>
 	 */
 	@Override
-	public S simplify(KernelStructureContext context, int depth) {
-		return create(
+	public KernelStructure<?> simplify(KernelStructureContext context, int depth) {
+		WriteStatement<T, S> simplified = create(
 				ScopeSettings.reviewSimplification(destination, destination.simplify(context, depth + 1)),
 				ScopeSettings.reviewSimplification(value, value.simplify(context, depth + 1)));
+
+		Expression<?> sum = simplified.getValue().findWideSum(ScopeSettings.maxSumTerms).orElse(null);
+		if (sum == null) return simplified;
+
+		return simplified.accumulate(sum).simplify(context, depth + 1);
+	}
+
+	/**
+	 * Returns a scope that does what this write does, with the given sum, which is part of its
+	 * value, accumulated in a local variable that starts at zero.
+	 *
+	 * <p>When the {@link RepeatingTerms terms repeat}, a {@link Repeated loop} adds one group of them
+	 * in each iteration, so that the generated code does not grow with the number of terms. The
+	 * terms before and after the repetition, or all of them when there is none, are added by
+	 * statements of at most {@link ScopeSettings#maxSumTerms} terms. Those left out of a repetition
+	 * are limited to half of that many, so that they add no more than a bounded amount of code to
+	 * the loop. The terms are added in the order the sum lists them, except that each {@link Sum}
+	 * created on the way combines equal terms among its first few, as the sum itself did.</p>
+	 *
+	 * <p>The destination is written last, by a write of the same kind whose value has the sum
+	 * replaced by the variable. A sum that reads its own destination therefore reads the value from
+	 * before the write, and an atomic accumulation is still one indivisible update. If that value
+	 * contains another wide sum, the final write simplifies into a scope of its own in turn. The
+	 * write has a scope to itself, in which the total no longer changes, so that an expression of
+	 * the total that the value uses several times can be declared once.</p>
+	 *
+	 * <p>Every name the scope introduces into the kernel is formed from one
+	 * {@link OperationAdapter#functionName(Class) unique name}, the name of the scope, by appending
+	 * a distinct suffix, as a computation names its variables from its function name.</p>
+	 *
+	 * @param sum the sum to accumulate
+	 * @param <R> the return type of the scope
+	 * @return the scope that does what this write does
+	 */
+	private <R> Scope<R> accumulate(Expression<?> sum) {
+		String name = OperationAdapter.functionName(getClass());
+		List<Expression<?>> terms = sum.getChildren();
+		RepeatingTerms repeating = RepeatingTerms.of(terms, ScopeSettings.maxSumTerms / 2).orElse(null);
+		StaticReference<?> total = new StaticReference<>((Class) sum.getType(), name + "_sum");
+
+		Scope<R> scope = new Scope<>(name);
+		scope.getStatements().add(new ExpressionAssignment(true, total, new DoubleConstant(0.0)));
+		appendAdditions(total, repeating == null ? terms : repeating.getLeading(), scope);
+
+		if (repeating != null) {
+			DefaultIndex iteration = new DefaultIndex(name + "_i", repeating.getCount());
+			Repeated<R> loop = new Repeated<>(name + "_loop",
+					new OperationMetadata(name + "_loop", "Sum (Loop)"), iteration);
+			Scope<R> body = new Scope<>(name + "_body");
+			appendAdditions(total, repeating.getTerms(iteration), body);
+			loop.add(body);
+			scope.add(loop);
+
+			Scope<R> trailing = new Scope<>(name + "_trailing");
+			appendAdditions(total, repeating.getTrailing(), trailing);
+			if (!trailing.getStatements().isEmpty()) scope.add(trailing);
+		}
+
+		Scope<R> store = new Scope<>(name + "_store");
+		store.getStatements().add(create(destination, value.replace(sum, total)));
+		scope.add(store);
+		return scope;
+	}
+
+	/**
+	 * Appends statements to a scope that add terms to a total, in order, none of them with a sum of
+	 * more than {@link ScopeSettings#maxSumTerms} terms counting the total itself.
+	 *
+	 * @param total the variable the terms are added to
+	 * @param terms the terms, possibly none
+	 * @param scope the scope the statements are appended to
+	 */
+	private static void appendAdditions(StaticReference<?> total, List<Expression<?>> terms, Scope<?> scope) {
+		int step = ScopeSettings.maxSumTerms - 1;
+
+		for (int i = 0; i < terms.size(); i += step) {
+			List<Expression<?>> operands = new ArrayList<>();
+			operands.add(total);
+			operands.addAll(terms.subList(i, Math.min(i + step, terms.size())));
+			scope.getStatements().add(
+					new ExpressionAssignment(total, Sum.of(operands.toArray(new Expression[0]))));
+		}
 	}
 
 	/**

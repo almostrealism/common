@@ -139,6 +139,23 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         assertTrue(event.getCompanionPullRequestUrls().isEmpty());
     }
 
+    /** A dependent branch only brought up to date with its base has nothing to review, so it gets no PR. */
+    @Test(timeout = 30000)
+    public void branchWithOnlyBaseContentGetsNoCompanion() {
+        publisher.register("job-1", context(false));
+
+        JobCompletionEvent event = JobCompletionEvent.success("job-1", "Primary only")
+                .withGitInfo("feature/x", "abc", null, null, true)
+                .withDependentRepoPushes(List.of(
+                        new DependentRepoPush(DEPENDENT_URL, "feature/x", "dep123", true)));
+        publisher.publish(event);
+
+        assertNotNull("the primary PR is still opened", event.getPullRequestUrl());
+        assertTrue("no request may touch the dependent repo",
+                github.requests.stream().noneMatch(r -> r.contains("widgets/lib")));
+        assertTrue(event.getCompanionPullRequestUrls().isEmpty());
+    }
+
     /**
      * With an open PR already on the dependent branch, publishing opens no new
      * PR, adds no comment, and reports the existing PR's URL.
@@ -613,7 +630,7 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         return JobCompletionEvent.success("job-1", "Primary work")
                 .withGitInfo("feature/x", primaryHash, null, null, true)
                 .withDependentRepoPushes(List.of(
-                        new DependentRepoPush(DEPENDENT_URL, "feature/x", depHash)));
+                        new DependentRepoPush(DEPENDENT_URL, "feature/x", depHash, false)));
     }
 
     /** A pull request as the fake stored it. */
