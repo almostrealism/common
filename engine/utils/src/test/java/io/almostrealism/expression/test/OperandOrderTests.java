@@ -17,6 +17,8 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.NAryExpression;
 import io.almostrealism.expression.Product;
@@ -24,10 +26,12 @@ import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.function.Function;
 
@@ -114,6 +118,84 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 			Assert.assertEquals(1, e.getIndices().size());
 			Assert.assertEquals((long) n * n, e.getIndices().iterator().next().getLimit().getAsLong());
 		}
+	}
+
+	/**
+	 * Two operands of the same depth and size keep their order whatever the values of the
+	 * constants inside them, so the index operands of consecutive terms of a progression,
+	 * {@code (k + c) * 3} and {@code (j % 7) * 5}, are listed the same way for every {@code c}.
+	 */
+	@Test(timeout = 30000)
+	public void orderIgnoresConstantValues() {
+		DefaultIndex k = new DefaultIndex("k", 1000);
+		DefaultIndex j = new DefaultIndex("j", 100);
+		Expression<?> other = j.imod(7).multiply(5);
+		Comparator<Expression<?>> order = NAryExpression.operandOrder();
+
+		Expression<?> first = Sum.of(k.add(1).multiply(3), other);
+		Assert.assertEquals(2, first.getChildren().size());
+		boolean progressionFirst = !first.getChildren().get(0).equals(other);
+
+		for (int c = 2; c < 200; c++) {
+			Expression<?> shifted = k.add(c).multiply(3);
+			Assert.assertEquals(shifted.treeDepth(), other.treeDepth());
+			Assert.assertEquals(shifted.countNodes(), other.countNodes());
+			Assert.assertEquals("offset " + c, progressionFirst, order.compare(shifted, other) < 0);
+
+			Expression<?> sum = Sum.of(other, shifted);
+			Assert.assertEquals("offset " + c, progressionFirst ? shifted : other, sum.getChildren().get(0));
+		}
+	}
+
+	/**
+	 * Operands over different indices are different shapes, so {@code (k + c) * 3} keeps its
+	 * place against {@code (j + 5) * 3} for every {@code c}, including the values of {@code c}
+	 * on either side of {@code 5}, and the order is the same from either side.
+	 */
+	@Test(timeout = 30000)
+	public void orderSeparatesIndicesBeforeConstants() {
+		DefaultIndex k = new DefaultIndex("k", 1000);
+		DefaultIndex j = new DefaultIndex("j", 1000);
+		Expression<?> other = j.add(5).multiply(3);
+		Comparator<Expression<?>> order = NAryExpression.operandOrder();
+
+		Assert.assertNotEquals(0, k.add(5).multiply(3).compareShape(other));
+		boolean progressionFirst = order.compare(k.add(1).multiply(3), other) < 0;
+
+		for (int c = 2; c < 20; c++) {
+			Expression<?> shifted = k.add(c).multiply(3);
+			Assert.assertEquals("offset " + c, progressionFirst, order.compare(shifted, other) < 0);
+			Assert.assertEquals("offset " + c, -Integer.signum(order.compare(shifted, other)),
+					Integer.signum(order.compare(other, shifted)));
+		}
+	}
+
+	/**
+	 * Expressions that differ only in the values of their constants have the same shape, and are
+	 * ordered by those values, compared numerically rather than by their text; expressions of
+	 * different structure have different shapes.
+	 */
+	@Test(timeout = 30000)
+	public void shapeIgnoresConstantsWhichOrderNumerically() {
+		DefaultIndex k = new DefaultIndex("k", 1000);
+		Expression<?> nine = k.add(9).multiply(3);
+		Expression<?> ten = k.add(10).multiply(3);
+		Expression<?> scaled = k.add(9).multiply(4);
+
+		Assert.assertEquals(0, nine.compareShape(ten));
+		Assert.assertEquals(0, nine.compareShape(scaled));
+		Assert.assertTrue(nine.compareConstants(ten) < 0);
+		Assert.assertTrue(ten.compareConstants(nine) > 0);
+		Assert.assertTrue(nine.compareConstants(scaled) < 0);
+		Assert.assertEquals(0, nine.compareConstants(k.add(9).multiply(3)));
+
+		Assert.assertNotEquals(0, nine.compareShape(k.imod(9).multiply(3)));
+		Assert.assertEquals(-Integer.signum(nine.compareShape(k.imod(9).multiply(3))),
+				Integer.signum(k.imod(9).multiply(3).compareShape(nine)));
+
+		Assert.assertTrue(e(-2).compareConstants(e(1)) < 0);
+		Assert.assertTrue(new DoubleConstant(0.5).compareConstants(e(1)) < 0);
+		Assert.assertEquals(0, new BooleanConstant(true).compareConstants(e(1)));
 	}
 
 	/**

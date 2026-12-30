@@ -191,6 +191,19 @@ public class StaticReference<T> extends Expression<T> {
 		return Objects.equals(((StaticReference) expression).expression, this.expression);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>References to different names, such as two indices, are different shapes, so the order
+	 * of {@code (k + c) * 3} against {@code (j + 5) * 3} does not depend on {@code c}. The name
+	 * cannot be part of the {@link #nodeHash() node hash}, which runs before a subclass has
+	 * assigned it, but it is in place whenever the shape is compared.</p>
+	 */
+	@Override
+	protected int shapeHash() {
+		return 31 * nodeHash() + Objects.hashCode(getName());
+	}
+
 	@Override
 	public String toString() {
 		return expression;

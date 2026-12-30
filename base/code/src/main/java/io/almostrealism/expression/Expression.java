@@ -1388,6 +1388,17 @@ public abstract class Expression<T> implements
 	}
 
 	/**
+	 * Returns the hash of this node apart from its children and any constant value it holds,
+	 * which {@link #compareShape(Expression)} compares: the {@link #nodeHash() node hash}, less
+	 * the value of a {@link Constant}, plus the name a reference has by the time it is ordered.
+	 *
+	 * @return the hash of the shape of this node, excluding its children
+	 */
+	protected int shapeHash() {
+		return nodeHash();
+	}
+
+	/**
 	 * Checks whether this node and {@code other} apply the same operation, ignoring their
 	 * children: they must have the same result type, be of the same class and carry the
 	 * same {@link #compareAttributes(Expression) attributes}. This is the node-local half

@@ -286,20 +286,34 @@ public class NAryExpression<T> extends Expression<T> {
 	/**
 	 * Returns the canonical order of the operands of a commutative operation: deeper operands
 	 * first, as in {@link Expression#depthOrder()}, then larger operands, then any operand before
-	 * a {@link Constant} (so a folded constant stays last), then by structural hash, and finally
+	 * a {@link Constant} (so a folded constant stays last), then by
+	 * {@link Expression#compareShape(Expression) shape}, then by the
+	 * {@link Expression#compareConstants(Expression) values of their constants}, and finally
 	 * by the code the operand renders to. Two operands that render to the
 	 * same code are interchangeable, so the order is total on what the generated code can
 	 * distinguish. The rendering is consulted only when everything else ties, which for
 	 * operands of any size is rare.
 	 *
+	 * <p>Shape is compared before any constant value so that the place of an operand does not
+	 * depend on the constants inside it. The terms of a sum over a progression, such as
+	 * {@code in[(k + 5) * 3 + (j % 7) * 5]}, {@code in[(k + 6) * 3 + (j % 7) * 5]}, ..., then
+	 * order their index operands the same way in every term, and
+	 * {@link RepeatingTerms} can see that they repeat.</p>
+	 *
+	 * <p>Depth and size are cached, and the shape comparison stops at the first node that
+	 * differs, so only operands of one shape are walked in full, once for their shape and once
+	 * for their constants. That is the cost of reading each operand, which building it already
+	 * paid: sorting 4096 terms of thirteen nodes each and of one shape takes less time than
+	 * constructing them.</p>
+	 *
 	 * @return the comparator defining the canonical operand order
 	 */
 	public static Comparator<Expression<?>> operandOrder() {
-		// TODO(review): the hash covers integer constants, so (k + 5) and (k + 6) can sort differently and hide repetition from RepeatingTerms
 		return Comparator.<Expression<?>>comparingInt(Expression::treeDepth).reversed()
 				.thenComparing(Comparator.<Expression<?>>comparingInt(Expression::countNodes).reversed())
 				.thenComparing(e -> e instanceof Constant)
-				.thenComparingInt(Expression::hashCode)
+				.thenComparing(Expression::compareShape)
+				.thenComparing(Expression::compareConstants)
 				.thenComparing(Expression::signature);
 	}
 

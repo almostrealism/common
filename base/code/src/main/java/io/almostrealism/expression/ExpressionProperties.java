@@ -468,4 +468,89 @@ public interface ExpressionProperties<T> {
 		return v == Math.scalb(1.0, m) ? OptionalInt.of(m) : OptionalInt.empty();
 	}
 
+	/**
+	 * Orders this expression against {@code other} by structure alone, ignoring the value of
+	 * every {@link Constant} in either tree: nodes are compared by their
+	 * {@link Expression#shapeHash() shape hash}, then by their number of children, and then
+	 * child by child. Two expressions that differ only
+	 * in the values of their constants, such as {@code (k + 5) * 3} and {@code (k + 6) * 4},
+	 * compare equal, so an order built on this keeps them in the same place relative to any
+	 * other expression. {@link #compareConstants(Expression)} orders such expressions.
+	 *
+	 * <p>A result of zero does not imply that the structures are equal, since distinct
+	 * operations can share a shape hash; a total order must break such ties further.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as this expression orders before, with or
+	 *         after {@code other}
+	 */
+	public default int compareShape(Expression<?> other) {
+		if (this == other) return 0;
+
+		int c = Integer.compare(self().shapeHash(), other.shapeHash());
+		if (c != 0) return c;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareShape(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Orders this expression against {@code other} by the values of the constants they hold,
+	 * taken in the order a depth-first walk of both trees meets them, which is meaningful when
+	 * the two {@link #compareShape(Expression) have the same shape}. The first pair of
+	 * constants whose values differ decides the order, so {@code (k + 5) * 3} orders before
+	 * {@code (k + 6) * 3}, and a group of terms whose constants all advance together keeps one
+	 * order throughout.
+	 *
+	 * <p>Two leaves are ordered by numeric value: exactly when both have a
+	 * {@link #longValue() long value}, otherwise by their {@link #doubleValue() double values}.
+	 * A leaf with no numeric value, such as a boolean constant or an index, orders with any
+	 * other leaf. Every leaf is compared the same way, whatever its kind, so the order is the
+	 * same from either side. Expressions with different numbers of children order by that
+	 * number, which a pair of the same shape never has.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as the constants of this expression order
+	 *         before, with or after those of {@code other}
+	 */
+	public default int compareConstants(Expression<?> other) {
+		if (this == other) return 0;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		int c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		if (children.isEmpty()) {
+			OptionalLong value = longValue();
+			OptionalLong otherValue = other.longValue();
+			if (value.isPresent() && otherValue.isPresent()) {
+				return Long.compare(value.getAsLong(), otherValue.getAsLong());
+			}
+
+			OptionalDouble fp = doubleValue();
+			OptionalDouble otherFp = other.doubleValue();
+			if (fp.isPresent() && otherFp.isPresent()) {
+				return Double.compare(fp.getAsDouble(), otherFp.getAsDouble());
+			}
+
+			return 0;
+		}
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareConstants(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
 }
