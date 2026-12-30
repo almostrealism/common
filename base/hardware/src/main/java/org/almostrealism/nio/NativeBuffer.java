@@ -291,34 +291,32 @@ public class NativeBuffer extends DirectMemory implements Destroyable {
 	}
 
 	/**
-	 * Creates a typed native buffer with the precision determined by the given provider. Its
-	 * capacity in bytes is the provider's {@link NativeMemoryProvider#getAllocationSize(int)
-	 * allocation size} for {@code len} elements, the same figure the provider counts for it.
+	 * Creates a typed native buffer with the precision determined by the given provider.
 	 *
 	 * <p>Only the provider calls this, from {@link NativeMemoryProvider#createMemory(int, long)},
-	 * so that every buffer is created through the provider's allocation and counted by it.</p>
+	 * with the bytes it reserved for the block, so that every buffer is created through the
+	 * provider's allocation and has exactly the size the provider counts for it.</p>
 	 *
-	 * @param provider       Provider that determines the number precision and the size
-	 * @param len            Number of elements to allocate
+	 * @param provider       Provider that determines the number precision
+	 * @param bytes          Capacity of the buffer in bytes, as reserved by the provider
 	 * @param sharedLocation Shared memory path, or null for private allocation
 	 * @return New {@link NativeBuffer} wrapping a typed direct buffer
 	 * @throws HardwareException If the provider's precision is not supported
-	 * @throws ArithmeticException if the buffer would exceed {@link Integer#MAX_VALUE} bytes
 	 */
-	static NativeBuffer create(NativeMemoryProvider provider, int len, String sharedLocation) {
-		int bytes = (int) provider.getAllocationSize(len);
-
-		if (provider.getPrecision() == Precision.FP16) {
-			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asShortBuffer(), sharedLocation);
-		} else if (provider.getPrecision() == Precision.FP32) {
-			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asFloatBuffer(), sharedLocation);
-		} else if (provider.getPrecision() == Precision.FP64) {
-			ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
-			return new NativeBuffer(provider, bufferByte, bufferByte.asDoubleBuffer(), sharedLocation);
-		} else {
+	static NativeBuffer create(NativeMemoryProvider provider, int bytes, String sharedLocation) {
+		Precision precision = provider.getPrecision();
+		if (precision != Precision.FP16 && precision != Precision.FP32 && precision != Precision.FP64) {
 			throw new HardwareException("Unsupported precision");
+		}
+
+		ByteBuffer bufferByte = buffer(provider, bytes, sharedLocation);
+
+		if (precision == Precision.FP16) {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asShortBuffer(), sharedLocation);
+		} else if (precision == Precision.FP32) {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asFloatBuffer(), sharedLocation);
+		} else {
+			return new NativeBuffer(provider, bufferByte, bufferByte.asDoubleBuffer(), sharedLocation);
 		}
 	}
 }

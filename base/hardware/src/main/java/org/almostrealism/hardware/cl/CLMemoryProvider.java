@@ -186,18 +186,14 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 * {@inheritDoc}
 	 *
 	 * @throws IllegalArgumentException if {@code size} is not positive
-	 * @throws UnsupportedOperationException if the block would exceed {@link Integer#MAX_VALUE} bytes
+	 * @throws ArithmeticException if the block would exceed {@link Integer#MAX_VALUE} bytes, the
+	 *                             same refusal {@link org.almostrealism.nio.NativeMemoryProvider}
+	 *                             gives for a block beyond its limit
 	 */
 	@Override
 	protected long getAllocationSize(int size) {
 		if (size <= 0) throw new IllegalArgumentException();
-
-		long bytes = super.getAllocationSize(size);
-		if (bytes > Integer.MAX_VALUE) {
-			throw new UnsupportedOperationException("It is not possible to allocate " + bytes + " bytes of memory at once");
-		}
-
-		return bytes;
+		return Math.toIntExact(super.getAllocationSize(size));
 	}
 
 	/** {@inheritDoc} */

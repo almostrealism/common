@@ -388,7 +388,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 
 			if (direct) {
 				initPointerOp();
-				mem = NativeBuffer.create(this, size,
+				mem = NativeBuffer.create(this, (int) bytes,
 						shared && getMemoryName() != null ? getMemoryName().apply(size) : null);
 			} else {
 				if (malloc == null) malloc = new Malloc(compiler());
