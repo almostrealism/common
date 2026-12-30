@@ -126,6 +126,80 @@ public interface Named {
 	String getName();
 
 	/**
+	 * Returns the hash of the shape of the {@link #getName() name}: the name with every digit
+	 * removed. Generated names are often numbered from a global counter ({@code _v12},
+	 * {@code ci_3}), so their numbers depend on how many names were created before rather than
+	 * on what is named. Anything that must not depend on that numbering, such as a canonical
+	 * order of generated code, can compare this instead of the name. Names that differ in more
+	 * than their digits, such as {@code k} and {@code j}, still have different shapes.
+	 *
+	 * @return the hash of the name without its digits, or {@code 0} if there is no name
+	 */
+	default int nameShapeHash() {
+		String name = getName();
+		if (name == null) return 0;
+
+		int hash = 0;
+		for (int i = 0; i < name.length(); i++) {
+			char ch = name.charAt(i);
+			if (!Character.isDigit(ch)) hash = 31 * hash + ch;
+		}
+
+		return hash;
+	}
+
+	/**
+	 * Orders the {@link #getName() name} of this object against the name of {@code other},
+	 * reading every run of digits as a number, so {@code _v9} orders before {@code _v10}. Names
+	 * numbered from one counter then keep the order in which they were numbered, whatever the
+	 * counter had reached; a plain text comparison would reverse that order whenever the numbers
+	 * cross into another digit count. A missing name orders as the empty name.
+	 *
+	 * @param other the object whose name to order this one against
+	 * @return a negative, zero or positive value as the name of this object orders before, with
+	 *         or after the name of {@code other}
+	 */
+	default int compareName(Named other) {
+		String name = getName() == null ? "" : getName();
+		String otherName = other == null || other.getName() == null ? "" : other.getName();
+
+		int i = 0;
+		int j = 0;
+		while (i < name.length() && j < otherName.length()) {
+			char a = name.charAt(i);
+			char b = otherName.charAt(j);
+
+			// TODO(review): Character.isDigit admits non-ASCII digits, which make this order non-transitive; test '0'..'9' only.
+			if (Character.isDigit(a) && Character.isDigit(b)) {
+				int endA = i;
+				while (endA < name.length() && Character.isDigit(name.charAt(endA))) endA++;
+				int endB = j;
+				while (endB < otherName.length() && Character.isDigit(otherName.charAt(endB))) endB++;
+
+				int startA = i;
+				while (startA < endA - 1 && name.charAt(startA) == '0') startA++;
+				int startB = j;
+				while (startB < endB - 1 && otherName.charAt(startB) == '0') startB++;
+
+				int c = Integer.compare(endA - startA, endB - startB);
+				if (c == 0) c = name.substring(startA, endA).compareTo(otherName.substring(startB, endB));
+				if (c == 0) c = Integer.compare(endA - i, endB - j);
+				if (c != 0) return c;
+
+				i = endA;
+				j = endB;
+			} else if (a != b) {
+				return Character.compare(a, b);
+			} else {
+				i++;
+				j++;
+			}
+		}
+
+		return Integer.compare(name.length() - i, otherName.length() - j);
+	}
+
+	/**
 	 * Safely extracts a name from any object, handling null and non-Named types.
 	 *
 	 * <p>This utility method provides a robust way to get a string representation

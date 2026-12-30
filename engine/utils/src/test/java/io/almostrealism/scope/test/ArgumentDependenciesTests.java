@@ -203,4 +203,26 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		variable.setDelegate(delegate);
 		return variable;
 	}
+
+	/**
+	 * Arguments named from one counter are sorted in the order they were numbered, reading the
+	 * numbers as numbers, so the order does not change when the counter crosses into another
+	 * digit count ({@code _v99} against {@code _v100}) and one computation keeps one argument order.
+	 */
+	@Test(timeout = 30000)
+	public void sortReadsNumbersInNames() {
+		for (int n : new int[] { 0, 7, 9, 95, 99, 998, 9999 }) {
+			List<Argument<?>> args = new ArrayList<>();
+			args.add(new Argument<>(new Variable<>("_v" + (n + 1), Double.class), Expectation.WILL_EVALUATE));
+			args.add(new Argument<>(new Variable<>("_v" + n, Double.class), Expectation.WILL_EVALUATE));
+			Argument.sort(args);
+
+			Assert.assertEquals(Arrays.asList("_v" + n, "_v" + (n + 1)),
+					args.stream().map(Argument::getName).collect(Collectors.toList()));
+		}
+
+		Assert.assertTrue(new Variable<>("a2b", Double.class).compareName(new Variable<>("a10b", Double.class)) < 0);
+		Assert.assertTrue(new Variable<>("a10", Double.class).compareName(new Variable<>("b1", Double.class)) < 0);
+		Assert.assertEquals(0, new Variable<>("x12", Double.class).compareName(new Variable<>("x12", Double.class)));
+	}
 }

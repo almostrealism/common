@@ -241,7 +241,8 @@ public class NAryExpression<T> extends Expression<T> {
 	/**
 	 * Returns the given operands of a commutative operation in their canonical order, the order
 	 * {@link #operandOrder()} defines, so that an operation over the same operands is always
-	 * created with the same operand order whatever order they were written in.
+	 * created with the same operand order whatever order they were written in (apart from
+	 * operands the order cannot tell apart, which keep their written order).
 	 *
 	 * <p>Integer arithmetic gives the same value in any order, so the order of its operands is
 	 * free to choose. Without a canonical order, two computations that build the same integer
@@ -288,11 +289,17 @@ public class NAryExpression<T> extends Expression<T> {
 	 * first, as in {@link Expression#depthOrder()}, then larger operands, then any operand before
 	 * a {@link Constant} (so a folded constant stays last), then by
 	 * {@link Expression#compareShape(Expression) shape}, then by the
-	 * {@link Expression#compareConstants(Expression) values of their constants}, and finally
-	 * by the code the operand renders to. Two operands that render to the
-	 * same code are interchangeable, so the order is total on what the generated code can
-	 * distinguish. The rendering is consulted only when everything else ties, which for
-	 * operands of any size is rare.
+	 * {@link Expression#compareConstants(Expression) values of their constants}. Operands that
+	 * tie on all of these keep the order they were written in, since the sort is stable.
+	 *
+	 * <p>Nothing in the order reads a generated name or the code an operand renders to. The
+	 * code generator numbers the names it creates from global counters ({@code _v12Offset},
+	 * {@code ci_3}), and the shape of a reference only reads its name
+	 * {@link io.almostrealism.uml.Named#nameShapeHash() without the digits}. An order that read
+	 * the numbers would put {@code global_id + _v12Offset} one way and
+	 * {@code global_id + _v40Offset} the other, so the same computation would generate
+	 * different source each time it is compiled. References whose names differ only in their
+	 * numbers therefore tie, and keep their written order.</p>
 	 *
 	 * <p>Shape is compared before any constant value so that the place of an operand does not
 	 * depend on the constants inside it. The terms of a sum over a progression, such as
@@ -313,8 +320,7 @@ public class NAryExpression<T> extends Expression<T> {
 				.thenComparing(Comparator.<Expression<?>>comparingInt(Expression::countNodes).reversed())
 				.thenComparing(e -> e instanceof Constant)
 				.thenComparing(Expression::compareShape)
-				.thenComparing(Expression::compareConstants)
-				.thenComparing(Expression::signature);
+				.thenComparing(Expression::compareConstants);
 	}
 
 	/**

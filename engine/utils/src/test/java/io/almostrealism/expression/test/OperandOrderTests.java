@@ -202,6 +202,42 @@ public class OperandOrderTests extends TestSuiteBase implements ExpressionFeatur
 	}
 
 	/**
+	 * The numbers the code generator puts into the names it creates come from global counters,
+	 * so they must not decide the order: the kernel index and an argument offset
+	 * {@code _v<n>Offset}, or a temporary index {@code ci_<n>} and the offset, are listed the
+	 * same way whatever {@code n} is, and two compilations of one computation generate the same
+	 * source.
+	 */
+	@Test(timeout = 30000)
+	public void orderIgnoresGeneratedNumbering() {
+		Expression<?> kernel = kernel();
+		boolean kernelFirst = Sum.of(kernel, offset(0)).getChildren().get(0) == kernel;
+		DefaultIndex first = new DefaultIndex("ci_0", 8);
+		boolean indexFirst = Sum.of(first, offset(0)).getChildren().get(0) == first;
+
+		for (int n = 1; n < 500; n++) {
+			Expression<?> offset = offset(n);
+			Assert.assertEquals("offset " + n, kernelFirst, Sum.of(offset, kernel).getChildren().get(0) == kernel);
+			Assert.assertEquals("offset " + n, kernelFirst, Sum.of(kernel, offset).getChildren().get(0) == kernel);
+
+			DefaultIndex index = new DefaultIndex("ci_" + n, 8);
+			Assert.assertEquals("index " + n, indexFirst, Sum.of(offset, index).getChildren().get(0) == index);
+			Assert.assertEquals("index " + n, indexFirst, Sum.of(index, offset(3 * n + 7)).getChildren().get(0) == index);
+		}
+	}
+
+	/**
+	 * Returns a reference to the offset of a generated argument, named the way the code generator
+	 * names it.
+	 *
+	 * @param n the number of the argument
+	 * @return the offset reference
+	 */
+	private Expression<?> offset(int n) {
+		return new StaticReference<>(Integer.class, "_v" + n + "Offset");
+	}
+
+	/**
 	 * Expressions that differ only in the values of their constants have the same shape, and are
 	 * ordered by those values, compared numerically rather than by their text; expressions of
 	 * different structure have different shapes.
