@@ -333,6 +333,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 							prepared.await(1, TimeUnit.SECONDS);
 						} catch (InterruptedException e) {
 							Thread.currentThread().interrupt();
+							throw new IllegalStateException("Interrupted while holding the first lookup", e);
 						}
 					}
 
