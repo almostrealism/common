@@ -19,6 +19,7 @@ package org.almostrealism.audio.format.test;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.format.AudioFileHeader;
 import org.almostrealism.audio.format.AudioFileType;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -232,6 +233,42 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 
 		File unknown = AudioFormatFixtures.copy(STEREO_WAV, dir, "tone.ogg");
 		assertFails("tone.ogg", IOException.class, () -> WaveData.load(unknown));
+	}
+
+	/**
+	 * A hardware failure while a file is decoded, such as reaching the memory limit,
+	 * is not the file's fault: it reaches the caller as it is, while any other
+	 * unchecked failure inside a decoder is reported as a malformed file.
+	 *
+	 * @throws IOException if the fixture cannot be copied
+	 */
+	@Test(timeout = 60000)
+	public void hardwareFailureIsNotAMalformedFile() throws IOException {
+		Path dir = Files.createTempDirectory("hardware-failure");
+		String path = AudioFormatFixtures.copy(STEREO_WAV, dir, "tone.wav").getPath();
+
+		HardwareException full = new HardwareException("Memory max reached");
+		Assert.assertSame(full, Assert.assertThrows(HardwareException.class,
+				() -> AudioFileType.decode(failingFile(path, full))));
+
+		IllegalStateException damaged = new IllegalStateException("out of range");
+		Assert.assertSame(damaged, Assert.assertThrows(IOException.class,
+				() -> AudioFileType.decode(failingFile(path, damaged))).getCause());
+	}
+
+	/**
+	 * Returns a file that can be opened, but fails partway through being decoded, when the
+	 * WAV decoder compares its length with the header's.
+	 *
+	 * @param path    the path of an existing WAV file
+	 * @param failure what decoding it fails with
+	 * @return the file
+	 */
+	private static File failingFile(String path, RuntimeException failure) {
+		return new File(path) {
+			@Override
+			public long length() { throw failure; }
+		};
 	}
 
 	/**

@@ -318,7 +318,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		try {
 			root.prepareChildren();
 			return root;
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | Error e) {
 			root.destroy();
 			throw e;
 		}

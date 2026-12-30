@@ -51,8 +51,10 @@ when renaming it) read `AudioFileType.supportedExtensions()` or
 - **The header frame count is authoritative.** For every format it equals the
   frame count of a decode of the same file.
 - **Failures are `IOException`s.** A malformed, truncated or mis-named file fails
-  with an `IOException`, which `FileWaveDataProvider` records as corrupt; no
-  unchecked exception escapes a decoder.
+  with an `IOException`, which `FileWaveDataProvider` records as corrupt. The one
+  unchecked exception that escapes is a `HardwareException`, from staging the
+  decoded samples (for example at the memory limit): that is not a fault of the
+  file, so the file is not recorded as corrupt.
 - **Extension-only dispatch.** The extension selects the decoder. Content is not
   sniffed to pick another decoder: a FLAC stream named `.wav` fails in the WAV
   decoder. Each decoder checks its own magic (`RIFF`/`WAVE`, `FORM`/`AIFF`,

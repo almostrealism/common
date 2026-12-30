@@ -568,14 +568,14 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void clipRootListsTheClosestSoundAndReleasesOnFailure() throws IOException {
 		List<PackedCollection> describedFeatures = new ArrayList<>();
-		boolean[] failRanking = { false };
+		Runnable[] ranking = { () -> { } };
 		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE) {
 			@Override
 			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
 															  Set<String> excluded) {
 				PackedCollection features = details.getFeatureData();
 				if (describedFeatures.stream().noneMatch(known -> known == features)) describedFeatures.add(features);
-				if (failRanking[0]) throw new IllegalStateException("ranking failed");
+				ranking[0].run();
 				return super.getNearestSimilarities(details, candidates, excluded);
 			}
 		});
@@ -604,11 +604,17 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 				describedFeatures.get(0).isDestroyed());
 		Assert.assertFalse("destroying the root leaves the library's sounds", childFeatures.isDestroyed());
 
-		failRanking[0] = true;
+		ranking[0] = () -> { throw new IllegalStateException("ranking failed"); };
 		assertRejects(IllegalStateException.class, () -> WaveDetailsNode.forClip(library,
 				new FileWaveDataProvider(query.getPath()), query.getPath(), 20));
 		Assert.assertEquals("the clip was described again", 2, describedFeatures.size());
 		Assert.assertTrue("the failed root's features are released", describedFeatures.get(1).isDestroyed());
+
+		ranking[0] = () -> { throw new OutOfMemoryError("ranking ran out of memory"); };
+		Assert.assertThrows(OutOfMemoryError.class, () -> WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 20));
+		Assert.assertEquals("the clip was described a third time", 3, describedFeatures.size());
+		Assert.assertTrue("an error releases them as well", describedFeatures.get(2).isDestroyed());
 	}
 
 	/**
