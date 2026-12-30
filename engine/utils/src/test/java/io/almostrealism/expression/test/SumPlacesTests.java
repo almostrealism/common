@@ -562,6 +562,39 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 	}
 
 	/**
+	 * Tests that keeping cancelling multiples of the kernel index, so the sum is not narrowed, does
+	 * not keep the other like terms of the same sum from being combined: {@code 2 * i + 3 * i}
+	 * beside {@code 64 * k - 64 * k} is still {@code 5 * i}, in every order of the terms, and the
+	 * value is that of the sum as it was written, scaled without overflow.
+	 */
+	@Test(timeout = 30000)
+	public void keptWideTermsDoNotStopOtherCombinations() {
+		KernelIndex k = kernel();
+		DefaultIndex j = new DefaultIndex("j", 16384);
+		DefaultIndex i = new DefaultIndex("i", 8);
+		Expression<?> column = j.multiply(64);
+		Expression<?> up = k.multiply(64);
+		Expression<?> down = k.multiply(-64);
+		Expression<?> expected = Sum.of(up, column, down, i.multiply(5));
+		Assert.assertEquals(4, expected.getChildren().size());
+
+		Expression<?>[] sums = {
+				Sum.of(up, column, i.multiply(2), down, i.multiply(3)),
+				Sum.of(i.multiply(3), down, column, i.multiply(2), up)
+		};
+
+		for (Expression<?> sum : sums) {
+			assertSameTerms(expected, sum);
+			Expression<?> scaled = sum.multiply(16384);
+
+			for (int n : new int[] { 0, 1, 2047, 16383 }) {
+				IndexValues values = new IndexValues().put(k, 3).put(j, n).put(i, 7);
+				Assert.assertEquals("at " + n, (n * 64L + 35) * 16384, generatedValue(scaled, values).value);
+			}
+		}
+	}
+
+	/**
 	 * Tests that higher places are still taken away when that does not narrow the sum: when the
 	 * integer does not refer to the kernel index, and when the remainder or another term of the sum
 	 * refers to it as well.

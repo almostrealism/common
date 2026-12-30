@@ -24,6 +24,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 
@@ -73,5 +75,41 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures {
 		data = data.multiply(c(1.0 - level))
 				.add(c(level).multiply(random));
 		saveChannels("results/noise_add.png", data).get().run();
+	}
+
+	/**
+	 * Tests that an image normalized by its own peak is saved with the value of every pixel,
+	 * the peak being a reduction that every pixel reads. The saved file is read back and each
+	 * component compared with the value it was computed from, within the one level
+	 * a component may lose when it is truncated to eight bits.
+	 */
+	@Test(timeout = 60000)
+	public void saveImageNormalizedByItsPeak() throws IOException {
+		// TODO(review): values match with or without the optimize step in saveImage; assert on kernel count/size too
+		int height = 4;
+		int width = 8;
+		int size = height * width * 3;
+
+		CollectionProducer peak = integers(0, size).reshape(size).max();
+		CollectionProducer image = integers(0, size).multiply(c(1.0).divide(peak))
+				.reshape(height, width, 3);
+
+		File file = new File("results/normalized-by-peak.png");
+		file.getParentFile().mkdirs();
+		saveRgb(file, "png", image).get().run();
+
+		BufferedImage saved = ImageIO.read(file);
+		Assert.assertEquals(width, saved.getWidth());
+		Assert.assertEquals(height, saved.getHeight());
+
+		for (int j = 0; j < height; j++) {
+			for (int i = 0; i < width; i++) {
+				int base = (j * width + i) * 3;
+				int rgb = saved.getRGB(i, j);
+				Assert.assertEquals(base * 255.0 / (size - 1), (rgb >> 16) & 0xFF, 1.0);
+				Assert.assertEquals((base + 1) * 255.0 / (size - 1), (rgb >> 8) & 0xFF, 1.0);
+				Assert.assertEquals((base + 2) * 255.0 / (size - 1), rgb & 0xFF, 1.0);
+			}
+		}
 	}
 }

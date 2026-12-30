@@ -533,6 +533,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * {@link #maxCoefficientExtractionWidth} distinct terms only, so in a wider sum a divided place
 	 * may stay divided.</p>
 	 *
+	 * <p>Like terms whose combination would leave the sum narrower than it was, as
+	 * {@code 64 * k - 64 * k} for the kernel index {@code k}, are kept as they are when no other
+	 * wide term remains (see {@link #isWidthKept(List, List)}); the other like terms of the sum are
+	 * still combined.</p>
+	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
 	 * @return the simplified expression or a new {@link Sum}
@@ -622,25 +627,22 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		if (operands.size() > 1) {
 			// Combine any like terms
 			List<Expression<?>> terms = new ArrayList<>(operands);
+			List<List<Expression<?>>> groups = new ArrayList<>();
 			List<Expression<?>> combinedOperands = new ArrayList<>();
 
 			for (int i = 0; i < maxCoefficientExtractionWidth && !operands.isEmpty(); i++) {
+				List<Expression<?>> group = new ArrayList<>(operands);
 				combinedOperands.add(combineLikeTerms(operands));
+				group.removeAll(operands);
+				groups.add(group);
 			}
 
 			// The combined terms come first, where they were taken from, so a sum wider
 			// than the extraction width keeps its order instead of being rotated
 			List<Expression<?>> remaining = new ArrayList<>(operands);
+			boolean narrowed = isWidthDropped(terms, combinedTerms(groups, combinedOperands, remaining, false));
 			operands.clear();
-			combinedOperands.stream()
-					.filter(e -> e.doubleValue().orElse(1.0) != 0.0)
-					.forEach(operands::add);
-			operands.addAll(remaining);
-
-			if (isWidthDropped(terms, operands)) {
-				operands.clear();
-				operands.addAll(terms);
-			}
+			operands.addAll(combinedTerms(groups, combinedOperands, remaining, narrowed));
 
 			List<Expression<?>> joined = joinPlaces(operands);
 			if (joined != null) return create(joined.toArray(new Expression[0]));
@@ -671,6 +673,40 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		});
 
 		return first.combine(like);
+	}
+
+	/**
+	 * Returns the terms of a sum after its like terms are combined: each group of like terms is
+	 * replaced by its combination, which is left out when it is zero, followed by the terms that
+	 * were not grouped. When {@code keepWidth} is set, a group whose combination is no longer
+	 * {@link Expression#isWide() wide} although its terms were is kept as it is, so the sum stays
+	 * as wide as it was (see {@link #isWidthKept(List, List)}) while every other group is still
+	 * combined.
+	 *
+	 * @param groups    the groups of like terms, in the order they were taken from the sum
+	 * @param combined  the combination of each group, at the position of that group
+	 * @param remaining the terms that are in no group
+	 * @param keepWidth whether groups that would narrow the sum are kept uncombined
+	 * @return the terms of the sum
+	 */
+	private static List<Expression<?>> combinedTerms(List<List<Expression<?>>> groups,
+													 List<Expression<?>> combined,
+													 List<Expression<?>> remaining,
+													 boolean keepWidth) {
+		List<Expression<?>> result = new ArrayList<>();
+
+		for (int g = 0; g < groups.size(); g++) {
+			Expression<?> c = combined.get(g);
+
+			if (keepWidth && isWidthDropped(groups.get(g), List.of(c))) {
+				result.addAll(groups.get(g));
+			} else if (c.doubleValue().orElse(1.0) != 0.0) {
+				result.add(c);
+			}
+		}
+
+		result.addAll(remaining);
+		return result;
 	}
 
 	/**
