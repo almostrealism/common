@@ -57,8 +57,8 @@ import java.util.stream.Stream;
 /**
  * Covers searching a library with a clip that is not part of it: describing the clip on the
  * fly ({@link WaveDetailsFactory#forClip}),
- * ranking the library against that description ({@link SimilaritySearch#ranked},
- * {@link AudioLibrary#findSimilar}), and using it as the root of a {@link WaveDetailsNode}.
+ * scoring the library against that description ({@link SimilaritySearch#nearest}), and using it
+ * as the root of a {@link WaveDetailsNode}.
  *
  * <p>The library holds tones at three pitches and a noise burst, described by a small spectral
  * feature provider. A query tone close in pitch to one of them, kept outside the library, must
@@ -196,7 +196,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 
 		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
 		Assert.assertTrue("an empty index answers nothing",
-				new SimilaritySearch(library).ranked(query, 4, Set.of()).isEmpty());
+				new SimilaritySearch(library).nearest(query, 4, Set.of()).isEmpty());
 
 		Assert.assertEquals("the index was asked once", 1, store.queries.size());
 		Assert.assertTrue("the index saw a live embedding", store.liveWhenQueried.get(0));
@@ -231,7 +231,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 
 		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
 		for (int run = 0; run < 2; run++) {
-			List<WaveDetailsStore.NeighborResult> matches = new SimilaritySearch(library).ranked(query, 3, Set.of());
+			List<WaveDetailsStore.NeighborResult> matches = ranked(query, 3);
 			Assert.assertEquals("every stored sound is ranked: " + matches, 3, matches.size());
 			Assert.assertEquals("the closest pitch ranks first: " + matches, "tone-220", matches.get(0).identifier());
 		}
@@ -252,8 +252,8 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 
 	/**
 	 * After a change of feature model, a sound the library has analysed only for the earlier
-	 * model cannot be compared with a clip until it is analysed again, so it is not listed as one of the sounds most like it: neither by the ranked
-	 * search nor among the children of a root made from the clip.
+	 * model cannot be compared with a clip until it is analysed again, so it is neither scored by a search
+	 * around the clip nor listed among the children of a root made from it.
 	 *
 	 * @throws IOException if the files cannot be written
 	 */
@@ -273,9 +273,10 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 
 		FileWaveDataProvider query = new FileWaveDataProvider(
 				write(tempDir.resolve("outside/Query.wav"), tone(233.0)).getPath());
+		WaveDetails clip = described(library.getWaveDetailsFactory().forClip(query));
 		Assert.assertEquals("only the analysed sound is ranked",
 				List.of(new FileWaveDataProvider(low).getIdentifier()),
-				library.findSimilar(query, 4).stream().map(WaveDetailsStore.NeighborResult::identifier).toList());
+				ranked(clip, 4).stream().map(WaveDetailsStore.NeighborResult::identifier).toList());
 
 		WaveDetailsNode root = WaveDetailsNode.forClip(library, query, query.getResourcePath(), 20);
 		described(root.getDetails());
@@ -284,9 +285,8 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Sounds that score the same against a clip are listed in order of identifier, by the
-	 * ranked search and as the children of a root alike, so repeating a search gives the
-	 * same list.
+	 * Sounds that score the same against a clip are listed in order of identifier among the
+	 * children of a root, so repeating a search gives the same list.
 	 *
 	 * @throws IOException if the files cannot be written
 	 */
@@ -391,7 +391,7 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		startUnreadableLibrary();
 
 		WaveDetails query = described(library.getWaveDetailsFactory().forClip(clip(tone(233.0))));
-		assertRejects(IllegalStateException.class, () -> new SimilaritySearch(library).ranked(query, 4, Set.of()));
+		assertRejects(IllegalStateException.class, () -> library.getNearestSimilarities(query, 4, Set.of()));
 	}
 
 	/**
@@ -514,8 +514,8 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A tone outside the library finds the library's tone closest in pitch first, through the
-	 * ranked search and as the first child of a {@link WaveDetailsNode} rooted at it, and the
+	 * A tone outside the library finds the library's tone closest in pitch first, by its
+	 * scores and as the first child of a {@link WaveDetailsNode} rooted at it, and the
 	 * search neither adds the clip to the library nor stores a score on the library's items.
 	 */
 	@Test(timeout = 120000)
@@ -532,7 +532,8 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
 		String lowId = new FileWaveDataProvider(low).getIdentifier();
 
-		List<WaveDetailsStore.NeighborResult> matches = library.findSimilar(new FileWaveDataProvider(query.getPath()), 4);
+		WaveDetails clip = described(library.getWaveDetailsFactory().forClip(new FileWaveDataProvider(query.getPath())));
+		List<WaveDetailsStore.NeighborResult> matches = ranked(clip, 4);
 		Assert.assertEquals("every library sound is ranked: " + matches, 4, matches.size());
 		Assert.assertEquals("the closest pitch ranks first: " + matches, lowId, matches.get(0).identifier());
 		for (int i = 1; i < matches.size(); i++) {
@@ -540,10 +541,11 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 					matches.get(i - 1).similarity() >= matches.get(i).similarity());
 		}
 
-		Assert.assertEquals("asking for fewer returns the best ones",
-				List.of(matches.get(0)), library.findSimilar(new FileWaveDataProvider(query.getPath()), 1));
+		WaveDetailsNode closest = new WaveDetailsNode(library, clip, query.getPath(), 1, Set.of());
+		closest.prepareChildren();
+		Assert.assertEquals("asking for fewer returns the best ones", List.of(low),
+				closest.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
 
-		WaveDetails clip = described(library.getWaveDetailsFactory().forClip(new FileWaveDataProvider(query.getPath())));
 		WaveDetailsNode root = new WaveDetailsNode(library, clip, query.getPath(), 20, Set.of());
 		root.prepareChildren();
 		List<String> children = root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
@@ -685,6 +687,18 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		child.prepareChildren();
 		Assert.assertEquals("the copy is not listed in the next column either", List.of(high),
 				child.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
+	}
+
+	/**
+	 * Scores the library's items against a clip and puts them in order, as the children of a
+	 * {@link WaveDetailsNode} are.
+	 *
+	 * @param query      the described clip
+	 * @param candidates how many nearest items to score, when the store has an index of them
+	 * @return the scored items, most similar first
+	 */
+	private List<WaveDetailsStore.NeighborResult> ranked(WaveDetails query, int candidates) {
+		return SimilaritySearch.mostSimilarFirst(new SimilaritySearch(library).nearest(query, candidates, Set.of()));
 	}
 
 	/**

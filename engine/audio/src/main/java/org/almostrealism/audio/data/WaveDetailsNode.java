@@ -94,6 +94,9 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	/** How many similar items a node lists under it unless a child limit is given. */
 	public static final int DEFAULT_CHILD_LIMIT = 20;
 
+	/** Fewest nearest items scored at first when computing a node's children. */
+	private static final int MIN_CANDIDATES = 100;
+
 	/** Nearest items scored at first per child the node may list. */
 	private static final int CANDIDATES_PER_CHILD = 5;
 
@@ -184,15 +187,14 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 
 	/**
 	 * Returns how many of the nearest items by mean-pooled embedding a node
-	 * scores at first when computing its children: at least
-	 * {@link SimilaritySearch#RANKED_CANDIDATES}, and
-	 * {@value #CANDIDATES_PER_CHILD} per child it may list.
+	 * scores at first when computing its children: at least {@value #MIN_CANDIDATES},
+	 * and {@value #CANDIDATES_PER_CHILD} per child it may list.
 	 *
 	 * @param childLimit maximum number of children the node may list
 	 * @return the number of nearest items scored
 	 */
 	public static int candidateCount(int childLimit) {
-		return Math.max(SimilaritySearch.RANKED_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
+		return Math.max(MIN_CANDIDATES, CANDIDATES_PER_CHILD * childLimit);
 	}
 
 	/**

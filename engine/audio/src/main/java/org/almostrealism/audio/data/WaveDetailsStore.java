@@ -517,8 +517,8 @@ public interface WaveDetailsStore extends Closeable {
 
 	/**
 	 * One item found by a search and its similarity to the query: a result of a nearest
-	 * neighbor search, or of an exact ranking
-	 * ({@link org.almostrealism.audio.similarity.SimilaritySearch#ranked}).
+	 * neighbor search, or a scored item in the order
+	 * {@link org.almostrealism.audio.similarity.SimilaritySearch#mostSimilarFirst} puts it.
 	 *
 	 * @param identifier the content identifier of the neighbor
 	 * @param similarity the similarity score (higher is more similar)

@@ -1118,29 +1118,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the library's items that sound most like the audio supplied by a provider, which
-	 * need not belong to the library, most similar first. The audio is described with
-	 * {@link WaveDetailsFactory#forClip(WaveDataProvider)} and ranked with
-	 * {@link SimilaritySearch#ranked} (approximate with a nearest-neighbor index); nothing is
-	 * added to the library, no score is stored on its items, and the query's feature data is
-	 * released once ranked.
-	 *
-	 * @param provider the audio to search with
-	 * @param count    how many items to return at most
-	 * @return at most {@code count} matches, most similar first; empty if there is no audio
-	 * @throws IllegalStateException if no feature provider is configured
-	 */
-	public List<WaveDetailsStore.NeighborResult> findSimilar(WaveDataProvider provider, int count) {
-		WaveDetails query = factory.forClip(provider);
-		if (query == null) return Collections.emptyList();
-		try {
-			return new SimilaritySearch(this).ranked(query, count, Collections.emptySet());
-		} finally {
-			query.releaseFeatureData(); // owned here alone; its features are native memory
-		}
-	}
-
-	/**
 	 * Computes and returns similarity scores for the audio provided by the given provider.
 	 *
 	 * @param provider the audio data provider to compute similarities for

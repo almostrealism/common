@@ -49,8 +49,7 @@ import java.util.Set;
  * <p>The item searched around need not belong to the library. Details that
  * describe an arbitrary clip ({@link WaveDetailsFactory#forClip(WaveData)}) are
  * scored the same way, and since they have no identifier the scores are kept on
- * the query alone and never written to the library's items; {@link #ranked}
- * returns the closest items in order.</p>
+ * the query alone and never written to the library's items.</p>
  *
  * @see AudioLibrary#computeSimilarities(WaveDetails)
  * @see AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)
@@ -61,14 +60,6 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * hold for {@link #nearest} to rely on it.
 	 */
 	public static final double NEIGHBOR_INDEX_COVERAGE = 0.9;
-
-	/**
-	 * Fewest nearest items a search for the closest matches ({@link #ranked}, and the
-	 * children of a {@link org.almostrealism.audio.data.WaveDetailsNode}) scores exactly,
-	 * however few matches are asked for, so that the order of the first few is not
-	 * decided by the nearest-neighbor index alone.
-	 */
-	public static final int RANKED_CANDIDATES = 100;
 
 	/** The library whose items are compared. */
 	private final AudioLibrary library;
@@ -207,34 +198,6 @@ public class SimilaritySearch implements ConsoleFeatures {
 
 		// Scored afresh, so a score stored under an earlier definition is not mixed in
 		return score(details, targets);
-	}
-
-	/**
-	 * Returns the library's items closest to the given details, most similar first. The
-	 * details may describe an item of the library or any clip
-	 * ({@link WaveDetailsFactory#forClip(WaveData)}); they are scored as {@link #nearest}
-	 * scores them, and items that cannot be compared (no features for the query's model)
-	 * are left out.
-	 *
-	 * <p>The ranking is exact over the items scored, but which items are scored depends on
-	 * the store. Without a nearest-neighbor index covering the library, every item is
-	 * scored, so the result is the true top {@code count}. With one, only the index's
-	 * nearest {@code max(count, }{@link #RANKED_CANDIDATES}{@code )} items (see
-	 * {@link WaveDetailsStore#searchNeighbors(WaveDetails, String, int)}) are scored, so the
-	 * result is approximate: an item whose exact similarity is high but which is not among
-	 * those candidates is not returned. This is the same trade {@link #nearest} makes for
-	 * Explore's columns, and it keeps a search over a large library interactive.</p>
-	 *
-	 * @param details  the details to find matches for
-	 * @param count    how many items to return at most
-	 * @param excluded identifiers of items to leave out
-	 * @return at most {@code count} matches, most similar first
-	 */
-	public List<WaveDetailsStore.NeighborResult> ranked(WaveDetails details, int count, Set<String> excluded) {
-		if (details == null || count <= 0) return Collections.emptyList();
-
-		return mostSimilarFirst(nearest(details, Math.max(count, RANKED_CANDIDATES), excluded))
-				.stream().limit(count).toList();
 	}
 
 	/**

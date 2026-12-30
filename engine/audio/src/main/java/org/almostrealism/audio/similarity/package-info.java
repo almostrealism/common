@@ -34,15 +34,19 @@
  *   <li>{@link org.almostrealism.audio.similarity.SimilaritySearch} -
  *       Scores the library against one item, which may be a library item or
  *       any clip described on the fly with
- *       {@link org.almostrealism.audio.data.WaveDetailsFactory#forClip}, and ranks
- *       the closest items</li>
+ *       {@link org.almostrealism.audio.data.WaveDetailsFactory#forClip}</li>
  * </ul>
  *
  * <h2>Searching with a sound from outside the library</h2>
  * <pre>{@code
  * AudioLibrary library = ...;
- * List<WaveDetailsStore.NeighborResult> matches =
- *     library.findSimilar(new FileWaveDataProvider("/path/to/clip.wav"), 20);
+ * String path = "/path/to/clip.wav";
+ * WaveDetailsNode root = WaveDetailsNode.forClip(library,
+ *     new FileWaveDataProvider(path), path, WaveDetailsNode.DEFAULT_CHILD_LIMIT);
+ * if (root != null) {
+ *     root.getChildren(); // the library's closest sounds, most similar first
+ *     root.destroy();     // releases the described clip
+ * }
  * }</pre>
  *
  * <h2>Usage with Graph Algorithms</h2>
