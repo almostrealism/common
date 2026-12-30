@@ -254,26 +254,34 @@ public class CompiledModelAutoEncoder implements AutoEncoder, CodeFeatures {
 		return maxDuration;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The latent has the shape the encoder was compiled to produce. It is the encoder's one
+	 * output collection, which the next encode overwrites.</p>
+	 */
 	@Override
 	public Producer<PackedCollection> encode(Producer<PackedCollection> input) {
 		if (encoder == null) {
 			throw new UnsupportedOperationException("This AutoEncoder does not have an encoder");
 		}
-		return () -> args -> {
-			PackedCollection in = input.get().evaluate(args);
-			return encoder.forward(in);
-		};
+
+		return func(encoder.getOutputShape(), in -> args -> encoder.forward(in[0]), input);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The audio has the shape the decoder was compiled to produce. It is the decoder's one
+	 * output collection, which the next decode overwrites.</p>
+	 */
 	@Override
 	public Producer<PackedCollection> decode(Producer<PackedCollection> latent) {
 		if (decoder == null) {
 			throw new UnsupportedOperationException("This AutoEncoder does not have a decoder");
 		}
-		return () -> args -> {
-			PackedCollection lat = latent.get().evaluate(args);
-			return decoder.forward(lat);
-		};
+
+		return func(decoder.getOutputShape(), in -> args -> decoder.forward(in[0]), latent);
 	}
 
 	/**

@@ -180,7 +180,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
 
         // Companion step: own conditions, not gated on the primary guard or on an
         // auto-PR request (class javadoc explains the no-context fallbacks).
-        List<DependentRepoPush> pushes = event.getDependentRepoPushes();
+        // A branch left with only its base's content has nothing to review.
+        List<DependentRepoPush> pushes = event.getDependentWorkPushes();
         if (pushes.isEmpty()) {
             return;
         }
