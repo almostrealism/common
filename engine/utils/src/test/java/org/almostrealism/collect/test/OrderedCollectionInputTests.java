@@ -205,6 +205,25 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A gather of one value reads the element at a logical position, as a gather of several values
+	 * does, rather than the backing memory at that position: every position of a permutation, and
+	 * of a compact ordering in which absent elements read as zero.
+	 */
+	@Test(timeout = 120000)
+	public void singleValueGatherFollowsTheOrdering() {
+		PackedCollection permutation = permutation();
+		PackedCollection compact = compact();
+
+		for (int i = 0; i < 4; i++) {
+			PackedCollection position = pack(i);
+			assertEvaluatesTo(new double[] { permutation.toDouble(i) },
+					() -> c(shape(1), p(permutation), p(position)));
+			assertEvaluatesTo(new double[] { compact.toDouble(i) },
+					() -> c(shape(1), p(compact), p(position)));
+		}
+	}
+
+	/**
 	 * A composition of a compact ordering with a permutation is read correctly by an element-wise
 	 * kernel: both index tables are delivered to the kernel, present elements are found through
 	 * both of them, and an absent element reads as zero. The permutation table is a view preceded

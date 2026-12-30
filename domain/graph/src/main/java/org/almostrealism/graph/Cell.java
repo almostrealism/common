@@ -212,7 +212,8 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * prepared again for the cell's kernels in the middle of it, leaving the outer kernel bound
 	 * to the inner kernels' arguments. The operation is therefore held as a
 	 * {@link SuppliedRunnable}, which {@link Process#optimized optimizes} it before compiling it
-	 * so that {@link Process#optimize()} decides its kernel boundaries, and the evaluable is a
+	 * so that {@link Process#optimize()} decides its kernel boundaries, as it does those of the
+	 * output the cell pushes to its receptor, and the evaluable is a
 	 * {@link CompositeEvaluable} whose components are that operation and the evaluable of the
 	 * output, so releasing it releases what both have memoized.</p>
 	 *
@@ -231,15 +232,13 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 
 			Supplier<Runnable> push = push(input);
 			SuppliedRunnable operation = new SuppliedRunnable(() -> Process.optimized(push).get());
-			Evaluable<T> result =
-					Optional.ofNullable(capture.getReceipt())
-					.map(Producer::get).orElse(null);
+			Function<Producer<T>, Evaluable<T>> compile = output -> (Evaluable<T>) Process.optimized(output).get();
+			Evaluable<T> result = Optional.ofNullable(capture.getReceipt()).map(compile).orElse(null);
 
 			return new CompositeEvaluable<>(args -> {
 				operation.run();
-				Evaluable<T> output = Optional.ofNullable(result).orElseGet(capture.getReceipt()::get);
-
-				Evaluable<T> late = output == result ? null : output;
+				Evaluable<T> late = result == null ? compile.apply(capture.getReceipt()) : null;
+				Evaluable<T> output = result == null ? late : result;
 				T value;
 
 				try {

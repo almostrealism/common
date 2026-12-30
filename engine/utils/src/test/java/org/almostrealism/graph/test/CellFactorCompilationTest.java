@@ -16,6 +16,8 @@
 
 package org.almostrealism.graph.test;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
@@ -25,6 +27,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -108,5 +112,62 @@ public class CellFactorCompilationTest extends TestSuiteBase {
 			Assert.assertEquals(2, compiles.get());
 			Assert.assertEquals(2, runs.get());
 		}
+	}
+
+	/**
+	 * The output a cell pushes to its receptor is optimized before it is compiled, whether it is
+	 * pushed when the operation is built or only when the operation is compiled, so that
+	 * {@link Process#optimize()} decides its kernel boundaries.
+	 */
+	@Test(timeout = 30000)
+	public void outputIsOptimizedBeforeCompilation() {
+		try (PackedCollection value = pack(5.0)) {
+			AtomicInteger optimized = new AtomicInteger();
+
+			Cell<PackedCollection> early = Cell.of((Producer<PackedCollection> in, Receptor<PackedCollection> r) -> {
+				r.push(new OptimizationCountingProducer(in, optimized));
+				return () -> () -> { };
+			});
+			Assert.assertEquals(5.0, early.apply(p(value)).get().evaluate().toDouble(0), 1e-9);
+			Assert.assertEquals(1, optimized.get());
+
+			Cell<PackedCollection> late = Cell.of((Producer<PackedCollection> in, Receptor<PackedCollection> r) ->
+				() -> r.push(new OptimizationCountingProducer(in, optimized)).get());
+			Assert.assertEquals(5.0, late.apply(p(value)).get().evaluate().toDouble(0), 1e-9);
+			Assert.assertEquals(2, optimized.get());
+		}
+	}
+
+	/** A producer that is a {@link Process} and counts how often it is optimized. */
+	private static class OptimizationCountingProducer implements Producer<PackedCollection>,
+			Process<Process<?, ?>, Evaluable<? extends PackedCollection>> {
+		/** The producer that supplies the value. */
+		private final Producer<PackedCollection> value;
+
+		/** Counts the optimizations. */
+		private final AtomicInteger optimized;
+
+		/**
+		 * Creates a producer of the given value.
+		 *
+		 * @param value     the producer that supplies the value
+		 * @param optimized counts the optimizations
+		 */
+		OptimizationCountingProducer(Producer<PackedCollection> value, AtomicInteger optimized) {
+			this.value = value;
+			this.optimized = optimized;
+		}
+
+		@Override
+		public Collection<Process<?, ?>> getChildren() { return List.of(); }
+
+		@Override
+		public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext ctx) {
+			optimized.incrementAndGet();
+			return this;
+		}
+
+		@Override
+		public Evaluable<PackedCollection> get() { return (Evaluable<PackedCollection>) value.get(); }
 	}
 }

@@ -46,6 +46,14 @@ public class SuppliedRunnable extends SuppliedValue<Runnable> implements Runnabl
 		return super.getValue();
 	}
 
+	/** {@inheritDoc} Never overlaps the creation of the value by another thread. */
+	@Override
+	public synchronized void clear() { super.clear(); }
+
+	/** {@inheritDoc} Never overlaps the creation of the value by another thread. */
+	@Override
+	public synchronized void destroy() { super.destroy(); }
+
 	/** Runs the supplied runnable, creating it on the first call. */
 	@Override
 	public void run() {

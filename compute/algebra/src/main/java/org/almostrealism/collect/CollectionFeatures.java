@@ -16,16 +16,14 @@
 
 package org.almostrealism.collect;
 
-import io.almostrealism.code.AdaptProducer;
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Absolute;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.relation.Countable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
@@ -40,7 +38,6 @@ import org.almostrealism.collect.computations.IndexOfPositionComputation;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.computations.Assignment;
-import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.io.Console;
 
 import java.util.ArrayList;
@@ -595,8 +592,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * identifies the generated kernel and structurally identical gathers reuse one
 	 * compiled program instead of poisoning their enclosing scope's signature.</p>
 	 *
-	 * <p>A gather of a single value is evaluated on the host. Both inputs are resolved on the
-	 * first evaluation, and what their evaluables memoize is released with the gather's own.</p>
+	 * <p>A gather of a single value is the same kernel as any other, so it reads the collection
+	 * through the ordering of its shape, and {@link Process#optimize()} decides how its inputs
+	 * are compiled.</p>
 	 *
 	 * @param shape the output shape
 	 * @param collection the collection to read values from
@@ -606,21 +604,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducerComputation c(TraversalPolicy shape,
 											Producer<PackedCollection> collection,
 											Producer<PackedCollection> index) {
-		DefaultTraversableExpressionComputation exp = new DefaultTraversableExpressionComputation("valueAtIndex", shape,
+		return new DefaultTraversableExpressionComputation("valueAtIndex", shape,
 				true,
 				args -> CollectionExpression.create(shape, idx -> args[1].getValueAt(args[2].getValueAt(idx).toInt())),
 				collection, index);
-		if (shape.getTotalSize() == 1 && Countable.isFixedCount(index)) {
-			Producer<PackedCollection> gather = new AdaptProducer<>(() -> values -> {
-				PackedCollection dest = new PackedCollection(1);
-				dest.setFrom(0, (PackedCollection) values[0], (int) ((PackedCollection) values[1]).toDouble(0), 1);
-				return dest;
-			}, collection, index);
-			exp.setShortCircuit(new HardwareEvaluable<>(
-					() -> (Evaluable<PackedCollection>) gather.get(), null, null, false));
-		}
-
-		return exp;
 	}
 
 	/**
