@@ -201,6 +201,9 @@ public abstract class Expression<T> implements
 	/** Sign analysis memoized by {@link #isPossiblyNegative()}, or {@code null}. */
 	private Boolean memoizedPossiblyNegative;
 
+	/** Generated width memoized by {@link #isWide()}, or {@code null}. */
+	private Boolean memoizedWide;
+
 	/**
 	 * Creates a leaf expression with the specified result type and no children.
 	 *
@@ -529,15 +532,6 @@ public abstract class Expression<T> implements
 	public boolean containsLong() { return containsLong; }
 
 	/**
-	 * Checks if this expression or any descendant is the {@link #isKernelIndex() kernel index}.
-	 *
-	 * @return {@code true} if the kernel index appears anywhere in this expression tree
-	 */
-	public boolean containsKernelIndex() {
-		return isKernelIndex() || getChildren().stream().anyMatch(Expression::containsKernelIndex);
-	}
-
-	/**
 	 * Returns the kernel series that describes the repetition pattern of this expression.
 	 *
 	 * <p>The kernel series is used for optimization to identify expressions that
@@ -649,6 +643,21 @@ public abstract class Expression<T> implements
 		return lowerBound(null).orElse(-1) < 0;
 	}
 
+	/** {@inheritDoc} Memoized as the sign is; subclasses override {@link #computeWide()}. */
+	@Override
+	public final boolean isWide() {
+		if (!isBoundsMemoized(null)) return computeWide();
+		if (memoizedWide == null) memoizedWide = computeWide();
+		return memoizedWide;
+	}
+
+	/** Determines {@link #isWide()} from all of the children; override to disregard any that are not operands. */
+	protected boolean computeWide() {
+		if (isFP() || getType() == Boolean.class) return false;
+		if (getChildren().isEmpty()) return isKernelIndex() || isLong();
+		return getChildren().stream().anyMatch(Expression::isWide);
+	}
+
 	/**
 	 * Returns whether the bounds of this expression requested under the given context
 	 * are memoized on this node.
@@ -673,15 +682,6 @@ public abstract class Expression<T> implements
 	private boolean isBoundsMemoized(KernelStructureContext context) {
 		return ScopeSettings.enableBoundsMemoization && context == null && !getChildren().isEmpty();
 	}
-
-	/**
-	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
-	 * so its value is only known at runtime and can be the destination of an assignment.
-	 */
-	public boolean isVariableReference() { return false; }
-
-	/** Returns {@code true} if this expression references {@code variable} as a whole, at no position. */
-	public boolean isReferenceTo(Variable<?, ?> variable) { return false; }
 
 	/**
 	 * Returns {@code true} if any subset of the children of this expression may be combined,

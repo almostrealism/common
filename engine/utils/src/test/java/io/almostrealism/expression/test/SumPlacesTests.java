@@ -45,6 +45,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.HashSet;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests for the way {@link Sum} combines the places of an integer, {@code (x / n) * n} and
@@ -221,6 +222,32 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 		Expression<?> sum = Sum.of(terms);
 		Assert.assertEquals(count, sum.getChildren().size());
 		Assert.assertEquals(expected, new HashSet<>(sum.getChildren()));
+	}
+
+	/**
+	 * Tests that the places of many integers that are themselves sums, whose terms have to be merged
+	 * once they are joined, are all joined without the sum being created again for each of them.
+	 */
+	@Test(timeout = 20000)
+	public void placesOfManySumsAreJoined() {
+		int count = 2048;
+		DefaultIndex i = new DefaultIndex("i", 1000);
+		Expression<?>[] terms = new Expression[2 * count];
+		long scale = 0;
+
+		for (int n = 0; n < count; n++) {
+			Expression<?> integer = i.multiply(3 * n + 1).add(1);
+			terms[n] = integer.divide(3).multiply(3);
+			terms[terms.length - 1 - n] = integer.imod(3);
+			scale += 3 * n + 1;
+		}
+
+		Expression<?> sum = Sum.of(terms);
+		Assert.assertEquals(2, sum.getChildren().size());
+
+		for (int v = 0; v < 8; v++) {
+			Assert.assertEquals(v * scale + count, sum.value(new IndexValues().put(i, v)).longValue());
+		}
 	}
 
 	/**
@@ -694,6 +721,29 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 
 		Assert.assertFalse(new Method<>(Integer.class, "count", k).isWide());
 		Assert.assertTrue(new Method<>(Long.class, "count", j).isWide());
+	}
+
+	/**
+	 * Tests that the width of an expression with operands is determined once, however many of the
+	 * expressions that refer to it ask for it.
+	 */
+	@Test(timeout = 20000)
+	public void widthOfSharedExpressionsIsFoundOnce() {
+		AtomicInteger computed = new AtomicInteger();
+		Expression<Integer> shared = new Minus<>(kernel()) {
+			@Override
+			protected boolean computeWide() {
+				computed.incrementAndGet();
+				return super.computeWide();
+			}
+		};
+
+		for (int i = 0; i < 16; i++) {
+			Assert.assertTrue(Sum.of(shared, new DefaultIndex("i" + i, 16)).isWide());
+			Assert.assertTrue(Product.of(shared, new DefaultIndex("j" + i, 16)).isWide());
+		}
+
+		Assert.assertEquals(1, computed.get());
 	}
 
 	/**

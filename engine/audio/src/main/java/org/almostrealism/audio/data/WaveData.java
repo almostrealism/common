@@ -1203,6 +1203,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	/**
 	 * Generates a spectrogram image from this audio data.
 	 *
+	 * <p>The spectrum is computed by {@link #fft(int, boolean)} when this method is called. Only
+	 * the image is left to the returned producer, which holds the spectrum it reads.</p>
+	 *
 	 * @param channel the audio channel to analyze
 	 * @param pooling if true, reduces resolution for faster processing
 	 * @return a producer of shape (bins, timeSlices, 3) containing RGB data
@@ -1214,14 +1217,12 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		int bins = spectrum.getShape().length(1);
 
 		// Brightness is log(1 + x) / log(1 + max), and silence is black
-		// The spectrum is flattened, since max reduces each traversed item separately
-		CollectionProducer peak = c(1.0).add(cp(spectrum).reshape(timeSlices * bins).max()).log();
-		CollectionProducer scale = greaterThan(peak, c(0.0), c(1.0).divide(peak), c(0.0));
-		CollectionProducer brightness = c(1.0).add(cp(spectrum).reshape(timeSlices, bins)).log().multiply(scale);
+		CollectionProducer level = c(1.0).add(cp(spectrum).reshape(timeSlices, bins)).log();
+		CollectionProducer brightness = scaleToPeak(level, 0.0, 1.0);
 
 		// One row for each bin, the lowest frequency last
-		CollectionProducer gray = reverse(0, brightness.transpose()).reshape(bins * timeSlices, 1);
-		return gray.traverse(1).repeat(3).reshape(bins, timeSlices, 3);
+		CollectionProducer gray = reverse(0, brightness.transpose()).reshape(bins, timeSlices, 1);
+		return gray.repeat(2, 3).reshape(bins, timeSlices, 3);
 	}
 
 	@Override

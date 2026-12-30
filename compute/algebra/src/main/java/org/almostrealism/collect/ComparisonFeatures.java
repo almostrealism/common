@@ -122,13 +122,12 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	 * quotient is computed and discarded instead of dividing by zero on the host.</p>
 	 *
 	 * <p>The peak is a whole-collection reduction read by every element of the
-	 * result. Evaluate the returned producer through the optimizing path
-	 * ({@link io.almostrealism.relation.Producer#evaluate(Object...)}, or
-	 * {@link io.almostrealism.compute.Process#optimized(java.util.function.Supplier)}
-	 * followed by {@code into(destination)} to write in place) so the optimizer can
-	 * isolate the reduction. Calling {@code into} on the producer itself skips
-	 * optimization, inlines the reduction at every element, and fails to compile once
-	 * the collection is long enough.</p>
+	 * result. Evaluate the returned producer with
+	 * {@link io.almostrealism.relation.Producer#evaluate(Object...)}, or write it in
+	 * place with {@link io.almostrealism.relation.Producer#into(Object)}: both optimize
+	 * it first, so the optimizer can isolate the reduction. Compiling it with
+	 * {@code get()} does not, which inlines the reduction at every element and fails
+	 * to compile once the collection is long enough.</p>
 	 *
 	 * @param input     the collection to scale
 	 * @param threshold the peak magnitude that must be exceeded for scaling to apply

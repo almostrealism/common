@@ -254,7 +254,8 @@ public class ScopeSettings {
 
 	/**
 	 * When {@code true}, the context-free {@link Expression#upperBound(KernelStructureContext) bounds}
-	 * and {@link Expression#isPossiblyNegative() sign} of a composite {@link Expression} are memoized
+	 * and {@link Expression#isPossiblyNegative() sign} of a composite {@link Expression}, and whether
+	 * it is {@link Expression#isWide() wide} in generated code, are memoized
 	 * on the node, so bounds analysis of an expression whose sub-expressions are shared visits each
 	 * node once rather than once per path. Unlike {@link #enableValueMemoization}, the memo is a field
 	 * of the node itself, so a hit costs a single read. Controlled by

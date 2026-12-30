@@ -29,10 +29,12 @@ import io.almostrealism.sequence.KernelSeries;
 import io.almostrealism.kernel.KernelStructureContext;
 import org.almostrealism.io.Console;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,8 +42,12 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Queue;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * An addition expression that computes the sum of two or more sub-expressions.
@@ -633,9 +639,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			List<Expression<?>> combinedOperands = new ArrayList<>();
 
 			for (int i = 0; i < maxCoefficientExtractionWidth && !operands.isEmpty(); i++) {
-				List<Expression<?>> group = new ArrayList<>(operands);
-				combinedOperands.add(combineLikeTerms(operands));
-				group.removeAll(operands);
+				List<Expression<?>> group = removeLikeTerms(operands);
+				combinedOperands.add(combineLikeTerms(group));
 				groups.add(group);
 			}
 
@@ -658,23 +663,26 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 	/**
 	 * Removes the first of the given terms, and every other term that differs from it only by a
-	 * constant coefficient (see {@link Term#of(Expression)}), and returns their sum as one term.
+	 * constant coefficient (see {@link Term#of(Expression)}).
 	 *
 	 * @param terms the terms of a sum, not empty, from which the like terms are removed
-	 * @return the first term with the coefficients of all its like terms added together
+	 * @return the terms that were removed, in their order
 	 */
-	private static Expression<?> combineLikeTerms(List<Expression<?>> terms) {
+	private static List<Expression<?>> removeLikeTerms(List<Expression<?>> terms) {
 		Term first = Term.of(terms.get(0));
-		List<Term> like = new ArrayList<>();
+		List<Expression<?>> like = new ArrayList<>();
+		terms.removeIf(e -> first.isLike(Term.of(e)) && like.add(e));
+		return like;
+	}
 
-		terms.removeIf(e -> {
-			Term term = Term.of(e);
-			if (!first.isLike(term)) return false;
-			like.add(term);
-			return true;
-		});
-
-		return first.combine(like);
+	/**
+	 * Returns the sum of like terms as one term.
+	 *
+	 * @param like terms that differ only by a constant coefficient, not empty
+	 * @return the first term with the coefficients of all of them added together
+	 */
+	private static Expression<?> combineLikeTerms(List<Expression<?>> like) {
+		return Term.of(like.get(0)).combine(like.stream().map(Term::of).collect(Collectors.toList()));
 	}
 
 	/**
@@ -722,8 +730,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * give the integer itself, while higher places alone have to be divided again.
 	 *
 	 * <p>Joined places that are a constant, a sum or a like term of another have to be merged with
-	 * the other terms before anything more is joined. The terms are then returned as they are, for
-	 * {@link #create(Expression[])} to merge and join the rest.</p>
+	 * the other terms before places that may depend on them are joined. The
+	 * {@link #joinSeparatePairs(List, List, Queue) separate pairs} are still joined, and the terms
+	 * are then returned for {@link #create(Expression[])} to merge and join the rest.</p>
 	 *
 	 * <p>Terms are joined only if the sum is still {@link #isWidthKept(List, List) as wide} with
 	 * the result in their place, which {@code x % n} for {@code x} does not guarantee.</p>
@@ -742,7 +751,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		List<Expression<?>> result = terms;
 		List<Places> places = new ArrayList<>();
 		terms.forEach(e -> places.add(Places.of(e)));
-		List<Places[]> pairs = completedPairs(places);
+		Queue<Places[]> pairs = completedPairs(places);
+
+		// These still hold what is replaced, so what they contain is confirmed among the terms
+		Set<Expression<?>> unscaled = new HashSet<>();
+		Set<Expression<?>> dividends = new HashSet<>();
+		Set<Expression<?>> complements = new HashSet<>();
+		terms.forEach(e -> unscaled.add(Term.of(e).expression));
+		places.stream().filter(Objects::nonNull).forEach(p -> {
+			dividends.add(p.dividend);
+			complements.add(p.complement());
+		});
 
 		while (true) {
 			int[] pair = firstJoined(result, places, pairs);
@@ -758,37 +777,91 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			// Only distinct terms that are not sums can be searched again as they are
 			int position = Math.min(pair[0], pair[1]);
 			Expression<?> joined = result.get(position);
-			if (result.size() < 3 || joined instanceof Sum || joined.doubleValue().isPresent()) return result;
+			if (result.size() < 3 || joined instanceof Sum || joined.doubleValue().isPresent()) {
+				return joinSeparatePairs(result, places, pairs);
+			}
 
 			Term term = Term.of(joined);
-			if (result.stream().anyMatch(e -> e != joined && term.isLike(Term.of(e)))) return result;
+			if (!unscaled.add(term.expression) &&
+					result.stream().anyMatch(e -> e != joined && term.isLike(Term.of(e)))) {
+				return joinSeparatePairs(result, places, pairs);
+			}
 
 			// The other pairs are still those of the terms unless the joined places form another
 			Places added = places.get(position);
-			if (places.stream().anyMatch(p -> p != null && (p.isCompletedBy(added) || added.isCompletedBy(p)))) {
+			Expression<?> complement = added.complement();
+			if ((complements.contains(added.dividend) || dividends.contains(complement)) &&
+					places.stream().anyMatch(p -> p != null && (p.isCompletedBy(added) || added.isCompletedBy(p)))) {
 				pairs = completedPairs(places);
 			}
+
+			dividends.add(added.dividend);
+			complements.add(complement);
 		}
 	}
 
 	/**
-	 * Returns the first of the given pairs that {@link Places#join(Places) joins} and keeps the
-	 * width of the sum, passing over a pair of which either has already been joined.
+	 * Joins every pair of higher places and units of which neither is in another of the pairs.
+	 * The order they are joined in makes no difference, so a sum of the places of many integers
+	 * does not have to be created again for each of them.
+	 *
+	 * @param terms  the terms of the sum, which are not changed
+	 * @param places the places each term holds, which become those of the returned terms
+	 * @param pairs  the pairs of places
+	 * @return the terms of the sum with one in place of each pair that was joined
+	 */
+	private static List<Expression<?>> joinSeparatePairs(List<Expression<?>> terms, List<Places> places,
+														 Queue<Places[]> pairs) {
+		Map<Places, Long> uses = pairs.stream().flatMap(Stream::of)
+				.collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+
+		List<Expression<?>> result = terms;
+		for (Places[] candidate : pairs) {
+			if (!candidate[1].isUnits() || uses.get(candidate[0]) > 1 || uses.get(candidate[1]) > 1) continue;
+
+			int[] pair = joinedPositions(result, places, candidate);
+			if (pair != null) result = replacePair(result, places, pair);
+		}
+
+		return result;
+	}
+
+	/**
+	 * Returns the positions of the first of the given pairs that {@link #joinedPositions joins}.
+	 * A pair that does not join never will, since joining others only takes terms away, so those
+	 * passed over are removed and not considered again.
 	 *
 	 * @param terms  the terms of the sum
 	 * @param places the places each term holds, or {@code null} for a term that holds none
-	 * @param pairs  the pairs of places, in the order they are preferred in
+	 * @param pairs  the pairs of places, in the order they are preferred in, from which those
+	 *               passed over are removed
 	 * @return the position of the higher places, followed by the position of those that join them,
 	 *         or {@code null} if no pair joins
 	 */
-	private static int[] firstJoined(List<Expression<?>> terms, List<Places> places, List<Places[]> pairs) {
-		for (Places[] candidate : pairs) {
-			int[] pair = { places.indexOf(candidate[0]), places.indexOf(candidate[1]) };
-			if (pair[0] < 0 || pair[1] < 0 || candidate[0].join(candidate[1]) == null) continue;
-			if (isWidthKept(terms, replacePair(terms, new ArrayList<>(places), pair))) return pair;
+	private static int[] firstJoined(List<Expression<?>> terms, List<Places> places, Queue<Places[]> pairs) {
+		while (!pairs.isEmpty()) {
+			int[] pair = joinedPositions(terms, places, pairs.peek());
+			if (pair != null) return pair;
+			pairs.remove();
 		}
 
 		return null;
+	}
+
+	/**
+	 * Returns the positions of a pair of places if they {@link Places#join(Places) join} and the
+	 * sum keeps its width.
+	 *
+	 * @param terms     the terms of the sum
+	 * @param places    the places each term holds, or {@code null} for a term that holds none
+	 * @param candidate the higher places, followed by those that may join them
+	 * @return the positions of the pair, or {@code null} if it does not join or either of the
+	 *         places has already been joined
+	 */
+	private static int[] joinedPositions(List<Expression<?>> terms, List<Places> places, Places[] candidate) {
+		int[] pair = { places.indexOf(candidate[0]), places.indexOf(candidate[1]) };
+		if (pair[0] < 0 || pair[1] < 0 || candidate[0].join(candidate[1]) == null) return null;
+		return isWidthKept(terms, replacePair(terms, new ArrayList<>(places), pair)) ? pair : null;
 	}
 
 	/**
@@ -801,7 +874,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * @param places the places each term of a sum holds, or {@code null} for a term that holds none
 	 * @return the pairs, each of the higher places followed by those that may join them
 	 */
-	private static List<Places[]> completedPairs(List<Places> places) {
+	private static Queue<Places[]> completedPairs(List<Places> places) {
 		Map<Expression<?>, List<Integer>> positions = new HashMap<>();
 		for (int i = 0; i < places.size(); i++) {
 			if (places.get(i) == null) continue;
@@ -825,7 +898,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				.thenComparingInt(pair -> pair[0]));
 
 		return pairs.stream().map(pair -> new Places[] { places.get(pair[0]), places.get(pair[1]) })
-				.collect(Collectors.toList());
+				.collect(Collectors.toCollection(ArrayDeque::new));
 	}
 
 	/**
@@ -863,6 +936,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 *         places are completed
 	 */
 	private static List<Expression<?>> completeWithTerms(List<Expression<?>> terms, List<Places> places) {
+		Set<Expression<?>> present = new HashSet<>(terms);
+
 		for (int i = 0; i < places.size(); i++) {
 			if (places.get(i) == null) continue;
 
@@ -870,10 +945,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			Expression<?> complement = above == null ? places.get(i).complement() : above.result();
 			if (complement == null) continue;
 
+			List<Expression<?>> parts = complement instanceof Sum ? complement.getChildren() : List.of(complement);
+			if (!present.containsAll(parts)) continue;
+
 			// The place is held open while the others are removed, so the result takes its position
 			List<Expression<?>> others = new ArrayList<>(terms);
 			others.set(i, null);
-			List<Expression<?>> parts = complement instanceof Sum ? complement.getChildren() : List.of(complement);
 			if (!parts.stream().allMatch(others::remove)) continue;
 
 			Expression<?> completed = above == null ? places.get(i).completed().result() : above.dividend;

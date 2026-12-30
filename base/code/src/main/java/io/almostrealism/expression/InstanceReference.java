@@ -90,7 +90,7 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 
 	/** {@inheritDoc} An element is as wide as its type, whatever its position is computed in. */
 	@Override
-	public boolean isWide() { return isLong(); }
+	protected boolean computeWide() { return isLong(); }
 
 	@Override
 	public boolean isVariableReference() { return true; }

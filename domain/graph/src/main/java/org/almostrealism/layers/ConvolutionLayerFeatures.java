@@ -352,8 +352,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 				.reshape(batchSize, outputChannels, outLength);
 
 		if (bias != null) {
-			result = result.add(cp(bias.reshape(outputChannels)).repeat(batchSize)
-					.traverse(2).repeat(outLength));
+			result = result.add(broadcast(shape(result), 1,
+					cp(bias.reshape(outputChannels)).repeat(batchSize)));
 		}
 
 		return result.traverseEach();
@@ -538,7 +538,6 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			return tapShape.index(position);
 		};
 
-		int volume = outputShape.getTotalSize() / (batch * outChannels);
 		return input -> {
 			CollectionProducer windows = pad(windowShape, c(input).reshape(inputShape), windowPadding);
 			CollectionProducer weights = pad(tapShape, cp(filters), new int[axes + 2]);
@@ -548,9 +547,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 					windowShape, tapShape, inputIndexer, weightIndexer, windows, weights));
 
 			if (biases != null) {
-				result = result.reshape(batch, outChannels, volume)
-						.add(cp(biases.reshape(outChannels)).repeat(batch).traverse(2).repeat(volume))
-						.reshape(outputShape);
+				result = result.reshape(outputShape).add(broadcast(outputShape, 1,
+						cp(biases.reshape(outChannels)).repeat(batch)));
 			}
 
 			return result.traverseEach();

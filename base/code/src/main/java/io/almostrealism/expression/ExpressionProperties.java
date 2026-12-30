@@ -17,6 +17,7 @@
 
 package io.almostrealism.expression;
 
+import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexValues;
@@ -109,25 +110,39 @@ public interface ExpressionProperties<T> {
 	public default boolean isKernelIndex() { return false; }
 
 	/**
+	 * Checks if this expression or any descendant is the {@link #isKernelIndex() kernel index}.
+	 *
+	 * @return {@code true} if the kernel index appears anywhere in this expression tree
+	 */
+	public default boolean containsKernelIndex() {
+		return isKernelIndex() || self().getChildren().stream().anyMatch(Expression::containsKernelIndex);
+	}
+
+	/**
 	 * Checks if generated code evaluates this expression in 64-bit integer arithmetic, which its
 	 * {@link Expression#getType() type} does not tell: the {@link #isKernelIndex() kernel index} is
 	 * typed {@link Integer} but is a 64-bit integer in every generated language, and so is every
 	 * operation on it, while a {@link LongConstant} that fits in 32 bits is written as a 32-bit
 	 * literal.
 	 *
-	 * <p>An operation is as wide as the widest of its operands. An expression with a child that is
-	 * not an operand of the result (the condition of a {@link Conditional}, the operand of a
-	 * {@link Cast} or the position of an {@link InstanceReference}) overrides this to disregard
-	 * that child. This makes it narrower than {@link Expression#containsKernelIndex()}, which
-	 * reports the kernel index anywhere within the expression.</p>
+	 * <p>An operation is as wide as the widest of its operands. A child that is not an operand of
+	 * the result (the condition of a {@link Conditional}, the operand of a {@link Cast} or the
+	 * position of an {@link InstanceReference}) is disregarded. This makes it narrower than
+	 * {@link #containsKernelIndex()}, which reports the kernel index anywhere within the
+	 * expression.</p>
 	 *
 	 * @return {@code true} if the result is a 64-bit integer in generated code
 	 */
-	public default boolean isWide() {
-		if (isFP() || self().getType() == Boolean.class) return false;
-		if (self().getChildren().isEmpty()) return isKernelIndex() || isLong();
-		return self().getChildren().stream().anyMatch(Expression::isWide);
-	}
+	boolean isWide();
+
+	/**
+	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
+	 * so its value is only known at runtime and can be the destination of an assignment.
+	 */
+	public default boolean isVariableReference() { return false; }
+
+	/** Returns {@code true} if this expression references {@code variable} as a whole, at no position. */
+	public default boolean isReferenceTo(Variable<?, ?> variable) { return false; }
 
 	/**
 	 * Checks if this expression consists of exactly one index reference.

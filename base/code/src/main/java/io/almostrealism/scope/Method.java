@@ -234,7 +234,7 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 
 	/** {@inheritDoc} A call is as wide as its return type, whatever its arguments are. */
 	@Override
-	public boolean isWide() { return isLong(); }
+	protected boolean computeWide() { return isLong(); }
 
 	/**
 	 * {@inheritDoc}

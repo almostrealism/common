@@ -95,7 +95,7 @@ public class Cast<T> extends UnaryExpression<T> {
 
 	/** {@inheritDoc} The result is as wide as the type cast to, whatever the operand is. */
 	@Override
-	public boolean isWide() { return isLong(); }
+	protected boolean computeWide() { return isLong(); }
 
 	/**
 	 * Returns the cast operator string for the target language.

@@ -80,7 +80,7 @@ public class LongConstant extends Constant<Long> {
 
 	/** {@inheritDoc} A value that fits in 32 bits is written as a 32-bit literal. */
 	@Override
-	public boolean isWide() { return value != (int) value; }
+	protected boolean computeWide() { return value != (int) value; }
 
 	@Override
 	public OptionalLong longValue() { return OptionalLong.of(value); }

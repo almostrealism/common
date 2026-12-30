@@ -745,7 +745,30 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	@Test(timeout = 120000)
 	public void spectrogramIsNormalizedLogMagnitude() {
 		WaveData audio = new WaveData(new PackedCollection(3 * WaveData.FFT_BINS).randnFill(), TEST_SAMPLE_RATE);
-		PackedCollection spectrum = audio.fft(0, false);
+		assertSpectrogram(audio, false);
+		audio.destroy();
+	}
+
+	/**
+	 * Tests the pooled spectrogram, which is the one written for a rendered clip, of thirty
+	 * seconds of audio.
+	 */
+	@Test(timeout = 240000)
+	public void pooledSpectrogramOfLongClip() {
+		WaveData audio = new WaveData(new PackedCollection(30 * TEST_SAMPLE_RATE).randnFill(), TEST_SAMPLE_RATE);
+		assertSpectrogram(audio, true);
+		audio.destroy();
+	}
+
+	/**
+	 * Asserts that the spectrogram of the first channel has the value computed from its
+	 * {@link WaveData#fft(int, boolean) spectrum} at every pixel.
+	 *
+	 * @param audio   the audio, which is not silent
+	 * @param pooling whether the spectrum is pooled
+	 */
+	private void assertSpectrogram(WaveData audio, boolean pooling) {
+		PackedCollection spectrum = audio.fft(0, pooling);
 		int slices = spectrum.getShape().length(0);
 		int bins = spectrum.getShape().length(1);
 		double[] magnitude = spectrum.toArray();
@@ -754,10 +777,13 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		for (double m : magnitude) peak = Math.max(peak, m);
 		Assert.assertTrue(peak > 0.0);
 
-		PackedCollection image = audio.spectrogram(0, false).evaluate();
+		PackedCollection image = audio.spectrogram(0, pooling).evaluate();
 		Assert.assertArrayEquals(new int[] { bins, slices, 3 }, image.getShape().extent());
 
 		double[] pixels = image.toArray();
+		spectrum.destroy();
+		image.destroy();
+
 		for (int b = 0; b < bins; b++) {
 			for (int t = 0; t < slices; t++) {
 				double expected = Math.log1p(magnitude[t * bins + b]) / Math.log1p(peak);
