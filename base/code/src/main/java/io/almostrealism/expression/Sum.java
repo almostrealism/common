@@ -440,6 +440,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A sum is wide when it adds floating-point values and has more than {@code maxTerms}
+	 * terms.</p>
+	 */
+	@Override
+	public boolean isWideSum(int maxTerms) {
+		return isFP() && getChildren().size() > maxTerms;
+	}
+
+	/**
 	 * Creates and post-processes a sum expression.
 	 *
 	 * @param values the operand expressions to add together

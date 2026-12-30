@@ -286,6 +286,40 @@ class CollectEndToEndTests(unittest.TestCase):
             _FakeClient(runs, attempt_jobs, logs), window_days=None)
         self.assertEqual(flakes, [])
 
+    def test_a_caller_named_workflow_is_read_when_named(self):
+        """A repository whose CI workflow has another display name names it, and
+        its retried runs are then read exactly as "Build and Test" runs are."""
+        runs = [_run(410, attempt=2, name="Analysis")]
+        attempt_jobs = {
+            (410, 1): [_job(4101, "test-mac", "failure")],
+            (410, 2): [_job(4102, "test-mac", "success")],
+        }
+        logs = {4101: _surefire_line("org.example.FooTest.a")}
+        flakes = collect_observed_flakes.collect(
+            _FakeClient(runs, attempt_jobs, logs), workflow_name="Analysis",
+            window_days=None)
+        self.assertEqual([f["test"] for f in flakes], ["org.example.FooTest#a"])
+
+    def test_main_reads_the_workflow_name_from_the_environment(self):
+        """qa-round.yaml passes its ci-workflow-name input as CI_WORKFLOW_NAME;
+        unset or empty keeps "Build and Test"."""
+        for env_value, expected in (("Analysis", "Analysis"),
+                                    ("", "Build and Test"),
+                                    (None, "Build and Test")):
+            with self.subTest(env_value=env_value):
+                env = {"GITHUB_TOKEN": "t"}
+                if env_value is not None:
+                    env["CI_WORKFLOW_NAME"] = env_value
+                with unittest.mock.patch.dict(os.environ, env, clear=False), \
+                        unittest.mock.patch.object(collect_observed_flakes, "GitHubClient"), \
+                        unittest.mock.patch.object(collect_observed_flakes, "collect",
+                                                   return_value=[]) as collect:
+                    if env_value is None:
+                        os.environ.pop("CI_WORKFLOW_NAME", None)
+                    with unittest.mock.patch("sys.stdout"):
+                        self.assertEqual(0, collect_observed_flakes.main(["--repo", "o/r"]))
+                self.assertEqual(expected, collect.call_args.kwargs["workflow_name"])
+
     def test_an_empty_window_produces_an_empty_list_without_error(self):
         flakes = collect_observed_flakes.collect(
             _FakeClient([], {}, {}), window_days=14)

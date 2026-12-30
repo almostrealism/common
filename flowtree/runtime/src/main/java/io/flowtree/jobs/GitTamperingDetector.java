@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.git.GitOperations;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
@@ -137,7 +138,7 @@ class GitTamperingDetector implements ConsoleFeatures {
     /**
      * Inspects the repository for unauthorized mutations made during the agent session.
      *
-     * <p>Three checks are performed in sequence:
+     * <p>Four checks are performed in sequence:
      * <ol>
      *   <li><b>Branch switch</b> — the currently active branch must equal
      *       {@link #targetBranch}.</li>
@@ -146,6 +147,10 @@ class GitTamperingDetector implements ConsoleFeatures {
      *       {@code origin/<targetBranch>} are counted. When the remote ref
      *       does not exist, the count is taken from
      *       {@code preWorkHeadHash..HEAD}.</li>
+     *   <li><b>Discarded commits</b> — HEAD must still contain
+     *       {@link #preWorkHeadHash}. Resetting it away would undo what the
+     *       harness prepared, such as the synchronization with the base
+     *       branch, and leave the branch behind its base.</li>
      *   <li><b>New local branches</b> — any branch name not present in the
      *       pre-work snapshot is recorded. This check only contributes to a
      *       violation when combined with at least one of the checks above.</li>
@@ -175,8 +180,8 @@ class GitTamperingDetector implements ConsoleFeatures {
         // Fetch first so origin/<targetBranch> is up to date; exclude it so
         // pre-existing remote history is not flagged — only local-only commits count.
         job.executeGit("fetch", "origin", "--quiet");
-        boolean remoteRefExists = job.executeGit("show-ref", "--verify", "--quiet",
-                "refs/remotes/origin/" + targetBranch) == 0;
+        GitOperations git = job.gitOperations(job.getWorkingDirectory());
+        boolean remoteRefExists = git.refExists("refs/remotes/origin/" + targetBranch);
 
         String newCommits;
         if (remoteRefExists) {
@@ -208,7 +213,13 @@ class GitTamperingDetector implements ConsoleFeatures {
             }
         }
 
-        // Check 3: Were new local branches created?
+        // Check 3: Was anything the harness prepared discarded?
+        if (!git.isAncestor(preWorkHeadHash, "HEAD")) {
+            violations.append("HEAD no longer contains the pre-work commit ")
+                    .append(preWorkHeadHash).append(". ");
+        }
+
+        // Check 4: Were new local branches created?
         // Only flag this when combined with other violations — extra local branches
         // alone may be harmless artifacts from prior jobs.
         String branchOutput = job.executeGitWithOutput("branch", "--list", "--format=%(refname:short)");

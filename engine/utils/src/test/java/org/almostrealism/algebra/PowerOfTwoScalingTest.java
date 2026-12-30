@@ -16,6 +16,7 @@
 
 package org.almostrealism.algebra;
 
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Exponent;
@@ -30,6 +31,7 @@ import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.scope.ExpressionCache;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.test.BackendTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -44,8 +46,11 @@ import java.io.IOException;
  * unit in the last place. Scales that must be exact powers of two, such as the shared exponents of
  * block floating-point formats, are corrupted by that. A constant base of two is therefore
  * rendered through {@link PowerOfTwo}, which is exact for every integer exponent.</p>
+ *
+ * <p>A kernel over few elements is not sent to an accelerator unless one is required, so the
+ * tests with few elements evaluate on each of the {@link #backends()}.</p>
  */
-public class PowerOfTwoScalingTest extends TestSuiteBase {
+public class PowerOfTwoScalingTest extends TestSuiteBase implements BackendTestFeatures {
 
 	/** The smallest exponent whose power of two is a normal single-precision value. */
 	private static final int MIN_EXPONENT = -126;
@@ -108,13 +113,15 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 		PackedCollection mantissas = integers(0, count).divide(c(64.0)).add(c(1.0)).evaluate();
 		PackedCollection exponents = integers(0, count).subtract(c(count / 2.0)).evaluate();
 
-		PackedCollection result = cp(mantissas).multiply(pow(c(2.0), cp(exponents))).evaluate();
-		double[] values = result.toArray(0, count);
+		for (ComputeRequirement backend : backends()) {
+			double[] values = evaluate(cp(mantissas).multiply(pow(c(2.0), cp(exponents))), backend)
+					.toArray(0, count);
 
-		for (int i = 0; i < count; i++) {
-			double mantissa = 1.0 + i / 64.0;
-			int e = i - count / 2;
-			Assert.assertEquals("scale " + i, Math.scalb(mantissa, e), values[i], 0.0);
+			for (int i = 0; i < count; i++) {
+				double mantissa = 1.0 + i / 64.0;
+				int e = i - count / 2;
+				Assert.assertEquals(backend + " scale " + i, Math.scalb(mantissa, e), values[i], 0.0);
+			}
 		}
 	}
 
@@ -127,16 +134,18 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 		double[] input = { 0.5, -0.5, 3.25, -7.75, 200.0, -200.0 };
 		PackedCollection exponents = pack(0.5, -0.5, 3.25, -7.75, 200.0, -200.0);
 
-		double[] values = pow(c(2.0), cp(exponents)).evaluate().toArray(0, input.length);
+		for (ComputeRequirement backend : backends()) {
+			double[] values = evaluate(pow(c(2.0), cp(exponents)), backend).toArray(0, input.length);
 
-		for (int i = 0; i < 4; i++) {
-			double expected = Math.pow(2.0, input[i]);
-			Assert.assertEquals("2^" + input[i], expected, values[i], expected * 1e-6);
+			for (int i = 0; i < 4; i++) {
+				double expected = Math.pow(2.0, input[i]);
+				Assert.assertEquals(backend + " 2^" + input[i], expected, values[i], expected * 1e-6);
+			}
+
+			Assert.assertTrue(backend + " 2^200 overflows: " + values[4],
+					Double.isInfinite(values[4]) || values[4] == Math.pow(2.0, 200));
+			Assert.assertEquals(backend + " 2^-200 underflows", Math.pow(2.0, -200), values[5], 1e-45);
 		}
-
-		Assert.assertTrue("2^200 overflows: " + values[4],
-				Double.isInfinite(values[4]) || values[4] == Math.pow(2.0, 200));
-		Assert.assertEquals("2^-200 underflows", Math.pow(2.0, -200), values[5], 1e-45);
 	}
 
 	/**
@@ -146,11 +155,14 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void nonFiniteExponents() {
 		PackedCollection exponents = pack(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY);
-		double[] values = pow(c(2.0), cp(exponents)).evaluate().toArray(0, 3);
 
-		Assert.assertTrue("2^NaN: " + values[0], Double.isNaN(values[0]));
-		Assert.assertEquals("2^inf", Double.POSITIVE_INFINITY, values[1], 0.0);
-		Assert.assertEquals("2^-inf", 0.0, values[2], 0.0);
+		for (ComputeRequirement backend : backends()) {
+			double[] values = evaluate(pow(c(2.0), cp(exponents)), backend).toArray(0, 3);
+
+			Assert.assertTrue(backend + " 2^NaN: " + values[0], Double.isNaN(values[0]));
+			Assert.assertEquals(backend + " 2^inf", Double.POSITIVE_INFINITY, values[1], 0.0);
+			Assert.assertEquals(backend + " 2^-inf", 0.0, values[2], 0.0);
+		}
 	}
 
 	/**
@@ -207,13 +219,15 @@ public class PowerOfTwoScalingTest extends TestSuiteBase {
 		int count = 60;
 		PackedCollection exponents = integers(0, count).subtract(c(count / 2.0)).evaluate();
 
-		double[] halves = pow(c(0.5), cp(exponents)).evaluate().toArray(0, count);
-		double[] fours = pow(c(4.0), cp(exponents)).evaluate().toArray(0, count);
+		for (ComputeRequirement backend : backends()) {
+			double[] halves = evaluate(pow(c(0.5), cp(exponents)), backend).toArray(0, count);
+			double[] fours = evaluate(pow(c(4.0), cp(exponents)), backend).toArray(0, count);
 
-		for (int i = 0; i < count; i++) {
-			int e = i - count / 2;
-			Assert.assertEquals("0.5^" + e, Math.scalb(1.0, -e), halves[i], 0.0);
-			Assert.assertEquals("4^" + e, Math.scalb(1.0, 2 * e), fours[i], 0.0);
+			for (int i = 0; i < count; i++) {
+				int e = i - count / 2;
+				Assert.assertEquals(backend + " 0.5^" + e, Math.scalb(1.0, -e), halves[i], 0.0);
+				Assert.assertEquals(backend + " 4^" + e, Math.scalb(1.0, 2 * e), fours[i], 0.0);
+			}
 		}
 	}
 

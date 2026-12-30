@@ -263,7 +263,7 @@ public class Repeated<T> extends Scope<T> {
 
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
@@ -501,15 +501,9 @@ public class Repeated<T> extends Scope<T> {
 		// The result stands in for this loop; see the method documentation for what moves. It is
 		// a plain Scope wrapper, not a Repeated — generate() would reproduce this loop's own type
 		// and render a for-loop with the null condition and interval this wrapper does not carry.
-		Scope<T> result = new Scope<>(getName(), getMetadata());
-		copyConfigurationTo(result);
-		result.getParameters().addAll(getParameters());
-		result.getRequiredScopes().addAll(getRequiredScopes());
+		Scope<T> result = createStandIn(loop);
 		result.getStatements().addAll(getStatements());
-		result.getMetrics().addAll(getMetrics());
-		loop.getRequiredScopes().clear();
 		loop.getStatements().clear();
-		loop.getMetrics().clear();
 
 		// Seed the accumulators before the loop and store them back after it closes.
 		Scope<T> stores = new Scope<>(getName() + "_stores");
@@ -908,6 +902,17 @@ public class Repeated<T> extends Scope<T> {
 	public void appendAssignedNames(Set<String> names, Predicate<Statement<?>> included) {
 		if (index != null && index.getName() != null) names.add(index.getName());
 		super.appendAssignedNames(names, included);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop also replaces the value of its {@link #getIndex() index} on every iteration.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		if (index != null && index.getName() != null) names.add(index.getName());
+		super.appendReplacedNames(names);
 	}
 
 	/**

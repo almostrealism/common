@@ -51,6 +51,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Method;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexChild;
@@ -264,6 +265,71 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 	}
 
 	/**
+	 * Three expressions are a progression when they differ only in integer constants that advance
+	 * evenly, and the member of a progression at a position advances each such constant by the
+	 * position times its step while keeping everything else.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatAdvanceEvenlyAreAProgression() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+
+		Assert.assertTrue(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8).multiply(scale)));
+		Assert.assertTrue(element(a, 4).isProgression(element(a, 4), element(a, 4)));
+		Assert.assertFalse(element(a, 2).isProgression(element(a, 5), element(a, 9)));
+		Assert.assertFalse(element(a, 2).isProgression(element(b, 5), element(a, 8)));
+		Assert.assertFalse(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8)));
+		Assert.assertFalse(new StaticReference<>(Double.class, "x")
+				.isProgression(new StaticReference<>(Double.class, "y"), new StaticReference<>(Double.class, "z")));
+
+		DefaultIndex position = new DefaultIndex("k", 10);
+		Expression<?> member = element(a, 2).multiply(scale)
+				.progressionMember(element(a, 5).multiply(scale), position);
+		Assert.assertTrue(member.getChildren().contains(scale));
+
+		InstanceReference<?, ?> reference = (InstanceReference<?, ?>) member.getChildren().stream()
+				.filter(InstanceReference.class::isInstance).findFirst().orElseThrow();
+		Assert.assertTrue(reference.containsReference(a));
+		Assert.assertTrue(reference.getIndex().containsIndex(position));
+		Assert.assertEquals(new ArithmeticIndexSequence(2, 3, 1, 10, 10).getExpression(position, true),
+				e(2).progressionMember(e(5), position));
+
+		Assert.assertSame(scale, scale.progressionMember(scale, position));
+	}
+
+	/**
+	 * Expressions that cannot begin a progression have no member at a position: asking for one is
+	 * refused rather than answered with an expression that drops or misplaces part of either.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatCannotBeginAProgressionHaveNoMember() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+		DefaultIndex position = new DefaultIndex("k", 10);
+
+		assertNoMember(element(a, 2), element(b, 5), position);
+		assertNoMember(new StaticReference<>(Double.class, "x"),
+				new StaticReference<>(Double.class, "y"), position);
+		assertNoMember(element(a, 2).multiply(scale), element(a, 5), position);
+		assertNoMember(e(2), e(5), new DefaultIndex("u"));
+	}
+
+	/**
+	 * Asserts that {@code next} cannot follow {@code first} in a progression over {@code position}.
+	 *
+	 * @param first    the member at position zero
+	 * @param next     the member at position one
+	 * @param position the position of a member
+	 */
+	private void assertNoMember(Expression<?> first, Expression<?> next, DefaultIndex position) {
+		Assert.assertThrows(IllegalArgumentException.class, () -> first.progressionMember(next, position));
+	}
+
+	/**
 	 * The offset of an array is a typed {@link OffsetValue} naming that array, not a bare
 	 * reference to a name: it renders as the {@code <name>Offset} parameter of generated code,
 	 * depends on its array, is never negative, and cannot be assigned.
@@ -333,6 +399,25 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		DefaultIndex i = new DefaultIndex("i", 8);
 		Assert.assertEquals(e(2).eq(i), new InstanceReference<>(a, e(2), null)
 				.matches(new InstanceReference<>(a, i, null)));
+	}
+
+	/**
+	 * An element reference whose position is substituted is the reference to the element at the
+	 * new position: it equals and matches that reference, and no longer matches the reference to
+	 * the element it was made from.
+	 */
+	@Test(timeout = 30000)
+	public void substitutedPositionReferencesTheNewElement() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		DefaultIndex i = new DefaultIndex("i", 8);
+
+		Expression<?> substituted = a.reference(i).withIndex(i, 3);
+		Assert.assertEquals(a.reference(e(3)), substituted);
+		Assert.assertEquals(Optional.of(true), substituted.matches(a.reference(e(3))).booleanValue());
+
+		Expression<?> moved = a.reference(e(2)).generate(List.of(e(3)));
+		Assert.assertEquals(a.reference(e(3)), moved);
+		Assert.assertNotEquals(a.reference(e(2)).matches(a.reference(e(2))), moved.matches(a.reference(e(2))));
 	}
 
 	/**

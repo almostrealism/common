@@ -168,7 +168,7 @@ public class Cases<T> extends Scope<T> {
 	 */
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
 
 		for (int i = 0; i < getChildren().size(); i++) {

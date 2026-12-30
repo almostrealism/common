@@ -295,6 +295,7 @@ public class NAryExpression<T> extends Expression<T> {
 	 * @return the comparator defining the canonical operand order
 	 */
 	public static Comparator<Expression<?>> operandOrder() {
+		// TODO(review): the hash covers integer constants, so (k + 5) and (k + 6) can sort differently and hide repetition from RepeatingTerms
 		return Comparator.<Expression<?>>comparingInt(Expression::treeDepth).reversed()
 				.thenComparing(Comparator.<Expression<?>>comparingInt(Expression::countNodes).reversed())
 				.thenComparing(e -> e instanceof Constant)

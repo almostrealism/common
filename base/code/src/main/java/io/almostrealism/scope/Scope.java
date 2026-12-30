@@ -44,7 +44,6 @@ import org.almostrealism.io.SystemUtils;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -53,7 +52,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -191,10 +189,20 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	private Set<KernelIndexChild> kernelChildren;
 
 	/**
-	 * Cached list of arguments for this scope. Populated during
-	 * argument resolution via {@link #convertArgumentsToRequiredScopes(KernelStructureContext)}.
+	 * The arguments of this scope, which keep what
+	 * {@link #convertArgumentsToRequiredScopes(KernelStructureContext)} leaves.
 	 */
-	private List<Argument<?>> arguments;
+	private final ScopeArguments arguments = new ScopeArguments(this);
+
+	/**
+	 * For a scope returned by {@link #simplify(KernelStructureContext, int)} that is not a
+	 * {@link #isSequence() sequence}, and some of whose statements simplified into scopes: those
+	 * simplified statements, which {@link #placeSimplifiedStatements()} places ahead of this scope.
+	 * {@code null} when there is nothing left to place. A scope still holding them is refused by
+	 * {@link #write(CodePrintWriter)}, so a caller that skips the placement fails instead of
+	 * rendering a kernel without them.
+	 */
+	private StatementSimplification<T> simplifiedStatements;
 
 	/**
 	 * Flag indicating whether this scope is embedded within another scope
@@ -430,7 +438,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/** Returns the position of the required scope {@code statement} is a plain call of, or -1. */
-	private int requiredScopeIndex(Statement<?> statement) {
+	int requiredScopeIndex(Statement<?> statement) {
 		return IntStream.range(0, required.size())
 				.filter(i -> statement.isCallOf(required.get(i))).findFirst().orElse(-1);
 	}
@@ -727,59 +735,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @throws UnsupportedOperationException if any argument is null
 	 */
 	protected <A> List<A> arguments(Function<Argument<?>, A> mapper) {
-		List<Argument<?>> args = new ArrayList<>();
-
-		if (arguments == null) {
-			args.addAll(Argument.dependencies(statements.stream()
-					.filter(Predicate.not(this::isRequiredCall))
-					.flatMap(e -> e.getDependencies().stream()).collect(Collectors.toList())));
-			Argument.sort(args);
-
-			List<ArrayVariable<?>> ownArrays = new ArrayList<>();
-			getStatements().forEach(statement -> statement.appendDeclaredArrays(ownArrays));
-			List<String> declaredArrays = ownArrays.stream()
-					.map(Variable::getName)
-					.collect(Collectors.toList());
-
-			List<String> declaredParameters = getParameters().stream()
-					.map(Variable::getName)
-					.collect(Collectors.toList());
-
-			this.stream()
-					.map(Scope::arguments)
-					.flatMap(List::stream)
-					.filter(v -> !declaredArrays.contains(v.getVariable().getName()))
-					.filter(v -> !declaredParameters.contains(v.getVariable().getName()))
-					.forEach(args::add);
-
-			getRequiredScopes().stream()
-					.filter(s -> statements.stream().anyMatch(st -> st.isCallOf(s)))
-					.map(Scope::getArgumentVariables)
-					.flatMap(List::stream)
-					.forEach(v -> args.add(new Argument((Variable) v, Expectation.EVALUATE_AHEAD)));
-
-			metrics.stream()
-					.map(Metric::getArguments)
-					.flatMap(List::stream)
-					.map(v -> v.getDependencies())
-					.flatMap(List::stream)
-					.forEach(v -> args.add(new Argument(v, Expectation.WILL_ALTER)));
-		} else {
-			args.addAll(arguments.stream()
-					.map(arg -> (Argument<?>) arg)
-					.collect(Collectors.toList()));
-		}
-
-		getRequiredScopes().stream()
-				.map(Scope::arguments)
-				.flatMap(List::stream)
-				.forEach(v -> args.add((Argument<?>) v));
-
-		if (args.stream().anyMatch(Objects::isNull)) {
-			throw new UnsupportedOperationException();
-		}
-
-		return Argument.removeDuplicates(args).stream().map(mapper).collect(Collectors.toList());
+		return arguments.collect(mapper);
 	}
 
 	/**
@@ -814,98 +770,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @return list of scope names that were converted (for deduplication in parent scopes)
 	 */
 	public List<String> convertArgumentsToRequiredScopes(KernelStructureContext context) {
-		if (this.arguments != null) {
-			return Collections.emptyList();
-		}
-
-		List<String> convertedScopes = new ArrayList<>();
-		stream().map(tScope -> tScope.convertArgumentsToRequiredScopes(context))
-				.flatMap(List::stream).forEach(convertedScopes::add);
-
-		List<Argument<?>> args = new ArrayList<>();
-		List<Computation> convertedComputations = new ArrayList<>();
-		List<Scope<?>> called = new ArrayList<>();
-
-		getDependencies()
-				.stream()
-				.map(arg -> {
-					Computation<?> computation = arg.getVariable().getGeneratingComputation();
-					if (computation == null) {
-						return Collections.singletonList(arg);
-					}
-
-					// If the computation has already been converted,
-					// skip over it
-					if (convertedComputations.contains(computation)) {
-						return Collections.emptyList();
-					}
-
-					// If the variable in fact refers to this Scope, it should not be
-					// recursively made into a requirement of itself
-					// Function names are globally unique, making this detection possible
-					// but there is perhaps a better way than string comparison eventually
-					Scope<?> s = computation.getScope(context);
-					if (s.getName() != null && s.getName().equals(getName())) {
-						return Collections.singletonList(arg);
-					}
-
-					// If the computation produces a Scope that was already
-					// converted by a child scope, skip over it
-					if (convertedScopes.contains(s.getName())) {
-						return Collections.singletonList(arg);
-					}
-
-					// If the Scope contains this Scope, it should not be
-					// recursively made into a requirement of itself
-					if (s.contains(this)) {
-						return Collections.singletonList(arg);
-					}
-
-					// If the Scope has ComputeRequirements that are not
-					// included in this Scope, it should not be included
-					// as it may need to target a different computing device
-					if (s.getComputeRequirements() != null &&
-							s.getComputeRequirements().stream().anyMatch(r -> !includesComputeRequirement(r))) {
-						return Collections.singletonList(arg);
-					}
-
-					// A kernel that assigns several lanes to each work item is dispatched
-					// with its own number of threads, so it remains a kernel of its own
-					if (s.getLaneCount() > 1) {
-						return Collections.singletonList(arg);
-					}
-
-					// Recursively convert the required Scope's arguments
-					// into required scopes themselves
-					// s.convertArgumentsToRequiredScopes();
-					convertedScopes.addAll(s.convertArgumentsToRequiredScopes(context));
-
-					// Inline the scope, otherwise call it ahead of this scope's content
-					if (tryAbsorb(s)) {
-						convertedComputations.add(computation);
-						convertedScopes.add(s.getName());
-						return s.getDependencies();
-					} else if (!isSequence()) {
-						return Collections.singletonList(arg);
-					} else {
-						s.setEmbedded(true);
-						called.add(s);
-						convertedComputations.add(computation);
-						convertedScopes.add(s.getName());
-
-						// Dependencies will be covered by inspecting the required scope,
-						// so no need to add them here
-						return Collections.emptyList();
-					}
-				})
-				.map(list -> (List<Argument<?>>) list)
-				.flatMap(List::stream)
-				.forEach(args::add);
-
-		callAhead(called);
-		called.forEach(s -> args.addAll(s.arguments()));
-		this.arguments = args;
-		return convertedScopes;
+		return arguments.convert(context);
 	}
 
 	/**
@@ -970,9 +835,11 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * of this {@link Scope}, and then its {@link Metric}s, in that order.
 	 *
 	 * @param w  {@link CodePrintWriter} to use for encoding the {@link Scope}.
+	 * @throws IllegalStateException if simplified statements remain to be
+	 *         {@link #placeSimplifiedStatements() placed} ahead of this scope
 	 */
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 
 		if (getKernelChildren() != null) {
 			for (KernelIndexChild c : getKernelChildren()) {
@@ -988,6 +855,23 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * Begins writing this scope, whatever its kind, by rendering its metadata. A scope whose
+	 * simplified statements were never {@link #placeSimplifiedStatements() placed} would render
+	 * without them, so it is refused.
+	 *
+	 * @param w the writer the scope is written to
+	 * @throws IllegalStateException if simplified statements remain to be placed ahead of this scope
+	 */
+	protected void writeMetadata(CodePrintWriter w) {
+		if (simplifiedStatements != null) {
+			throw new IllegalStateException(getName() + " is written before the statements its " +
+					"simplification left to placeSimplifiedStatements() were placed ahead of it");
+		}
+
+		w.renderMetadata(getMetadata());
+	}
+
+	/**
 	 * Creates a simplified version of this scope by applying expression simplification
 	 * to all contained elements.
 	 * <p>This method recursively simplifies child scopes, required scopes and statements.
@@ -995,30 +879,110 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * required scope can remove arguments from its function, so a {@link #isRequiredCall(Statement)
 	 * call} of one becomes the {@link #call(Expression[]) call} of the simplified scope.</p>
 	 *
+	 * <p>A statement may {@link Statement#simplify(KernelStructureContext, int) simplify} into a
+	 * {@link Scope} rather than a statement. Whatever kind of statement it is, the scope it became
+	 * runs where the statement ran, after the statements before it and before those after it, which
+	 * {@link StatementSimplification} arranges as leading statements and the scopes that follow
+	 * them. The statements of every kind of scope run before the rest of its code, so the following
+	 * scopes run between the leading statements and the rest: in a {@link #isSequence() sequence}
+	 * they are its first children. A scope that is not a sequence repeats or chooses among its
+	 * children, so its simplified statements are left for {@link #placeSimplifiedStatements()} to
+	 * place ahead of it, and the scope returned has none.</p>
+	 *
+	 * <p>The scope returned is always of this scope's type, generated by {@link #generate(List)}, so
+	 * a subclass overrides this method, calls it through {@code super}, and simplifies whatever else
+	 * it holds on the result, as {@link Repeated} and {@link Cases} do. The statements are placed
+	 * ahead of the scope only once the subclass is done, by whoever receives the simplified scope:
+	 * {@link #simplify(KernelStructureContext)} at the root, and this method for children and
+	 * required scopes.</p>
+	 *
 	 * @param context the kernel structure context providing simplification rules
 	 * @param depth   the current recursion depth (used for nested simplification)
-	 * @return a new simplified scope with the same structure but optimized expressions
+	 * @return a new simplified scope of this scope's type, whose simplified statements may remain
+	 *         to be {@link #placeSimplifiedStatements() placed}
 	 */
 	@Override
 	public Scope<T> simplify(KernelStructureContext context, int depth) {
-		Scope<T> scope = (Scope<T>) generate(getChildren()
-				.stream().map(s -> s.simplify(context, depth + 1)).collect(Collectors.toList()));
-		scope.getRequiredScopes().addAll(getRequiredScopes()
-				.stream().map(s -> s.simplify(context, depth + 1)).collect(Collectors.toList()));
+		Scope<T> scope = (Scope<T>) generate(getChildren().stream()
+				.map(s -> s.simplify(context, depth + 1).placeSimplifiedStatements())
+				.collect(Collectors.toList()));
+		scope.getRequiredScopes().addAll(getRequiredScopes().stream()
+				.map(s -> s.simplify(context, depth + 1).placeSimplifiedStatements())
+				.collect(Collectors.toList()));
 		scope.getParameters().addAll(getParameters());
 
-		UnaryOperator simplification = simplification(context);
-		scope.getStatements().addAll(processReplacements((List) getStatements().stream()
-						.map(s -> isRequiredCall(s) ? scope.getRequiredScopes().get(requiredScopeIndex(s)).call()
-								: simplification.apply(s)).collect(Collectors.toList()),
-				ExpressionCache::getCurrentFrequentExpressions));
+		StatementSimplification<T> statements =
+				new StatementSimplification<>(this, scope.getRequiredScopes(), context);
+		if (!statements.placeWithin(scope)) scope.simplifiedStatements = statements;
 		scope.getMetrics().addAll(getMetrics());
 
 		Set<KernelIndexChild> kernelChildren = new HashSet<>();
 		if (getKernelChildren() != null) kernelChildren.addAll(getKernelChildren());
 		scope.setKernelChildren(kernelChildren);
-
 		return scope;
+	}
+
+	/**
+	 * Simplifies this scope as the root of the structure being simplified, and
+	 * {@link #placeSimplifiedStatements() places} its simplified statements.
+	 *
+	 * @param context the kernel structure context providing simplification rules
+	 * @return the simplified scope, which runs everything this scope runs
+	 */
+	@Override
+	public Scope<T> simplify(KernelStructureContext context) {
+		return simplify(context, 0).placeSimplifiedStatements();
+	}
+
+	/**
+	 * Returns the scope that runs the simplified statements of this simplified scope and then the
+	 * rest of it. That is this scope itself unless {@link #simplify(KernelStructureContext, int)}
+	 * left statements to place, because some of them became scopes and this scope is not a
+	 * {@link #isSequence() sequence}. In that case it is a plain scope that
+	 * {@link #createStandIn(Scope) stands in} for this one and runs the statements, then the scopes
+	 * they became, and then this scope, so the code this scope renders before its children, such as
+	 * declarations hoisted out of a loop, runs after all of them.
+	 *
+	 * <p>A subclass that overrides {@link #simplify(KernelStructureContext, int)} does not call this:
+	 * the caller of {@code simplify} does, after the subclass has finished.</p>
+	 *
+	 * @return the scope that runs everything this scope runs
+	 */
+	public Scope<T> placeSimplifiedStatements() {
+		if (simplifiedStatements == null) return this;
+
+		StatementSimplification<T> statements = simplifiedStatements;
+		simplifiedStatements = null;
+		return statements.placeAhead(this);
+	}
+
+	/**
+	 * Returns a plain {@link Scope} that stands in for this scope wherever it appears, including as
+	 * the root scope of a kernel, so that code can run before {@code content}, a version of this
+	 * scope that the caller adds among the children of the stand-in. The stand-in carries this
+	 * scope's name, metadata, compute requirements, lane count, parameters, required scopes and
+	 * metrics, and the simplified statements that remain to be
+	 * {@link #placeSimplifiedStatements() placed} ahead of this scope; the required scopes and
+	 * metrics are removed from {@code content}, so that the metrics still run last. Statements are
+	 * not moved: the caller decides which code runs in the stand-in and which in {@code content}.
+	 *
+	 * <p>It is a plain scope rather than one of this scope's type: {@link #generate(List)} would
+	 * reproduce the type, which for a {@link Repeated} loop renders a loop around its children.</p>
+	 *
+	 * @param content the version of this scope that the stand-in will run, which may be this scope
+	 * @return a new plain scope with no statements and no children
+	 */
+	protected Scope<T> createStandIn(Scope<T> content) {
+		Scope<T> standIn = new Scope<>(getName(), getMetadata());
+		copyConfigurationTo(standIn);
+		standIn.getParameters().addAll(getParameters());
+		standIn.getRequiredScopes().addAll(getRequiredScopes());
+		standIn.getMetrics().addAll(getMetrics());
+		standIn.simplifiedStatements = simplifiedStatements;
+		simplifiedStatements = null;
+		content.getRequiredScopes().clear();
+		content.getMetrics().clear();
+		return standIn;
 	}
 
 	/**
@@ -1270,6 +1234,20 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Like {@link #appendAssignedNames(Set)}, the names are read off the scope itself: each of
+	 * its {@link Statement statements} adds what it replaces, and each child scope what its own
+	 * content replaces. A subclass that replaces a variable besides its statements adds it here,
+	 * as {@link Repeated} does for its index.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		getStatements().forEach(statement -> statement.appendReplacedNames(names));
+		getChildren().forEach(child -> child.appendReplacedNames(names));
+	}
+
+	/**
 	 * Returns every {@link ArrayVariable} this scope {@link #getDependencies() depends on} that
 	 * it may also write any element of, by {@link #containsAssignment(ArrayVariable, long, long)}.
 	 *
@@ -1514,33 +1492,6 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 */
 	String nextVariableName() {
 		return getName() + "_" + refIdx++;
-	}
-
-	/**
-	 * Creates a simplification operator for statements within the given context.
-	 * <p>The returned operator applies simplification to each statement and records
-	 * timing information if a timing listener is configured.</p>
-	 *
-	 * @param <S>     the type of statement
-	 * @param context the kernel structure context for simplification
-	 * @return a unary operator that simplifies statements
-	 */
-	private <S extends Statement<S>> UnaryOperator<S> simplification(KernelStructureContext context) {
-		return t -> {
-			long start = System.nanoTime();
-
-			OperationMetadata metadata = context instanceof OperationInfo ?
-					((OperationInfo) context).getMetadata() : getMetadata();
-
-			try {
-				return t.simplify(context);
-			} finally {
-				if (timing != null) {
-					timing.recordDuration(metadata, getMetadata(),
-							"simplify", System.nanoTime() - start);
-				}
-			}
-		};
 	}
 
 	/**

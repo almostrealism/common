@@ -294,6 +294,14 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	private int pendingAllocations;
 
 	/**
+	 * The largest value the provider's tracked allocated total has reached since the provider
+	 * was created or since the last {@link #resetPeakAllocatedMemory()}. Raised by
+	 * {@link #recordAllocatedTotal(long)} with a compare-and-set loop, never under a lock, so
+	 * concurrent allocations do not serialize on it.
+	 */
+	private final AtomicLong peakAllocatedMemory = new AtomicLong();
+
+	/**
 	 * Initializes allocation tracking and starts the background deallocation threads.
 	 */
 	public HardwareMemoryProvider() {
@@ -457,7 +465,10 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			long current = used.get();
 
 			while (current + size <= max) {
-				if (used.compareAndSet(current, current + size)) return true;
+				if (used.compareAndSet(current, current + size)) {
+					recordAllocatedTotal(current + size);
+					return true;
+				}
 				current = used.get();
 			}
 
@@ -551,6 +562,51 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 */
 	public long getAllocatedMemory() {
 		return allocated.values().stream().mapToLong(NativeRef::getSize).sum();
+	}
+
+	/**
+	 * Raises the {@link #getPeakAllocatedMemory() peak} to {@code total} when it is larger.
+	 * A provider that keeps a running counter of its allocated bytes calls this with the
+	 * counter's new value each time it increments it; {@link #reserve(AtomicLong, long, long)}
+	 * does so for every reservation it makes. Lock-free: concurrent callers retry a
+	 * compare-and-set only while their total is still above the recorded peak, so the peak
+	 * ends at the largest total any of them reported.
+	 *
+	 * @param total the provider's allocated bytes just after an increment
+	 */
+	protected void recordAllocatedTotal(long total) {
+		long peak = peakAllocatedMemory.get();
+		while (total > peak && !peakAllocatedMemory.compareAndSet(peak, total)) {
+			peak = peakAllocatedMemory.get();
+		}
+	}
+
+	/**
+	 * Returns the high-water mark of the tracked allocated bytes: the largest value the
+	 * provider's running counter of allocated bytes (the total {@link #getAllocatedMemory()}
+	 * reports or agrees with) has reached since this provider was created or since the last
+	 * {@link #resetPeakAllocatedMemory()}. Unlike sampling
+	 * {@link #getAllocatedMemory()} from another thread, it cannot miss a short spike. A
+	 * reservation whose backend allocation then fails still counts, since the bytes were
+	 * charged against the ceiling while it was attempted. A provider that keeps no running
+	 * counter, and so never calls {@link #recordAllocatedTotal(long)}, reports only what was
+	 * allocated when the peak was last reset.
+	 *
+	 * @return the peak allocated bytes
+	 */
+	public long getPeakAllocatedMemory() {
+		return peakAllocatedMemory.get();
+	}
+
+	/**
+	 * Starts a new measurement of {@link #getPeakAllocatedMemory()}: the peak becomes the
+	 * bytes allocated now, and rises from there as allocations are made. An allocation that
+	 * races with the reset is never lost, because the current total is folded in with the same
+	 * maximum the allocations use.
+	 */
+	public void resetPeakAllocatedMemory() {
+		peakAllocatedMemory.set(0);
+		recordAllocatedTotal(getAllocatedMemory());
 	}
 
 	/**
