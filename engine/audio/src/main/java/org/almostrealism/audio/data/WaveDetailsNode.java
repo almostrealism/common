@@ -287,6 +287,11 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * own copies of that file, under any name, are left out of the tree as a library
 	 * item's copies are.
 	 * <p>
+	 * A clip's file is read as it is now: anything cached about it is
+	 * {@link FileWaveDataProvider#forgetFile(File) forgotten} first, so a file that was
+	 * saved again since it was last read, or that could not be read then, needs nothing
+	 * from the caller.
+	 * <p>
 	 * The described details hold native feature memory that only the returned root
 	 * refers to, so the root owns them: {@link #destroy() destroying} the root once it
 	 * is no longer needed releases them (its children are the library's own items and
@@ -302,13 +307,16 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 */
 	public static WaveDetailsNode forClip(AudioLibrary library, WaveDataProvider provider,
 										  String resourcePath, int childLimit) {
+		// The library does not watch a file outside it, which another program may have saved again
+		File file = resourcePath == null ? null : new File(resourcePath);
+		FileWaveDataProvider.forgetFile(file);
+
 		WaveDetails query = library.getWaveDetailsFactory().forClip(provider);
 		if (query == null) return null;
 
 		// The details have no identifier, so that no score is stored against them; the file's
 		// own identifier is what tells the library's copies of the clip from other sounds
-		String identifier = resourcePath == null ? null :
-				FileWaveDataProvider.computeIdentifier(new File(resourcePath));
+		String identifier = FileWaveDataProvider.computeIdentifier(file);
 
 		WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
 				childLimit, identifier == null ? Collections.emptySet() : Set.of(identifier));

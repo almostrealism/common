@@ -618,6 +618,47 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A root is made from a clip's file as it is now, without the caller forgetting anything:
+	 * a file that could not be read is described once a sound is saved in its place, and one
+	 * whose sound is replaced by another is ranked by the new sound, even through a provider
+	 * that had read the old one.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 120000)
+	public void clipRootReadsAFileSavedAgain() throws IOException {
+		Path samples = startLibrary(folder -> new AudioLibrary(new FileWaveDataProviderNode(folder), SAMPLE_RATE));
+		String low = addSample(samples.resolve("Low.wav"), tone(220.0));
+		String high = addSample(samples.resolve("High.wav"), tone(3520.0));
+
+		Path saved = Files.createDirectories(tempDir.resolve("outside")).resolve("Saved.wav");
+		FileWaveDataProvider provider = new FileWaveDataProvider(
+				Files.writeString(saved, "not a sound").toString());
+		Assert.assertNull("a file that is not a sound has no root",
+				WaveDetailsNode.forClip(library, provider, provider.getResourcePath(), 1));
+
+		write(saved, tone(233.0));
+		assertClosest(low, provider);
+
+		write(saved, tone(3400.0));
+		assertClosest(high, provider);
+	}
+
+	/**
+	 * Asserts which library sound a root made from the given provider's file lists as closest.
+	 *
+	 * @param expected the path of the library sound
+	 * @param clip     the provider of the clip's audio
+	 */
+	private void assertClosest(String expected, FileWaveDataProvider clip) {
+		WaveDetailsNode root = WaveDetailsNode.forClip(library, clip, clip.getResourcePath(), 1);
+		Assert.assertNotNull("the sound saved in its place is read", root);
+		described(root.getDetails());
+		Assert.assertEquals(List.of(expected),
+				root.getChildren().stream().map(WaveDetailsNode::getResourcePath).toList());
+	}
+
+	/**
 	 * The library's own copy of a clip is not listed as similar to it, under the clip's name or
 	 * another one, in the root's column or in a deeper one, just as a library sound's copies are
 	 * not. The next closest sound is listed first instead.
