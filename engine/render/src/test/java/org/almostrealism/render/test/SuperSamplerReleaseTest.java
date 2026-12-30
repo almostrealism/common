@@ -167,4 +167,54 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 			assertEquals(1.5, colors.toDouble(i), 1e-5);
 		}
 	}
+
+	/**
+	 * Evaluating into a bank of colors evaluates each sample at every pixel position of the
+	 * batch offset by the sample's place in the grid, the first index being horizontal, for a
+	 * grid that differs in width and height.
+	 */
+	@Test(timeout = 60000)
+	public void batchSamplesAreEvaluatedAtSubPixelPositions() {
+		int w = 2;
+		int h = 4;
+		int pixels = 3;
+		double[][][] positions = new double[w][h][];
+		Producer<PackedCollection>[][] samples = new Producer[w][h];
+
+		for (int i = 0; i < w; i++) {
+			for (int j = 0; j < h; j++) {
+				int x = i;
+				int y = j;
+				samples[i][j] = () -> new Evaluable<PackedCollection>() {
+					@Override
+					public PackedCollection evaluate(Object... args) {
+						return new RGB(0.0, 0.0, 0.0);
+					}
+
+					@Override
+					public Evaluable<PackedCollection> into(Object destination) {
+						return args -> {
+							positions[x][y] = ((PackedCollection) args[0]).toArray(0, 2 * pixels);
+							return (PackedCollection) destination;
+						};
+					}
+				};
+			}
+		}
+
+		PackedCollection pixelPositions = Pair.bank(pixels).fill(3.0, 7.0, 5.0, 11.0, 13.0, 17.0);
+		new SuperSampler(samples).get().into(RGB.bank(pixels)).evaluate(pixelPositions);
+
+		double[] pixelX = { 3.0, 5.0, 13.0 };
+		double[] pixelY = { 7.0, 11.0, 17.0 };
+
+		for (int i = 0; i < w; i++) {
+			for (int j = 0; j < h; j++) {
+				for (int k = 0; k < pixels; k++) {
+					assertEquals(pixelX[k] + i / 2.0, positions[i][j][2 * k], 1e-5);
+					assertEquals(pixelY[k] + j / 4.0, positions[i][j][2 * k + 1], 1e-5);
+				}
+			}
+		}
+	}
 }
