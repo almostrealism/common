@@ -83,7 +83,7 @@ public class RigidPlane extends Plane implements RigidBody {
 			
 			if (Math.abs(d) <= ((RigidSphere)b).getRadius()) {
 				if (d >= 0)
-					return new Vector[] {new Vector(s.x.getX(), s.x.getY(), s.x.getZ()), new Vector(0.0, -1.0, 0.0)};
+					return new Vector[] {new Vector(s.x.getX(), this.state.x.getY(), s.x.getZ()), new Vector(0.0, -1.0, 0.0)};
 				else
 					return new Vector[] {new Vector(s.x.getX(), this.state.x.getY(), s.x.getZ()), new Vector(0.0, 1.0, 0.0)};
 			} else {

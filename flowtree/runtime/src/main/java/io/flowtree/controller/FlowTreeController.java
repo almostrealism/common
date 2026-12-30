@@ -39,7 +39,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -601,16 +600,13 @@ public class FlowTreeController implements ConsoleFeatures {
         // The controller runs zero worker nodes so the built-in relay Node is the
         // sole connection point. Jobs submitted to the controller queue are routed
         // to the relay Node and forwarded to connected agent Nodes for execution.
-        Properties flowtreeProps = new Properties();
-        flowtreeProps.setProperty("server.port", String.valueOf(flowtreePort));
-        flowtreeProps.setProperty("nodes.initial", "0");
-        flowtreeProps.setProperty("nodes.jobs.max", "100");
-        flowtreeProps.setProperty("group.thread.sleep", "2000");
-        flowtreeServer = new Server(flowtreeProps);
+        ControllerServerConfig serverConfig = ControllerServerConfig.fromEnvironment(flowtreePort);
+        flowtreeServer = new Server(serverConfig.toProperties());
         flowtreeServer.start();
         listener.setServer(flowtreeServer);
         listener.setConfigReloader(this::reloadConfig);
-        log("FlowTree server listening on port " + flowtreePort);
+        log("FlowTree server listening on port " + flowtreePort
+                + " (relay peer limit " + serverConfig.getRelayPeersMax() + ")");
 
         if (workspaceConnections.isEmpty()) {
             // Single-workspace (legacy) mode: use defaultConnection
@@ -1103,7 +1099,6 @@ public class FlowTreeController implements ConsoleFeatures {
         File dataDir = dataDirectory();
         JobStatsStore newStore = new JobStatsStore(new File(dataDir, "stats").getPath());
         newStore.initialize();
-        installStatsStore(newStore);
         SlackNotifier primaryNotifier = getNotifier();
 
         // Initialize SignalWire SMS alerting (no-op if config file is absent)
@@ -1121,13 +1116,15 @@ public class FlowTreeController implements ConsoleFeatures {
             apiEndpoint = new FlowTreeApiEndpoint(apiPort, primaryNotifier, notifiersByWorkspace);
             apiEndpoint.setServer(flowtreeServer);
             apiEndpoint.setListener(listener);
-            apiEndpoint.setStatsStore(statsStore);
+            apiEndpoint.setStatsStore(newStore);
             // One per-PR remediation record beside the stats store.
             remediationStore = new RemediationStateStore(
                     new File(dataDir, "remediation").getPath());
             remediationStore.initialize();
             apiEndpoint.setRemediationStore(remediationStore);
             apiEndpoint.setDataDirectory(dataDir);
+            // Only now, with the store keeping every job's factory, may the notifiers record jobs in it.
+            installStatsStore(newStore);
             AlertRecipients alertRecipients = AlertRecipientEntry.directory(
                     loadedConfig == null ? null : loadedConfig.getAlertRecipients());
             apiEndpoint.setAlertRecipients(alertRecipients);

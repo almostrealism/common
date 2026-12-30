@@ -19,6 +19,21 @@ from config import CONTROLLER_URL
 _log = logging.getLogger("ar-manager")
 
 
+def _timed_out(method: str, path: str, timeout: int) -> dict:
+    """Return the error a controller request reports when it timed out.
+
+    A read timeout raises ``TimeoutError`` (``socket.timeout`` is an alias of
+    it), which is not a ``URLError``; a connect timeout arrives as a
+    ``URLError`` whose reason is one. Either way the controller was slow, not
+    broken inside ar-manager, so it is reported as a timeout rather than as an
+    internal error, and ``timed_out`` lets a caller tell it apart.
+    """
+    _log.error("Controller %s %s: timed out after %s s", method, path, timeout)
+    return {"ok": False, "timed_out": True,
+            "error": f"Controller did not answer {method} {path.split('?')[0]} "
+                     f"within {timeout} s (timed out)"}
+
+
 def _controller_get(path: str, timeout: int = 10, auth_token: str = None) -> dict:
     """GET a JSON resource from the FlowTree controller.
 
@@ -49,7 +64,11 @@ def _controller_get(path: str, timeout: int = 10, auth_token: str = None) -> dic
         except json.JSONDecodeError:
             return {"ok": False, "error": f"Controller returned HTTP {e.code}"}
     except URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            return _timed_out("GET", path, timeout)
         return {"ok": False, "error": f"Controller unreachable: {e.reason}"}
+    except TimeoutError:
+        return _timed_out("GET", path, timeout)
     except Exception as e:
         _log.error("Controller GET %s: %s", path, e)
         return {"ok": False, "error": "Internal error contacting controller"}
@@ -87,7 +106,11 @@ def _controller_post(path: str, payload: dict, timeout: int = 15) -> dict:
         except json.JSONDecodeError:
             return {"ok": False, "error": f"Controller returned HTTP {e.code}"}
     except URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            return _timed_out("POST", path, timeout)
         return {"ok": False, "error": f"Controller unreachable: {e.reason}"}
+    except TimeoutError:
+        return _timed_out("POST", path, timeout)
     except Exception as e:
         _log.error("Controller POST %s: %s", path, e)
         return {"ok": False, "error": "Internal error contacting controller"}

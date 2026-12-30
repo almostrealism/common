@@ -93,8 +93,8 @@ ready to launch is not waiting for a reviewer to merge it, it is waiting for the
 owner to approve it off draft, so it shows ``ci: ready to launch`` alone and
 never ``ci: ready for review`` beside it. The two are never both on a pull
 request. Beside the other settled stages (``ci: needs attention``,
-``ci: review limit``) the marker is added the way ``ci: stalled`` sits beside a
-stage, without replacing them.
+``ci: owner action``, ``ci: review limit``) the marker is added the way
+``ci: stalled`` sits beside a stage, without replacing them.
 
 The marker is only valid beside a settled stage. A plan an agent is still
 validating, reviewing, testing or fixing is not ready to launch, so the marker
@@ -174,6 +174,12 @@ therefore also read three commit statuses on the head commit
   agent's reason; the same reason is posted as a pull request comment.
 - ``remediation-rejected`` — set ``failure`` by ``submit-staged-request.sh``
   and Auto-Resolve Submit when a staged request could not be submitted.
+- ``owner-action`` — set ``failure`` by ``submit-agent-job.sh`` when the
+  controller did not dispatch the pass because an owner-action verdict still
+  holds for that gate (an earlier agent stopped on a gate only the owner can
+  clear, and nothing the verdict named has changed since). It reads
+  ``ci: owner action``; every new head that would have dispatched the same pass
+  is marked again, so the label survives new heads while the hold stands.
 
 The newest of them created since the run in question started decides: a
 failing one reads ``ci: needs attention`` with its description as the reason;
@@ -186,6 +192,17 @@ pull request's agents do its work. A new run on the same commit starts after
 every one of these statuses, and a new commit carries none, so each clears by
 itself. The labeller still holds no controller credentials: everything it reads
 was written to GitHub by a component that does.
+
+The controller's outcome comment. The ``remediation-outcome`` status is written
+with the controller's token, which may not be allowed to set commit statuses;
+the pull request comment it posts beside it is. Each such comment ends with a
+hidden ``MARKER_PATTERN`` line naming the head and the outcome, and
+``outcome_comment_state`` reads it whenever the statuses still say an agent is
+at work: ``owner-action`` reads ``ci: owner action`` (the agent stopped on a
+gate only the owner can clear), ``stopped`` reads ``ci: needs attention``, and
+``rerun`` (CI was re-run because the base already carries the fix) changes
+nothing. A marker for another head, or older than the run or than that run's
+newest remediation record, does not count.
 
 No review coming. A review that will never be dispatched must not read as
 ``ci: auto-review``. When a validate run's gates passed, ``auto-review-submit``
@@ -305,6 +322,7 @@ READY_TO_LAUNCH = "ci: ready to launch"
 IMPLEMENTING = "ci: implementing"
 COMPANION = "ci: companion"
 AWAITING_APPROVAL = "ci: awaiting approval"
+OWNER_ACTION = "ci: owner action"
 
 # The commit status submit-agent-job.sh sets on the head commit when the
 # controller refuses a remediation pass because the per-PR cap is reached.
@@ -337,6 +355,20 @@ SUBMITTED_STATUS = "remediation-submitted"
 SETTLED_STATUS = "settled-ci"
 OUTCOME_STATUS = "remediation-outcome"
 REJECTED_STATUS = "remediation-rejected"
+
+# The commit status submit-agent-job.sh sets on a head whose remediation the
+# controller did not dispatch because an owner-action verdict still holds.
+OWNER_ACTION_STATUS = "owner-action"
+
+# The hidden marker the controller appends to its remediation-outcome comment
+# (RemediationOutcomeReporter.marker), read by outcome_comment_state.
+MARKER_PATTERN = re.compile(
+    r"<!-- remediation-outcome head=([0-9a-f]+) outcome=([a-z-]+)"
+    r"(?: gate=([A-Za-z0-9_.-]+))? -->")
+
+# The author associations whose comments may carry that marker: the controller
+# posts through the owner's account, and nobody else's marker is believed.
+MARKER_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 # How long a staged fix request may wait for Auto-Resolve Submit to record its
 # submission before the pull request is reported as needing attention.
@@ -382,6 +414,9 @@ LABELS = {
                              "wait for its first commit", None),
     COMPANION: ("c2e0c6", "Covered by the owning repository's pull request. "
                           "Next: follow that pull request", COMPANION_STALL_HOURS),
+    OWNER_ACTION: ("b60205", "An owner-only gate stopped the agents (see PR "
+                             "comment). Next: the owner overrides it or edits paths",
+                   None),
 }
 
 # The jobs whose success means a remediation agent was submitted.
@@ -421,9 +456,10 @@ PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 # ``ci: implementing`` also carry a non-None ``LABELS`` time budget and so can
 # stall; ``ci: implementing`` is in progress but never stalls, like the
 # ready-to-launch marker it supersedes. The settled stages
-# (``ci: ready for review``, ``ci: needs attention``, ``ci: review limit``)
-# never stall and are where the marker is allowed: on ``ci: needs attention``
-# and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
+# (``ci: ready for review``, ``ci: needs attention``, ``ci: owner action``,
+# ``ci: review limit``) never stall and are where the marker is allowed: on
+# ``ci: needs attention``, ``ci: owner action`` and ``ci: review limit`` it
+# sits beside the stage; on ``ci: ready for review``
 # it takes that label's place (see ``wanted_labels``). ``ci: awaiting approval``
 # is the settled stage a draft shows in place of ``ci: ready for review``.
 IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
@@ -491,6 +527,9 @@ class Config:
     submitted_status: str = SUBMITTED_STATUS
     outcome_status: str = OUTCOME_STATUS
     rejected_status: str = REJECTED_STATUS
+    # The context marking a head whose remediation an owner-action hold kept
+    # from being dispatched (ci: owner action). Read with cap_status as well.
+    owner_action_status: str = OWNER_ACTION_STATUS
     # The context marking a head commit whose test run the controller started
     # because no review was coming. Read with cap_status, like the three above.
     settled_status: str = SETTLED_STATUS
@@ -517,8 +556,8 @@ class Config:
         if not self.cap_status:
             return ()
         return tuple(context for context in (
-            self.submitted_status, self.outcome_status, self.rejected_status)
-            if context)
+            self.submitted_status, self.outcome_status, self.rejected_status,
+            self.owner_action_status) if context)
 
     def records_submissions(self):
         """Whether a successful submission is recorded on the head commit, so
@@ -687,7 +726,18 @@ def stop_reason(record, config=DEFAULTS):
         return "the request was not submitted: " + description
     if context == config.submitted_status:
         return "no agent was sent: " + description
+    if context == config.owner_action_status:
+        return "no agent was sent: " + description
     return None
+
+
+def stop_label(record, config=DEFAULTS):
+    """The label a stopped ``record`` (one ``stop_reason`` explains) reads:
+    ``ci: owner action`` for the hold that kept a remediation from being
+    dispatched, ``ci: needs attention`` for every other stop."""
+    if record.get("context") == config.owner_action_status:
+        return OWNER_ACTION
+    return NEEDS_ATTENTION
 
 
 def derive(facts, now, config=DEFAULTS):
@@ -757,7 +807,7 @@ def derive(facts, now, config=DEFAULTS):
             record = remediation_record(facts, started)
             stop = stop_reason(record, config)
             if stop:
-                return NEEDS_ATTENTION, record.get("created_at"), stop
+                return stop_label(record, config), record.get("created_at"), stop
             if not sent and record is None and config.records_submissions() \
                     and finished and now - parse_time(finished) > \
                     datetime.timedelta(minutes=config.submit_grace_minutes):
@@ -792,7 +842,7 @@ def derive(facts, now, config=DEFAULTS):
                     "no review was dispatched; the controller started the test run"
             stop = stop_reason(record, config)
             if stop:
-                return NEEDS_ATTENTION, record.get("created_at"), stop
+                return stop_label(record, config), record.get("created_at"), stop
             return AUTO_REVIEW, finished, "review agent sent"
         if facts.get("settled") and validate.get("conclusion") == "success":
             return AUTO_REVIEW, finished, \
@@ -1001,8 +1051,8 @@ def wanted_labels(label, stalled, ready, plan=False, draft=False):
     rather than joining it — a settled draft plan that is ready to launch is
     waiting for the owner to approve it off draft, not for a reviewer to merge
     it — so the two are never both wanted. Beside the other settled stages
-    (``ci: needs attention``, ``ci: review limit``) the marker is added without
-    replacing them.
+    (``ci: needs attention``, ``ci: owner action``, ``ci: review limit``) the
+    marker is added without replacing them.
 
     ``plan`` marks a plan-only branch (``plan_only``): it carries no
     implementation, so it is never ready for review. A plan-only draft follows
@@ -1361,6 +1411,59 @@ def hold_for_review_threads(client, pr, state, config=DEFAULTS):
     return state
 
 
+def outcome_comment_state(client, facts, state, config=DEFAULTS):
+    """``state``, unless it reads an agent at work (``ci: auto-review`` or
+    ``ci: auto-fix``) and the controller has since said in a pull request
+    comment that the agent stopped on the current head.
+
+    The controller marks every remediation-outcome comment with a hidden
+    ``MARKER_PATTERN`` line naming the head and the outcome. The comment is the
+    record that reaches GitHub even when the controller's commit status does
+    not, so it is read alongside the ``remediation-outcome`` status: an
+    ``owner-action`` outcome reads ``ci: owner action``, a ``stopped`` one
+    ``ci: needs attention``, and a ``rerun`` one (CI was re-run on the head)
+    changes nothing. Only a comment for the current head, from an author in
+    ``MARKER_AUTHORS``, created after the run in question started and after the
+    newest remediation record of that run counts, so a later dispatch on the
+    same head wins and a new head starts clean."""
+    label = state[0]
+    if label not in (AUTO_REVIEW, AUTO_FIX) \
+            or config.outcome_status not in config.remediation_statuses():
+        return state
+    pr = facts["pr"]
+    run = facts.get("test_run") if label == AUTO_FIX else facts.get("validate_run")
+    head = (pr.get("head") or {}).get("sha")
+    started = run and (run.get("run_started_at") or run.get("created_at"))
+    if not head or not started:
+        return state
+    record = remediation_record(facts, started)
+    after = parse_time(started)
+    recorded = parse_time((record or {}).get("created_at"))
+    if recorded is not None and recorded > after:
+        after = recorded
+    found = None
+    for comment in client.get_all("issues/%d/comments?since=%s"
+                                  % (pr["number"], started)):
+        created = parse_time(comment.get("created_at"))
+        if created is None or created < after \
+                or comment.get("author_association") not in MARKER_AUTHORS:
+            continue
+        match = MARKER_PATTERN.search(comment.get("body") or "")
+        if match and match.group(1) == head \
+                and (found is None or created >= found[0]):
+            found = (created, comment["created_at"], match)
+    if found is None:
+        return state
+    _, at, match = found
+    if match.group(2) == "owner-action":
+        return OWNER_ACTION, at, "owner action required for %s; see the " \
+            "pull request comment" % (match.group(3) or "a gate")
+    if match.group(2) == "stopped":
+        return NEEDS_ATTENTION, at, \
+            "the agent stopped without a commit; see the pull request comment"
+    return state
+
+
 ACCEPT_ANY_REPLY_NOTE = ("(review-thread marker check disabled by %s)"
                          % review_threads.ACCEPT_ANY_REPLY_VARIABLE)
 
@@ -1432,7 +1535,8 @@ def main(argv=None):
         try:
             facts = gather(client, pr, config)
             label, since, reason = hold_for_review_threads(
-                client, pr, derive(facts, now, config), config)
+                client, pr, outcome_comment_state(
+                    client, facts, derive(facts, now, config), config), config)
             ready = ready_to_launch(facts, client.repo, config)
             plan = plan_only(facts.get("files"), config)
             draft = facts.get("pr", pr).get("draft")

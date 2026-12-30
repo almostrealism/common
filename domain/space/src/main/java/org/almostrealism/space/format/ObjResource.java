@@ -34,7 +34,8 @@ import java.util.List;
  * <p>Only geometry is read: {@code v x y z} vertex lines and {@code f} face lines, whose
  * entries are 1-based vertex indices optionally followed by {@code /texture/normal} indices,
  * which are ignored. Only the first three vertices of a face that is not a triangle are
- * used, and a face whose vertex index is not a number is skipped with a warning.</p>
+ * used, and a face whose vertex index is not a number, is zero, or refers to a vertex the
+ * file does not define is skipped with a warning.</p>
  */
 public class ObjResource extends UnicodeResource {
 	/** A stream to read the data from in place of the loaded text, or {@code null}. */
@@ -95,11 +96,16 @@ public class ObjResource extends UnicodeResource {
 					nonTriangular |= entries.length > 3;
 
 					try {
-						triangles.add(triangle(entries));
+						triangles.add(triangle(entries, vertices.size()));
 					} catch (NumberFormatException e) {
-						warn(in.error("skipping a face whose vertex index is not a number").getMessage());
+						warn(in.error("skipping a face whose vertex index is not a valid index").getMessage());
 					}
 				}
+			}
+
+			int vertexCount = vertices.size();
+			if (triangles.removeIf(t -> t[0] >= vertexCount || t[1] >= vertexCount || t[2] >= vertexCount)) {
+				warn("Skipped faces that refer to a vertex beyond the " + vertexCount + " in the file");
 			}
 
 			if (nonTriangular) {
@@ -111,17 +117,27 @@ public class ObjResource extends UnicodeResource {
 
 		/**
 		 * Returns the 0-based vertex indices of the first three entries of a face line.
+		 * A positive OBJ index counts from 1 at the first vertex of the file; a negative
+		 * one counts back from the most recent vertex, so {@code -1} is the last vertex
+		 * read before the face.
 		 *
-		 * @param entries the face's entries, each a vertex index optionally followed by
-		 *                {@code /texture/normal} indices
+		 * @param entries     the face's entries, each a vertex index optionally followed by
+		 *                    {@code /texture/normal} indices
+		 * @param vertexCount the number of vertices read before the face
 		 * @return the three vertex indices
-		 * @throws NumberFormatException if a vertex index is not a number
+		 * @throws NumberFormatException if a vertex index is not a number, is zero, or
+		 *                               counts back past the first vertex
 		 */
-		private static int[] triangle(String[] entries) {
+		private static int[] triangle(String[] entries, int vertexCount) {
 			int[] triangle = new int[3];
 
 			for (int i = 0; i < 3; i++) {
-				triangle[i] = Integer.parseInt(entries[i].split("/")[0]) - 1;
+				int index = Integer.parseInt(entries[i].split("/")[0]);
+				triangle[i] = index < 0 ? vertexCount + index : index - 1;
+
+				if (index == 0 || triangle[i] < 0) {
+					throw new NumberFormatException("vertex index " + index + " is out of range");
+				}
 			}
 
 			return triangle;

@@ -601,7 +601,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer floor(Producer<PackedCollection> value) {
 		TraversalPolicy shape = shape(value);
 		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
+				"floor", shape, true,
 				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
 				value);
 	}
@@ -650,6 +650,25 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
 		return CollectionFeatures.getInstance().compute("rectify", shape -> args ->
 						rectify(shape, args[1]), a);
+	}
+
+	/**
+	 * Applies the leaky rectifier element-wise: {@code x} where {@code x >= 0} and
+	 * {@code slope * x} where {@code x < 0}. For a slope in {@code [0, 1]} this equals
+	 * {@code max(x, slope * x)}, which is how it is expressed, so the result is a single
+	 * element-wise expression with no branch.
+	 *
+	 * @param a     the collection producer to rectify
+	 * @param slope the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @return a {@link CollectionProducer} computing the leaky rectifier of each element
+	 * @throws IllegalArgumentException if {@code slope} is outside {@code [0, 1]}
+	 */
+	default CollectionProducer leakyRelu(Producer<PackedCollection> a, double slope) {
+		if (slope < 0.0 || slope > 1.0) {
+			throw new IllegalArgumentException("leakyRelu requires a slope in [0, 1], not " + slope);
+		}
+
+		return max(a, CollectionFeatures.getInstance().c(a).multiply(slope));
 	}
 
 	/**

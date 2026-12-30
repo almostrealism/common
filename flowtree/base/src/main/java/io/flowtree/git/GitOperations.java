@@ -183,6 +183,16 @@ public class GitOperations implements ConsoleFeatures {
             }
             return this;
         }
+
+        /**
+         * Reads the result of a yes-or-no query, which exits 0 for yes and 1 for no.
+         *
+         * @return whether git answered yes
+         * @throws IOException for any other exit code: git failed and answered nothing
+         */
+        public boolean isYes() throws IOException {
+            return exitCode != 1 && requireSuccess().succeeded();
+        }
     }
 
     /**
@@ -331,7 +341,7 @@ public class GitOperations implements ConsoleFeatures {
      * @return the changed file paths, in the order git reported them
      */
     public static List<String> getChangedFiles(String workingDirectory) {
-        return StatusEntry.paths(queryChangedFiles(workingDirectory).getEntries());
+        return StatusEntry.paths(queryChangedFiles(workingDirectory).entries());
     }
 
     /**
@@ -374,12 +384,7 @@ public class GitOperations implements ConsoleFeatures {
      */
     public static List<String> requireChangedFilesIgnoringSubmoduleDirt(String workingDirectory)
             throws IOException {
-        ChangedFilesResult result = queryChangedFiles(workingDirectory, true);
-        if (!result.isQuerySucceeded()) {
-            throw new IOException("git status query failed in "
-                    + (workingDirectory != null ? workingDirectory : "."));
-        }
-        return StatusEntry.paths(result.getEntries());
+        return StatusEntry.paths(queryChangedFiles(workingDirectory, true).require(workingDirectory));
     }
 
     /**
@@ -440,12 +445,7 @@ public class GitOperations implements ConsoleFeatures {
      *                      or exited with a non-zero code
      */
     public static List<StatusEntry> requireStatusEntries(String workingDirectory) throws IOException {
-        ChangedFilesResult result = queryChangedFiles(workingDirectory);
-        if (!result.isQuerySucceeded()) {
-            throw new IOException("git status query failed in "
-                    + (workingDirectory != null ? workingDirectory : "."));
-        }
-        return result.getEntries();
+        return queryChangedFiles(workingDirectory).require(workingDirectory);
     }
 
     /**
@@ -595,38 +595,16 @@ public class GitOperations implements ConsoleFeatures {
      * query always carries an empty file list, but an empty file list does
      * not by itself mean the query failed — the two are tracked separately
      * so callers can tell a clean tree from a query that never ran.
+     *
+     * @param entries        the status entries found; empty when the query failed
+     * @param querySucceeded whether the underlying query ran and exited zero
      */
-    private static final class ChangedFilesResult {
-        /** The status entries the query found; empty when the query failed. */
-        private final List<StatusEntry> entries;
-        /** Whether the underlying {@code git status} process ran and exited zero. */
-        private final boolean querySucceeded;
-
-        /**
-         * @param entries        the status entries found, if any
-         * @param querySucceeded whether the underlying query completed successfully
-         */
-        private ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) {
-            this.entries = entries;
-            this.querySucceeded = querySucceeded;
-        }
-
-        /**
-         * Returns the status entries found by this query.
-         *
-         * @return the status entries found by this query
-         */
-        List<StatusEntry> getEntries() {
-            return entries;
-        }
-
-        /**
-         * Returns whether the underlying {@code git status} query succeeded.
-         *
-         * @return whether the underlying {@code git status} query succeeded
-         */
-        boolean isQuerySucceeded() {
-            return querySucceeded;
+    private record ChangedFilesResult(List<StatusEntry> entries, boolean querySucceeded) {
+        /** Returns the entries, or throws when the query of {@code workingDirectory} failed. */
+        List<StatusEntry> require(String workingDirectory) throws IOException {
+            if (querySucceeded) return entries;
+            throw new IOException("git status query failed in "
+                    + (workingDirectory != null ? workingDirectory : "."));
         }
     }
 
@@ -913,13 +891,61 @@ public class GitOperations implements ConsoleFeatures {
      * @throws InterruptedException if the current thread is interrupted
      */
     public boolean branchExists(String branch) throws IOException, InterruptedException {
-        int result = execute("show-ref", "--verify", "--quiet",
-                "refs/heads/" + branch);
-        if (result == 0) return true;
+        return refExists("refs/heads/" + branch) || refExists("refs/remotes/origin/" + branch);
+    }
 
-        result = execute("show-ref", "--verify", "--quiet",
-                "refs/remotes/origin/" + branch);
-        return result == 0;
+    /**
+     * Returns whether a ref exists in this repository.
+     *
+     * @param ref the fully qualified ref, such as {@code refs/remotes/origin/master}
+     * @return {@code true} when the ref exists
+     * @throws IOException          if git cannot be run or fails
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public boolean refExists(String ref) throws IOException, InterruptedException {
+        return executeForResult("show-ref", "--verify", "--quiet", ref).isYes();
+    }
+
+    /**
+     * Returns whether {@code ancestor} is an ancestor of, or the same commit as,
+     * {@code descendant}. An unknown revision is a failure, not a {@code false}.
+     *
+     * @param ancestor   the possible ancestor
+     * @param descendant the possible descendant
+     * @return {@code true} when {@code descendant} contains {@code ancestor}
+     * @throws IOException          if git cannot be run or fails
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public boolean isAncestor(String ancestor, String descendant) throws IOException, InterruptedException {
+        return executeForResult("merge-base", "--is-ancestor", ancestor, descendant).isYes();
+    }
+
+    /**
+     * Returns the full hash a revision resolves to.
+     *
+     * @param name the revision, such as {@code HEAD} or {@code origin/master}
+     * @return the hash, or an empty string when the revision does not exist
+     * @throws IOException          if git cannot be run or fails
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public String revision(String name) throws IOException, InterruptedException {
+        Result result = executeForStdout("rev-parse", "--verify", "--quiet", name);
+        return result.isYes() ? result.output().trim() : "";
+    }
+
+    /**
+     * Returns the branch {@code refs/remotes/origin/HEAD} points at: the
+     * remote's default branch as recorded by the clone or {@code remote set-head}.
+     *
+     * @return its remote-tracking name, such as {@code origin/main}, or
+     *         {@code null} when {@code origin/HEAD} is not set or cannot be read
+     * @throws IOException          if git cannot be run
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public String originDefaultBranch() throws IOException, InterruptedException {
+        Result head = executeForStdout("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
+        String branch = head.output().trim();
+        return head.succeeded() && !branch.isEmpty() ? branch : null;
     }
 
     /**
@@ -1437,7 +1463,8 @@ public class GitOperations implements ConsoleFeatures {
     /**
      * Returns the paths of files that are new on the branch since the base branch,
      * combining tracked newly-added files with untracked files. Excludes scratch
-     * paths ({@code claude-output/}, {@code .claude/}, {@code target/}, etc.).
+     * paths ({@code claude-output/}, {@code .claude/}, {@code target/}, etc.). A non-ASCII path is
+     * listed as itself ({@code core.quotepath=off}), not as git's quoted octal escape of it.
      *
      * @param workDir    the working directory, or {@code null}
      * @param baseBranch the base branch name (e.g. {@code "master"})
@@ -1449,7 +1476,7 @@ public class GitOperations implements ConsoleFeatures {
         Set<String> seen = new LinkedHashSet<>();
         try {
             ProcessBuilder pb = new ProcessBuilder(
-                    resolveGitCommand(), "diff", "--name-only", "--diff-filter=A",
+                    resolveGitCommand(), "-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=A",
                     "origin/" + baseBranch);
             if (workDir != null) pb.directory(new File(workDir));
             // Keep stderr separate so a git failure (not-a-repo, unknown base ref,
@@ -1472,7 +1499,7 @@ public class GitOperations implements ConsoleFeatures {
         }
         try {
             ProcessBuilder pb = new ProcessBuilder(
-                    resolveGitCommand(), "ls-files", "--others", "--exclude-standard");
+                    resolveGitCommand(), "-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard");
             if (workDir != null) pb.directory(new File(workDir));
             augmentPath(pb);
             Process p = pb.start();
@@ -1542,45 +1569,5 @@ public class GitOperations implements ConsoleFeatures {
             warn.accept("Failed to list files on " + ref + ": " + e.getMessage());
         }
         return files;
-    }
-
-    /**
-     * Reduces a repository URL to its canonical {@code owner/repo} slug;
-     * equivalent to {@link RepositoryUrl#getSlug()}.
-     *
-     * @param repoUrl the repository URL in SSH, HTTP(S), or {@code git://}
-     *                form; may be {@code null}
-     * @return the {@code owner/repo} slug with its original case, or
-     *         {@code null} when {@code repoUrl} is {@code null}, blank, or not
-     *         a recognised repository URL
-     */
-    public static String repositorySlug(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getSlug();
-    }
-
-    /**
-     * Extracts the host of a repository URL; equivalent to
-     * {@link RepositoryUrl#getHost()}.
-     *
-     * @param repoUrl the repository URL in SSH, HTTP(S), or {@code git://}
-     *                form; may be {@code null}
-     * @return the host with its original case, or {@code null} when
-     *         {@code repoUrl} is {@code null}, blank, or not a recognised
-     *         repository URL
-     */
-    public static String repositoryHost(String repoUrl) {
-        return new RepositoryUrl(repoUrl).getHost();
-    }
-
-    /**
-     * Determines whether two repository URLs name the same repository;
-     * equivalent to {@link RepositoryUrl#isSameRepository(RepositoryUrl)}.
-     *
-     * @param repoUrl      the first repository URL; may be {@code null}
-     * @param otherRepoUrl the second repository URL; may be {@code null}
-     * @return {@code true} when both URLs name the same repository
-     */
-    public static boolean isSameRepository(String repoUrl, String otherRepoUrl) {
-        return new RepositoryUrl(repoUrl).isSameRepository(new RepositoryUrl(otherRepoUrl));
     }
 }

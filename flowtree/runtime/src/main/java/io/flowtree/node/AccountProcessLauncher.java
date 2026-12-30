@@ -26,7 +26,7 @@ import java.util.List;
  *
  * <p>{@link #launch(ContainerRequest)} runs
  * {@code sudo -n -H -u <account> --preserve-env=<names> -- <script> run <name>}. The
- * script starts one {@code CodingAgentJobWorker} under the name, which reads the encoded
+ * script starts one {@code JobWorker} under the name, which reads the encoded
  * job from standard input. {@code -n} makes a missing sudoers grant fail at once instead
  * of waiting for a password nobody will type; {@code -H} gives the worker the account's
  * own home directory. The forwarded environment is named in {@code --preserve-env} and

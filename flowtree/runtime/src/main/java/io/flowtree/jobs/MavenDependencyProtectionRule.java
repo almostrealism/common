@@ -32,6 +32,10 @@ import java.util.function.Consumer;
  * are flagged. Changes to other {@code pom.xml} content (plugin configuration,
  * properties, etc.) are not affected.</p>
  *
+ * <p>A job whose target branch is a build-structure branch
+ * ({@link FileStagingConfig#isStructureBranch(String)}) is never in violation:
+ * changing the dependency structure is the declared subject of that branch.</p>
+ *
  * @author Michael Murray
  * @see MavenDependencyProtectionRule#buildCorrectionPromptText(String)
  * @see EnforcementRule
@@ -43,6 +47,9 @@ class MavenDependencyProtectionRule implements EnforcementRule {
 
     @Override
     public boolean isViolated(CodingAgentJob job) {
+        if (FileStagingConfig.isStructureBranch(job.getTargetBranch())) {
+            return false;
+        }
         String baseBranch = normalizeBaseBranch(job.getBaseBranch());
         return hasDependencyDiff(job.getWorkingDirectory(), baseBranch, job::warn);
     }
@@ -132,7 +139,9 @@ class MavenDependencyProtectionRule implements EnforcementRule {
         sb.append("MAVEN DEPENDENCY PROTECTION RULE VIOLATION\n\n");
         sb.append("Your changes to one or more pom.xml files add, remove, or modify ");
         sb.append("<dependency> entries. Maven module dependencies are externally ");
-        sb.append("controlled and MUST NOT be modified by agents.\n\n");
+        sb.append("controlled and MUST NOT be modified by agents on this branch; ");
+        sb.append("they change only on a branch named structure/..., chosen before ");
+        sb.append("the work starts.\n\n");
         sb.append("MANDATORY ACTION: Revert all <dependency> changes in any pom.xml files.\n\n");
         sb.append("Steps to identify and fix the violation:\n");
         sb.append("1. Run: git diff origin/").append(baseBranch)

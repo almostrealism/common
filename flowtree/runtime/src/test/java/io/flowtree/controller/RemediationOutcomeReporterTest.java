@@ -53,6 +53,9 @@ import java.util.Map;
  */
 public class RemediationOutcomeReporterTest extends TestSuiteBase {
 
+    /** The pull request of the workstream's own repository. */
+    private static final RemediationTarget PR = new RemediationTarget("ws-1", null);
+
     /** The pull request's head commit the stub reports. */
     private static final String HEAD = "abc123";
 
@@ -67,6 +70,9 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
 
     /** Status writes whose body contains this text are refused with HTTP 422; {@code null} refuses none. */
     private volatile String refuseStatusesContaining;
+
+    /** The id of the failed workflow run the stub reports on the head, or {@code null} for none. */
+    private volatile String failedRun;
 
     /** Every status write the stub refused. */
     private final List<String> refused = new ArrayList<>();
@@ -109,6 +115,10 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
             code = 200;
             response = "[{\"number\":5,\"state\":\"open\",\"head\":{\"ref\":\"feature/x\",\"sha\":\""
                     + HEAD + "\"}}]";
+        } else if ("GET".equals(exchange.getRequestMethod()) && path.endsWith("/actions/runs")) {
+            code = 200;
+            response = failedRun == null ? "{\"workflow_runs\":[]}"
+                    : "{\"workflow_runs\":[{\"id\":" + failedRun + "}]}";
         } else if (path.contains("/statuses/") && refuseStatusesContaining != null
                 && body.contains(refuseStatusesContaining)) {
             synchronized (refused) {
@@ -150,7 +160,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     /** A blocked review marks the head commit and comments with the agent's reason. */
     @Test(timeout = 30000)
     public void blockedPassMarksTheHeadAndComments() {
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
                 blocked("The branch is superseded by master."));
 
         List<String> statuses = writesTo("statuses/" + HEAD);
@@ -166,10 +176,83 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
     }
 
+    /** A stopped pass on a companion pull request marks that one, not the workstream's own. */
+    @Test(timeout = 30000)
+    public void aCompanionPassIsReportedOnTheCompanionPullRequest() {
+        RemediationTarget companion = new RemediationTarget("ws-1", "https://github.com/acme/gadgets.git");
+        reporter.report(new RemediationPass("job-1", companion, HEAD), blocked("nothing to do"));
+
+        Assert.assertTrue("the workstream's own pull request is untouched", writesTo("").isEmpty());
+        synchronized (writes) {
+            Assert.assertEquals("a status and a comment", 2, writes.size());
+            for (String write : writes) {
+                Assert.assertTrue(write, write.startsWith("/repos/acme/gadgets/"));
+            }
+        }
+    }
+
+    /**
+     * An owner-action verdict comments with the gate, the paths and what the
+     * owner has to do, and ends the comment with the marker the labeller reads.
+     */
+    @Test(timeout = 30000)
+    public void ownerActionVerdictCommentsWithTheGateAndMarker() {
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
+                CodingAgentJobEvent.blocked("job-1", "Resolve quality gate failures",
+                        new BlockReport(BlockReport.GUARDRAIL, "the gate needs an owner override", false,
+                                true, "test-integrity", List.of("engine/ml/src/test/java/FooTest.java"))));
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        String comment = comments.get(0);
+        Assert.assertTrue(comment, comment.contains("test-integrity"));
+        Assert.assertTrue(comment, comment.contains("engine/ml/src/test/java/FooTest.java"));
+        Assert.assertTrue(comment, comment.contains("ci: owner action"));
+        Assert.assertTrue(comment, comment.contains(
+                "<!-- remediation-outcome head=" + HEAD + " outcome=owner-action gate=test-integrity -->"));
+        Assert.assertEquals("the status is still attempted", 1, writesTo("statuses/" + HEAD).size());
+    }
+
+    /** An ordinary stop carries the stopped marker for its head. */
+    @Test(timeout = 30000)
+    public void anOrdinaryStopCarriesTheStoppedMarker() {
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
+                CodingAgentJobEvent.blocked("job-1", "Review the branch",
+                        new BlockReport(BlockReport.OUT_OF_SCOPE, "not this branch's work", false)));
+        String comment = writesTo("issues/5/comments").get(0);
+        Assert.assertTrue(comment, comment.contains(
+                "<!-- remediation-outcome head=" + HEAD + " outcome=stopped -->"));
+    }
+
+    /**
+     * When the base branch already carries the fix and the head has a failed
+     * run, the failed jobs are re-run instead of the pull request being marked
+     * as stopped: no failing status, and a comment saying CI was re-run.
+     */
+    @Test(timeout = 30000)
+    public void alreadyDoneReRunsTheFailedJobs() {
+        failedRun = "77";
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
+                blocked("master already carries the fix"));
+        Assert.assertEquals(1, writesTo("actions/runs/77/rerun-failed-jobs").size());
+        Assert.assertTrue("no failing status", writesTo("statuses/" + HEAD).isEmpty());
+        String comment = writesTo("issues/5/comments").get(0);
+        Assert.assertTrue(comment, comment.contains("outcome=rerun"));
+        Assert.assertFalse(comment, comment.contains("ci: needs attention"));
+    }
+
+    /** With no failed run to re-run, an already-done verdict is reported as a stop. */
+    @Test(timeout = 30000)
+    public void alreadyDoneWithNoFailedRunIsReported() {
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
+                blocked("master already carries the fix"));
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+        Assert.assertTrue(writesTo("issues/5/comments").get(0).contains("outcome=stopped"));
+    }
+
     /** A failed fix is reported with its error message. */
     @Test(timeout = 30000)
     public void failedPassIsReported() {
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
                 JobCompletionEvent.failed("job-1", "Resolve test failures", "the agent exited", null));
         Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
         Assert.assertTrue(writesTo("statuses/" + HEAD).get(0).contains("FAILED: the agent exited"));
@@ -186,7 +269,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         JobCompletionEvent degraded = JobCompletionEvent.degraded("job-1", "Review the branch",
                 "Review feedback left unaddressed: 1 unresolved review thread(s) with no reply");
         Assert.assertTrue(degraded.isStoppedWithoutChange());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), degraded);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), degraded);
         Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
         Assert.assertTrue(writesTo("statuses/" + HEAD).get(0).contains("DEGRADED: Review feedback left unaddressed"));
         List<String> comments = writesTo("issues/5/comments");
@@ -201,7 +284,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void privateReferencesAreRemoved() {
         String session = "session_" + "01Abc9xyzQ";
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), blocked(
+        reporter.report(new RemediationPass("job-1", PR, HEAD), blocked(
                 "See https://github.com/" + PRIVATE_REPO + "/pull/3 and " + session
                         + "; workstream 12345678-0000-0000-0000-000000000000 owns it."));
 
@@ -223,7 +306,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void aRefusedStatusIsRetriedWithoutTheReason() {
         refuseStatusesContaining = "superseded by master";
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
                 blocked("The branch is superseded by master."));
 
         Assert.assertEquals(1, refused.size());
@@ -243,7 +326,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void anAcceptedStatusIsNotRetried() {
         refuseStatusesContaining = "text the reason does not contain";
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), blocked("nothing to do"));
+        reporter.report(new RemediationPass("job-1", PR, HEAD), blocked("nothing to do"));
         Assert.assertTrue(refused.isEmpty());
         Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
     }
@@ -265,21 +348,21 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
      */
     @Test(timeout = 30000)
     public void aPassWithNoRecordedHeadIsNotMarked() {
-        reporter.report(new RemediationPass("job-1", "ws-1", null), blocked("conflict left unresolved"));
+        reporter.report(new RemediationPass("job-1", PR, null), blocked("conflict left unresolved"));
         Assert.assertTrue(writesTo("").isEmpty());
     }
 
     /** A head that moved past the pass's commit is not marked. */
     @Test(timeout = 30000)
     public void aNewerHeadIsNotMarked() {
-        reporter.report(new RemediationPass("job-1", "ws-1", "def456"), blocked("stale"));
+        reporter.report(new RemediationPass("job-1", PR, "def456"), blocked("stale"));
         Assert.assertTrue(writesTo("").isEmpty());
     }
 
     /** A pass that succeeded is not a stopped pass. */
     @Test(timeout = 30000)
     public void aSuccessfulPassIsNotReported() {
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
                 JobCompletionEvent.success("job-1", "Review the branch"));
         Assert.assertTrue(writesTo("").isEmpty());
     }
@@ -297,7 +380,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
                 .withSettledCiRefused(true);
         Assert.assertTrue(settled.isSettledCiRefused());
         Assert.assertFalse(settled.isStoppedWithoutChange());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), settled);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), settled);
 
         List<String> statuses = writesTo("statuses/" + HEAD);
         Assert.assertEquals(1, statuses.size());
@@ -321,14 +404,14 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
                 .withSettledCiRefused(false);
         Assert.assertTrue(started.isSettledWithoutReview());
         Assert.assertFalse(started.isSettledCiRefused());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), started);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), started);
 
         JobCompletionEvent changed = JobCompletionEvent.success("job-1", "Review the branch")
                 .withGitInfo("feature/x", "fff999", List.of("A.java"), List.of(), true)
                 .withSettledCiRefused(true);
         Assert.assertFalse(changed.isSettledWithoutReview());
         Assert.assertFalse("the flag only counts on a settled pass", changed.isSettledCiRefused());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), changed);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), changed);
 
         Assert.assertTrue(writesTo("").isEmpty());
     }
@@ -359,12 +442,12 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         JobCompletionEvent committed = JobCompletionEvent.failed("job-1", "Resolve test failures",
                 "push rejected", null).withGitInfo("feature/x", "fff999", List.of(), List.of(), false);
         Assert.assertFalse(committed.isStoppedWithoutChange());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), committed);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), committed);
 
         JobCompletionEvent pushed = JobCompletionEvent.failed("job-1", "Resolve test failures",
                 "late failure", null).withGitInfo("feature/x", null, List.of("A.java"), List.of(), true);
         Assert.assertFalse(pushed.isStoppedWithoutChange());
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), pushed);
+        reporter.report(new RemediationPass("job-1", PR, HEAD), pushed);
 
         Assert.assertTrue(writesTo("").isEmpty());
     }
@@ -372,7 +455,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     /** A pass whose event carries no reason says so rather than writing an empty description. */
     @Test(timeout = 30000)
     public void aMissingReasonIsNamed() {
-        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+        reporter.report(new RemediationPass("job-1", PR, HEAD),
                 JobCompletionEvent.failed("job-1", "Resolve test failures", "   ", null));
         List<String> statuses = writesTo("statuses/" + HEAD);
         Assert.assertEquals(1, statuses.size());
@@ -386,11 +469,11 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
      */
     @Test(timeout = 30000)
     public void aPassIsAboutOnlyItsTriggerCommit() {
-        Assert.assertTrue(new RemediationPass("j", "w", "ABC123").isAbout(HEAD));
-        Assert.assertFalse(new RemediationPass("j", "w", "abc124").isAbout(HEAD));
-        Assert.assertFalse(new RemediationPass("j", "w", HEAD).isAbout(null));
-        Assert.assertFalse(new RemediationPass("j", "w", null).isAbout(HEAD));
-        Assert.assertFalse(new RemediationPass("j", "w", "").isAbout(HEAD));
+        Assert.assertTrue(new RemediationPass("j", PR, "ABC123").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", PR, "abc124").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", PR, HEAD).isAbout(null));
+        Assert.assertFalse(new RemediationPass("j", PR, null).isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", PR, "").isAbout(HEAD));
     }
 
     /**
@@ -424,7 +507,7 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         store.initialize();
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(null, store, reporter);
-            store.registerJob(new RemediationPass("job-1", "ws-1", HEAD));
+            store.registerJob(new RemediationPass("job-1", PR, HEAD));
             Assert.assertEquals(HEAD, store.registeredPass("job-1").triggerCommit());
 
             recorder.recordTerminal("ws-1", CodingAgentJobEvent.blocked("job-2", "person",

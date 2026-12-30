@@ -20,7 +20,6 @@ import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
-import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
@@ -42,8 +41,8 @@ import java.util.Set;
  * decoding the whole store from disk on every call, which takes seconds per
  * call. A caller that only needs the closest matches (such as a list of the
  * sounds nearest a selected one) can instead use {@link #nearest}, which takes
- * the nearest items by mean-pooled embedding from the store's nearest-neighbor
- * index and computes the exact similarity for those alone.</p>
+ * the nearest items from the store's nearest-neighbor index (see
+ * {@link WaveDetailsStore#searchNeighbors(WaveDetails, String, int)}) and computes the exact similarity for those alone.</p>
  *
  * @see AudioLibrary#computeSimilarities(WaveDetails)
  * @see AudioLibrary#getNearestSimilarities(WaveDetails, int, Set)
@@ -70,16 +69,22 @@ public class SimilaritySearch implements ConsoleFeatures {
 	/**
 	 * Computes the similarity scores missing from the given details' similarity
 	 * map for each of the given targets. Each score is stored in both items'
-	 * maps. The details' own identifier is skipped.
+	 * maps. The details' own identifier is skipped. A failure is reported as a
+	 * warning, and leaves the map without the scores not yet computed.
 	 *
 	 * @param details   the details to compute similarities for
 	 * @param targetIds identifiers of the items to compare against
 	 * @return the same WaveDetails instance with its similarity map updated
 	 */
 	public WaveDetails compute(WaveDetails details, Collection<String> targetIds) {
-		score(details, targetIds.stream()
-				.filter(id -> !details.getSimilarities().containsKey(id))
-				.toList());
+		try {
+			score(details, targetIds.stream()
+					.filter(id -> !details.getSimilarities().containsKey(id))
+					.toList());
+		} catch (Exception e) {
+			warn("Failed to load similarities for " + details.getIdentifier(), e);
+		}
+
 		return details;
 	}
 
@@ -97,36 +102,32 @@ public class SimilaritySearch implements ConsoleFeatures {
 	private Map<String, Double> score(WaveDetails details, Collection<String> targetIds) {
 		Map<String, Double> scores = new HashMap<>();
 
-		try {
-			List<String> targets = new ArrayList<>(targetIds);
-			targets.remove(details.getIdentifier());
+		List<String> targets = new ArrayList<>(targetIds);
+		targets.remove(details.getIdentifier());
 
-			int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
+		int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
 
-			for (int start = 0; start < targets.size(); start += batchSize) {
-				List<WaveDetails> batch = targets.subList(start, Math.min(start + batchSize, targets.size()))
-						.stream().map(library::get).filter(Objects::nonNull).toList();
-				if (batch.isEmpty()) continue;
+		for (int start = 0; start < targets.size(); start += batchSize) {
+			List<WaveDetails> batch = targets.subList(start, Math.min(start + batchSize, targets.size()))
+					.stream().map(library::get).filter(Objects::nonNull).toList();
+			if (batch.isEmpty()) continue;
 
-				double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
+			double[] similarities = library.getWaveDetailsFactory().batchSimilarity(details, batch);
 
-				for (int i = 0; i < batch.size(); i++) {
-					WaveDetails target = batch.get(i);
-					double similarity = similarities[i];
+			for (int i = 0; i < batch.size(); i++) {
+				WaveDetails target = batch.get(i);
+				double similarity = similarities[i];
 
-					if (Math.abs(similarity - 1.0) < 1e-5) {
-						warn("Identical features for distinct files");
-					}
-
-					scores.put(target.getIdentifier(), similarity);
-					details.getSimilarities().put(target.getIdentifier(), similarity);
-
-					if (details.getIdentifier() != null)
-						target.getSimilarities().put(details.getIdentifier(), similarity);
+				if (Math.abs(similarity - 1.0) < 1e-5) {
+					warn("Identical features for distinct files");
 				}
+
+				scores.put(target.getIdentifier(), similarity);
+				details.getSimilarities().put(target.getIdentifier(), similarity);
+
+				if (details.getIdentifier() != null)
+					target.getSimilarities().put(details.getIdentifier(), similarity);
 			}
-		} catch (Exception e) {
-			warn("Failed to load similarities for " + details.getIdentifier(), e);
 		}
 
 		return scores;
@@ -137,8 +138,7 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * likely to be the most similar to it.
 	 *
 	 * <p>When the library's store has a nearest-neighbor index covering the
-	 * library, the {@code candidates} nearest items by mean-pooled embedding are
-	 * scored afresh. The scores are the same values the exhaustive computation
+	 * library, the {@code candidates} nearest items it finds are scored afresh. The scores are the same values the exhaustive computation
 	 * reports; only the set of items scored is narrowed. Without a store, without
 	 * features for the current model, or while the index is missing a
 	 * substantial part of the library (less than {@link #NEIGHBOR_INDEX_COVERAGE}
@@ -146,6 +146,9 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * item is left out merely because it has not been indexed yet. Either way
 	 * the scores are computed afresh rather than read from the stored similarity
 	 * map, which may hold scores computed under an earlier definition.</p>
+	 *
+	 * <p>A failure to score is thrown to the caller, so an empty result always means
+	 * there was nothing to compare, never that the comparison failed.</p>
 	 *
 	 * <p>Excluded items are never scored, so they cost nothing to leave out;
 	 * {@code candidates} counts the items that remain.</p>
@@ -171,8 +174,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the identifiers of the complete items nearest the given details by
-	 * mean-pooled embedding, or {@code null} when the nearest-neighbor index
+	 * Returns the identifiers of the complete items nearest the given details in
+	 * the store's index, or {@code null} when the nearest-neighbor index
 	 * cannot answer for the whole library.
 	 *
 	 * @param details    the details to search around
@@ -188,10 +191,8 @@ public class SimilaritySearch implements ConsoleFeatures {
 		Set<String> complete = library.getAllIdentifiers();
 		if (store.indexedEmbeddingCount() < NEIGHBOR_INDEX_COVERAGE * complete.size()) return null;
 
-		PackedCollection embedding = details.meanPooledEmbedding(library.currentModelId());
-		if (embedding == null) return null;
-
-		List<String> nearest = store.searchNeighbors(embedding, candidates + excluded.size() + 1).stream()
+		List<String> nearest = store.searchNeighbors(details, library.currentModelId(),
+						candidates + excluded.size() + 1).stream()
 				.map(WaveDetailsStore.NeighborResult::identifier)
 				.filter(id -> !Objects.equals(id, details.getIdentifier()))
 				.filter(id -> !excluded.contains(id))

@@ -24,11 +24,13 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collection;
 import java.util.Set;
 
 /**
@@ -169,6 +171,32 @@ public class LibraryFilesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link LibraryFiles#ensureIndexed()} walks the tree when only single files have been
+	 * indexed, and does not walk it again once a rescan or an earlier call has.
+	 */
+	@Test(timeout = 60000)
+	public void ensureIndexedWalksOnlyWhenNoWalkIsInstalled() throws Exception {
+		File dir = libraryDirectory();
+		File present = write(dir, "present.wav", "present");
+		File single = write(dir, "single.wav", "single");
+
+		LibraryFiles files = new LibraryFiles(new FileWaveDataProviderNode(dir));
+		files.indexFile(single);
+		files.ensureIndexed();
+		Assert.assertEquals(present, files.getIndex().fileFor(md5("present")));
+
+		long before = files.getIndex().getGeneration();
+		files.ensureIndexed();
+		Assert.assertEquals(before, files.getIndex().getGeneration());
+
+		LibraryFiles rescanned = new LibraryFiles(new FileWaveDataProviderNode(dir));
+		rescanned.rescan(id -> false);
+		before = rescanned.getIndex().getGeneration();
+		rescanned.ensureIndexed();
+		Assert.assertEquals(before, rescanned.getIndex().getGeneration());
+	}
+
+	/**
 	 * Forgetting a file removes it from the index, but a lookup still finds it by searching the
 	 * tree while it remains there; forgetting null changes nothing.
 	 */
@@ -212,5 +240,82 @@ public class LibraryFilesTest extends TestSuiteBase {
 		Assert.assertTrue(indexed.delete());
 		Assert.assertNull(files.getIndex().fileFor(identifier));
 		Assert.assertEquals(copy, files.fileFor(identifier));
+	}
+
+	/**
+	 * A file or directory under the root that is a symbolic link to something outside the root
+	 * contributes nothing: no file outside the root is listed, hashed or indexed through it, while
+	 * the files that lie under the root are.
+	 */
+	@Test(timeout = 60000)
+	public void linksOutOfTheRootAreNotIndexed() throws Exception {
+		File base = libraryDirectory();
+		File dir = new File(base, "library");
+		File outside = new File(base, "outside");
+		Assert.assertTrue(dir.mkdir());
+		Assert.assertTrue(outside.mkdir());
+
+		write(dir, "inside.wav", "inside-content");
+		File secret = write(outside, "secret.wav", "outside-file-content");
+		write(outside, "other.wav", "outside-dir-content");
+		Files.createSymbolicLink(new File(dir, "link.wav").toPath(), secret.toPath());
+		Files.createSymbolicLink(new File(dir, "elsewhere").toPath(), outside.toPath());
+
+		LibraryFiles files = new LibraryFiles(new FileWaveDataProviderNode(dir));
+
+		Assert.assertEquals(Set.of(md5("inside-content")), files.identifiers());
+		LibraryFiles.Scan scan = files.rescan(id -> false);
+		Assert.assertEquals(1, scan.unanalysed().size());
+		Assert.assertFalse(scan.found().contains(md5("outside-file-content")));
+		Assert.assertFalse(scan.found().contains(md5("outside-dir-content")));
+		Assert.assertNull(files.fileFor(md5("outside-file-content")));
+		Assert.assertNull(files.fileFor(md5("outside-dir-content")));
+	}
+
+	/**
+	 * A file listed as a plain file under the root and replaced by a symbolic link to a file
+	 * outside the root before it is read is not read: the walk neither hashes nor indexes the file
+	 * the link now names. The replacement is made after the root is listed and before any listed
+	 * entry is read, the window a walk cannot avoid.
+	 */
+	@Test(timeout = 60000)
+	public void fileReplacedByALinkAfterListingIsNotRead() throws Exception {
+		File base = libraryDirectory();
+		File dir = new File(base, "library");
+		File outside = new File(base, "outside");
+		Assert.assertTrue(dir.mkdir());
+		Assert.assertTrue(outside.mkdir());
+
+		File listed = write(dir, "listed.wav", "listed-content");
+		write(dir, "kept.wav", "kept-content");
+		File secret = write(outside, "secret.wav", "outside-content");
+
+		FileWaveDataProviderNode root = new FileWaveDataProviderNode(dir) {
+			@Override
+			public Collection<FileWaveDataProviderNode> getChildren() {
+				Collection<FileWaveDataProviderNode> children = super.getChildren();
+
+				try {
+					if (!Files.isSymbolicLink(listed.toPath())) {
+						Files.delete(listed.toPath());
+						Files.createSymbolicLink(listed.toPath(), secret.toPath());
+					}
+				} catch (IOException e) {
+					throw new UncheckedIOException(e);
+				}
+
+				return children;
+			}
+		};
+
+		LibraryFiles files = new LibraryFiles(root);
+		LibraryFiles.Scan scan = files.rescan(id -> false);
+
+		Assert.assertTrue("the link was put in place", Files.isSymbolicLink(listed.toPath()));
+		Assert.assertTrue(scan.found().contains(md5("kept-content")));
+		Assert.assertFalse("a file outside the root was indexed", scan.found().contains(md5("outside-content")));
+		Assert.assertEquals(1, scan.unanalysed().size());
+		Assert.assertEquals(md5("kept-content"), scan.unanalysed().get(0).getIdentifier());
+		Assert.assertNull(files.fileFor(md5("outside-content")));
 	}
 }

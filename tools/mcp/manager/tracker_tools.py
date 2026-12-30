@@ -258,6 +258,76 @@ def _merged_branch_refusal(workstream_id: str) -> Optional[dict]:
         "unlinked in stage 'ready' for a planning round to claim." + override)}
 
 
+def _open_workstream(workstream_id: str) -> bool:
+    """Return True when *workstream_id* names a workstream the controller
+    holds and has not archived."""
+    ws = server._find_workstream(workstream_id) if workstream_id else None
+    return bool(ws) and not ws.get("archived")
+
+
+def _dependents(task: dict) -> list:
+    """Return the open tasks of *task*'s project that name it in ``blocked_by``:
+    the tasks it blocks. Reads at most a few pages of the project."""
+    found, offset = [], 0
+    while task.get("project_id") and offset < 1000:
+        page = server._tracker_get(_query("/v1/tasks", {
+            "project_id": task["project_id"], "status": "open", "limit": 200, "offset": offset}))
+        tasks = page.get("tasks") if isinstance(page, dict) else None
+        if not isinstance(tasks, list) or not tasks:
+            break
+        found.extend(t for t in tasks if isinstance(t, dict)
+                     and task.get("id") in (t.get("blocked_by") or []))
+        offset += len(tasks)
+    return found
+
+
+def _second_workstream_refusal(task: Optional[dict], workstream_id: str,
+                               blocked_by: Optional[list]) -> Optional[dict]:
+    """Refuse linking a task to *workstream_id* when the task, a task it is
+    blocked by, or a task it blocks is already linked to another open
+    workstream.
+
+    One body of work lives in one workstream, so related tasks share one. The
+    check reads only the tracker's links and the controller's record of which
+    workstreams are open; nothing the caller passes lifts it. A task linked to
+    an archived workstream may move, which is how the tasks of a finished or
+    mistaken workstream are carried back to the home of their work.
+
+    Args:
+        task: The stored task being updated, or None for a new task.
+        workstream_id: The workstream the task is being linked to.
+        blocked_by: The blocker ids the write sets, or None to keep the stored ones.
+
+    Returns:
+        None, or a failure dict naming each conflicting link.
+    """
+    conflicts = []
+    if task and task.get("workstream_id") not in (None, "", workstream_id) \
+            and _open_workstream(task["workstream_id"]):
+        conflicts.append(("this task", task.get("id"), task["workstream_id"]))
+    blockers = blocked_by if blocked_by is not None else (task or {}).get("blocked_by") or []
+    for blocker_id in blockers:
+        blocker = (server._tracker_get(f"/v1/tasks/{blocker_id}") or {}).get("task") or {}
+        linked = blocker.get("workstream_id")
+        if linked and linked != workstream_id and _open_workstream(linked):
+            conflicts.append(("a task it is blocked by", blocker_id, linked))
+    for dependent in (_dependents(task) if task else []):
+        linked = dependent.get("workstream_id")
+        if linked and linked != workstream_id and _open_workstream(linked):
+            conflicts.append(("a task it blocks", dependent.get("id"), linked))
+    if not conflicts:
+        return None
+    named = "; ".join(f"{what} ({tid}) is linked to open workstream {ws}" for what, tid, ws in conflicts)
+    home = conflicts[0][2]
+    return {"ok": False, "refusal": "second-workstream",
+            "linked_workstreams": sorted({ws for _, _, ws in conflicts}),
+            "error": (
+                f"Refused: {named}. One body of work lives in one workstream, so this task "
+                f"cannot be linked to '{workstream_id}'. Carry the work on '{home}' (change its "
+                "branch with workstream_update_config(default_branch=...) if it needs another "
+                "branch). Tasks move only once the workstream they are linked to is archived.")}
+
+
 def _text_error(title: str, description: str) -> Optional[dict]:
     """Return an error response when task text is too long, or None."""
     return (server._check_length(title, "title", _TITLE_MAX)
@@ -568,6 +638,7 @@ def tracker_create_task(
     source: str = "",
     blocked_by: str = "",
     allow_merged_branch: bool = False,
+    not_duplicate_of: str = "",
 ) -> dict:
     """Create a new tracker task.
 
@@ -599,6 +670,14 @@ def tracker_create_task(
     merged pull request is refused too: the next close-out would close it at
     once.
 
+    A task an agent files is first compared with the open tasks of the same
+    project. When some have closely matching titles, the task is not created:
+    the reply lists them in ``possible_duplicates`` (``same_workstream`` marks
+    those filed from your own workstream) and their ids in
+    ``not_duplicate_of``. If one already covers the work, add what you found to
+    it with tracker_add_artifact. If the new task is distinct from all of them,
+    repeat the call with ``not_duplicate_of`` set to those ids.
+
     Args:
         title: Short, descriptive task title.
         description: Longer description, in Markdown: what the work is, why it
@@ -627,10 +706,14 @@ def tracker_create_task(
             workstream even though its branch already has a merged pull
             request, accepting that the next close-out closes the task.
             Defaults to False, which refuses that link.
+        not_duplicate_of: Comma-separated ids of the open tasks you checked
+            and found to be different work, as a previous call listed them.
 
     Returns:
-        dict with ok=True and the created ``task`` (its id is ``task.id``),
-        or ok=False with an ``error`` saying what to do instead.
+        dict with ok=True and the created ``task`` (its id is ``task.id``) and,
+        when it resembles open tasks you confirmed distinct, ``similar_tasks``;
+        or ok=False with an ``error`` saying what to do instead, and
+        ``possible_duplicates`` when similar open tasks held it up.
     """
     server._require_scope("write")
     caller_ws, caller_job = _caller_job()
@@ -670,12 +753,15 @@ def tracker_create_task(
                    "description": description or None}
         if release_id:
             payload["release_id"] = release_id
+        if not_duplicate_of:
+            payload["not_duplicate_of"] = _id_list(not_duplicate_of)
         return server._tracker_post("/v1/follow-up-tasks", payload)
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
         return {"ok": False, "error": "An agent cannot record a task as written by a person."}
     if workstream_id:
-        error = id_guard.require_existing("workstream", workstream_id)
+        error = id_guard.require_existing("workstream", workstream_id) or \
+            _second_workstream_refusal(None, workstream_id, _id_list(blocked_by))
         if error:
             return error
     if _fills_ready_slot(status, stage.strip(), workstream_id) and not allow_merged_branch:
@@ -694,6 +780,8 @@ def tracker_create_task(
         payload["source"] = _job_provenance(caller_ws, caller_job)
     if blocked_by:
         payload["blocked_by"] = _id_list(blocked_by)
+    if not_duplicate_of:
+        payload["not_duplicate_of"] = _id_list(not_duplicate_of)
     return server._tracker_post("/v1/tasks", payload)
 
 
@@ -818,6 +906,11 @@ def tracker_update_task(
     already has a merged pull request is refused too, unless
     ``allow_merged_branch`` is set.
 
+    Linking a task to a workstream is refused (``refusal="second-workstream"``)
+    when the task, a task it is blocked by, or a task it blocks is already
+    linked to another open workstream: one body of work lives in one
+    workstream. Tasks move once the workstream they are linked to is archived.
+
     The update can be made conditional on the task being as you read it:
     pass the ``status`` and/or ``revision`` of the record ``tracker_get_task``
     returned as ``expected_status`` / ``expected_revision``. The tracker
@@ -896,7 +989,9 @@ def tracker_update_task(
             return error
     if workstream_id and workstream_id != "null":
         server._require_workstream_in_scope(workstream_id)
-        error = id_guard.require_existing("workstream", workstream_id)
+        error = id_guard.require_existing("workstream", workstream_id) or \
+            _second_workstream_refusal(task, workstream_id, None if not blocked_by else
+                                       [] if blocked_by == "null" else _id_list(blocked_by))
         if error:
             return error
     before = (task.get("status"), task.get("stage"), task.get("workstream_id"))

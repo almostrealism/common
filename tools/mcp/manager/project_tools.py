@@ -9,11 +9,13 @@ the suite's patches still apply. Helpers and constants stay in ``server.py``.
 """
 
 import base64
+import re
 from urllib.parse import quote
 
 import github_api
 import plan_front_matter
 import server
+import workstream_config_tools
 from server import mcp
 
 
@@ -23,8 +25,20 @@ def project_create_branch(
     repo_url: str = "",
     plan_title: str = "",
     plan_content: str = "",
+    justification: str = "",
+    confirmation_token: str = "",
+    checked_workstreams: str = "",
 ) -> dict:
     """Create a planning branch and dispatch the project-manager agent job.
+
+    The workflow this dispatches registers a workstream, so the call passes the
+    controller's registration gate first, exactly as ``workstream_register``
+    does and with the same arguments: the justification is recorded and
+    announced to the owner, the workspace cap and the duplicate-work refusal
+    apply, and the first call is refused with a ``confirmationToken`` that a
+    second call must return together with ``checked_workstreams``. The gate
+    judges the branch ``project/plan-<slugified plan_title>``; the workflow
+    adds a timestamp to it. Nothing is dispatched until the gate clears it.
 
     This registers a new workstream, so the same rule applies as to
     ``workstream_register``: a workstream is a collection of work that fits
@@ -62,6 +76,13 @@ def project_create_branch(
             ``docs/plans/PLAN-<date>-<slug>.md`` before the agent starts,
             and the agent refines that document rather than surveying the
             project for a task of its own.
+        justification: Why this is a new body of work with no home among the
+            existing workstreams; see ``workstream_register``. Recorded
+            permanently and shown to the owner.
+        confirmation_token: The token from the first call's refusal; see
+            ``workstream_register``.
+        checked_workstreams: The statement of the workstreams checked; see
+            ``workstream_register``.
 
     Returns:
         Dictionary confirming the workflow was dispatched.
@@ -115,6 +136,19 @@ def project_create_branch(
     if not effective_base:
         effective_base = github_api.default_branch(owner, repo)
 
+    # The gate refuses, records and announces before anything is dispatched.
+    gate_body = {"defaultBranch": _planned_branch(plan_title), "baseBranch": effective_base,
+                 "repoUrl": effective_repo, "dispatchOnly": True}
+    gate_body.update(workstream_config_tools.registration_gate_fields(
+        justification, confirmation_token, checked_workstreams))
+    gate = server._controller_post("/api/workstreams", gate_body)
+    if not gate.get("ok") or not gate.get("cleared"):
+        if gate.get("refusal"):
+            return workstream_config_tools.explain_gate_refusal(gate)
+        gate["ok"] = False
+        gate.setdefault("error", "The registration gate did not clear this dispatch.")
+        return gate
+
     inputs = {"agent": "project-manager"}
     if plan_title:
         inputs["plan_title"] = plan_title
@@ -147,6 +181,14 @@ def project_create_branch(
         "Verify the GitHub token has 'actions:write' permission",
     ])
     return result
+
+def _planned_branch(plan_title: str) -> str:
+    """Return the branch name the registration gate judges a planning branch
+    by: ``project/plan-`` and the slugified title, without the timestamp the
+    workflow adds, so the first and second call of the gate agree on it."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (plan_title or "").lower()).strip("-")
+    return "project/plan-" + (slug or "untitled")
+
 
 @mcp.tool()
 def project_verify_branch(

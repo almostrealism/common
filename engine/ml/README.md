@@ -431,6 +431,11 @@ and the Java methods only create weights and build the asset layers:
   `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
   convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
   weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+- `upsample(inputShape, height, width, weight, bias)` — the same upsampling with given weights,
+  ending at a given height and width (the `unet_upsample_to` layer). A strided downsampling
+  convolution rounds an odd size up, so a latent height of 102 passes through 51, 26 and 13; on the
+  way up each stage ends at the size of the encoder map it joins, 26, 51 and 102, as the reference
+  latent diffusion U-Nets do. Each size is double the input's or one less.
 
 ### AutoregressiveModel
 
@@ -804,6 +809,23 @@ value projections as well as the query projection. Differential attention
 the shared `sequenceAttentionArguments`, plus a per-head lambda, and builds a layer of the
 `differential_attention.pdsl` asset.
 
+A model whose queries, keys and values are already computed uses
+`SequenceAttentionFeatures.scaledDotProductAttention` directly instead of carrying an attention of
+its own. The queries are the block's input; the keys and values are either producers or blocks (as
+blocks, their projections are trained too). Two optional masks combine: `keyMask`
+`[batch, keys]` removes keys for every query, and `logitMask`, added to the scores, says which key
+each query may read. The logit mask has the shape `[batch, heads, queries, keys]` or trailing axes
+of it, such as one `[queries, keys]` mask for the whole batch. All of these take a batch
+of any size, as `sequenceAttention` and `sequenceCrossAttention` do.
+
+`windowedScaledDotProductAttention(batch, seqLen, heads, dimHead, before, after, k, v, keyMask)`
+lets each query read only the keys from `before` positions before its own to `after` positions
+after it. The result is that of full attention with the equivalent logit mask, but the scores are
+formed in blocks, each against the run of keys its queries can reach. Memory therefore grows with
+the sequence length times the window rather than with the square of the length, which is what lets a
+decoder with local attention process long clips. A window too wide for the blocks to hold fewer
+scores than full attention is built as full attention under the equivalent mask.
+
 ### Conditioning Approach: Prepended Conditioning vs AdaLayerNorm
 
 `DiffusionTransformer` selects its conditioning scheme via `ConditioningMode`: `PREPEND` (the
@@ -906,6 +928,11 @@ shorter request is generated at that length with the padding mask covering the r
 plus headroom, then truncated. Classifier-free guidance is off by default and is enabled with
 `setGuidance(scale, negativePrompt)`, whose negative prompt is pre-tokenized ids.
 
+`DiffusionSampler` makes the two predictions of guidance with one model call when
+`DiffusionModel.supportsBatchSize` accepts twice the latent's batch, and with two calls otherwise.
+A compiled model accepts the one batch size it was built for, so a model built for twice the
+latent's batch gets batched guidance.
+
 `generate` takes pre-tokenized prompt ids. To generate directly from prompt text, supply a
 `Tokenizer` (the released models use a SentencePiece BPE tokenizer from
 `org.almostrealism.ml.tokenization`) and call `generateFromText`, which encodes the text and
@@ -921,6 +948,38 @@ PackedCollection audio = sa3.generateFromText(seed, "a prompt", seconds).evaluat
 non-empty prompt; without one such a call is rejected, asking for `setTokenizer` or pre-tokenized
 ids. A `null` or empty prompt needs no tokenizer — it yields no tokens and selects the
 unconditional prompt.
+
+`StableAudio3` is an `AudioDiffusionPipeline`: the contract (sample rate, batched latent shape,
+conditioner, denoiser, the shared `DiffusionSampler`, `generate` and `generateFrom`) that the
+studio-level `AudioGenerator` drives, so the same encode/compose/blend/decode flow runs against
+native Stable Audio 3 or against the older model's `AudioDiffusionGenerator`.
+
+**Inpainting and continuation.** The released transformer has a local additive input of
+`latentDim + 1` channels: a keep mask (one per latent frame, one to keep and zero to generate)
+followed by the source latent multiplied by the mask. `inpaint(seed, prompt, seconds, source,
+startSeconds, endSeconds)` regenerates `[startSeconds, endSeconds)` of a source latent (encoded with
+the same SAME autoencoder at `getAudioLength()` samples), `continuation(..., keepSeconds)` keeps the
+beginning and generates the rest, and `keepMask(...)` builds the mask as the released pipeline does
+(zero over the region and past the duration, each frame taking its first sample). The input is
+cleared after each inpainting, so plain generation keeps seeing zeros. By default the kept frames of
+the sampled latent are replaced by the source's before decoding; `setPreserveSource(false)` leaves
+them to the model, as the released pipeline does.
+
+**Adapters.** `AdapterCheckpoint` (package `org.almostrealism.ml`) reads an adapter checkpoint in the
+layout the reference training code saves (`<module>.parametrizations.weight.0.<part>`, with the
+adapter type and `alpha` in the file's `lora_config` metadata) for the types `lora`, `dora-rows`,
+`dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
+(`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
+`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
+overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
+store only their core, so their `U`/`V` bases must be supplied separately.
+
+```java
+AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
+StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+// build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
+```
 
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction

@@ -141,13 +141,15 @@ public class PdslTrace {
 	}
 
 	/**
-	 * Records the parse stage from a parsed program. A single-document load records one program;
-	 * a load that resolves imports records one per document parsed.
+	 * Records the parse stage from the parsed program of the document most recently sourced. A
+	 * single-document load records one program; a load that resolves imports records one per
+	 * document parsed.
 	 *
 	 * @param program the parsed program
 	 */
 	public void recordParse(PdslNode.Program program) {
 		programs.add(program);
+		if (!documents.isEmpty()) documents.get(documents.size() - 1).program = program;
 	}
 
 	/**
@@ -206,6 +208,38 @@ public class PdslTrace {
 
 	/** Returns whether a statement is currently under construction (a frame is open). */
 	public boolean inStatement() { return !frames.isEmpty(); }
+
+	/**
+	 * Returns how many records the statement under construction (or, outside any statement, the
+	 * top-level built stage) holds so far: a mark for {@link #discardRecordsSince(int)}.
+	 *
+	 * @return the record count of the current sink
+	 */
+	public int recordCount() { return sink().size(); }
+
+	/**
+	 * Discards the records completed since {@link #recordCount()} returned {@code count}, for an
+	 * attempt the interpreter abandoned and rebuilt another way (such as a vectorized
+	 * {@code for each channel} body that was rejected part way). The abandoned blocks are not part
+	 * of the build, so the trace neither reports them nor keeps them reachable.
+	 *
+	 * @param count the record count to return to
+	 */
+	public void discardRecordsSince(int count) {
+		List<BlockRecord> records = sink();
+		if (count < records.size()) records.subList(count, records.size()).clear();
+	}
+
+	/**
+	 * Drops the reference every built record holds to its block, keeping the node, shapes and
+	 * children it recorded, for a trace that outlives the blocks it observed (a dry-run build whose
+	 * blocks were destroyed once it completed). Afterwards {@link BlockRecord#getBlock()} returns
+	 * {@code null} for every record, so the trace never hands out a released block, while
+	 * {@link #toPayload()} renders exactly what it rendered before.
+	 */
+	public void detachBlocks() {
+		built.stream().flatMap(BlockRecord::all).forEach(BlockRecord::detach);
+	}
 
 	/**
 	 * Records the compiled stage from a compiled model.
@@ -472,6 +506,151 @@ public class PdslTrace {
 		return item;
 	}
 
+	// ---- Outline rendering ----
+
+	/**
+	 * Renders the built stage as a plain text outline, one line per statement in the order the
+	 * blocks were built (the order data passes through them): the first source line of the
+	 * statement ({@code ...} appended when the statement goes on), its input and output shapes as
+	 * per-axis lengths ({@code [rows, frames]}, {@code ?} when unknown) and its source line. Records
+	 * built within a statement are indented beneath it and numbered after it ({@code 2.1.},
+	 * {@code 2.2.}). When the statement has several inline blocks (the arms of a {@code product} or
+	 * of an accumulation), its records are grouped under a heading per arm ({@code branch 1 of 2:}),
+	 * by the arm whose span {@link PdslNode#encloses encloses} them (a record written outside every
+	 * arm is listed without a heading and numbered after the arms, so every number is unique); how
+	 * the arms' outputs combine is the statement's own, shown on its line. A statement built more
+	 * than once at one level (the body of a {@code for each channel} built per channel) is listed
+	 * once with the number of times.
+	 *
+	 * <p>This is the compact, readable counterpart of the {@code built} stage of
+	 * {@link #toPayload()}: the same records, shapes and spans, for a reader rather than a
+	 * visualiser. Each statement is quoted from the document it was parsed from; one from an
+	 * imported document also names that document beside its line, and one whose document was not
+	 * recorded is named by its {@link BlockRecord#getLabel() label}.</p>
+	 *
+	 * @return the outline lines, empty when nothing was built
+	 */
+	public List<String> outline() {
+		List<String> out = new ArrayList<>();
+		appendOutline(out, built, null, "", "");
+		return out;
+	}
+
+	/**
+	 * Returns the document a parse node came from: the one whose parsed program holds that node.
+	 *
+	 * @param node the node
+	 * @return the document, or {@code null} when no recorded document holds the node
+	 */
+	private SourceDocument documentOf(PdslNode node) {
+		return documents.stream().filter(document -> document.holds(node)).findFirst().orElse(null);
+	}
+
+	/**
+	 * Returns the source text of a parse node, exactly as written in the document it was parsed
+	 * from (comments within its span included).
+	 *
+	 * @param node the node
+	 * @return the text, or {@code null} when no recorded document holds the node
+	 */
+	public String textOf(PdslNode node) {
+		SourceDocument document = documentOf(node);
+		return document == null ? null : document.textOf(node);
+	}
+
+	/**
+	 * Appends one level of the {@link #outline()}: the distinct statements among {@code records},
+	 * in order, grouped by the inline block of {@code parent} each belongs to when it has several.
+	 *
+	 * @param out     the outline lines
+	 * @param records the records of this level
+	 * @param parent  the statement these records were built within, or {@code null} at the top
+	 * @param number  the number of the enclosing statement, such as {@code "2."}, or empty
+	 * @param indent  the indentation of this level
+	 */
+	private void appendOutline(List<String> out, List<BlockRecord> records, PdslNode parent,
+							   String number, String indent) {
+		List<PdslNode> arms = parent == null ? List.of() : parent.getChildren().stream()
+				.filter(PdslNode.InlineBlock.class::isInstance).toList();
+
+		Map<PdslNode, Integer> builds = new IdentityHashMap<>();
+		List<BlockRecord> distinct = new ArrayList<>();
+		for (BlockRecord record : records) {
+			if (builds.merge(record.getNode(), 1, Integer::sum) == 1) distinct.add(record);
+		}
+
+		// Statements outside every arm are numbered after the arms, so no number is given twice
+		int[] armPositions = new int[arms.size()];
+		int position = arms.size() > 1 ? arms.size() : 0;
+		int arm = -1;
+		for (BlockRecord record : distinct) {
+			int a = arms.size() > 1 ? armOf(arms, record.getNode()) : -1;
+			if (a != arm) {
+				arm = a;
+				if (arm >= 0) out.add(indent + "branch " + (arm + 1) + " of " + arms.size() + ":");
+			}
+
+			String recordIndent = arm >= 0 ? indent + "  " : indent;
+			String recordNumber = number + (arm >= 0 ? (arm + 1) + "." + (++armPositions[arm]) : ++position) + ".";
+			out.add(recordIndent + recordNumber + " " + outlineLine(record, builds.get(record.getNode())));
+			appendOutline(out, record.getChildren(), record.getNode(), recordNumber, recordIndent + "  ");
+		}
+	}
+
+	/**
+	 * Returns the index of the inline block that encloses a statement, or {@code -1}.
+	 *
+	 * @param arms      the inline blocks
+	 * @param statement the statement
+	 * @return the index
+	 */
+	private static int armOf(List<PdslNode> arms, PdslNode statement) {
+		for (int i = 0; i < arms.size(); i++) {
+			if (arms.get(i).encloses(statement)) return i;
+		}
+		return -1;
+	}
+
+	/**
+	 * Describes one statement of the {@link #outline()}: the first line of its source (marked when
+	 * the statement goes on), its shapes, its line, and how many times it was built when more than
+	 * once.
+	 *
+	 * @param record the statement's record
+	 * @param builds how many times the statement was built at its level
+	 * @return the description
+	 */
+	private String outlineLine(BlockRecord record, int builds) {
+		PdslNode.Statement node = record.getNode();
+		int line = node.getLine();
+		SourceDocument document = documentOf(node);
+		String text = document == null ? record.getLabel()
+				: PdslLexer.lines(document.textOf(node)).get(0).trim();
+		if (node.getEndLine() > line) text = text + " ...";
+
+		StringBuilder description = new StringBuilder(text);
+		if (record.getInputShape() != null || record.getOutputShape() != null) {
+			description.append("  ").append(outlineDims(record.getInputShape()))
+					.append(" -> ").append(outlineDims(record.getOutputShape()));
+		}
+		description.append("  (line ").append(line);
+		if (document != null && document != documents.get(0)) {
+			description.append(" of ").append(document.getLabel());
+		}
+		if (builds > 1) description.append(", built ").append(builds).append(" times");
+		return description.append(')').toString();
+	}
+
+	/**
+	 * Writes a shape's per-axis lengths as the {@link #outline()} shows them.
+	 *
+	 * @param shape the shape, or {@code null}
+	 * @return for example {@code [4, 1024]}, or {@code ?} when unknown
+	 */
+	private static String outlineDims(TraversalPolicy shape) {
+		return shape == null ? "?" : dims(shape).toString();
+	}
+
 	/** Renders a node's source span as {@code [startLine, startColumn, endLine, endColumn]}. */
 	private static List<Object> spanOf(PdslNode node) {
 		return span(node.getLine(), node.getColumn(), node.getEndLine(), node.getEndColumn());
@@ -504,12 +683,14 @@ public class PdslTrace {
 		private final List<TraversalPolicy> weights = new ArrayList<>();
 	}
 
-	/** One source document: its label and text. */
+	/** One source document: its label, its text and, once parsed, its program. */
 	public static final class SourceDocument {
 		/** The document label (resource path or file name), or {@code null}. */
 		private final String label;
 		/** The document text. */
 		private final String text;
+		/** The program parsed from the text, or {@code null} until (or unless) it parsed. */
+		private PdslNode.Program program;
 
 		/**
 		 * @param label the document label, or {@code null}
@@ -525,6 +706,40 @@ public class PdslTrace {
 
 		/** Returns the document text. */
 		public String getText() { return text; }
+
+		/**
+		 * Returns the document's lines, so that line {@code n} of a source span is element
+		 * {@code n - 1}; empty when the document has no text.
+		 *
+		 * @return the lines
+		 */
+		public List<String> getLines() {
+			return text == null ? List.of() : PdslLexer.lines(text);
+		}
+
+		/**
+		 * Returns whether a node is part of the program parsed from this document.
+		 *
+		 * @param node the node
+		 * @return true when this document's parse tree holds that very node
+		 */
+		private boolean holds(PdslNode node) {
+			return program != null && program.children().anyMatch(n -> n == node);
+		}
+
+		/**
+		 * Returns the text of a node of this document, from its start to its end position.
+		 *
+		 * @param node a node this document {@link #holds}
+		 * @return the text
+		 */
+		private String textOf(PdslNode node) {
+			List<String> span = new ArrayList<>(getLines().subList(node.getLine() - 1, node.getEndLine()));
+			int last = span.size() - 1;
+			span.set(last, span.get(last).substring(0, node.getEndColumn() - 1));
+			span.set(0, span.get(0).substring(node.getColumn() - 1));
+			return String.join("\n", span);
+		}
 	}
 
 	/** One token: its type, value and start position. */
@@ -669,8 +884,11 @@ public class PdslTrace {
 	public static final class BlockRecord implements Tree<BlockRecord> {
 		/** The statement node that produced this block. */
 		private final PdslNode.Statement node;
-		/** The representative block, or {@code null} when the statement added none (e.g. a plain {@code let}). */
-		private final Block block;
+		/**
+		 * The representative block, or {@code null} when the statement added none (e.g. a plain
+		 * {@code let}) or the trace was {@link PdslTrace#detachBlocks() detached} from its blocks.
+		 */
+		private Block block;
 		/** The input shape of the first block the statement appended, or {@code null} when there is none. */
 		private final TraversalPolicy inputShape;
 		/** The output shape of the last block the statement appended, or {@code null} when there is none. */
@@ -699,8 +917,14 @@ public class PdslTrace {
 		/** Returns the statement node that produced this block. */
 		public PdslNode.Statement getNode() { return node; }
 
-		/** Returns the representative block, or {@code null}. */
+		/**
+		 * Returns the representative block, or {@code null} when the statement added none or the
+		 * trace was {@link PdslTrace#detachBlocks() detached} from its blocks.
+		 */
 		public Block getBlock() { return block; }
+
+		/** Drops this record's block reference; {@link PdslTrace#detachBlocks()} visits every record. */
+		private void detach() { block = null; }
 
 		/** Returns the statement's input shape (that of its first appended block), or {@code null}. */
 		public TraversalPolicy getInputShape() { return inputShape; }
@@ -807,7 +1031,7 @@ public class PdslTrace {
 		 *
 		 * @return the error object as plain JSON values
 		 */
-		Map<String, Object> toPayload() {
+		public Map<String, Object> toPayload() {
 			Map<String, Object> payload = new LinkedHashMap<>();
 			payload.put("stage", stage);
 			payload.put("message", message);

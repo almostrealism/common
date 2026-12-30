@@ -19,6 +19,8 @@ package org.almostrealism.audio.analysis;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
+import java.util.Locale;
+
 /**
  * A pair of probe-tone profiles&mdash;one for the major mode, one for the minor&mdash;used as
  * the templates a chroma vector is correlated against to estimate a musical key. Each profile is
@@ -76,6 +78,23 @@ public enum KeyProfile implements CollectionFeatures {
 
 	/** The number of keys: twelve tonics in each of two modes. */
 	public static final int KEYS = 24;
+
+	/** The profile a {@link KeyEstimator} uses unless it is given another. */
+	public static final KeyProfile DEFAULT = KRUMHANSL_KESSLER;
+
+	/**
+	 * Qualifies a key estimator's version with this profile, so that keys estimated under different
+	 * profiles never share a version and a change of profile re-estimates them. The
+	 * {@link #DEFAULT default} profile leaves the version unchanged, because the unqualified version
+	 * has always identified its results; any other profile appends {@code -} and its name in lower
+	 * case, which contains no control character and so is safe in a validation marker.
+	 *
+	 * @param version the estimator's version, independent of the profile
+	 * @return the version identifying estimates made with this profile
+	 */
+	public String qualify(String version) {
+		return this == DEFAULT ? version : version + "-" + name().toLowerCase(Locale.ROOT);
+	}
 
 	/**
 	 * Returns the major-mode profile as a twelve-element producer, indexed by scale degree from the

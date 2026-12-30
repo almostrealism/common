@@ -12,7 +12,7 @@ conflicting edits and at least one of them fails.
 
 | Job | When | Prompts | Submission |
 |-----|------|---------|------------|
-| `auto-resolve-python` | `python-tests` or `python-evals` failed | Python test failure | At once, from this run |
+| `auto-resolve-python` | `python-tests` or `python-evals` failed | Python test failure, followed by every other gate that failed on the commit (a failed build or `code-policy-check`, and `check-quality-gates.sh`'s findings) | Once the gates report, from this run |
 | `auto-review` | validate runs (`pull_request`) only, any attempt but at most one handoff across them, `python-tests` and `python-evals` not failed | build failure → code policy → quality gates → docs-only review → general review (first match; always submits — a gate that failed without a recorded cause gets the general review with a note not to chase it) | As soon as the gates report, from this run |
 | `auto-resolve` | test runs only (`run_tests`), any attempt with a failed job and the final attempt, `python-tests` and `python-evals` not failed | long-running test failures (a regression confirmed on two or more backends at once, anything else on the final attempt), test-job crash and incomplete execution (final attempt) | Staged; `auto-resolve-submit.yaml` submits it after the run instead of retrying |
 
@@ -112,7 +112,13 @@ Exclusivity is structural, not a handoff between jobs:
   `auto-resolve`, a `python-tests` failure also skips `test-flowtree` (which
   gates on python-tests success-or-skipped), and either is never
   retried by `rerun-flaky-tests.sh`, so `auto-resolve-python` is its only
-  submission.
+  submission. Because of that, it waits for the validation gates too and
+  reads them with `auto-review`'s script (`check-quality-gates.sh`), here even
+  when the build or `code-policy-check` failed, and its prompt names every other gate that failed on the commit with its
+  findings — otherwise a commit failing both a Python suite and, say,
+  `test-integrity-check` would have the second finding reported to nobody.
+  This holds on a companion pull request as on any other: the controller
+  dispatches the job on the owning workstream, in this repository's checkout.
 - Retries happen when a long-running test job (`test`, `test (N)`,
   `test-*`) failed, i.e. the pipeline got past the gates to the slow stage, or
   when any other failed job's log matches `INFRA_SIGNATURES` in
@@ -218,6 +224,18 @@ reads those scripts from the framework checkout the round clones beside the
 consumer's (the workstream's dependent repository), at that checkout's
 merge-base (`AgentProtectionTooling`; see
 `flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
+
+**The quality-gates route names its failing gates.** The "Stage submit
+request (quality gates)" step reads the gate names off
+`quality-gate-failures.txt` (each `- <gate>: ...` line) into `FAILING_GATES`,
+which `stage-submit-request.sh` stages and `submit-staged-request.sh` accepts
+only as a comma-separated list of plain names. `submit-agent-job.sh` sends it as
+`failingGates`, and the controller's owner-action hold uses it: a held gate that
+no longer fails is released, and a pass that also has another failing gate is
+dispatched. When the controller holds a pass on an owner-action verdict it
+answers `skipped` with `ownerAction` and the gate, and `submit-agent-job.sh`
+marks the head with a failing `owner-action` status, which the labeller reads
+as `ci: owner action` (see `flowtree/runtime/docs/ci-integration.md`).
 
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step

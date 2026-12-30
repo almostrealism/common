@@ -25,10 +25,13 @@ import org.almostrealism.audio.test.support.TestAudioDataFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 
 /**
@@ -175,7 +178,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	public void conformMonoFillsEveryChannelAndZeroPads() {
 		WaveData mono = waveData(1, 4, 1.0, 2.0, 3.0, 4.0);
 
-		PackedCollection conformed = mono.conform(2, 8);
+		PackedCollection conformed = mono.conform(mono.getSampleRate(), 2, 8).evaluate();
 
 		Assert.assertEquals(2, conformed.getShape().getDimensions());
 		Assert.assertEquals(2, conformed.getShape().length(0));
@@ -196,7 +199,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	public void conformTruncatesLongerSource() {
 		WaveData mono = waveData(1, 8, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = mono.conform(1, 4);
+		PackedCollection conformed = mono.conform(mono.getSampleRate(), 1, 4).evaluate();
 
 		Assert.assertEquals(4, conformed.getShape().length(1));
 		Assert.assertEquals(1.0, conformed.toDouble(0), 1e-9);
@@ -211,7 +214,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(2, 4);
+		PackedCollection conformed = stereo.conform(stereo.getSampleRate(), 2, 4).evaluate();
 
 		Assert.assertEquals(1.0, conformed.toDouble(0), 1e-9);
 		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
@@ -228,7 +231,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(1, 4);
+		PackedCollection conformed = stereo.conform(stereo.getSampleRate(), 1, 4).evaluate();
 
 		Assert.assertEquals(1, conformed.getShape().length(0));
 		Assert.assertEquals(4, conformed.getShape().length(1));
@@ -247,7 +250,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel-major: channel 0 = [1,2,3,4], channel 1 = [5,6,7,8].
 		WaveData stereo = waveData(2, 4, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
 
-		PackedCollection conformed = stereo.conform(3, 4);
+		PackedCollection conformed = stereo.conform(stereo.getSampleRate(), 3, 4).evaluate();
 
 		Assert.assertEquals(3, conformed.getShape().length(0));
 		Assert.assertEquals(4, conformed.getShape().length(1));
@@ -423,6 +426,43 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * A save whose frames cannot all be written reports failure, so a file cut short part way
+	 * through never counts as saved. The file is a named pipe whose reader leaves once the
+	 * frames have begun, and the audio is larger than a pipe holds.
+	 *
+	 * @throws Exception if the pipe cannot be made or its reader does not finish
+	 */
+	@Test(timeout = 30000)
+	public void saveCutShortReportsFailure() throws Exception {
+		Assume.assumeFalse("needs named pipes", System.getProperty("os.name").startsWith("Windows"));
+
+		File directory = Files.createTempDirectory("wave_pipe_").toFile();
+		File pipe = new File(directory, "pipe.wav");
+		Assert.assertEquals(0, new ProcessBuilder("mkfifo", pipe.getPath()).start().waitFor());
+
+		Thread reader = new Thread(() -> {
+			try (FileInputStream in = new FileInputStream(pipe)) {
+				in.readNBytes(4096);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		}, "wave-pipe-reader");
+		reader.setDaemon(true);
+		reader.start();
+
+		WaveData data = new WaveData(2, 40000, TEST_SAMPLE_RATE);
+
+		try {
+			Assert.assertFalse("a file cut short must not count as saved", data.save(pipe));
+			reader.join();
+		} finally {
+			data.destroy();
+			pipe.delete();
+			directory.delete();
+		}
+	}
+
+	/**
 	 * Tests destroy properly cleans up resources.
 	 */
 	@Test(timeout = 30000)
@@ -589,6 +629,68 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		WaveData data = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
 		double[] mono = data.mono().evaluate().toArray(0, 4);
 		Assert.assertArrayEquals(new double[] { 0.1, -0.2, 0.3, -0.4 }, mono, 1e-6);
+	}
+
+	/**
+	 * Tests that {@link WaveData#monoPadded(int, int)} copies the first frames of
+	 * single-channel audio and leaves every later value zero, including the frames
+	 * of the audio it was not asked for.
+	 */
+	@Test(timeout = 30000)
+	public void monoPaddedCopiesSingleChannelAndZeroPads() {
+		WaveData data = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
+		try (PackedCollection padded = data.monoPadded(3, 6)) {
+			Assert.assertEquals(6, padded.getShape().getTotalSize());
+			Assert.assertArrayEquals(new double[] { 0.1, -0.2, 0.3, 0.0, 0.0, 0.0 },
+					padded.toArray(0, 6), 1e-6);
+		}
+	}
+
+	/**
+	 * Tests that {@link WaveData#monoPadded(int, int)} mixes multichannel audio
+	 * down to the per-frame mean of its channels, as {@link WaveData#mono()} does,
+	 * and zero-fills past the requested frames.
+	 */
+	@Test(timeout = 30000)
+	public void monoPaddedAveragesChannels() {
+		WaveData data = waveData(2, 3,
+				0.2, -0.4, 1.0,
+				0.6, 0.4, -1.0);
+		try (PackedCollection padded = data.monoPadded(3, 5)) {
+			Assert.assertArrayEquals(new double[] { 0.4, 0.0, 0.0, 0.0, 0.0 },
+					padded.toArray(0, 5), 1e-6);
+		}
+
+		try (PackedCollection truncated = data.monoPadded(1, 4)) {
+			Assert.assertArrayEquals(new double[] { 0.4, 0.0, 0.0, 0.0 },
+					truncated.toArray(0, 4), 1e-6);
+		}
+	}
+
+	/**
+	 * Tests that {@link WaveData#monoPadded(int, int)} rejects a frame count that
+	 * is negative, exceeds the audio, or exceeds the requested length.
+	 */
+	@Test(timeout = 30000)
+	public void monoPaddedRejectsFramesOutOfRange() {
+		WaveData data = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
+		assertMonoPaddedRejects(data, -1, 4);
+		assertMonoPaddedRejects(data, 5, 8);
+		assertMonoPaddedRejects(data, 4, 3);
+	}
+
+	/**
+	 * Asserts that {@link WaveData#monoPadded(int, int)} throws
+	 * {@link IllegalArgumentException} for the given arguments.
+	 */
+	private void assertMonoPaddedRejects(WaveData data, int frames, int length) {
+		try {
+			data.monoPadded(frames, length).destroy();
+		} catch (IllegalArgumentException expected) {
+			return;
+		}
+
+		Assert.fail("monoPadded(" + frames + ", " + length + ") should be rejected");
 	}
 
 	/**

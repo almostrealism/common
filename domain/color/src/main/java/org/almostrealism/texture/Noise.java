@@ -159,7 +159,7 @@ public class Noise implements IntensityMap {
 	 * @param t the input integer coordinate
 	 * @return the permuted index into the gradient table
 	 */
-	protected int phi(int t) { return this.p[t % this.p.length]; }
+	protected int phi(int t) { return this.p[Math.floorMod(t, this.p.length)]; }
 
 	/**
 	 * Evaluates the cubic smoothing kernel used to weight gradient contributions.

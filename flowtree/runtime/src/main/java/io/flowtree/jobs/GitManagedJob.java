@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
+import io.flowtree.node.JobWorker;
 import io.flowtree.node.AutomaticLabel;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.HostFingerprint;
@@ -96,19 +97,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
     /** Shared Jackson mapper used to build JSON payloads for workstream messaging. */
     private static final ObjectMapper eventMapper = new ObjectMapper();
-
-
-    /**
-     * System property key for a server-wide working directory override.
-     *
-     * <p>When set (via {@code -Dflowtree.workingDirectory=...} or the
-     * {@code nodes.workingDirectory} property in the flowtree properties
-     * file), this value takes precedence over the working directory
-     * assigned by the job factory. This allows the server that
-     * <em>executes</em> a job to control where work takes place,
-     * independent of the creating server's configuration.</p>
-     */
-    public static final String WORKING_DIRECTORY_PROPERTY = "flowtree.workingDirectory";
 
 
     // ---- Identity and branch configuration ----
@@ -462,7 +450,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
             }
 
             // Apply server-wide workspace override if configured.
-            String serverWorkDir = System.getProperty(WORKING_DIRECTORY_PROPERTY);
+            String serverWorkDir = System.getProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
             if (serverWorkDir != null && !serverWorkDir.isEmpty()) {
                 log("Overriding default workspace path with server property: " + serverWorkDir);
                 defaultWorkspacePath = serverWorkDir;
@@ -534,7 +522,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                     }
 
                     commitHandler = new GitCommitHandler(this);
-                    commitHandler.handle(repoSetup.hasMergeConflicts());
+                    commitHandler.handle(repoSetup);
                     commitHandler.handleDependentRepos(repoSetup);
                 }
             }
@@ -589,7 +577,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // lives on the handler (GitCommitHandler.describe). A job that never ran
         // git operations has no handler and reports only its target branch.
         if (commitHandler != null) {
-            commitHandler.describe(event, targetBranch, pushToOrigin);
+            commitHandler.describe(event, targetBranch);
         } else {
             event.withGitInfo(targetBranch, null, new ArrayList<>(), new ArrayList<>(), false);
         }
@@ -635,6 +623,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         // Default implementation does nothing
         // Subclasses like CodingAgentJob override to add prompt, sessionId, etc.
     }
+
+    /** Whether the primary repository's base synchronization is published when nothing else is committed. */
+    protected boolean publishesBaseSync() { return false; }
 
     /**
      * Returns {@code true} if the agent created git commits since {@code doWork()} started.
@@ -706,13 +697,14 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     /**
      * Returns the base-branch commit the harness merged into the target branch
      * and left in progress for the agent to resolve, or {@code null} when it
-     * left no merge in progress; see {@link GitRepositorySetup#getMergeParent()}.
+     * left no merge in progress; see {@link BranchSynchronization#getMergeParent()}.
      * Not {@code final} so tests can supply a merge they performed themselves.
      *
      * @return the recorded merge parent SHA, or {@code null}
      */
     String getHarnessMergeParent() {
-        return repoSetup != null ? repoSetup.getMergeParent() : null;
+        BranchSynchronization sync = repoSetup != null ? repoSetup.primarySynchronization() : null;
+        return sync != null ? sync.getMergeParent() : null;
     }
 
     /**
@@ -1022,6 +1014,13 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     public boolean isDryRun() {
         return dryRun;
     }
+
+    /**
+     * Returns whether this job publishes what it commits.
+     *
+     * @return {@code false} for a dry run or a job that does not push to origin
+     */
+    boolean pushes() { return pushToOrigin && !dryRun; }
 
     /**
      * Sets dry run mode. When true, git operations are logged but not executed.

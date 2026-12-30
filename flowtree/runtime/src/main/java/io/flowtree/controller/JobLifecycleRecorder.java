@@ -16,10 +16,10 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.jobs.GitManagedJobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 
 import java.time.Instant;
-import java.util.Map;
 
 /**
  * Owns the controller-side writes to {@link JobStatsStore} across a job's
@@ -59,6 +59,9 @@ public final class JobLifecycleRecorder {
     /** Reports a stopped remediation pass on its pull request; {@code null} reports nothing. */
     private final RemediationOutcomeReporter outcomeReporter;
 
+    /** Holds a gate whose pass ended with an owner-action verdict; {@code null} holds nothing. */
+    private final RemediationBudgetGuard remediationGuard;
+
     /**
      * Creates a recorder writing through {@code statsStore}, with no remediation
      * record store.
@@ -95,29 +98,48 @@ public final class JobLifecycleRecorder {
      */
     public JobLifecycleRecorder(JobStatsStore statsStore, RemediationStateStore remediationStore,
                                 RemediationOutcomeReporter outcomeReporter) {
+        this(statsStore, remediationStore, outcomeReporter, null);
+    }
+
+    /**
+     * Creates a recorder that also records, through {@code remediationGuard}, the
+     * owner-action verdict a remediation pass ended with, so later heads do not
+     * send another agent to rediscover it ({@link RemediationBudgetGuard#recordVerdict}).
+     *
+     * @param statsStore       the stats store, or {@code null} to disable
+     * @param remediationStore the remediation record store, or {@code null} to
+     *                         disable the per-PR remediation update
+     * @param outcomeReporter  reports a stopped remediation pass on its pull
+     *                         request, or {@code null} to report nothing
+     * @param remediationGuard records owner-action holds, or {@code null} to hold nothing
+     */
+    public JobLifecycleRecorder(JobStatsStore statsStore, RemediationStateStore remediationStore,
+                                RemediationOutcomeReporter outcomeReporter,
+                                RemediationBudgetGuard remediationGuard) {
         this.statsStore = statsStore;
         this.remediationStore = remediationStore;
         this.outcomeReporter = outcomeReporter;
+        this.remediationGuard = remediationGuard;
     }
 
     /**
      * Records that the controller accepted a job, before any worker has started
      * it. Creates the {@code SUBMITTED} row the instant the controller accepts
-     * the job, so a submitted-but-never-started job is representable.
+     * the job, so a submitted-but-never-started job is representable, and keeps
+     * the factory so the job is dispatched again after a restart.
      *
-     * @param jobId          the job identifier
+     * @param factory        the job's factory, fully configured
+     * @param submission     the request body the job was submitted with, or {@code null}
      * @param workstreamId   the workstream the job belongs to
      * @param description    human-readable description, or {@code null}
      * @param submittedBy    the submitter identity, or {@code null} when unknown
-     * @param requiredLabels the node-routing labels the job was submitted with
      * @param submittedAt    the moment the controller accepted the job
      */
-    public void recordSubmitted(String jobId, String workstreamId, String description,
-                                String submittedBy, Map<String, String> requiredLabels,
-                                Instant submittedAt) {
+    public void recordSubmitted(GitManagedJobFactory factory, String submission, String workstreamId,
+                                String description, String submittedBy, Instant submittedAt) {
         if (statsStore == null) return;
-        statsStore.recordJobSubmitted(jobId, workstreamId, description, submittedBy,
-                requiredLabels, submittedAt);
+        statsStore.recordJobSubmitted(factory, submission, workstreamId, description, submittedBy,
+                submittedAt);
     }
 
     /**
@@ -155,7 +177,10 @@ public final class JobLifecycleRecorder {
      * {@link RemediationStateStore#completeJob}. A pass that ended blocked or
      * failed without a commit is also reported on its pull request
      * ({@link RemediationOutcomeReporter}), read from the registration before
-     * {@code completeJob} forgets it.</p>
+     * {@code completeJob} forgets it. A pass that ended with an owner-action
+     * verdict holds its gate ({@link RemediationBudgetGuard#recordVerdict}); a
+     * verdict that repeats one already held is not reported on the pull request
+     * again, so the owner hears of each verdict once.</p>
      *
      * <p>A job the controller has already cancelled keeps that record. A
      * cancellation does not stop the agent still running the job, so the
@@ -179,7 +204,8 @@ public final class JobLifecycleRecorder {
         if (remediationStore != null) {
             RemediationPass pass = outcomeReporter == null ? null
                     : remediationStore.registeredPass(event.getJobId());
-            if (pass != null) outcomeReporter.report(pass, event);
+            boolean repeated = remediationGuard != null && remediationGuard.recordVerdict(event);
+            if (pass != null && outcomeReporter != null && !repeated) outcomeReporter.report(pass, event);
             remediationStore.completeJob(event.getJobId(), workstreamId, event.getTargetBranch(),
                     event.getCommitHash(), event.getStatus() != JobCompletionEvent.Status.CANCELLED,
                     event.isSettledWithoutReview());

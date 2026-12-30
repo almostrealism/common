@@ -232,6 +232,35 @@
 							<skip>true</skip>
 						</configuration>
 					</execution>
+					<!--
+					The FlowTree platform does not depend on the controller or on the
+					jobs it runs; only a job may talk to a controller. This module must
+					never reach the controller or job modules, directly or through
+					another library. PlatformIndependenceTest keeps the platform
+					packages of this module apart from its controller and job packages.
+					Each artifact this module still declares and should not (the agents
+					and python job modules, the Slack and Bolt clients and the YAML
+					data format) joins this list when it is removed from the module.
+					An entry is never deleted from it.
+					-->
+					<execution>
+						<id>ban-flowtree-controller-and-jobs</id>
+						<goals>
+							<goal>enforce</goal>
+						</goals>
+						<configuration>
+							<rules>
+								<bannedDependencies>
+									<searchTransitive>true</searchTransitive>
+									<excludes>
+										<exclude>org.almostrealism:ar-flowtree-controller</exclude>
+										<exclude>org.almostrealism:ar-flowtree-jobs</exclude>
+									</excludes>
+									<message>The FlowTree platform must not depend on the controller or on job implementations: only a job may talk to a controller.</message>
+								</bannedDependencies>
+							</rules>
+						</configuration>
+					</execution>
 				</executions>
 			</plugin>
 		</plugins>

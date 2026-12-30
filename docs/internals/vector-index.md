@@ -29,6 +29,7 @@ insertion and every change to the vector index.
 | The index itself | `engine/ml` (`org.almostrealism.persist.index`) | `HnswIndex`, `SimilarityMetric` |
 | Record storage with an integrated index | `engine/ml` (`org.almostrealism.persist.index`) | `ProtobufDiskStore`, `DiskStore`, `SearchResult` |
 | On-disk index format | `engine/ml` (`src/main/proto/diskstore.proto`) | `HnswIndexData`, `HnswNodeData`, `HnswLayerNeighbors` |
+| The vector of an audio record | `engine/audio` (`org.almostrealism.audio.similarity`) | `NeighborVector` |
 | Re-embedding stored records for a model | `studio/compose` (`org.almostrealism.studio.persistence`) | `ProtobufWaveDetailsStore` |
 
 The general machinery is in `engine/ml` and knows nothing about audio. A `ProtobufDiskStore`
@@ -144,20 +145,21 @@ List<SearchResult<TestRecordProto.TestRecord>> results = reopened.search(query, 
 **Thread safety.** Record operations hold the store's own monitor; the vector index has a
 separate lock. The rule is monitor, then vector lock, never the reverse: an operation that needs
 both — a record stored or removed together with its vector (`put` with or without a vector, and
-`delete`), and `close()` — takes the monitor first and then the vector lock, so the record and
-its vector are kept in step. Vector-only operations (`setIndexModel`, `insertEmbedding`, and the
-vector-index save in `flush()`) take the vector lock alone, so they do not block record access. A
+`delete`), `flush()` and `close()` — takes the monitor first and then the vector lock, so the
+record and its vector are kept in step. Vector-only operations (`setIndexModel` and
+`insertEmbedding`) take the vector lock alone, so they do not block record access. A
 search queries the index under the vector lock, releases it, and then takes the monitor:
 `searchIdentifiers` only to check that each candidate id is still stored, `search` also to load
 each result's record. It never holds both locks at once. A model change on one thread therefore
 cannot destroy an index another thread is still using, and a flush on one thread and puts on
-another do not lose records. A flush is not one atomic snapshot, though: it writes the record
-side under the monitor, releases it, and only then saves `hnsw.bin` under the vector lock. A
-`put` or `delete` that runs between the two leaves `hnsw.bin` one vector ahead of (or behind) the
-records on disk until the next flush or `close()`. If the process stops in that gap, the reopened
-index may hold a vector whose record was never committed — search leaves it out, because
-`searchIdentifiers` keeps only stored ids — or a record deleted in the gap comes back (its
-deletion was never committed) without its vector, so search does not find it. Above the store, `ProtobufWaveDetailsStore` runs every record write,
+another do not lose records. A flush is one snapshot of records and vectors: it commits the record
+side under the monitor, takes the vector lock *before* releasing the monitor, and then saves
+`hnsw.bin` holding only the vector lock. No `put` or `delete` can fall between the record commit
+and the vector save, so the `index.bin` and `hnsw.bin` a flush writes describe the same records;
+record reads are not held up while `hnsw.bin` is written. Flushes (and `close()`) run one at a
+time under a lock taken before the monitor, so a flush waiting for another does not hold the
+monitor and block reads. A `put` or `delete` issued during that
+write waits for the vector lock, as it always has, and the reads that queue behind it wait with it. Above the store, `ProtobufWaveDetailsStore` runs every record write,
 a model declaration together with its backfill, and `insertEmbedding` under its own lock, so a
 backfill cannot interleave with a concurrent switch to another model.
 
@@ -342,7 +344,7 @@ only a dimension.
 records cannot recompute embeddings. So when `setIndexModel` reports a rebuild, the layer above
 does the work. `ProtobufWaveDetailsStore.indexMissingEmbeddings` visits every stored record that
 has no indexed embedding. Each one that already has features for the declared model is
-re-embedded from those features (mean pooled) and inserted with `insertEmbedding`. A record **without** the declared model's
+re-embedded from those features (see below) and inserted with `insertEmbedding`. A record **without** the declared model's
 features is left out. It enters the index when its embedding for that model is computed and
 stored. `ProtobufWaveDetailsStore.put(id, details, vector)` declares the model of the record's
 active features — rebuilding the index if that model differs from the one recorded — before it
@@ -356,8 +358,37 @@ index. Saving `hnsw.bin` with every batch would close the same gap, but each sav
 whole vector index, which grows with the library, every few megabytes of records. This is a
 caller-side contract rather than a validated guarantee: the store does not check that `vector`
 was actually produced by that model, and when the record's active model identifier is `null`
-the index model is left unchanged (`setIndexModel(null)` is a no-op), so a vector supplied with a
+the index model is left unchanged, so a vector supplied with a
 null active model is inserted into whatever index is current.
+
+**What `ProtobufWaveDetailsStore` indexes.** Callers of `put`, `insertEmbedding` and
+`searchNeighbors` pass a record's mean-pooled embedding. The mean covers only the feature frames
+the record sounds for: features computed over a fixed-length clip hold the same rows of silence
+after the end of every shorter record, and a mean that includes them mostly describes the silence.
+The store then appends the record's length (`NeighborVector`), because the similarity it narrows
+the candidates for is the frame-by-frame cosine *multiplied by the ratio of the lengths*. An index
+of embeddings alone fills the candidates with records that sound alike and are much longer or
+shorter. `searchNeighbors(details, model, topK)` ranks by both; `searchNeighbors(vector, topK)` has
+no length and ranks by the embeddings alone. `NeighborVector.of(details, model)` builds the vector
+of a record, so anything that keeps an index of its own finds the same candidates as the store.
+
+`NearestCandidateRecallTest` measures the share of the best matches the candidates contain, on a
+synthetic library of 4400 sounds (40 timbres, each at 10 lengths, 11 takes of each) whose best
+matches are the other takes of the same timbre and length by construction. Of the ten best matches
+that scoring the whole library finds for a sound, 100 candidates hold 99.5%; candidates chosen by
+the mean of every frame, padding included and with no length, hold 67.5%. Both figures are logged
+by the test, which fails if the candidates hold less than 95%, or the whole-clip means 80% or more. The cost is in the search: on an
+Apple-silicon Mac Studio, finding a sound's candidates took 1.5 ms (pooling its sounding frames,
+building its vector and searching), against 0.5 ms to search an index of whole-clip means with an
+embedding already pooled, while scoring the candidates took 4 ms in all against 123 ms for scoring
+every sound.
+
+The way vectors are built is part of the name the store records in `hnsw.model`: the model
+identifier followed by a suffix for the vector layout. An index recorded without the current
+suffix is discarded when the store is opened, along with the prototype index derived from its
+similarities, and mechanism (c) rebuilds it from the stored features without analysing any audio.
+An earlier version of the store discards the newer index in the same way. Change the suffix
+whenever the vectors change meaning.
 
 The examples test checks the disk-store half of this contract directly, with `insertEmbedding`
 standing in for the re-embedding step:

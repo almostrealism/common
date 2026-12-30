@@ -1,0 +1,102 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.ml;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.layers.ConvolutionWeights;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Tests of {@link ConvolutionWeights} read from a weight group: stored filters, filters computed
+ * from a weight-normalised magnitude and direction, the optional bias, and rejection of groups
+ * and shapes that do not describe a convolution.
+ */
+public class ConvolutionWeightsTest extends TestSuiteBase {
+
+	/** Stored filters are used as they are, and a flat bias is viewed as one value per output channel. */
+	@Test(timeout = 60000)
+	public void storedFiltersAndBias() {
+		Map<String, PackedCollection> map = new HashMap<>();
+		map.put("conv.weight", pack(1, 2, 3, 4, 5, 6).reshape(2, 1, 3));
+		map.put("conv.bias", pack(7, 8).reshape(1, 2));
+		StateDictionary dict = new StateDictionary(map);
+
+		ConvolutionWeights conv = new ConvolutionWeights(dict, "conv");
+		Assert.assertEquals(2, conv.getOutputChannels());
+		Assert.assertEquals(1, conv.getInputChannels());
+		Assert.assertEquals(3, conv.getKernelSize());
+		Assert.assertArrayEquals(new double[] {1, 2, 3, 4, 5, 6},
+				conv.getWeight().doubleStream().toArray(), 0.0);
+		Assert.assertEquals(1, conv.getBias().getShape().getDimensions());
+		Assert.assertArrayEquals(new double[] {7, 8}, conv.getBias().doubleStream().toArray(), 0.0);
+
+		conv.destroy();
+		Assert.assertArrayEquals("borrowed filters survive destroy", new double[] {1, 2, 3, 4, 5, 6},
+				dict.require("conv.weight").doubleStream().toArray(), 0.0);
+	}
+
+	/**
+	 * Weight-normalised filters are {@code g * v / ||v||} per output channel: with directions
+	 * {@code (3, 4)} and {@code (0, 5)}, both of norm 5, and magnitudes 2 and 3, the filters are
+	 * {@code (1.2, 1.6)} and {@code (0, 3)}. Without a bias entry the bias is null.
+	 */
+	@Test(timeout = 60000)
+	public void weightNormalisedFilters() {
+		Map<String, PackedCollection> map = new HashMap<>();
+		map.put("conv.weight_g", pack(2, 3).reshape(2, 1, 1));
+		map.put("conv.weight_v", pack(3, 4, 0, 5).reshape(2, 1, 2));
+		StateDictionary dict = new StateDictionary(map);
+
+		ConvolutionWeights conv = new ConvolutionWeights(dict, "conv");
+		Assert.assertEquals(2, conv.getKernelSize());
+		Assert.assertNull(conv.getBias());
+		Assert.assertArrayEquals(new double[] {1.2, 1.6, 0.0, 3.0},
+				conv.getWeight().doubleStream().toArray(), 1e-6);
+
+		conv.destroy();
+		Assert.assertArrayEquals("the stored direction survives destroy", new double[] {3, 4, 0, 5},
+				dict.require("conv.weight_v").doubleStream().toArray(), 0.0);
+	}
+
+	/**
+	 * A group with neither form of the filters, filters that are not three-dimensional, and a
+	 * bias whose size differs from the output channel count are all rejected.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsInvalidGroups() {
+		Map<String, PackedCollection> missing = new HashMap<>();
+		missing.put("other.weight", pack(1, 2).reshape(1, 1, 2));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new ConvolutionWeights(new StateDictionary(missing), "conv"));
+
+		Map<String, PackedCollection> flat = new HashMap<>();
+		flat.put("conv.weight", pack(1, 2, 3, 4).reshape(2, 2));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new ConvolutionWeights(new StateDictionary(flat), "conv"));
+
+		Map<String, PackedCollection> wrongBias = new HashMap<>();
+		wrongBias.put("conv.weight", pack(1, 2, 3, 4).reshape(2, 1, 2));
+		wrongBias.put("conv.bias", pack(1, 2, 3));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new ConvolutionWeights(new StateDictionary(wrongBias), "conv"));
+	}
+}

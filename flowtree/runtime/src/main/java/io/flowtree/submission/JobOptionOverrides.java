@@ -114,31 +114,22 @@ public final class JobOptionOverrides {
         int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         if (maxDeduplicationPasses > 0) factory.setMaxDeduplicationPasses(maxDeduplicationPasses);
 
-        if (JsonFieldExtractor.hasField(body, "enforceOrganizationalPlacement"))
-            factory.setEnforceOrganizationalPlacement(
-                    JsonFieldExtractor.extractBoolean(body, "enforceOrganizationalPlacement"));
-        if (JsonFieldExtractor.hasField(body, "objectOrientedReviewEnabled"))
-            factory.setObjectOrientedReviewEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "objectOrientedReviewEnabled"));
-        if (JsonFieldExtractor.hasField(body, "hpcDesignReviewEnabled"))
-            factory.setHpcDesignReviewEnabled(JsonFieldExtractor.extractBoolean(body, "hpcDesignReviewEnabled"));
-        if (JsonFieldExtractor.hasField(body, "retrospectiveEnabled"))
-            factory.setRetrospectiveEnabled(JsonFieldExtractor.extractBoolean(body, "retrospectiveEnabled"));
-        if (JsonFieldExtractor.hasField(body, "falsificationEnabled"))
-            factory.setFalsificationEnabled(JsonFieldExtractor.extractBoolean(body, "falsificationEnabled"));
-        if (JsonFieldExtractor.hasField(body, "collaborative"))
-            factory.setCollaborative(JsonFieldExtractor.extractBoolean(body, "collaborative"));
+        JsonFieldExtractor.ifBooleanPresent(body, "enforceOrganizationalPlacement",
+                factory::setEnforceOrganizationalPlacement);
+        JsonFieldExtractor.ifBooleanPresent(body, "objectOrientedReviewEnabled",
+                factory::setObjectOrientedReviewEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "hpcDesignReviewEnabled", factory::setHpcDesignReviewEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "retrospectiveEnabled", factory::setRetrospectiveEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "falsificationEnabled", factory::setFalsificationEnabled);
+        JsonFieldExtractor.ifBooleanPresent(body, "collaborative", factory::setCollaborative);
 
-        if (JsonFieldExtractor.hasField(body, "useTmux"))
-            factory.setUseTmux(JsonFieldExtractor.extractBoolean(body, "useTmux"));
+        JsonFieldExtractor.ifBooleanPresent(body, "useTmux", factory::setUseTmux);
         if (JsonFieldExtractor.hasField(body, "maxWallClockHours"))
             factory.setMaxWallClockHours(JsonFieldExtractor.extractInt(body, "maxWallClockHours"));
-        if (JsonFieldExtractor.hasField(body, "sensitiveFileProtectionEnabled"))
-            factory.setSensitiveFileProtectionEnabled(
-                    JsonFieldExtractor.extractBoolean(body, "sensitiveFileProtectionEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "sensitiveFileProtectionEnabled",
+                factory::setSensitiveFileProtectionEnabled);
 
-        if (JsonFieldExtractor.hasField(body, "reviewEnabled"))
-            factory.setReviewEnabled(JsonFieldExtractor.extractBoolean(body, "reviewEnabled"));
+        JsonFieldExtractor.ifBooleanPresent(body, "reviewEnabled", factory::setReviewEnabled);
         int maxReviewPasses = JsonFieldExtractor.extractInt(body, "maxReviewPasses");
         if (maxReviewPasses > 0) factory.setMaxReviewPasses(maxReviewPasses);
     }

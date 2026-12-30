@@ -71,9 +71,6 @@ public class DiffusionSampler implements ConsoleFeatures {
 	/** Shape of the latent tensor that is iteratively denoised. */
 	private final TraversalPolicy latentShape;
 
-	/** Total number of elements in the latent tensor; cached for noise generation. */
-	private final int latentSize;
-
 	/** Number of inference steps to actually run (may be less than {@link #numSteps}). */
 	private int numInferenceSteps;
 
@@ -106,7 +103,6 @@ public class DiffusionSampler implements ConsoleFeatures {
 		this.strategy = strategy;
 		this.numSteps = numSteps;
 		this.latentShape = latentShape;
-		this.latentSize = latentShape.getTotalSize();
 		this.numInferenceSteps = numSteps;
 	}
 
@@ -144,9 +140,14 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Enables classifier-free guidance. Every sampling step then runs the model twice, once
-	 * with the conditioning passed to {@link #sample} or {@link #sampleFrom} and once with the
-	 * negative conditioning given here, and combines the two predictions with the guidance.
+	 * Enables classifier-free guidance. Every sampling step then makes two predictions, one
+	 * with the conditioning passed to {@link #sample} or {@link #sampleFrom} and one with the
+	 * negative conditioning given here, and combines the two with the guidance.
+	 *
+	 * <p>A model that {@linkplain DiffusionModel#supportsBatchSize accepts} twice the batch size of
+	 * the latent is run once per step, over a batch holding the conditional entries followed by the
+	 * unconditional ones. Each negative input must then have the shape of the input it replaces,
+	 * with the latent's batch size as its first axis. Any other model is run twice per step.</p>
 	 *
 	 * <p>The negative conditioning is whatever the conditioner produces for the negative (or
 	 * empty) prompt; it is not a zero tensor. Either negative input may be null when the model
@@ -193,6 +194,41 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
+	 * Samples starting from a given latent at the top of the schedule rather than from fresh noise:
+	 * the whole schedule runs, exactly as {@link #sample(long, PackedCollection, PackedCollection)}
+	 * runs it, over {@code start} in place of the strategy's initial noise. This is how a sample is
+	 * conditioned on known parts of the result, such as the prompt tokens of a sequence whose other
+	 * positions are masked.
+	 *
+	 * @param start The latent to start from, which is copied and not modified
+	 * @param seed Random seed
+	 * @param crossAttnCond Cross-attention conditioning (e.g., text embeddings)
+	 * @param globalCond Global conditioning (e.g., timing, style)
+	 * @return Generated latent
+	 * @throws IllegalArgumentException if {@code start} does not have the latent shape
+	 */
+	public PackedCollection sample(PackedCollection start, long seed, PackedCollection crossAttnCond,
+								   PackedCollection globalCond) {
+		requireLatentShape(start, "Start latent");
+		return runSamplingLoop(start.clone(), 0, new Random(seed), crossAttnCond, globalCond);
+	}
+
+	/**
+	 * Rejects a latent of any shape other than {@link #latentShape} rather than silently reshaping
+	 * it: a mismatch means the caller produced the wrong tensor and must be corrected at the source.
+	 *
+	 * @param latent the latent supplied by the caller
+	 * @param name   what the latent is, for the message
+	 * @throws IllegalArgumentException if the shapes differ
+	 */
+	private void requireLatentShape(PackedCollection latent, String name) {
+		if (!latent.getShape().equalsIgnoreAxis(latentShape)) {
+			throw new IllegalArgumentException(name + " shape " + latent.getShape() +
+					" does not match the expected latent shape " + latentShape);
+		}
+	}
+
+	/**
 	 * Samples starting from an existing latent (img2img style).
 	 *
 	 * @param startLatent The starting latent
@@ -209,14 +245,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 			throw new IllegalArgumentException("Strength must be between 0.0 and 1.0");
 		}
 
-		// The sampler operates in latentShape (the model's latent input shape). Reject
-		// a start latent of any other shape rather than silently reshaping it: a
-		// mismatch means the caller produced the wrong tensor and must be corrected at
-		// the source.
-		if (!startLatent.getShape().equalsIgnoreAxis(latentShape)) {
-			throw new IllegalArgumentException("Start latent shape " + startLatent.getShape() +
-					" does not match the expected latent shape " + latentShape);
-		}
+		requireLatentShape(startLatent, "Start latent");
 
 		// Special case: strength = 0.0 means no diffusion
 		if (strength == 0.0) {
@@ -279,6 +308,9 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 * checks, {@link SamplingStrategy#step}, or the progress callback still releases
 	 * them (and the latent then in flight) on the way out, rather than only on the
 	 * normal path.</p>
+	 *
+	 * <p>When both guided predictions are made in one batch, the conditioning they share across
+	 * every step is joined once, ahead of the first.</p>
 	 */
 	private PackedCollection runSamplingLoop(PackedCollection x, int startStep,
 											 Random random, PackedCollection crossAttnCond,
@@ -293,15 +325,24 @@ public class DiffusionSampler implements ConsoleFeatures {
 		long modelTotal = 0;
 		long samplingTotal = 0;
 
-		PackedCollection tTensor = new PackedCollection(new TraversalPolicy(latentShape.length(0), 1));
 		int totalSteps = numInferenceSteps - startStep;
 		boolean guided = guidance != null && guidance.isActive();
+		int guidedBatch = 2 * latentShape.length(0);
+		boolean batched = guided && model.supportsBatchSize(guidedBatch);
+		PackedCollection tTensor = new PackedCollection(
+				new TraversalPolicy(batched ? guidedBatch : latentShape.length(0), 1));
 
+		PackedCollection crossAttn = null;
+		PackedCollection global = null;
 		PackedCollection currentNoise = null;
 		PackedCollection currentModelOutput = null;
 		boolean completed = false;
 
 		try {
+			crossAttn = batched ? joinBatches("cross-attention conditioning",
+					crossAttnCond, negativeCrossAttnCond) : crossAttnCond;
+			global = batched ? joinBatches("global conditioning", globalCond, negativeGlobalCond) : globalCond;
+
 			for (int step = startStep; step < numInferenceSteps; step++) {
 				double t = timesteps[step];
 				double tPrev = timesteps[step + 1];
@@ -309,7 +350,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 				tTensor.fill(t);
 
 				long start = System.currentTimeMillis();
-				PackedCollection modelOutput = predict(x, tTensor, t, crossAttnCond, globalCond);
+				PackedCollection modelOutput = predict(x, tTensor, t, crossAttn, global, batched);
 				currentModelOutput = guided ? modelOutput : null;
 				modelTotal += System.currentTimeMillis() - start;
 
@@ -344,6 +385,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 			completed = true;
 		} finally {
 			tTensor.destroy();
+			if (batched && crossAttn != null) crossAttn.destroy();
+			if (batched && global != null) global.destroy();
 			if (currentNoise != null) currentNoise.destroy();
 			if (currentModelOutput != null) currentModelOutput.destroy();
 			if (!completed) x.destroy();
@@ -357,33 +400,85 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Runs the model for one step, applying classifier-free guidance when it is enabled.
+	 * Makes the prediction of one step, applying classifier-free guidance when it is enabled.
 	 *
-	 * <p>The model may hand back the same output buffer on every call, so the conditional
-	 * prediction is copied before the unconditional pass overwrites it. The guided prediction is
-	 * evaluated here because the sampling step consumes it as data.</p>
+	 * <p>Guidance combines a conditional and an unconditional prediction. They come from a single
+	 * call to the model over a batch holding the conditional entries followed by the unconditional
+	 * ones, or from two calls. The model may hand back the same output buffer on every call, so with
+	 * two calls the conditional prediction is copied before the second overwrites it. The guided
+	 * prediction is evaluated here because the sampling step consumes it as data.</p>
 	 *
 	 * @param x the current noisy latent
-	 * @param tTensor the timestep tensor supplied to the model
+	 * @param tTensor the timestep tensor supplied to the model, with an entry for each of its batch
 	 * @param t the timestep value (the noise level of {@code x})
-	 * @param crossAttnCond cross-attention conditioning
-	 * @param globalCond global conditioning
-	 * @return the model prediction for this step
+	 * @param crossAttn cross-attention conditioning, already joined with its negative if batched
+	 * @param global global conditioning, already joined with its negative if batched
+	 * @param batched whether one call to the model makes both predictions
+	 * @return the prediction for this step, which the caller owns only if guidance is active
 	 */
 	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, double t,
-									 PackedCollection crossAttnCond, PackedCollection globalCond) {
-		PackedCollection output = model.forward(x, tTensor, crossAttnCond, globalCond);
-		if (guidance == null || !guidance.isActive()) {
-			return output;
-		}
+									 PackedCollection crossAttn, PackedCollection global, boolean batched) {
+		PackedCollection latents = batched ? joinBatches("latent", x, x) : x;
+		PackedCollection copy = null;
 
-		PackedCollection conditional = output.clone();
 		try {
-			PackedCollection unconditional = model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
+			PackedCollection output = model.forward(latents, tTensor, crossAttn, global);
+			if (guidance == null || !guidance.isActive()) return output;
+
+			PackedCollection conditional;
+			PackedCollection unconditional;
+			if (batched) {
+				if (output.getMemLength() != 2L * latentShape.getTotalSize()) {
+					throw new IllegalArgumentException("The model returned " + output.getShape() +
+							" for two batches of " + latentShape);
+				}
+
+				conditional = output.get(0, latentShape);
+				unconditional = output.get(1, latentShape);
+			} else {
+				copy = output.clone();
+				conditional = copy;
+				unconditional = model.forward(x, tTensor, negativeCrossAttnCond, negativeGlobalCond);
+			}
+
 			return guidance.guide(x, t, conditional, unconditional).evaluate();
 		} finally {
-			conditional.destroy();
+			if (batched) latents.destroy();
+			if (copy != null) copy.destroy();
 		}
+	}
+
+	/**
+	 * Copies the conditional and the unconditional value of one model input into a single batch.
+	 *
+	 * @param name what the input is, for the failure message
+	 * @param conditional the value for the conditional prediction, or null if the model takes none
+	 * @param unconditional the value for the unconditional prediction, or null if the model takes none
+	 * @return a new collection holding both, or null when both are null
+	 * @throws IllegalArgumentException if only one is given, their shapes differ, or their first
+	 *                                  axis is not the latent's batch
+	 */
+	private PackedCollection joinBatches(String name, PackedCollection conditional,
+										 PackedCollection unconditional) {
+		if (conditional == null && unconditional == null) return null;
+
+		if (conditional == null || unconditional == null) {
+			throw new IllegalArgumentException("The " + name + " is given for only one of the two " +
+					"predictions; a model that makes both in one batch needs it for both");
+		}
+
+		TraversalPolicy shape = conditional.getShape();
+		if (!shape.equalsIgnoreAxis(unconditional.getShape()) || shape.length(0) != latentShape.length(0)) {
+			throw new IllegalArgumentException("The " + name + " of shape " + shape + " and its negative of shape " +
+					unconditional.getShape() + " cannot form one batch; both need the same shape, starting with " +
+					"the latent's batch size of " + latentShape.length(0));
+		}
+
+		PackedCollection joined = new PackedCollection(
+				shape.traverse(0).replaceDimension(0, 2L * shape.length(0)));
+		joined.setFrom(0, conditional);
+		joined.setFrom(conditional.getMemLength(), unconditional);
+		return joined;
 	}
 
 	/**
@@ -398,20 +493,22 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Samples Gaussian noise. This is inherently CPU-bound due to random number generation.
+	 * Samples the noise of one step, in the form the strategy's step consumes. This is inherently
+	 * CPU-bound due to random number generation.
 	 */
 	private PackedCollection sampleNoise(int[] shape, Random random) {
-		return new PackedCollection(shape).randnFill(random);
+		return strategy.sampleNoise(shape, random);
 	}
 
 	/**
-	 * Advances the random state to simulate having run earlier steps.
-	 * This ensures reproducibility when starting from a non-zero step.
+	 * Advances the random state to simulate having run earlier steps, by drawing and discarding the
+	 * noise each of them would have drawn, so that it matches whatever form of noise the strategy
+	 * samples. This ensures reproducibility when starting from a non-zero step.
 	 */
 	private void advanceRandomState(Random random, int startStep) {
-		// Each step uses latentSize random values for noise
-		for (int i = 0; i < startStep * latentSize; i++) {
-			random.nextGaussian();
+		int[] shapeArray = latentShape.extent();
+		for (int i = 0; i < startStep; i++) {
+			sampleNoise(shapeArray, random).destroy();
 		}
 	}
 

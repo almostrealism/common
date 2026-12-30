@@ -1,0 +1,12 @@
+diff --git a/engine/ml/src/main/java/org/example/Buffer.java b/engine/ml/src/main/java/org/example/Buffer.java
+index 1111111..2222222 100644
+--- a/engine/ml/src/main/java/org/example/Buffer.java
++++ b/engine/ml/src/main/java/org/example/Buffer.java
+@@ -10,3 +10,4 @@ public class Buffer {
+     void fill(PackedCollection out, double v) {
++        for (int i = 0; i < n; i++) {
+         count++;
+@@ -40,3 +41,4 @@ public class Buffer {
+         count--;
++            out.setMem(i, v);
+     }

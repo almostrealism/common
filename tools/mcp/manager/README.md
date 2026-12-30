@@ -93,12 +93,31 @@ and **not** a PR per change. Registering one for a single-sentence or
 single-file change, a documentation tweak, or to record the owner's decisions
 about work that already has a workstream is **not permitted**: when the owner
 weighs in on active work, that is a task on the existing workstream for that
-work, not a reason to register a new one. `workstream_register` enforces this
-mechanically — it requires a `justification` (the project, why no existing
-workstream on the repo is its home, and the expected span of the work) and
-refuses, naming the workstream that already owns the plan, when a non-archived
-workstream on the same repository already targets the planning document the new
-branch would edit.
+work, not a reason to register a new one.
+
+The controller enforces this through its registration gate. ar-manager stamps
+every registration it forwards with the verified identity of the caller, so no
+caller can avoid the gate. That covers `workstream_register`,
+`project_create_branch` and `workstream_submit_task` with
+`create_workstream_if_missing`; the last of these can no longer create a
+workstream at all. The gate:
+
+- **Records every call permanently.** The record holds the `justification`
+  verbatim, the caller, the time, the branch and repository, and the outcome.
+  It is append-only and kept in the controller's data directory. Every call is
+  also posted to the owner's notification channel.
+- **Caps open workstreams.** A workspace with 20 open (non-archived) workstreams
+  refuses every registration. Nothing a caller passes lifts the cap.
+- **Refuses duplicate work.** It refuses work that already has a home, naming
+  the existing workstream and pointing to
+  `workstream_update_config(default_branch=...)`.
+- **Never accepts a first call.** The first call is refused with a token. Only
+  a second call that returns the token, together with `checked_workstreams`
+  explaining why each listed workstream is not the home, proceeds.
+
+The owner's override, verdicts and the split audit are controller routes under
+`/api/workstream-registrations`; no ar-manager tool reaches them. See
+`RegistrationGate` and `RegistrationEndpoints` in `flowtree/runtime`.
 
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
@@ -252,12 +271,14 @@ state: `thread_comment_count`, `thread_last_author` and `thread_answered`.
 `thread_answered` is `true` only when the thread has a reply after its root
 and its latest comment ends with the agent reply marker
 (`review_threads.AGENT_REPLY_MARKER`, a hidden HTML comment `github_pr_reply`
-appends to every reply), and `false` otherwise, so a single-comment thread is
-never answered. It is never decided by the login: agents post through the
+appends to every reply) written by an account with write access (its GitHub
+`authorAssociation` is `OWNER`, `MEMBER` or `COLLABORATOR`), and `false`
+otherwise, so a single-comment thread is never answered and a commenter who
+types the public marker does not answer one. It is never decided by the login: agents post through the
 owner's account, so `agent_login` (the account the controller's GitHub token
 authenticates as) is also the login of the owner's own review comments. The
 same rule is implemented in `tools/ci/review_thread_state.py` and
-`io.flowtree.github.ReviewThread`, all three driven by
+`io.flowtree.jobs.ReviewThread`, all three driven by
 `tools/ci/testdata/review-thread-cases.json`. By default a thread is read as its
 root plus its newest 50 comments, so a long thread never loses either, and the
 answer is the newest 50 comments plus their thread roots. `full_history=true`
@@ -684,6 +705,12 @@ repository, a `target_branch` other than its default branch must still pass the
 repository and branch scope gate, because the workstream authorizes only its own branch
 and another workspace may own that one.
 
+A branch can also be shared through a workstream's `dependentRepos`, which its jobs check
+out on the same branch. The guard does not look for such workstreams: the controller's
+own check, described below, does. When the controller skips a submission for any other
+reason (`skipped: true`, for example a companion review its owner's pull request covers),
+the tool returns that answer with `next_steps` saying that no job was started.
+
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
@@ -693,14 +720,48 @@ that `repo_url` must also pass the org and repository scope gates, because the c
 checks the job out in it. Anything outside that scope is
 neither read nor described in a refusal, and the controller decides the submission.
 
+To run *after* the in-flight work, submit with `queue_on_branch=true`. The controller
+holds a queue per repository branch (`io.flowtree.api.BranchQueue`, persisted in its data
+directory, so it survives a restart): it accepts the job at once, answers `queued=true`
+with a `queueId` (not a job id), its `position` and `behindJobId`/`behindQueueId`, and
+starts it through the normal submit path when nothing is running, pending or queued
+ahead of it on that branch, in any workstream that commits there. Queued jobs start one
+at a time in submission order. When the job ahead fails, is blocked or is lost, the
+queued job is `HELD` and the workstream is told; `run_if_ahead_fails=true` chosen at
+submit time starts it anyway after a failed or blocked job (never after a lost one,
+which may still be dispatched). While the branch has a queue, a submission without
+`queue_on_branch` (a CI dispatch, for example) is ordered behind it instead of running
+beside it. A queued job is not pending: it is never reported as `LOST`.
+`workstream_get_status` lists `queued_jobs` (with `queued_jobs_warning` for held ones),
+`workstream_get_job` answers for a `queueId`, and the controller serves `GET /api/queue`.
+`workstream_withdraw_queued_job` drops a waiting entry and `workstream_release_held_job`
+lets a held one start; both are for the owner or an orchestrator only (refused to a
+coding agent's harness and to a workstream that is not dispatch-capable) and are
+recorded in the action log. `queue_on_branch` is refused when the controller does not
+serve `GET /api/queue`, so it never starts a job beside the in-flight work.
+
 `concurrent_on_branch=true` submits anyway, for a caller who has decided the new job
 should run beside the in-flight one (for example, work on disjoint files). It does not
-reorder or wait: the job starts now. To run *after* the in-flight work, wait for that
-job to finish (`workstream_get_job`) and submit then. Unlike
+reorder or wait: the job starts now, and the controller never queues it. Unlike
 `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a normal
 caller decision, not a capability escalation, so an in-flight agent may set it. The
 removed `queue_behind_inflight` flag, whose name promised the queueing it never did, is
 refused by name.
+
+This guard is the early, readable refusal. The controller enforces the same rule itself,
+atomically, for every source that submits through `/api/submit` (this tool, CI, schedules,
+`/flowtree` commands; a person's channel message and a completion-listener wake-up do not): its
+`BranchSubmissionGate` refuses a coding-agent job while another job on the same repository
+branch is active or pending — a `LOST` or `UNRESPONSIVE` job included — whichever workstream
+holds that branch, as its own branch or as a dependent repository's. Each job in flight is
+judged by the repository and branch recorded for it at submission, so a job sent to an
+explicit `targetBranch` on another workstream blocks that branch too. The tool forwards
+`concurrent_on_branch` as `concurrentOnBranch`, the only way past the controller's check,
+and reports the controller's refusal as `ok=False` with `refusal: "collision"` and the
+`blocking_jobs`. When the controller cannot read which jobs are in flight it refuses with
+`refusal: "jobStateUnknown"` instead, reported as `ok=False` with that refusal: no job is
+known to block the branch, so the submission is retried once the controller's job store
+answers rather than queued or run beside one.
 
 ### Submission preflight
 
@@ -1504,7 +1565,7 @@ client on what to do next:
 {
     "ok": true,
     "job_id": "task-abc123",
-    "workstream_id": "ws-rings",
+    "workstream_id": "ws-app",
     "next_steps": [
         "Use workstream_get_status to check job progress",
         "The agent will push commits to branch 'feature/my-work'"

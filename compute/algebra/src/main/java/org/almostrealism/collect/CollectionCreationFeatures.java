@@ -836,6 +836,56 @@ public interface CollectionCreationFeatures extends CollectionTraversalFeatures 
 	}
 
 	/**
+	 * Returns the index of every cell of a grid along one axis, as a field over the grid: the
+	 * value at grid position {@code (i0, ..., i(d-1))} is {@code i_axis}. Multiplying by the
+	 * spacing and adding the origin gives the coordinate field along that axis, from which
+	 * analytic fields and initial conditions are built without any host loop. For a batch of rows
+	 * {@code shape(rows, columns)}, axis 0 gives each element its row and axis 1 its column.
+	 *
+	 * <p>The index field is built from {@code integers(0, length(axis))} - one value per cell along
+	 * the requested axis - broadcast across every other axis, so the only indices ever stored are
+	 * the {@code [0, length(axis))} coordinates of a single axis. Those stay integer-exact on a
+	 * single-precision (FP32, e.g. Metal) backend even when the whole grid has more than {@code 2^24}
+	 * cells, unlike a linear {@code integers(0, totalSize)} index, whose values above {@code 2^24}
+	 * would be rounded when stored (a float is integer-exact only up to {@code 2^24}). See the FP32
+	 * section of {@code docs/internals/grid-field-calculus.md} and
+	 * {@code docs/internals/dynamic-indexing.md}. Recovering a row from a linear index with
+	 * {@code floor(index / length)} has a further defect: where division is approximate, or the
+	 * divisor is applied as a reciprocal, the first element of a row can be assigned to the row
+	 * before it.</p>
+	 *
+	 * @param shape the shape of the grid
+	 * @param axis  the axis whose index is returned
+	 * @return the index field, with the given shape
+	 * @throws IllegalArgumentException if the axis is out of range
+	 */
+	default CollectionProducer gridIndex(TraversalPolicy shape, int axis) {
+		int d = shape.getDimensions();
+		if (axis < 0 || axis >= d) {
+			throw new IllegalArgumentException("axis " + axis + " is not an axis of " + shape);
+		}
+
+		int length = shape.length(axis);
+		int inner = 1;
+		for (int k = axis + 1; k < d; k++) {
+			inner *= shape.length(k);
+		}
+		int outer = 1;
+		for (int k = 0; k < axis; k++) {
+			outer *= shape.length(k);
+		}
+
+		// Repeat each axis coordinate across the inner axes, then tile the block under the outer
+		// axes, so the stored values are only the axis coordinates; see the javadoc.
+		CollectionProducer index = integers(0, length).reshape(length, 1).repeat(1, inner);
+		if (outer > 1) {
+			index = index.reshape(length * inner).repeat(0, outer);
+		}
+
+		return index.reshape(shape.withOrder(null).traverseEach());
+	}
+
+	/**
 	 * Creates a producer that generates a linearly spaced sequence of {@code steps} values
 	 * from {@code start} to {@code end} (inclusive). The spacing between consecutive values
 	 * is {@code (end - start) / (steps - 1)}.

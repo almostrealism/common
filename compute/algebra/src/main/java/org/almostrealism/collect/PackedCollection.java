@@ -28,12 +28,12 @@ import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.MemoryDataFeatures;
 import org.almostrealism.hardware.mem.ByteBufferTransfer;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.mem.DirectMemory;
 import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.hardware.mem.MemoryDataAdapter;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.io.CallOrigin;
 import org.almostrealism.io.ConsoleFeatures;
@@ -54,7 +54,6 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
-import java.util.function.DoubleSupplier;
 import java.util.function.DoubleUnaryOperator;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -129,7 +128,6 @@ import java.util.stream.Stream;
  * data.randFill();                     // Fill with uniform random [0,1)
  * data.randnFill();                    // Fill with normal distribution
  * data.identityFill();                 // Fill as identity matrix (2D only)
- * data.fill(pos -> pos[0] * pos[1]);   // Fill with function
  * data.replace(x -> x * 2.0);          // Transform in-place
  * }</pre>
  *
@@ -196,7 +194,7 @@ import java.util.stream.Stream;
  * @see CollectionFeatures
  */
 public class PackedCollection extends MemoryDataAdapter
-		implements MemoryBank<PackedCollection>, Collection<PackedCollection, PackedCollection>, CollectionFeatures, ConsoleFeatures, Cloneable {
+		implements MemoryBank<PackedCollection>, Collection<PackedCollection, PackedCollection>, CollectionFeatures, MemoryDataFeatures, ConsoleFeatures, Cloneable {
 	/**
 	 * Whether a report of filling with zeros carries the stack it came from.
 	 *
@@ -272,14 +270,18 @@ public class PackedCollection extends MemoryDataAdapter
 	 *
 	 * <p>The copy has the shape, and so the layout, of {@code src}, and receives the
 	 * {@link #getDelegatedLength() backing memory} that layout reads, which for an ordered
-	 * collection or a view of one is not the same as its number of logical elements.</p>
+	 * collection or a view of one is not the same as its number of logical elements. That memory
+	 * is copied by an {@link org.almostrealism.hardware.computations.Assignment} between
+	 * {@link #delegate(int, int) flat views} of the two backing memories, which the compute
+	 * context that manages this collection performs as a plain memory copy.</p>
 	 *
 	 * @param src the source collection to copy
 	 */
 	public PackedCollection(PackedCollection src) {
 		this(src.getShape(), src.getShape().getTraversalAxis(), src.supply);
-		new MemoryDataCopy("PackedCollection constructor",
-				() -> src, () -> this, src.getDelegatedLength()).get().run();
+		int length = src.getDelegatedLength();
+		copy("PackedCollection constructor", p(src.delegate(0, length)),
+				p(delegate(0, length)), length).get().run();
 	}
 
 	/**
@@ -679,8 +681,8 @@ public class PackedCollection extends MemoryDataAdapter
 	 * <p>The elements filled are those of the backing memory, so a collection that defines its own
 	 * ordering, over memory it owns or over plain memory it views (a compact or sparse collection,
 	 * whose logical size may exceed what can be iterated), is filled entry by entry, in the order
-	 * the ordering stores them, through the regular collection of
-	 * its {@link #getLayoutMemory() memory}. A view of data that has a memory ordering fills only
+	 * the ordering stores them, through the {@link #delegate(int, int) flat view} of
+	 * its backing memory. A view of data that has a memory ordering fills only
 	 * its own logical elements that are stored, element {@code i} with {@code value[i]} (cycling),
 	 * and leaves the rest of the data it views untouched.</p>
 	 *
@@ -700,8 +702,7 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		double[] data = IntStream.range(0, length).mapToDouble(i -> value[i % value.length]).toArray();
-		PackedCollection memory = getMemOrdering() == null ? this :
-				new PackedCollection(new TraversalPolicy(length), 0, getLayoutMemory(), 0);
+		PackedCollection memory = getMemOrdering() == null ? this : delegate(0, length);
 		memory.setMem(data);
 		return this;
 	}
@@ -776,33 +777,6 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Fills all elements of this collection using the given supplier. With a memory ordering,
-	 * only the elements the ordering stores are written, as {@link #replace} writes them.
-	 *
-	 * @param values the supplier invoked once per element written
-	 * @return this collection
-	 */
-	public PackedCollection fill(DoubleSupplier values) {
-		setStoredMem(i -> values.getAsDouble());
-		return this;
-	}
-
-	/**
-	 * Fills this collection using the given function, which receives the multi-dimensional
-	 * position array for each element. With a memory ordering, only the elements the ordering
-	 * stores are written, as {@link #replace} writes them.
-	 *
-	 * @param f the function mapping a position array to a double value
-	 * @return this collection
-	 */
-	public PackedCollection fill(Function<int[], Double> f) {
-		double[] data = new double[getMemLength()];
-		getShape().stream().forEach(pos -> data[getShape().index(pos)] = f.apply(pos));
-		setStoredMem(i -> data[i]);
-		return this;
-	}
-
-	/**
 	 * Replaces every element of this collection by applying the given operator to the existing value.
 	 * With a memory ordering, the elements it leaves absent have no memory to write and stay absent;
 	 * only the stored elements are replaced, each where it is read.
@@ -823,15 +797,13 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection identityFill() {
-		return fill(pos -> {
-			for (int i = 0; i < pos.length; i++) {
-				if (pos[i] != pos[0]) {
-					return 0.0;
-				}
-			}
-
-			return 1.0;
-		});
+		TraversalPolicy shape = getShape();
+		double[] data = new double[getMemLength()];
+		shape.stream()
+				.filter(pos -> IntStream.of(pos).allMatch(p -> p == pos[0]))
+				.forEach(pos -> data[shape.index(pos)] = 1.0);
+		setStoredMem(i -> data[i]);
+		return this;
 	}
 
 	/**
@@ -1171,14 +1143,31 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Returns a flat sub-collection view of the given length starting at the given element offset.
+	 * Returns a flat view of {@code length} elements of the backing memory of this collection,
+	 * starting {@code offset} elements into it. The view reads that memory in order, whatever
+	 * {@link #getMemOrdering() ordering} this collection reads it through, so it is the view a
+	 * copy of the memory itself assigns from and to.
 	 *
-	 * @param offset the starting element offset within this collection
-	 * @param length the number of elements in the sub-collection
-	 * @return a one-dimensional view backed by this collection
+	 * @param offset the starting element offset within the backing memory of this collection
+	 * @param length the number of elements in the view
+	 * @return a one-dimensional, regularly laid out view of the backing memory of this collection
 	 */
 	public PackedCollection delegate(int offset, int length) {
-		return new PackedCollection(new TraversalPolicy(length), 0, this, offset);
+		return delegate(this, offset, length);
+	}
+
+	/**
+	 * Returns a flat view of {@code length} elements of the backing memory of the given
+	 * {@link MemoryData}, starting {@code offset} elements into it, read in order whatever
+	 * {@link MemoryData#getMemOrdering() ordering} the data reads that memory through.
+	 *
+	 * @param data   the memory data whose backing memory is viewed
+	 * @param offset the starting element offset within the backing memory of {@code data}
+	 * @param length the number of elements in the view
+	 * @return a one-dimensional, regularly laid out view of the backing memory of {@code data}
+	 */
+	public static PackedCollection delegate(MemoryData data, int offset, int length) {
+		return new PackedCollection(new TraversalPolicy(length), 0, new Bytes(length, data, offset), 0);
 	}
 
 	/**

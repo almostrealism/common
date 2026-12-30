@@ -73,7 +73,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * {@code tracker_list_projects} and {@code tracker_list_releases}) are
      * isolated to the agent's own workspace. Writes are limited by the
      * calling workstream's role, which ar-manager reads from
-     * {@link io.flowtree.workstream.Workstream#getTrackerCapabilities()}:</p>
+     * the workstream's {@code trackerCapabilities} configuration:</p>
      * <ul>
      *   <li>{@code tracker_create_task}: any agent may file a task into the
      *       backlog; a {@code planner} workstream may also set the full
@@ -199,7 +199,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * <p>Some of these tools (currently {@code workstream_register} and
      * {@code workstream_update_config}) are deliberately opted in to on
      * a per-workstream basis through
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable()}. The set is the BASE
+     * the workstream's {@code dispatchCapable} setting. The set is the BASE
      * default; the per-workstream override is applied at CSV-assembly
      * time in {@link #buildAllowedTools(String)} when the flag is set.
      * The two paths consult different sets: the exclusion set answers
@@ -212,6 +212,11 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * workstream of the workspace reads, and syndication publishes a job's
      * summary into shared channels: both are orchestration decisions, not
      * agent work.</p>
+     *
+     * <p>{@code workstream_withdraw_queued_job} and {@code workstream_release_held_job}
+     * decide whether a job waiting in a branch's queue runs, which is the owner's or an
+     * orchestrator's decision, never a coding agent's; ar-manager also refuses them to a
+     * job token whose workstream is not dispatch-capable.</p>
      */
     static final Set<String> EXCLUDED_AR_MANAGER_TOOLS = Collections.unmodifiableSet(
         new LinkedHashSet<>(Arrays.asList(
@@ -254,14 +259,16 @@ public class McpConfigBuilder implements ConsoleFeatures {
             "workspace_secret_list_names",
             "workspace_secret_render_file",
             "channel_update",
-            "job_syndicate"
+            "job_syndicate",
+            "workstream_withdraw_queued_job",
+            "workstream_release_held_job"
         ))
     );
 
     /**
      * ar-manager tool names that are conditionally re-added to the agent
      * allowlist when a workstream has
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable() dispatchCapable} set to
+     * {@code dispatchCapable} set to
      * {@code true}. The names are a subset of
      * {@link #EXCLUDED_AR_MANAGER_TOOLS} — the base default excludes
      * them for every workstream; an orchestrator workstream that opts
@@ -391,7 +398,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * {@link #DISPATCH_AR_MANAGER_TOOLS} entries (currently
      * {@code workstream_register} and {@code workstream_update_config})
      * to the agent's allowlist. Default {@code false}, matching the
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable()} default. The flag is set
+     * workstream's {@code dispatchCapable} default. The flag is set
      * by the call sites that build the agent allowlist (see
      * {@link io.flowtree.jobs.CodingAgentJob#configureMcpBuilder()}) from
      * the workstream the job is running on.
@@ -553,7 +560,7 @@ public class McpConfigBuilder implements ConsoleFeatures {
      * When {@code false} (the default), the CSV is unchanged from the
      * base allowlist and the dispatch tools remain excluded.
      *
-     * <p>Set from {@link io.flowtree.workstream.Workstream#isDispatchCapable()} at the call
+     * <p>Set from the workstream's {@code dispatchCapable} setting at the call
      * sites that build the allowlist for an agent job. A
      * {@code false} value does NOT shorten the CSV — the base
      * allowlist is authoritative when dispatch is off; this flag is

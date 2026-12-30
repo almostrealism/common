@@ -268,6 +268,23 @@ public class NativeDataContext extends HardwareDataContext {
 	@Override
 	public Precision getPrecision() { return precision; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also claims {@link ComputeRequirement#JNI} and {@link ComputeRequirement#C}, the
+	 * backend this context is, and {@link ComputeRequirement#EXTERNAL} when its compute context
+	 * executes in an external process.</p>
+	 */
+	@Override
+	public boolean supports(ComputeRequirement requirement) {
+		if (requirement == ComputeRequirement.EXTERNAL) {
+			return getComputeContext() instanceof ExternalComputeContext;
+		}
+
+		return requirement == ComputeRequirement.JNI || requirement == ComputeRequirement.C
+				|| super.supports(requirement);
+	}
+
 	public NativeCompiler getNativeCompiler() { return compiler; }
 
 	/**

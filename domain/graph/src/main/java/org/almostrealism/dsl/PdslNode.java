@@ -92,6 +92,32 @@ public abstract class PdslNode implements Tree<PdslNode> {
 	public int getEndColumn() { return endColumn; }
 
 	/**
+	 * Returns whether {@code other} starts within this node's source span: at or after this node's
+	 * start and before its end, which is the position just past its last character. A statement
+	 * written inside a block starts within it; one written directly after the block does not.
+	 *
+	 * @param other the node to place
+	 * @return true when {@code other}'s start lies within this node's span
+	 */
+	public boolean encloses(PdslNode other) {
+		return comparePositions(line, column, other.getLine(), other.getColumn()) <= 0
+				&& comparePositions(other.getLine(), other.getColumn(), endLine, endColumn) < 0;
+	}
+
+	/**
+	 * Compares two one-based source positions.
+	 *
+	 * @param line1   the first position's line
+	 * @param column1 the first position's column
+	 * @param line2   the second position's line
+	 * @param column2 the second position's column
+	 * @return negative, zero or positive as the first position is before, at or after the second
+	 */
+	private static int comparePositions(int line1, int column1, int line2, int column2) {
+		return line1 != line2 ? Integer.compare(line1, line2) : Integer.compare(column1, column2);
+	}
+
+	/**
 	 * Widens this node's span to end at {@code last}, the final token its production consumed. The
 	 * end is the token's own end position, which covers the whole lexeme even when the token's value
 	 * is narrower than its source text (a string literal drops its quotes and may unescape). Called
@@ -211,6 +237,19 @@ public abstract class PdslNode implements Tree<PdslNode> {
 
 		/** Returns the ordered, unmodifiable list of top-level definitions. */
 		public List<Definition> getDefinitions() { return definitions; }
+
+		/**
+		 * Returns the layer this program defines under the given name.
+		 *
+		 * @param name the layer name
+		 * @return the first layer with that name, or {@code null} when the program defines none
+		 */
+		public LayerDef getLayer(String name) {
+			return definitions.stream()
+					.filter(LayerDef.class::isInstance).map(LayerDef.class::cast)
+					.filter(layer -> layer.getName().equals(name))
+					.findFirst().orElse(null);
+		}
 
 		/**
 		 * Returns the program's imports followed by its definitions, in source order, so a parsed

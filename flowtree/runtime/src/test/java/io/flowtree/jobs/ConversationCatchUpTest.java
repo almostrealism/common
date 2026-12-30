@@ -17,7 +17,6 @@
 package io.flowtree.jobs;
 
 import io.flowtree.jobs.agent.AgentRunResult;
-import io.flowtree.workstream.WorkstreamMailbox;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -60,7 +59,7 @@ public class ConversationCatchUpTest extends TestSuiteBase {
                 message(3, "caller:michael", "skip the download, run the parity test"),
                 message(4, "caller:michael", "are you there?"));
 
-        List<WorkstreamMailbox.Message> missed =
+        List<MailboxMessage> missed =
                 new ConversationCatchUp(URL, "job:j1", url -> body).missedMessages();
 
         assertEquals(2, missed.size());
@@ -75,7 +74,7 @@ public class ConversationCatchUpTest extends TestSuiteBase {
                 message(1, "caller:michael", "get set up"),
                 message(2, "caller:michael", "still waiting"));
 
-        List<WorkstreamMailbox.Message> missed =
+        List<MailboxMessage> missed =
                 new ConversationCatchUp(URL, "job:j1", url -> body).missedMessages();
 
         assertEquals(2, missed.size());

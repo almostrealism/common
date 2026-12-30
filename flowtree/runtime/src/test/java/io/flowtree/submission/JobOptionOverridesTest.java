@@ -42,11 +42,33 @@ public class JobOptionOverridesTest extends TestSuiteBase {
      * @return the configured factory
      */
     private static CodingAgentJob.Factory apply(String body) {
-        CodingAgentJob.Factory factory = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options");
+        CodingAgentJob.Factory factory = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options", null);
         JobOptionOverrides options = new JobOptionOverrides(body);
         assertNull(options.validationError());
         options.applyTo(factory);
         return factory;
+    }
+
+    /**
+     * A body naming one phase switch changes only that switch: with every switch
+     * turned on first, turning {@code useTmux} off leaves the other seven on.
+     */
+    @Test(timeout = 30000)
+    public void namedPhaseSwitchChangesOnlyItself() {
+        CodingAgentJob.Factory factory = apply("{\"enforceOrganizationalPlacement\":true,"
+                + "\"objectOrientedReviewEnabled\":true,\"hpcDesignReviewEnabled\":true,"
+                + "\"retrospectiveEnabled\":true,\"falsificationEnabled\":true,\"collaborative\":true,"
+                + "\"useTmux\":true,\"reviewEnabled\":true}");
+        new JobOptionOverrides("{\"useTmux\":false}").applyTo(factory);
+
+        assertFalse(factory.isUseTmux());
+        assertTrue(factory.isEnforceOrganizationalPlacement());
+        assertTrue(factory.isObjectOrientedReviewEnabled());
+        assertTrue(factory.isHpcDesignReviewEnabled());
+        assertTrue(factory.isRetrospectiveEnabled());
+        assertTrue(factory.isFalsificationEnabled());
+        assertTrue(factory.isCollaborative());
+        assertTrue(factory.isReviewEnabled());
     }
 
     /** Named switches reach the factory. */
@@ -90,7 +112,7 @@ public class JobOptionOverridesTest extends TestSuiteBase {
     /** Pass counts only raise a default: a zero or negative count leaves it in place. */
     @Test(timeout = 30000)
     public void nonPositivePassCountsKeepTheDefaults() {
-        CodingAgentJob.Factory defaults = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options");
+        CodingAgentJob.Factory defaults = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options", null);
         CodingAgentJob.Factory factory = apply("{\"maxDeduplicationPasses\":0,\"maxReviewPasses\":-2}");
 
         assertEquals(defaults.getMaxDeduplicationPasses(), factory.getMaxDeduplicationPasses());
@@ -110,7 +132,7 @@ public class JobOptionOverridesTest extends TestSuiteBase {
     /** A body that names no switch leaves the workstream's defaults in place. */
     @Test(timeout = 30000)
     public void absentSwitchesKeepTheDefaults() {
-        CodingAgentJob.Factory defaults = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options");
+        CodingAgentJob.Factory defaults = new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options", null);
         CodingAgentJob.Factory factory = apply("{\"prompt\":\"x\"}");
 
         assertFalse(factory.isProtectTestFiles());
@@ -133,7 +155,7 @@ public class JobOptionOverridesTest extends TestSuiteBase {
         JobOptionOverrides options = new JobOptionOverrides("{\"deliverable\":\"no-such-kind\"}");
         assertNotNull(options.validationError());
         try {
-            options.applyTo(new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options"));
+            options.applyTo(new Workstream("C1", "w-options").newJobFactory("prompt", "feature/options", null));
             throw new AssertionError("applyTo must refuse switches that failed validation");
         } catch (IllegalStateException expected) {
             assertEquals(options.validationError(), expected.getMessage());
