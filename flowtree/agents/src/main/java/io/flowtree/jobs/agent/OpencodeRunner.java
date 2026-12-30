@@ -20,6 +20,7 @@ import static io.flowtree.JsonFieldExtractor.MAPPER;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.jobs.AgentProcessRunner;
+import io.flowtree.jobs.ProcessTree;
 import io.flowtree.jobs.TmuxSession;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -538,9 +539,10 @@ public class OpencodeRunner implements AgentRunner {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);
             Process p = pb.start();
+            ProcessTree tree = new ProcessTree(p);
             boolean finished = p.waitFor(5, TimeUnit.SECONDS);
             if (!finished) {
-                p.destroyForcibly();
+                tree.end("opencode --version did not finish in 5s");
                 return null;
             }
             byte[] data = p.getInputStream().readAllBytes();

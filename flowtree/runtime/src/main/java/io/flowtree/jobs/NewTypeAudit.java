@@ -333,8 +333,9 @@ class NewTypeAudit {
                     .redirectOutput(output.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
+            ProcessTree tree = new ProcessTree(process);
             if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+                tree.end("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
                 throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
             }
             if (process.exitValue() != 0) {

@@ -298,7 +298,7 @@ public final class AgentProcessRunner {
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, tree, killAction, loopKilled, logger);
+                        activityTracker, killAction, loopKilled, logger);
             }
 
             logger.log("Process output stream closed, waiting for exit...");
@@ -325,7 +325,7 @@ public final class AgentProcessRunner {
      * process tree has ended: the tree is rooted at the pane's process and
      * ended, after the tmux session is closed, by {@link ProcessTree#end(String)}.
      * When the pane's process id could not be determined there is no tree to
-     * observe, and a warning says so.</p>
+     * end, and a warning says so.</p>
      */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,
@@ -382,7 +382,7 @@ public final class AgentProcessRunner {
 
             try (BufferedReader reader = session.captureOutput()) {
                 pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, tree, killAction, loopKilled, logger);
+                        activityTracker, killAction, loopKilled, logger);
             }
 
             logger.log("Process output stream closed, waiting for exit...");
@@ -415,9 +415,6 @@ public final class AgentProcessRunner {
      * @param lastOutputAt            inactivity clock updated on every line
      * @param loopSignatureExtractor  maps a line to an action signature, or null to disable detection
      * @param activityTracker         receives every line, or null when no tool boundaries are tracked
-     * @param tree                    observed after every line, so a background process the session
-     *                                starts is remembered (see {@link ProcessTree#observe()});
-     *                                null when the session's tree is not tracked
      * @param killAction              terminates the subprocess tree when a loop is detected
      * @param loopKilled              set to {@code true} when a loop kill is triggered
      * @param logger                  target for {@code log}/{@code warn} messages
@@ -428,7 +425,6 @@ public final class AgentProcessRunner {
                                    AtomicLong lastOutputAt,
                                    Function<String, String> loopSignatureExtractor,
                                    AgentActivityTracker activityTracker,
-                                   ProcessTree tree,
                                    Runnable killAction,
                                    AtomicBoolean loopKilled,
                                    ConsoleFeatures logger) throws IOException {
@@ -440,7 +436,6 @@ public final class AgentProcessRunner {
             out.append(line).append("\n");
             logger.log(line);
             if (activityTracker != null) activityTracker.observe(line);
-            if (tree != null) tree.observe();
             if (progress != null) {
                 String signature;
                 try {

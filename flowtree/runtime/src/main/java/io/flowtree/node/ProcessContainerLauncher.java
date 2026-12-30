@@ -16,6 +16,8 @@
 
 package io.flowtree.node;
 
+import io.flowtree.jobs.ProcessTree;
+
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.BufferedReader;
@@ -119,11 +121,11 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 */
 	String execute(List<String> command, String input) throws IOException {
 		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {
-			process.descendants().forEach(ProcessHandle::destroyForcibly);
-			// Not process.destroyForcibly(), which closes the output still being read
-			process.toHandle().destroyForcibly();
-		}, CompletableFuture.delayedExecutor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES));
+		// Rooted at the handle, not the Process, whose destruction would close the output still being read
+		ProcessTree tree = new ProcessTree(process.toHandle());
+		CompletableFuture<Void> deadline = CompletableFuture.runAsync(
+				() -> tree.end(command.get(0) + " did not finish in " + COMMAND_TIMEOUT_MINUTES + " minutes"),
+				CompletableFuture.delayedExecutor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES));
 
 		try {
 			IOException undelivered = null;

@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -212,10 +213,12 @@ public class ShellCommandJob extends GitManagedJob {
 	 * <p>The command is launched with this job's managed environment
 	 * ({@link #applyEnvironmentTo(java.util.Map)}), so a {@code mvn} run by the
 	 * command installs into and resolves from this job's own
-	 * {@link MavenInstallSpace} rather than the node's shared repository. On a
-	 * timeout the whole process tree is killed, not only the {@code sh} wrapper,
-	 * so no {@code mvn} it started outlives the job and keeps writing into that
-	 * space after {@link #releaseEnvironment()} has deleted it.</p>
+	 * {@link MavenInstallSpace} rather than the node's shared repository. However
+	 * the command ends — finished, timed out or interrupted — its whole
+	 * {@link ProcessTree} is ended with it, not only the {@code sh} wrapper, so no
+	 * {@code mvn} it started, in the foreground or the background, outlives the
+	 * job and keeps writing into that space after {@link #releaseEnvironment()}
+	 * has deleted it.</p>
 	 */
 	@Override
 	protected void doWork() {
@@ -232,11 +235,13 @@ public class ShellCommandJob extends GitManagedJob {
 
 		File outFile = null;
 		File errFile = null;
+		ProcessTree tree = null;
+		String ending = "the command was interrupted";
 		try {
 			outFile = File.createTempFile("shellcmd-out-", ".log");
 			errFile = File.createTempFile("shellcmd-err-", ".log");
 
-			ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
+			ProcessBuilder pb = new ProcessBuilder(ProcessTree.grouped(List.of("sh", "-c", command)));
 			if (getWorkingDirectory() != null) {
 				pb.directory(new File(getWorkingDirectory()));
 			}
@@ -247,14 +252,16 @@ public class ShellCommandJob extends GitManagedJob {
 			applyEnvironmentTo(pb.environment());
 
 			Process process = pb.start();
+			tree = new ProcessTree(process);
 			boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			ending = finished ? "the command finished" : "the command timed out";
+			if (!finished) tree.end(ending);
 			stdout = readCapped(outFile);
 			if (finished) {
 				exitCode = process.exitValue();
 				stderr = readCapped(errFile);
 				log("Command completed with exit code " + exitCode);
 			} else {
-				new ProcessTree(process).end("command timed out");
 				exitCode = -1;
 				stderr = "Command timed out after " + DEFAULT_TIMEOUT_SECONDS
 						+ " seconds (process killed).\n" + readCapped(errFile);
@@ -272,6 +279,8 @@ public class ShellCommandJob extends GitManagedJob {
 			stdout = stdout == null ? "" : stdout;
 			Thread.currentThread().interrupt();
 		} finally {
+			// Nothing the command started may keep running, or keep writing, once the job reports it.
+			if (tree != null) tree.end(ending);
 			deleteQuietly(outFile);
 			deleteQuietly(errFile);
 		}

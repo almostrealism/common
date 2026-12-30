@@ -126,8 +126,9 @@ public class MavenInstallation {
                     .redirectOutput(output.toFile());
             GitOperations.augmentPath(pb);
             Process p = pb.start();
+            ProcessTree tree = new ProcessTree(p);
             if (!p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
+                tree.end("mvn --version did not finish in " + PROBE_TIMEOUT_SECONDS + "s");
                 return new MavenInstallation(null);
             }
             return new MavenInstallation(Files.readString(output, StandardCharsets.UTF_8));

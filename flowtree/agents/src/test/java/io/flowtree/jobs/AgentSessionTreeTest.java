@@ -18,7 +18,6 @@ package io.flowtree.jobs;
 
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.TestSuiteBase;
-import org.junit.Assume;
 import org.junit.Test;
 
 import java.util.List;
@@ -42,18 +41,20 @@ import static org.junit.Assert.fail;
  * Each test makes the runner return by a different route and then asserts that
  * nothing the session started is still alive.</p>
  */
-public class ProcessTreeTest extends TestSuiteBase {
+public class AgentSessionTreeTest extends TestSuiteBase {
 
     /**
      * A session that exits while a background command it started is still
      * running, with that command's output redirected so it does not keep the
-     * session's stdout open, does not leave the command behind.
+     * session's stdout open, does not leave the command behind. The session
+     * prints nothing after starting the command, so the command is found by
+     * the tree's own observation, not by anything the output triggers.
      */
     @Test(timeout = 30000)
     public void backgroundCommandLeftByTheSessionEndsWithIt() {
         RecordingLogger logger = new RecordingLogger();
         ProcessBuilder pb = new ProcessBuilder("sh", "-c",
-                "sleep 60 >/dev/null 2>&1 & echo background=$!; sleep 3; echo done");
+                "sleep 60 >/dev/null 2>&1 & echo background=$!; sleep 1");
 
         AgentProcessRunner.Result result = AgentProcessRunner.runAttempt(
                 pb, 60_000L, "background-test", logger);
@@ -69,14 +70,15 @@ public class ProcessTreeTest extends TestSuiteBase {
      * still running does not leave the command behind either: the tmux path
      * ends its pane's tree as the in-process path ends its process's tree.
      * The command ignores {@code SIGHUP}, as a {@code nohup} command does, so
-     * the hangup tmux delivers when the pane closes does not end it.
+     * the hangup tmux delivers when the pane closes does not end it. A host
+     * without tmux cannot run this test, and fails it.
      */
     @Test(timeout = 60000)
     public void backgroundCommandLeftByATmuxSessionEndsWithIt() {
-        Assume.assumeTrue("tmux not on PATH", TmuxSession.isAvailable());
+        assertTrue("tmux must be on the PATH to test the tmux session path", TmuxSession.isAvailable());
         RecordingLogger logger = new RecordingLogger();
         ProcessBuilder pb = new ProcessBuilder("sh", "-c",
-                "(trap '' HUP; exec sleep 60) >/dev/null 2>&1 & echo background=$!; sleep 3; echo done");
+                "(trap '' HUP; exec sleep 60) >/dev/null 2>&1 & echo background=$!; sleep 1");
 
         AgentProcessRunner.runAttempt(pb, true, 60_000L, "tmux-background-test", logger);
 

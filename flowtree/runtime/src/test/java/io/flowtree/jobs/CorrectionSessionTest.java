@@ -146,6 +146,27 @@ public class CorrectionSessionTest extends TestSuiteBase {
         assertEquals(PRIMARY_MESSAGE, Files.readString(workDir.resolve("commit.txt"), StandardCharsets.UTF_8));
     }
 
+    /**
+     * A session that ends normally returns the job's execution to the stage it
+     * was in; one that throws leaves the stage naming the session, so the job's
+     * recorded failure says which session ended it.
+     */
+    @Test(timeout = 30000)
+    public void executionStageNamesOnlyAFailedSession() {
+        job.execution().enter("running the job's work");
+        CorrectionSession.run(job, "correct it", "deduplication");
+        assertEquals("running the job's work", job.execution().stage());
+
+        runner.failure = new IllegalStateException("runner exploded");
+        try {
+            CorrectionSession.run(job, "review it", "review");
+            fail("the runner's failure must propagate");
+        } catch (IllegalStateException expected) {
+            assertEquals("runner exploded", expected.getMessage());
+        }
+        assertEquals("running the review session", job.execution().stage());
+    }
+
     /** A runner that records each session and can write a commit message or throw. */
     private final class ScriptedRunner implements AgentRunner {
 

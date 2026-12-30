@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -285,9 +286,10 @@ class PostCompletionCommandRule implements EnforcementRule {
      *
      * <p>The command runs in the job's managed environment
      * ({@link EnvironmentManagedJob#applyEnvironmentTo}), so a Maven build it
-     * starts resolves what the agent installed for this job. On a timeout the
-     * whole process tree is killed, so nothing the command started keeps
-     * running into that space after the job releases it.</p>
+     * starts resolves what the agent installed for this job. However the command
+     * ends — finished, timed out or interrupted — its whole {@link ProcessTree}
+     * is ended with it, so nothing the command started, in the foreground or the
+     * background, keeps running into that space after the job releases it.</p>
      *
      * @param job the job providing the fallback working directory and the
      *            managed environment
@@ -295,9 +297,11 @@ class PostCompletionCommandRule implements EnforcementRule {
     private void runCommand(CodingAgentJob job) {
         String effectiveWorkingDir = workingDir != null ? workingDir : job.getWorkingDirectory();
         File outputFile = null;
+        ProcessTree tree = null;
+        String ending = "the post-completion command was interrupted";
         try {
             outputFile = File.createTempFile("post-completion-", ".log");
-            ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
+            ProcessBuilder pb = new ProcessBuilder(ProcessTree.grouped(List.of("sh", "-c", command)));
             if (effectiveWorkingDir != null) {
                 pb.directory(new File(effectiveWorkingDir));
             }
@@ -307,11 +311,13 @@ class PostCompletionCommandRule implements EnforcementRule {
             job.applyEnvironmentTo(pb.environment());
 
             Process process = pb.start();
+            tree = new ProcessTree(process);
             lastTimedOut = false;
 
             boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            ending = finished ? "the post-completion command finished" : "the post-completion command timed out";
             if (!finished) {
-                new ProcessTree(process).end("post-completion command timed out");
+                tree.end(ending);
                 lastTimedOut = true;
                 lastExitCode = 1;
                 lastOutput = readOutputFile(outputFile);
@@ -329,6 +335,7 @@ class PostCompletionCommandRule implements EnforcementRule {
             lastExitCode = 1;
             lastOutput = "Command interrupted: " + e.getMessage();
         } finally {
+            if (tree != null) tree.end(ending);
             cacheValid = true;
             if (outputFile != null && outputFile.exists()) {
                 // Best-effort cleanup; failure to delete is non-fatal because the

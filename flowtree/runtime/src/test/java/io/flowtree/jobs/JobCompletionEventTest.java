@@ -131,6 +131,24 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A status post whose start or finish is not an ISO-8601 instant, or is
+	 * empty, is read as reporting no start or finish rather than failing the
+	 * whole post; a readable field beside it is still read.
+	 */
+	@Test(timeout = 30000)
+	public void unreadableReportedInstantsAreIgnored() {
+		JobCompletionEvent garbled = JobCompletionEvent.fromStatusBody("job-g", JobCompletionEvent.Status.FAILED,
+				"garbled", "{\"startedAt\":\"yesterday afternoon\",\"finishedAt\":\"2026-08-22T12:33:20Z\"}");
+		Assert.assertNull(garbled.getStartedAt());
+		assertEquals(Instant.parse("2026-08-22T12:33:20Z"), garbled.getFinishedAt());
+
+		JobCompletionEvent empty = JobCompletionEvent.fromStatusBody("job-e", JobCompletionEvent.Status.FAILED,
+				"empty", "{\"startedAt\":\"\",\"finishedAt\":\"2026-13-45T99:00:00Z\"}");
+		Assert.assertNull(empty.getStartedAt());
+		Assert.assertNull(empty.getFinishedAt());
+	}
+
+	/**
 	 * {@link JobCompletionEvent#shouldAutoPublishDegraded()} — the gate the
 	 * controller uses for a DEGRADED event — is true only when the grader marked
 	 * the outcome auto-publishable AND it delivered something to open a PR for.

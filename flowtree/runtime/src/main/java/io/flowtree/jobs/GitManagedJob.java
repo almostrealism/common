@@ -220,7 +220,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     /** Reports what became of this job's work: committed, dropped, or left behind. */
     private JobWorkOutcome workOutcome = new JobWorkOutcome(this);
 
-    /** This job's one execution: its claim, stage, and true start and finish. */
+    /** This job's one execution: its stage, and its true start and finish. */
     private final JobRun execution = new JobRun();
 
     /**
