@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.pattern;
 
+import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.music.notes.FileNoteSource;
@@ -25,8 +26,12 @@ import org.almostrealism.music.notes.PatternNoteAudio;
 import org.almostrealism.music.notes.TreeNoteSource;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +45,9 @@ import java.util.Map;
  * they are. Edits that change nothing leave the epoch alone.
  */
 public class SourceEditCacheEpochTest extends TestSuiteBase {
+	/** The folder of the libraries a filter source reads. */
+	@Rule
+	public final TemporaryFolder folder = new TemporaryFolder();
 
 	/** Creates a source for a path that offers no notes and holds no audio, without reading a file. */
 	private static NoteAudioSource source(String path) {
@@ -107,11 +115,36 @@ public class SourceEditCacheEpochTest extends TestSuiteBase {
 		});
 	}
 
+	/**
+	 * Giving a filter source another folder, as opening another library does, advances the
+	 * epoch; giving it a tree of the folder it already read does not.
+	 */
+	@Test(timeout = 10000)
+	public void filterSourceTreeAdvancesTheEpochOnlyWhenItChanges() throws IOException {
+		File first = folder.newFolder("first");
+		File second = folder.newFolder("second");
+		TreeNoteSource source = new TreeNoteSource();
+
+		Assert.assertTrue(advancesEpoch(() -> source.setTree(new FileWaveDataProviderNode(first))));
+		Assert.assertFalse(advancesEpoch(() -> source.setTree(new FileWaveDataProviderNode(first))));
+		Assert.assertTrue(advancesEpoch(() -> source.setTree(new FileWaveDataProviderNode(second))));
+	}
+
 	/** Changing the root of a single-file source advances the epoch; setting the root it has does not. */
 	@Test(timeout = 10000)
 	public void fileSourceRootAdvancesTheEpochOnlyWhenItChanges() {
 		FileNoteSource source = new FileNoteSource("/a.wav", WesternChromatic.C1);
 		Runnable set = () -> source.setRoot(WesternChromatic.C3);
+
+		Assert.assertTrue(advancesEpoch(set));
+		Assert.assertFalse(advancesEpoch(set));
+	}
+
+	/** Changing the file of a single-file source advances the epoch; setting the file it has does not. */
+	@Test(timeout = 10000)
+	public void fileSourceFileAdvancesTheEpochOnlyWhenItChanges() {
+		FileNoteSource source = new FileNoteSource("/a.wav", WesternChromatic.C1);
+		Runnable set = () -> source.setSource("/b.wav");
 
 		Assert.assertTrue(advancesEpoch(set));
 		Assert.assertFalse(advancesEpoch(set));

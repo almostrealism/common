@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.notes.test;
 
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.notes.NoteAudioProvider;
@@ -34,9 +35,9 @@ import java.io.IOException;
 import java.util.List;
 
 /**
- * Tests that changing the root of a source whose notes were already created changes the
- * root those notes are pitched from, so an edit of the root is heard at the next render
- * rather than only once the source is loaded again.
+ * Tests that changing the root or the file of a source whose notes were already created
+ * changes what those notes play, so the edit is heard at the next render rather than only
+ * once the source is loaded again.
  */
 public class NoteSourceRootChangeTest extends TestSuiteBase {
 	/** The folder of the files the sources read. */
@@ -61,6 +62,22 @@ public class NoteSourceRootChangeTest extends TestSuiteBase {
 		assertRoot(WesternChromatic.C2, source.getNotes());
 		Assert.assertSame(note, source.getNotes().get(0));
 		Assert.assertEquals(1.0, note.getPitchRatio(WesternChromatic.C2), 1e-9);
+	}
+
+	/** A single-file source whose note was already created offers a note of its new file, at the same root. */
+	@Test(timeout = 30000)
+	public void fileSourceNoteFollowsTheFile() {
+		FileNoteSource source = new FileNoteSource("/a.wav", WesternChromatic.C2, new DefaultKeyboardTuning());
+		NoteAudio before = source.getNotes().get(0);
+
+		source.setSource("/b.wav");
+		assertRoot(WesternChromatic.C2, source.getNotes());
+		NoteAudioProvider after = (NoteAudioProvider) source.getNotes().get(0);
+		Assert.assertNotSame(before, after);
+		Assert.assertEquals("/b.wav", ((FileWaveDataProvider) after.getProvider()).getResourcePath());
+
+		source.setSource("/b.wav");
+		Assert.assertSame(after, source.getNotes().get(0));
 	}
 
 	/**

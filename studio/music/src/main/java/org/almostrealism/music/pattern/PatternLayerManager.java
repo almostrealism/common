@@ -310,8 +310,9 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 	 * {@link org.almostrealism.music.notes.NoteAudioChoice#replaceSource},
 	 * {@link org.almostrealism.music.notes.NoteAudioChoice#removeSources},
 	 * {@link org.almostrealism.music.notes.FileNoteSource#setRoot},
-	 * {@link org.almostrealism.music.notes.TreeNoteSource#refresh} and that source's root,
-	 * tempo, split, playback direction and synthesizer settings,
+	 * {@link org.almostrealism.music.notes.FileNoteSource#setSource},
+	 * {@link org.almostrealism.music.notes.TreeNoteSource#refresh} and that source's tree,
+	 * root, tempo, split, playback direction and synthesizer settings,
 	 * {@link PatternSystemManager#addChoice} and
 	 * {@link PatternSystemManager#removeChoice}) call it themselves, since the cache is
 	 * keyed by pattern elements, which do not change when the sources they resolve to do.

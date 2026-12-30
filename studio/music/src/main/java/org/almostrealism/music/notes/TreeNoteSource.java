@@ -198,12 +198,15 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	@JsonIgnore
 	public FileWaveDataProviderTree<?> getTree() { return tree; }
 
-	/** Sets the underlying tree and triggers provider recomputation. */
+	/** Sets the underlying tree and, if it differs from the one last read, recomputes the providers (see {@link #notesChanged()}). */
 	@JsonIgnore
 	@Override
 	public void setTree(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> tree) {
 		this.tree = tree;
-		if (!isUpdated()) computeProviders();
+		if (!isUpdated()) {
+			computeProviders();
+			notesChanged();
+		}
 	}
 
 	/**

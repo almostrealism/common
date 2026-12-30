@@ -99,7 +99,23 @@ public class FileNoteSource implements NoteAudioSource {
 	public String getOrigin() { return source; }
 
 	public String getSource() { return source; }
-	public void setSource(String source) { this.source = source; }
+
+	/**
+	 * Sets the path of the audio file. If it changed, the note already created for the old
+	 * file releases its cached audio and is created again for the new one when next asked
+	 * for, and the note audio that patterns rendered from this source is discarded at their
+	 * next render ({@link PatternLayerManager#invalidateCaches()}).
+	 *
+	 * @param source path to the audio file
+	 */
+	public void setSource(String source) {
+		if (!Objects.equals(this.source, source)) {
+			this.source = source;
+			if (note != null) note.releaseCachedAudio();
+			note = null;
+			PatternLayerManager.invalidateCaches();
+		}
+	}
 
 	public KeyPosition<?> getRoot() { return root; }
 
