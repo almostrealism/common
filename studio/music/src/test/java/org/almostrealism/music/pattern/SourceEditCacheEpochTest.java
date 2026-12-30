@@ -29,6 +29,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Tests that the edits of a choice's sources that move what a pattern's notes resolve to
@@ -83,6 +84,26 @@ public class SourceEditCacheEpochTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void refreshingAFilterSourceAdvancesTheEpoch() {
 		Assert.assertTrue(advancesEpoch(new TreeNoteSource()::refresh));
+	}
+
+	/**
+	 * A setting of a filter source that changes which notes it offers, or how they sound,
+	 * advances the epoch when its value changes; setting the value it already has does not.
+	 */
+	@Test(timeout = 10000)
+	public void filterSourceSettingsAdvanceTheEpochOnlyWhenTheyChange() {
+		TreeNoteSource source = new TreeNoteSource();
+		Map<String, Runnable> settings = Map.of(
+				"tempo", () -> source.setBpm(120.0),
+				"split", () -> source.setSplitDurationBeats(0.5),
+				"forward", () -> source.setForwardPlayback(false),
+				"reverse", () -> source.setReversePlayback(true),
+				"synthesizer", () -> source.setUseSynthesizer(true));
+
+		settings.forEach((name, set) -> {
+			Assert.assertTrue(name + " changed", advancesEpoch(set));
+			Assert.assertFalse(name + " did not change", advancesEpoch(set));
+		});
 	}
 
 	/** Adding a choice puts it last and advances the epoch. */
