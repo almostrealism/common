@@ -147,11 +147,12 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Evaluating into a bank of colors adds the average of the samples to every color of the
-	 * bank, for every pixel of the batch.
+	 * Evaluating into a bank of colors writes the average of the samples to every color of the
+	 * bank, for every pixel of the batch, replacing what the bank held; evaluating again with the
+	 * same evaluable writes the same average rather than accumulating.
 	 */
 	@Test(timeout = 60000)
-	public void batchAddsAverageToEveryPixel() {
+	public void batchWritesAverageToEveryPixel() {
 		Producer<PackedCollection>[][] samples = new Producer[][] {
 				{ batchSample(0.2), batchSample(0.4) },
 				{ batchSample(0.6), batchSample(0.8) }
@@ -161,10 +162,74 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 		PackedCollection positions = Pair.bank(pixels);
 		PackedCollection colors = RGB.bank(pixels).fill(1.0);
 
-		new SuperSampler(samples).get().into(colors).evaluate(positions);
+		Evaluable<PackedCollection> batch = new SuperSampler(samples).get().into(colors);
 
-		for (int i = 0; i < pixels * 3; i++) {
-			assertEquals(1.5, colors.toDouble(i), 1e-5);
+		for (int r = 0; r < 2; r++) {
+			batch.evaluate(positions);
+
+			for (int i = 0; i < pixels * 3; i++) {
+				assertEquals(0.5, colors.toDouble(i), 1e-5);
+			}
+		}
+	}
+
+	/**
+	 * Creates a sample whose color at position {@code (x, y)} is {@code (x, y, x + y)}, which can
+	 * also be evaluated into a bank of colors at a bank of positions.
+	 *
+	 * @return the sample
+	 */
+	private Producer<PackedCollection> positionSample() {
+		return () -> new Evaluable<PackedCollection>() {
+			@Override
+			public PackedCollection evaluate(Object... args) {
+				double[] position = ((PackedCollection) args[0]).toArray(0, 2);
+				return new RGB(position[0], position[1], position[0] + position[1]);
+			}
+
+			@Override
+			public Evaluable<PackedCollection> into(Object destination) {
+				return args -> {
+					PackedCollection colors = (PackedCollection) destination;
+
+					for (int k = 0; k < colors.getCount(); k++) {
+						colors.set(k, evaluate(((PackedCollection) args[0]).get(k)));
+					}
+
+					return colors;
+				};
+			}
+		};
+	}
+
+	/**
+	 * Evaluating a pixel on its own and as part of a batch give the same average, for samples
+	 * whose color depends on the position they are evaluated at.
+	 */
+	@Test(timeout = 60000)
+	public void batchMatchesSinglePixels() {
+		Producer<PackedCollection>[][] samples = new Producer[][] {
+				{ positionSample(), positionSample(), positionSample() },
+				{ positionSample(), positionSample(), positionSample() }
+		};
+
+		PackedCollection positions = Pair.bank(3).fill(3.0, 7.0, 5.0, 11.0, 13.0, 17.0);
+		PackedCollection colors = RGB.bank(3);
+		Evaluable<PackedCollection> sampler = new SuperSampler(samples).get();
+		sampler.into(colors).evaluate(positions);
+
+		for (int k = 0; k < 3; k++) {
+			double px = positions.toDouble(2 * k);
+			double py = positions.toDouble(2 * k + 1);
+			double x = px + 1.0 / 4.0;
+			double y = py + 1.0 / 3.0;
+			double[] expected = { x, y, x + y };
+			PackedCollection color = sampler.evaluate(new Pair(px, py));
+
+			for (int i = 0; i < 3; i++) {
+				assertEquals(expected[i], color.toDouble(i), 1e-5);
+				assertEquals(expected[i], colors.toDouble(3 * k + i), 1e-5);
+			}
 		}
 	}
 

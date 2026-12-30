@@ -73,13 +73,14 @@ public class MemoryDataEvaluable<T extends MemoryData> extends CompositeEvaluabl
 	}
 
 	/**
-	 * Returns an evaluable that writes the results of the evaluation into {@code destination}.
+	 * Returns an evaluable that writes the results of this one into {@code destination}. Each
+	 * result must hold the required number of elements, as when it is returned directly.
 	 *
 	 * @param destination the {@link MemoryBank} to write into
-	 * @return a {@link DestinationEvaluable} of the evaluation
+	 * @return a {@link DestinationEvaluable} of this evaluable
 	 */
 	@Override
 	public Evaluable<T> into(Object destination) {
-		return new DestinationEvaluable(getEvaluation(), (MemoryBank) destination);
+		return new DestinationEvaluable(this, (MemoryBank) destination);
 	}
 }

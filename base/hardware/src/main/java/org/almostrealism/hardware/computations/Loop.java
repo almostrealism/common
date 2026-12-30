@@ -37,6 +37,7 @@ import org.almostrealism.lifecycle.RepeatedRunnable;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * {@link OperationComputationAdapter} that generates a fixed-iteration for-loop in compiled code.
@@ -229,10 +230,20 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 	 * stale value without any error. Dispatching the atom once per iteration computes its
 	 * arguments for each iteration instead, which is correct whatever the atom writes.</p>
 	 *
+	 * <p>An atom that cannot be compiled into a kernel at all ({@link #isCompilable(Object)})
+	 * runs as it runs on its own, as an {@link OperationList} that is not a computation does,
+	 * once per iteration. This loop stays a {@link Loop} over it, rather than {@link
+	 * #generate(List) generating} something else, because optimizing a computation must give
+	 * a computation.</p>
+	 *
 	 * @return the runnable that performs every iteration of this loop
 	 */
 	@Override
 	public Runnable get() {
+		if (!isCompilable(atom)) {
+			return new RepeatedRunnable(((Supplier<Runnable>) atom).get(), iterations);
+		}
+
 		AcceleratedComputationOperation<Void> operation = compileRunnable(this);
 		operation.load();
 		if (!operation.getDetailsFactory().hasComputedArguments()) return operation;
@@ -242,6 +253,22 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		AcceleratedComputationOperation<Void> step = compileRunnable((Computation<Void>) atom);
 		step.load();
 		return new RepeatedRunnable(step, iterations);
+	}
+
+	/**
+	 * Returns whether the given atom can be compiled into the kernel of a {@link Loop}: it is a
+	 * {@link Computation}, and not an {@link OperationList} that holds operations that are not
+	 * computations. Optimization produces such a list when it isolates the operations of a deep
+	 * atom (see {@link io.almostrealism.compute.TraversableDepthTargetOptimization}), because an
+	 * isolated operation is a {@link Process} but not a computation. A loop over an atom that
+	 * cannot be compiled repeats it from Java instead (see {@link #get()}).
+	 *
+	 * @param atom the operation a loop would repeat
+	 * @return true if a {@link Loop} can compile the atom
+	 */
+	public static boolean isCompilable(Object atom) {
+		if (atom instanceof OperationList list) return list.isComputation();
+		return atom instanceof Computation;
 	}
 
 	@Override

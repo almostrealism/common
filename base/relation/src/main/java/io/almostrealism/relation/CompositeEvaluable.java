@@ -100,14 +100,6 @@ public class CompositeEvaluable<T> implements Evaluable<T>, Memoizing {
 		this.components = Collections.unmodifiableList(new ArrayList<>(components));
 	}
 
-	/**
-	 * Returns the evaluable that computes the result of each evaluation, for a subclass that
-	 * evaluates it in another way (for example into a given destination).
-	 *
-	 * @return the evaluation
-	 */
-	protected Evaluable<T> getEvaluation() { return evaluation; }
-
 	/** {@inheritDoc} Uses the destination factory, or the evaluation when there is none. */
 	@Override
 	public Multiple<T> createDestination(int size) {

@@ -171,12 +171,15 @@ public class ScheduledOutputAudioPlayer extends AudioPlayerBase {
 
 	/**
 	 * Starts or resumes playback. All schedulers are unsuspended before the
-	 * underlying player's play method is called.
+	 * underlying player's play method is called. A {@link #destroy() destroyed}
+	 * player does not start: its schedulers are stopped and its output may be closed.
 	 *
-	 * @return true if playback started successfully
+	 * @return true if playback started successfully; false if the player was destroyed
 	 */
 	@Override
 	public boolean play() {
+		if (player.isDestroyed()) return false;
+
 		scheduler.unsuspend();
 		for (BufferedOutputScheduler s : additionalSchedulers) {
 			s.unsuspend();
@@ -196,10 +199,15 @@ public class ScheduledOutputAudioPlayer extends AudioPlayerBase {
 	 * it made the sound run on for the depth of the output buffer after stop,
 	 * and delayed the next start by the same amount.
 	 *
-	 * @return true if playback stopped successfully
+	 * <p>A {@link #destroy() destroyed} player has nothing to stop, and its output may be
+	 * closed, so nothing is done.</p>
+	 *
+	 * @return true if playback stopped successfully; false if the player was destroyed
 	 */
 	@Override
 	public boolean stop() {
+		if (player.isDestroyed()) return false;
+
 		boolean result = player.stop();
 		scheduler.suspendAndDiscard();
 		for (BufferedOutputScheduler s : additionalSchedulers) {

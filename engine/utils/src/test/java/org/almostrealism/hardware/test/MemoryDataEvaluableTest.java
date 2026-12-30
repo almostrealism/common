@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DynamicProducerForMemoryData;
@@ -55,6 +56,25 @@ public class MemoryDataEvaluableTest extends TestSuiteBase {
 		IllegalArgumentException thrown =
 				Assert.assertThrows(IllegalArgumentException.class, evaluable::evaluate);
 		Assert.assertEquals("Supplied memory has 2 elements, but 3 are required", thrown.getMessage());
+	}
+
+	/**
+	 * A result holding fewer elements than required also fails when it is evaluated into a
+	 * destination, while a sufficient one is written to every element of it.
+	 */
+	@Test(timeout = 10000)
+	public void requiredSizeAppliesToDestinations() {
+		PackedCollection destination = new PackedCollection(shape(2, 3).traverse(1));
+		PackedCollection sufficient = new PackedCollection(3).fill(2.0);
+		Evaluable<PackedCollection> writes = new MemoryDataEvaluable<PackedCollection>(
+				args -> sufficient, null, OptionalLong.of(3)).into(destination);
+		Evaluable<PackedCollection> fails = new MemoryDataEvaluable<PackedCollection>(
+				args -> new PackedCollection(2), null, OptionalLong.of(3)).into(destination);
+
+		writes.evaluate();
+		for (int i = 0; i < 6; i++) assertEquals(2.0, destination.toDouble(i));
+
+		Assert.assertThrows(IllegalArgumentException.class, fails::evaluate);
 	}
 
 	/** Destinations are created by the bank factory rather than by the evaluation. */
