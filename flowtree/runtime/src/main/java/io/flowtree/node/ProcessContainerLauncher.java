@@ -16,9 +16,8 @@
 
 package io.flowtree.node;
 
-import io.flowtree.jobs.ProcessTree;
-
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.ProcessTree;
 
 import java.io.BufferedReader;
 import java.io.IOException;

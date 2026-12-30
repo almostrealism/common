@@ -14,9 +14,8 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
+package org.almostrealism.io;
 
-import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -37,7 +36,7 @@ import static org.junit.Assert.assertTrue;
  * it, and that a command launched through {@link ProcessTree#grouped(List)}
  * leaves nothing running when it exits by itself.
  */
-public class ProcessTreeTest extends TestSuiteBase {
+public class ProcessTreeTest {
 
     /**
      * A grouped command that starts a background process and exits at once,

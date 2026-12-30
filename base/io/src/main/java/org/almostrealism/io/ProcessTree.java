@@ -14,9 +14,7 @@
  * limitations under the License.
  */
 
-package io.flowtree.jobs;
-
-import org.almostrealism.io.ConsoleFeatures;
+package org.almostrealism.io;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,9 +31,9 @@ import java.util.concurrent.TimeoutException;
 /**
  * The process tree of a launched command: the root process and every
  * descendant it has been seen to start. This is the one place a process and
- * the processes it started are ended together and awaited; an agent session,
- * a prompt builder, a post-completion command and a shell job all end their
- * process trees through it.
+ * the processes it started are ended together and awaited; a native compiler
+ * invocation, an agent session, a prompt builder, a post-completion command
+ * and a shell job all end their process trees through it.
  *
  * <p>A command has ended only when its whole tree has ended. The root process
  * is not enough: a command can leave a background process running (its output
@@ -61,6 +59,7 @@ import java.util.concurrent.TimeoutException;
  *
  * @author Michael Murray
  */
+// TODO(review): name collides with the computation "process tree" (ProcessTreePositionKey); javadoc names flowtree consumers from base/io.
 public final class ProcessTree implements ConsoleFeatures {
 
     /** The interval between two observations of the root's descendants. */

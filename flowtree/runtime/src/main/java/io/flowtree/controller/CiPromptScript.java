@@ -16,7 +16,7 @@
 
 package io.flowtree.controller;
 
-import io.flowtree.jobs.ProcessTree;
+import org.almostrealism.io.ProcessTree;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
