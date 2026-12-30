@@ -67,6 +67,28 @@ public interface VariableReferenceSupport {
 	void appendAssignedNames(Set<String> names);
 
 	/**
+	 * Appends to {@code names}, which this method modifies, the name of every variable whose whole
+	 * value this code replaces: a local variable it assigns or declares. This is the narrower
+	 * counterpart to {@link #appendAssignedNames(Set)}, which also includes an array this code may
+	 * write an element of and every variable it locates that element with; it is for analyses that
+	 * must know a variable holds a different value afterwards, such as the decision of
+	 * {@link CommonSubexpressions} not to compute a shared expression ahead of an assignment to a
+	 * variable the expression reads.
+	 *
+	 * <p>Only code that writes replaces anything. A statement that writes through a destination
+	 * replaces the variable its destination
+	 * {@link io.almostrealism.expression.Expression#getDeclaredName() names}, so the name a
+	 * declaration {@link io.almostrealism.code.ExpressionAssignment#getDeclaredName() introduces}
+	 * is the one it replaces. An {@link io.almostrealism.expression.Expression} computes a value
+	 * and replaces nothing, even one that names a variable.</p>
+	 *
+	 * <p>This default appends nothing, for code that replaces no variable.</p>
+	 *
+	 * @param names the set to which the names are added
+	 */
+	default void appendReplacedNames(Set<String> names) { }
+
+	/**
 	 * Returns whether this code reads the value of an element of {@code array} at a position in
 	 * {@code [start, end)}: whether it references such an element anywhere other than as the
 	 * element an assignment writes. Positions are in the same frame as for
