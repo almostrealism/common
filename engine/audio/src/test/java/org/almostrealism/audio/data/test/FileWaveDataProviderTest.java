@@ -215,6 +215,35 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A file that was absent when it was read (its volume was not mounted) is read once it
+	 * is there, by the provider that failed and by a new one, without being forgotten: only
+	 * its absence was recorded, not that its content is unreadable.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void anAbsentFileIsReadOnceItIsThere() throws IOException {
+		File file = new File(System.getProperty("java.io.tmpdir"),
+				"ar-filewaveprovider-absent-" + System.nanoTime() + ".wav");
+		file.deleteOnExit();
+		ExposedProvider provider = new ExposedProvider(file);
+
+		try {
+			provider.callLoad();
+			Assert.fail("Expected a RuntimeException for an absent file");
+		} catch (RuntimeException expected) {
+			Assert.assertTrue(expected.getCause() instanceof IOException);
+		}
+		Assert.assertFalse("it is unreadable while it is absent", provider.isReadable());
+
+		Files.copy(writeWav(1, 50).toPath(), file.toPath());
+
+		Assert.assertTrue(provider.isReadable());
+		Assert.assertNotNull(provider.callLoad());
+		Assert.assertEquals(44100, new FileWaveDataProvider(file).getSampleRate());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#getChannelData(int, double)} reports the provider key through
 	 * an {@link IllegalStateException} when the source cannot be loaded, rather than leaking the
 	 * low-level load failure or dereferencing absent audio. The first access propagates the load

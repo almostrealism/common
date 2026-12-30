@@ -1440,7 +1440,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *
 	 * @param inputShape must have total size {@code 3 * hiddenSize}
 	 * @param hiddenSize size of the output and of each segment in the input
-	 * @return a CellularLayer computing {@code from + weight * (to - from)}
+	 * @return a CellularLayer computing {@link #lerp(Producer, Producer, Producer) lerp(from, to, weight)}
 	 */
 	default CellularLayer lerpLayer(TraversalPolicy inputShape, int hiddenSize) {
 		TraversalPolicy outputShape = shape(hiddenSize);
@@ -1449,7 +1449,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			CollectionProducer from = subset(outputShape, inp, 0);
 			CollectionProducer weight = subset(outputShape, inp, hiddenSize);
 			CollectionProducer to = subset(outputShape, inp, 2 * hiddenSize);
-			return from.add(weight.multiply(to.subtract(from)));
+			return lerp(from, to, weight);
 		});
 	}
 
@@ -1510,7 +1510,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 				gruGate(weightIh, biasIh, input, 2, size, inputSize),
 				r.multiply(gruGate(weightHh, biasHh, hidden, 2, size, size))));
 
-		return add(c(1.0).subtract(z).multiply(n), z.multiply(hidden)).reshape(shape(size));
+		return lerp(n, hidden, z).reshape(shape(size));
 	}
 
 	/**
