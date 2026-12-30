@@ -528,8 +528,10 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * once nested sums are merged and like terms are combined, so they are joined however the
 	 * terms are grouped or ordered, and when a place is divided over several terms. A term that
 	 * could be joined with either of two others, as {@code x} in {@code x - (x / 3) * 3 - (x / 5) * 5},
-	 * is joined with the one it meets first; the value is the same, but the form then depends on
-	 * the order and grouping. Like terms are combined for the first
+	 * is joined with the places that start lowest, here {@code (x / 3) * 3}, whatever the order of
+	 * the terms. A nested sum is created before the sum it is merged into, so when it already joins
+	 * {@code x} with the other places the form still depends on the grouping; the value does not.
+	 * Like terms are combined for the first
 	 * {@link #maxCoefficientExtractionWidth} distinct terms only, so in a wider sum a divided place
 	 * may stay divided.</p>
 	 *
@@ -792,8 +794,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	/**
 	 * Returns the pairs of places of which the second hold the integer that
 	 * {@link Places#complement() completes} the first, which are the only ones that can
-	 * {@link Places#join(Places) join}: those whose joined places start lowest first, and of those
-	 * the pair that comes first among the terms.
+	 * {@link Places#join(Places) join}: those whose joined places start lowest first, then those
+	 * whose higher places start lowest, so that which of two places an integer joins does not
+	 * depend on the order of the terms, and of those the pair that comes first among the terms.
 	 *
 	 * @param places the places each term of a sum holds, or {@code null} for a term that holds none
 	 * @return the pairs, each of the higher places followed by those that may join them
@@ -816,6 +819,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		pairs.sort(Comparator.<int[]>comparingLong(pair -> places.get(pair[1]).low)
+				.thenComparingLong(pair -> places.get(pair[0]).low)
 				.thenComparingInt(pair -> Math.min(pair[0], pair[1]))
 				.thenComparingInt(pair -> Math.max(pair[0], pair[1]))
 				.thenComparingInt(pair -> pair[0]));

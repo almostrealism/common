@@ -20,6 +20,8 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGBFeatures;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -32,7 +34,7 @@ import java.io.IOException;
 /**
  * Tests for image processing operations.
  */
-public class ImageTests extends TestSuiteBase implements RGBFeatures {
+public class ImageTests extends TestSuiteBase implements RGBFeatures, CompilationMeasurementFeatures {
 	/**
 	 * Applies a transform to image data.
 	 */
@@ -85,18 +87,13 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures {
 	 */
 	@Test(timeout = 60000)
 	public void saveImageNormalizedByItsPeak() throws IOException {
-		// TODO(review): values match with or without the optimize step in saveImage; assert on kernel count/size too
 		int height = 4;
 		int width = 8;
 		int size = height * width * 3;
 
-		CollectionProducer peak = integers(0, size).reshape(size).max();
-		CollectionProducer image = integers(0, size).multiply(c(1.0).divide(peak))
-				.reshape(height, width, 3);
-
 		File file = new File("results/normalized-by-peak.png");
 		file.getParentFile().mkdirs();
-		saveRgb(file, "png", image).get().run();
+		saveRgb(file, "png", normalizedByPeak(height, width)).get().run();
 
 		BufferedImage saved = ImageIO.read(file);
 		Assert.assertEquals(width, saved.getWidth());
@@ -111,5 +108,50 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures {
 				Assert.assertEquals((base + 2) * 255.0 / (size - 1), rgb & 0xFF, 1.0);
 			}
 		}
+	}
+
+	/**
+	 * Tests that saving an image normalized by its own peak optimizes the image before compiling
+	 * it, so that the peak, a reduction every pixel reads, is computed by a kernel of its own
+	 * rather than repeated inside the kernel that computes the pixels. The same graph compiled
+	 * without optimization is measured for contrast: it compiles fewer kernels, the largest of
+	 * which embeds the reduction.
+	 */
+	@Test(timeout = 120000)
+	public void saveImageIsolatesThePeakReduction() {
+		int height = 4;
+		int width = 8;
+		File file = new File("results/normalized-by-peak-isolated.png");
+		file.getParentFile().mkdirs();
+
+		CompilationMeasurement saved = measureCompilation("saveRgb", () -> {
+			saveRgb(file, "png", normalizedByPeak(height, width)).get().run();
+			return null;
+		});
+		CompilationMeasurement unoptimized = measureCompilation("unoptimized",
+				() -> normalizedByPeak(height, width).evaluateExplicit());
+		log(saved.summary());
+		log(unoptimized.summary());
+
+		Assert.assertEquals(1, unoptimized.getKernels());
+		Assert.assertTrue("saveRgb compiled " + saved.getKernels() + " kernels",
+				saved.getKernels() > unoptimized.getKernels());
+		Assert.assertTrue("largest saveRgb kernel " + saved.getMaxSourceChars()
+						+ " chars, unoptimized kernel " + unoptimized.getMaxSourceChars() + " chars",
+				saved.getMaxSourceChars() < unoptimized.getMaxSourceChars());
+	}
+
+	/**
+	 * Builds an image of the given dimensions whose components count up from zero and are divided
+	 * by their own maximum, so that the values span zero to one and every pixel reads the peak.
+	 *
+	 * @param height number of rows
+	 * @param width  number of columns
+	 * @return the (height x width x 3) image
+	 */
+	protected CollectionProducer normalizedByPeak(int height, int width) {
+		int size = height * width * 3;
+		CollectionProducer peak = integers(0, size).reshape(size).max();
+		return integers(0, size).multiply(c(1.0).divide(peak)).reshape(height, width, 3);
 	}
 }

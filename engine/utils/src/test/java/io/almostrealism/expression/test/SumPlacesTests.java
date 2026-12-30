@@ -698,13 +698,26 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 
 	/**
 	 * Tests that a sum has the same value in every order when an integer could be joined with either
-	 * of two places taken away from it, where the form of the sum depends on which is met first.
+	 * of two places taken away from it, and that in a sum of all three terms the integer is joined
+	 * with the lower places, so that every order of the terms gives one expression.
 	 */
 	@Test(timeout = 30000)
 	public void competingPlacesKeepValueInAnyOrder() {
 		KernelIndex k = kernel();
 		Expression<?> thirds = k.divide(3).multiply(-3);
 		Expression<?> fifths = k.divide(5).multiply(-5);
+		Expression<?> joined = Sum.of(k.imod(3), fifths);
+
+		Expression<?>[] flat = {
+				Sum.of(k, thirds, fifths), Sum.of(k, fifths, thirds), Sum.of(thirds, k, fifths),
+				Sum.of(fifths, k, thirds), Sum.of(thirds, fifths, k), Sum.of(fifths, thirds, k),
+				Sum.of(Sum.of(thirds, fifths), k)
+		};
+
+		for (Expression<?> sum : flat) {
+			Assert.assertEquals(joined, sum);
+			Assert.assertEquals(joined.getExpression(lang), sum.getExpression(lang));
+		}
 
 		Expression<?>[] sums = {
 				Sum.of(k, thirds, fifths), Sum.of(fifths, thirds, k), Sum.of(thirds, k, fifths),
