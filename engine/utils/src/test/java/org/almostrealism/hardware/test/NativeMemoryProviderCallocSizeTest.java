@@ -17,12 +17,15 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Precision;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A {@link NativeMemoryProvider} in calloc mode can only ask {@code Malloc} for a block of up to
@@ -63,6 +66,41 @@ public class NativeMemoryProviderCallocSizeTest extends TestSuiteBase {
 
 		provider.deallocate(256, block);
 		Assert.assertEquals(0, provider.getAllocatedMemory());
+	}
+
+	/**
+	 * When the operating system cannot provide the memory, {@code calloc} returns a zero address.
+	 * The allocation is refused instead of producing a block at that address, its reservation is
+	 * returned, and the whole ceiling can be allocated once memory is available again.
+	 */
+	@Test(timeout = 120000)
+	public void blockTheSystemCannotProvideIsRefused() {
+		AtomicBoolean exhausted = new AtomicBoolean(true);
+		NativeMemoryProvider limited =
+				new NativeMemoryProvider(Precision.FP32, 1024, false, null, false) {
+					@Override
+					protected long calloc(int bytes) {
+						return exhausted.get() ? 0 : super.calloc(bytes);
+					}
+				};
+
+		try {
+			HardwareException refusal =
+					Assert.assertThrows(HardwareException.class, () -> limited.allocate(256));
+			Assert.assertEquals("Unable to allocate 1024 bytes of native memory", refusal.getMessage());
+			Assert.assertEquals(0, limited.getAllocatedMemory());
+			Assert.assertEquals(0, limited.getAllocatedCount());
+
+			exhausted.set(false);
+			RAM block = limited.allocate(256);
+			Assert.assertNotEquals(0, block.getContentPointer());
+			Assert.assertEquals(1024, limited.getAllocatedMemory());
+
+			limited.deallocate(256, block);
+			Assert.assertEquals(0, limited.getAllocatedMemory());
+		} finally {
+			limited.destroy();
+		}
 	}
 
 	/**

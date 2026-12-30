@@ -154,17 +154,6 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 		return new CudaMemoryRef(ram, getReferenceQueue());
 	}
 
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The driver rejects an allocation of zero bytes, so an empty region is given a one-byte
-	 * buffer.</p>
-	 */
-	@Override
-	protected long getAllocationSize(int size) {
-		return size == 0 ? 1 : super.getAllocationSize(size);
-	}
-
 	@Override
 	protected CudaMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);

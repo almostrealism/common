@@ -210,8 +210,8 @@ import java.util.stream.Stream;
  *   <li>{@link #createMemory(int, long)}: Create a block of native memory and return its {@link RAM}</li>
  *   <li>{@link #deallocate(NativeRef)}: Free native resources for the given reference</li>
  * </ul>
- * <p>A provider whose backend occupies something other than the element count times
- * {@link #getNumberSize()} also overrides {@link #getAllocationSize(int)}.</p>
+ * <p>A provider whose backend occupies something other than the element count (at least one)
+ * times {@link #getNumberSize()} also overrides {@link #getAllocationSize(int)}.</p>
  *
  * <h2>Common Subclasses</h2>
  * <ul>
@@ -521,11 +521,15 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * more than was asked for returns what it grants, and one whose backend cannot hold a block of
 	 * this size may reject it here, before anything is reserved.
 	 *
+	 * <p>A block of no elements occupies the bytes of one. A backend asked for zero bytes may
+	 * refuse, or return no address, and blocks are tracked by address, so two such blocks held at
+	 * once could not be told apart.</p>
+	 *
 	 * @param size the number of elements to allocate
 	 * @return the bytes the block will occupy
 	 */
 	protected long getAllocationSize(int size) {
-		return (long) getNumberSize() * size;
+		return (long) getNumberSize() * (size == 0 ? 1 : size);
 	}
 
 	/**

@@ -219,8 +219,9 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 
 	/**
 	 * A block of no elements is either rejected before anything is counted (OpenCL cannot create
-	 * one), or created, counted as the bytes it reports (a provider may grant a minimum), and
-	 * released again, leaving nothing counted.
+	 * one), or created, counted as the bytes it reports (one element), and released again,
+	 * leaving nothing counted. Two of them held at once have addresses of their own, so each is
+	 * tracked and released separately.
 	 */
 	@Test(timeout = 120000)
 	public void emptyBlockIsCounted() {
@@ -235,8 +236,17 @@ public class BackendMemoryAccountingTest extends TestSuiteBase {
 			return;
 		}
 
+		Assert.assertEquals(BLOCK_BYTES / BLOCK_ELEMENTS, empty.getSize());
 		Assert.assertEquals(empty.getSize(), provider.getAllocatedMemory());
 		Assert.assertEquals(1, provider.getAllocatedCount());
+
+		RAM another = provider.allocate(0);
+		Assert.assertNotEquals(empty.getContainerPointer(), another.getContainerPointer());
+		Assert.assertEquals(2, provider.getAllocatedCount());
+
+		provider.deallocate(0, another);
+		Assert.assertFalse(provider.isReleased(empty));
+		Assert.assertEquals(empty.getSize(), provider.getAllocatedMemory());
 
 		provider.deallocate(0, empty);
 		Assert.assertEquals(0, provider.getAllocatedMemory());

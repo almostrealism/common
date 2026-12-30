@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.MemoryProvider;
+import io.almostrealism.code.Precision;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
@@ -161,6 +162,41 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		assertDestroyDuringAllocationRefused(provider::allocate, provider::getAllocatedMemory);
 		Assert.assertNotNull(created.get());
 		Assert.assertTrue("the unregistered Metal buffer must be released", created.get().isReleased());
+	}
+
+	/**
+	 * A Metal device that cannot provide a buffer returns none. The allocation is then refused,
+	 * its empty handle released and its reservation returned. An allocation of no elements asks
+	 * the device for one element, so that the block has an address of its own, and is refused in
+	 * the same way. The device is simulated, so this runs on any machine.
+	 */
+	@Test(timeout = 60000)
+	public void missingMetalBufferFailsAllocation() {
+		AtomicReference<AbsentBuffer> created = new AtomicReference<>();
+		AtomicInteger requested = new AtomicInteger();
+		MetalMemoryProvider provider = new MetalMemoryProvider(null, 4, CEILING) {
+			@Override
+			protected MTLBuffer buffer(int len) {
+				requested.set(len);
+				created.set(new AbsentBuffer());
+				return created.get();
+			}
+		};
+
+		HardwareException refusal = Assert.assertThrows(HardwareException.class,
+				() -> provider.allocate(BLOCK_ELEMENTS));
+		Assert.assertEquals("Unable to allocate " + BLOCK_BYTES + " bytes of Metal memory",
+				refusal.getMessage());
+		Assert.assertEquals(BLOCK_ELEMENTS, requested.get());
+		Assert.assertTrue(created.get().isReleased());
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+		Assert.assertEquals(0, provider.getAllocatedCount());
+
+		Assert.assertThrows(HardwareException.class, () -> provider.allocate(0));
+		Assert.assertEquals("An empty block is given one element", 1, requested.get());
+		Assert.assertTrue(created.get().isReleased());
+		Assert.assertEquals(0, provider.getAllocatedMemory());
+		Assert.assertEquals(0, provider.getAllocatedCount());
 	}
 
 	/**
@@ -443,6 +479,26 @@ public class MemoryReclaimTest extends TestSuiteBase {
 				.filter(c -> c.supports(requirement))
 				.map(type::cast)
 				.findFirst().orElse(null);
+	}
+
+	/** The handle a Metal device returns when it provides no buffer, usable without a device. */
+	private static class AbsentBuffer extends MTLBuffer {
+		/** Whether this handle has been released. */
+		private volatile boolean released;
+
+		/** Creates a handle to no buffer. */
+		AbsentBuffer() {
+			super(Precision.FP32, 0, false);
+		}
+
+		@Override
+		public long length() { return 0; }
+
+		@Override
+		public boolean isReleased() { return released; }
+
+		@Override
+		public synchronized void release() { released = true; }
 	}
 
 	/**

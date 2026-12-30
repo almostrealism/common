@@ -295,8 +295,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 *
 	 * <p>The released bytes are taken off the count only by the caller that runs the collection,
 	 * and are restored when that collection does not complete (because the thread was
-	 * interrupted or the collection failed), so that no released memory drops out of the count without having been
-	 * collected.</p>
+	 * interrupted or the collection failed), so that no released memory drops out of the count
+	 * without having been collected.</p>
 	 *
 	 * <p>A caller whose thread is already interrupted requests no collection and leaves the count
 	 * as it is. A collection pass re-asserts the interrupt it was cut short by, so without this
@@ -395,9 +395,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 				mem = NativeBuffer.create(this, (int) bytes,
 						shared && getMemoryName() != null ? getMemoryName().apply(size) : null);
 			} else {
-				if (malloc == null) malloc = new Malloc(compiler());
-				long pointer = malloc.apply((int) bytes);
-				if (pointer == 0 && bytes > 0) {
+				long pointer = calloc((int) bytes);
+				if (pointer == 0) {
 					throw new HardwareException("Unable to allocate " + bytes + " bytes of native memory");
 				}
 
@@ -407,6 +406,18 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 			allocationSizes.addEntry(bytes);
 			return mem;
 		}
+	}
+
+	/**
+	 * Requests zeroed memory from the operating system, compiling the operation that does so on
+	 * first use. It is called with this provider's monitor held.
+	 *
+	 * @param bytes the number of bytes to request
+	 * @return the address of the memory, or 0 if the operating system cannot provide it
+	 */
+	protected long calloc(int bytes) {
+		if (malloc == null) malloc = new Malloc(compiler());
+		return malloc.apply(bytes);
 	}
 
 	/**

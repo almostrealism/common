@@ -153,33 +153,33 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	}
 
 	/**
-	 * Creates a new Metal buffer with the specified number of elements.
+	 * Creates a new Metal buffer of the reserved size.
 	 *
-	 * <p>Creates an {@link MTLBuffer} with capacity for the requested number of
-	 * elements (each {@code numberSize} bytes). Records its size in metrics and
-	 * logs large allocations if enabled.</p>
+	 * <p>Creates an {@link MTLBuffer} with capacity for the elements (each {@code numberSize}
+	 * bytes) that make up {@code bytes}. Records its size in metrics and logs large
+	 * allocations if enabled.</p>
 	 *
-	 * <p>The device sizes the buffer from the element count and the precision of its context, and
+	 * <p>The device sizes the buffer from that element count and the precision of its context, and
 	 * the block reports the {@linkplain MTLBuffer#length() length} it really provided. Whether
 	 * that is the {@code bytes} reserved for it is checked by {@link HardwareMemoryProvider}, as
 	 * for every provider, which refuses and frees a block of any other size.</p>
 	 *
-	 * <p>A device that cannot provide a buffer returns none. For a non-empty request that is an
-	 * allocation failure of this backend, reported as a {@link HardwareException} like a failed
-	 * allocation of any other backend; a block of no elements has nothing to provide.</p>
+	 * <p>A device that cannot provide a buffer returns none. That is an allocation failure of
+	 * this backend, reported as a {@link HardwareException} like a failed allocation of any other
+	 * backend.</p>
 	 *
 	 * @param size  Number of elements to allocate
 	 * @param bytes Size of the buffer in bytes
 	 * @return New {@link MetalMemory} backed by an {@link MTLBuffer}
-	 * @throws HardwareException if the device provides no buffer for a non-empty request
+	 * @throws HardwareException if the device provides no buffer
 	 */
 	@Override
 	protected MetalMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		MTLBuffer buffer = buffer(size);
+		MTLBuffer buffer = buffer(Math.toIntExact(bytes / numberSize));
 
-		if (buffer.getNativePointer() == 0 && bytes > 0) {
+		if (buffer.getNativePointer() == 0) {
 			buffer.release();
 			throw new HardwareException("Unable to allocate " + bytes + " bytes of Metal memory");
 		}
