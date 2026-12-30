@@ -17,13 +17,10 @@
 package org.almostrealism.studio.ml;
 
 import org.almostrealism.layers.AdapterConfig;
-import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.qwen3.InstructionTuning;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 
 import java.io.IOException;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * How a captioner is fine-tuned on a folder of instruction examples: the options of the
@@ -42,9 +39,6 @@ import java.util.Map;
  */
 public record InstructionTuningSettings(int layers, int rank, double alpha, int epochs, double learningRate,
 										double seconds, int seqLen) {
-
-	/** The configuration key of {@link #epochs()} in {@link #configuration()}. */
-	public static final String EPOCHS = "epochs";
 
 	/** The default number of adapted layers. */
 	public static final int DEFAULT_LAYERS = 4;
@@ -144,22 +138,5 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 		AdapterConfig adapters = new AdapterConfig().rank(rank).alpha(alpha)
 				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
 		return new InstructionTuning(captioner, seqLen, layers, adapters, learningRate);
-	}
-
-	/**
-	 * Returns these settings as configuration entries, under the keys an adapter bundle records
-	 * them by ({@link InstructionTuning#ADAPTED_LAYERS}, {@link ModelBundle#RANK},
-	 * {@link ModelBundle#ALPHA}, {@link InstructionTuning#SEQ_LEN}) and {@link #EPOCHS}.
-	 *
-	 * @return the entries, in a stable order
-	 */
-	public Map<String, String> configuration() {
-		Map<String, String> configuration = new LinkedHashMap<>();
-		configuration.put(InstructionTuning.ADAPTED_LAYERS, String.valueOf(layers));
-		configuration.put(ModelBundle.RANK, String.valueOf(rank));
-		configuration.put(ModelBundle.ALPHA, String.valueOf(alpha));
-		configuration.put(EPOCHS, String.valueOf(epochs));
-		configuration.put(InstructionTuning.SEQ_LEN, String.valueOf(seqLen));
-		return configuration;
 	}
 }

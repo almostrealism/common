@@ -16,9 +16,7 @@
 
 package org.almostrealism.studio.ml;
 
-import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.qwen3.InstructionEvaluation;
-import org.almostrealism.ml.qwen3.InstructionTuning;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -155,9 +153,8 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The settings read from the command line keep the defaults of options not given, take the
-	 * scale numerator as twice the rank unless it is given, and record themselves under the keys
-	 * an adapter bundle uses.
+	 * The settings read from the command line keep the defaults of options not given, and take
+	 * the scale numerator as twice the rank unless it is given.
 	 */
 	@Test(timeout = 60000)
 	public void settingsParseTheCommandLine() {
@@ -172,13 +169,6 @@ public class InstructionDatasetTest extends TestSuiteBase {
 		Assert.assertEquals(2, rank4.epochs());
 		Assert.assertEquals(3.0, InstructionTuningSettings.parse(
 				new String[] {"dataset", "checkpoint", "adapter.pb", "--alpha", "3"}, 3).alpha(), 0);
-
-		Map<String, String> configuration = rank4.configuration();
-		Assert.assertEquals("4", configuration.get(ModelBundle.RANK));
-		Assert.assertEquals("8.0", configuration.get(ModelBundle.ALPHA));
-		Assert.assertEquals(String.valueOf(rank4.layers()), configuration.get(InstructionTuning.ADAPTED_LAYERS));
-		Assert.assertEquals(String.valueOf(rank4.seqLen()), configuration.get(InstructionTuning.SEQ_LEN));
-		Assert.assertEquals("2", configuration.get(InstructionTuningSettings.EPOCHS));
 	}
 
 	/**
