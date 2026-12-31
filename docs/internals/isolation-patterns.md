@@ -167,10 +167,23 @@ A constant computation (no runtime inputs) larger than
 `TraversableExpressionComputation.isolationConstantSizeThreshold` elements is isolated, so the
 optimizer evaluates it once into a buffer that every consumer reads. Without this, a consumer that
 reads the constant by a runtime index (an indexed gather `c(shape, collection, index)`) inlines the
-whole closed-form expression once per gathered element. Computations that are cheap to inline
-everywhere opt out by overriding `isMaterializableConstant()` to return `false`: a uniform fill
-(`CollectionConstantComputation`, including zeros) and a bare arithmetic sequence
-(`ArithmeticSequenceComputation`, so its integer values are never rounded by a buffer's precision).
+whole closed-form expression once per gathered element.
+
+`isConstant()` and `isMaterializableConstant()` answer different questions. `isConstant()` is a fact
+about the value: it depends on no runtime input and never changes. `isMaterializableConstant()` is a
+judgement of cost about a value that is already constant: whether a stored copy is better than the
+formula. It is never `true` for a producer that is not constant. When a producer is constant but not
+materializable, such as `integers(0, n)` or `zeros(shape)`, only this size rule is affected: the
+producer stays inline however large it is, and is still folded and cached as any other constant.
+
+Computations that are cheap to inline everywhere opt out by overriding
+`isMaterializableConstant()` to return `false`: a uniform fill (`CollectionConstantComputation`,
+including zeros) and a bare arithmetic sequence (`ArithmeticSequenceComputation`, so its integer values are never rounded by a buffer's precision).
+A projection of one of these that reads nothing else (a repeat, permute or subset, see
+`IndexProjectionProducerComputation`) is as cheap to inline as its input, so it opts out as well,
+and so does a reshape of one (`ReshapeProducer`). A comparison (`CollectionComparisonComputation`)
+opts out when all of its inputs do: a large grid that compares the positions of a sequence stays an
+expression of the index instead of becoming a buffer the size of the grid.
 A computation that is zero, such as a repeat of zeros, is never materializable.
 
 **Use Case:** Large precomputed tables (for example a filter response table) read by index.

@@ -16,22 +16,29 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * The outermost scope of one build (one layer or model build, or the evaluation of one
  * {@code config}, {@code data} or {@code state} block), which also holds the state that every
  * layer interpreted during the build shares: the compute requirements the caller asked for, the
- * layers currently under construction, outermost first, and the branches already consumed as a
- * {@code scaled_dot_product} operand. Every other scope of the build reaches it through
- * {@link PdslEnvironment#programScope()}.
+ * layers currently under construction, outermost first, the branches already consumed as a
+ * {@code scaled_dot_product} operand, the blocks the caller supplied as arguments, and the block
+ * the build returns, which owns the storage the program allocates. Every other scope of the build
+ * reaches it through {@link PdslEnvironment#programScope()}.
  */
 final class PdslProgramScope extends PdslEnvironment {
 	/** Compute requirements applied to every layer the build constructs; empty for none. */
@@ -47,8 +54,85 @@ final class PdslProgramScope extends PdslEnvironment {
 	private final Set<Block> consumedBranchOperands =
 			Collections.newSetFromMap(new IdentityHashMap<>());
 
-	/** Creates the program scope of a build with the given compute requirements. */
-	PdslProgramScope(ComputeRequirement... requirements) { this.requirements = requirements; }
+	/**
+	 * The blocks the caller of the build supplied as arguments, identified by reference. They
+	 * belong to the caller, so a block that places one as a stage borrows it rather than owning it.
+	 */
+	private final Set<Block> argumentBlocks = Collections.newSetFromMap(new IdentityHashMap<>());
+
+	/**
+	 * The outermost block of the build, which owns the storage the program allocates, or
+	 * {@code null} for an evaluation that builds no block.
+	 */
+	private final WeightedBlock root;
+
+	/** Creates the program scope of an evaluation that builds no block, with no arguments. */
+	PdslProgramScope() {
+		this(null, Collections.emptyList());
+	}
+
+	/**
+	 * Creates the program scope of a build.
+	 *
+	 * @param root         the outermost block of the build, or {@code null} if it builds none
+	 * @param arguments    the values the caller supplied to the build
+	 * @param requirements compute requirements applied to every layer the build constructs
+	 */
+	PdslProgramScope(WeightedBlock root, Collection<?> arguments, ComputeRequirement... requirements) {
+		this.root = root;
+		this.requirements = requirements;
+		argumentBlocks.addAll(argumentsOfType(Block.class, arguments));
+	}
+
+	/**
+	 * Returns every value of one type among the arguments of a build: those that are arguments
+	 * themselves and those that are entries of a record argument, which a program reads by field
+	 * access.
+	 *
+	 * @param type   the type to look for
+	 * @param values the arguments of the build
+	 * @param <T>    the type to look for
+	 * @return the values of that type, in the order they are reached
+	 */
+	static <T> List<T> argumentsOfType(Class<T> type, Collection<?> values) {
+		List<T> found = new ArrayList<>();
+		for (Object value : values) {
+			if (type.isInstance(value)) {
+				found.add(type.cast(value));
+			} else if (value instanceof Map) {
+				found.addAll(argumentsOfType(type, ((Map<?, ?>) value).values()));
+			}
+		}
+		return found;
+	}
+
+	/**
+	 * Allocates zero-filled storage for the program, which belongs to the block or model the build
+	 * returns and is released with it, or with what a failed build had built.
+	 *
+	 * @param shape the shape of the storage
+	 * @return the storage
+	 * @throws PdslParseException if this scope builds no block, so nothing would release the storage
+	 */
+	PackedCollection allocate(TraversalPolicy shape) {
+		if (root == null) {
+			throw new PdslParseException("Storage can only be allocated while a layer or a model is built,"
+					+ " which then owns it");
+		}
+
+		return root.weight(shape, storage -> new OperationList());
+	}
+
+	/**
+	 * Returns whether {@code value} is a block the caller of the build supplied as an argument,
+	 * and therefore belongs to the caller rather than to anything the build constructs.
+	 *
+	 * @param value a value produced while interpreting the program
+	 * @return {@code true} if it is one of the caller's blocks
+	 */
+	boolean isArgumentBlock(Object value) {
+		return value instanceof Block && argumentBlocks.contains(value);
+	}
 
 	/** Returns this scope, the outermost scope of its own build. */
 	@Override

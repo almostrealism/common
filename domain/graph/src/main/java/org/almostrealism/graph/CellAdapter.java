@@ -114,6 +114,14 @@ public abstract class CellAdapter<T> implements Cell<T> {
 	public void setMeter(Receptor<T> m) { this.meter = m; }
 
 	/**
+	 * Returns the metering receptor, for a cell that decides what to compute by whether
+	 * anything observes its output.
+	 *
+	 * @return the receptor receiving copies of the pushed data, or null if metering is disabled
+	 */
+	protected Receptor<T> getMeter() { return this.meter; }
+
+	/**
 	 * Pushes data to both the meter (if set) and the main receptor (if set).
 	 * This implementation first pushes to the meter, then to the receptor.
 	 *

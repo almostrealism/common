@@ -18,6 +18,7 @@ package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.dsl.PdslInterpreter;
 import org.almostrealism.dsl.PdslLoader;
@@ -25,13 +26,17 @@ import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Pins the Oobleck codec as {@link OobleckCodec} builds it from the {@code oobleck_codec.pdsl}
@@ -64,7 +69,7 @@ import java.util.Random;
  * <p>The codec declares no {@code state}, so no value persists across forward passes and there is
  * no multi-pass behavior to pin.</p>
  */
-public class OobleckCodecStagesPdslTest extends TestSuiteBase {
+public class OobleckCodecStagesPdslTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/**
 	 * Absolute tolerance between the asset and the equivalent Java assembly. Both run the same
@@ -135,7 +140,7 @@ public class OobleckCodecStagesPdslTest extends TestSuiteBase {
 
 	/**
 	 * The codec asset declares its dependency on the residual unit with an {@code import}, so
-	 * parsing it alone — as {@code OobleckCodec.buildCodecLayer} does — yields a program holding
+	 * parsing it alone — as {@code OobleckCodec.buildLayer} does — yields a program holding
 	 * the residual unit and every stage, with the residual unit's definitions merged exactly once
 	 * ahead of the stages that call it.
 	 */
@@ -275,6 +280,88 @@ public class OobleckCodecStagesPdslTest extends TestSuiteBase {
 		PackedCollection asset = forward(codec, input);
 		assertMatches("decoder: asset vs Java assembly", assembly, asset, PARITY_TOLERANCE);
 		assertMatches("decoder: asset vs host reference", expected, asset, CHAIN_REFERENCE_TOLERANCE);
+	}
+
+	/**
+	 * A stage refuses filters that are not shaped as it is configured, for its convolution, its
+	 * transposed convolution and the decoder's output, naming the convolution at fault.
+	 */
+	@Test(timeout = 60000)
+	public void stagesRejectMisshapenFilters() {
+		try (StateDictionary weights = new WeightSet(41L)
+				.decoderStage(STAGE, WIDE, NARROW, DECODER_STRIDE)
+				.convolution("projection", WIDE, NARROW, PROJECTION_KERNEL, true)
+				.snake("snake", NARROW).build()) {
+			TraversalPolicy narrow = shape(BATCH, NARROW, ENCODER_LENGTH);
+			TraversalPolicy wide = shape(BATCH, WIDE, DECODER_LENGTH);
+			Codec codec = new Codec(weights, narrow);
+
+			assertFiltersRejected("projection", () ->
+					codec.buildInputProjection(narrow, WIDE + 1, "projection"));
+			assertFiltersRejected("projection", () ->
+					codec.buildDecoderOutput(narrow, WIDE + 1, "snake", "projection"));
+			assertFiltersRejected(STAGE + ".layers.1", () ->
+					codec.buildDecoderBlock(wide, NARROW, DECODER_STRIDE + 1, STAGE));
+		}
+	}
+
+	/**
+	 * Asserts that a stage cannot be built because the filters of one convolution are misshapen.
+	 *
+	 * @param convolution the weight key prefix the failure must name
+	 * @param build       builds the stage
+	 */
+	private void assertFiltersRejected(String convolution, Runnable build) {
+		IllegalArgumentException failure = Assert.assertThrows(IllegalArgumentException.class, build::run);
+		Assert.assertTrue(failure.getMessage(),
+				failure.getMessage().startsWith(convolution + " must have shape "));
+	}
+
+	/** An encoder whose output projection has no weight releases the stages chained before it. */
+	@Test(timeout = 120000)
+	public void incompleteEncoderReleasesItsStages() {
+		assertFailedHalfReleased(new WeightSet(31L).encoder(ENCODER), ENCODER, codec -> codec.addEncoderStages(
+				ENCODER.half, ENCODER.width, ENCODER.stageWidths, ENCODER.strides, ENCODER.outChannels));
+	}
+
+	/** A decoder whose output projection has no weight releases the stages chained before it. */
+	@Test(timeout = 120000)
+	public void incompleteDecoderReleasesItsStages() {
+		assertFailedHalfReleased(new WeightSet(37L).decoder(DECODER), DECODER, codec -> codec.addDecoderStages(
+				DECODER.half, DECODER.width, DECODER.stageWidths, DECODER.strides, DECODER.outChannels));
+	}
+
+	/**
+	 * Removes the weight of a half's output projection, asserts that chaining the half then fails,
+	 * and that the effective weights of the stages built before the failure are released while the
+	 * checkpoint's parameters are not. {@link OobleckEncoder} and {@link OobleckDecoder} chain their
+	 * stages while they are constructed, so a caller has nothing to destroy after such a failure.
+	 * The reading is settled because the kernel that clears the last weight may still hold it when
+	 * the build fails; a block reclaimed by garbage collection meanwhile still counts as left.
+	 *
+	 * @param set   the complete weights of the half
+	 * @param plan  the half
+	 * @param chain chains the half onto a codec
+	 */
+	private void assertFailedHalfReleased(WeightSet set, Half plan, Consumer<Codec> chain) {
+		String missing = plan.layer(plan.strides.length + 2) + ".weight_v";
+		PackedCollection removed = set.weights.remove(missing);
+		Assert.assertNotNull(missing + " is not a weight of the half", removed);
+		removed.destroy();
+
+		try (StateDictionary weights = set.build()) {
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			Codec codec = new Codec(weights, plan.inputShape());
+			RuntimeException failure = Assert.assertThrows(RuntimeException.class, () -> chain.accept(codec));
+			long left = settledAllocatedSince(baseline, 0, 5000);
+			log("failure=" + failure + " left=" + left);
+
+			Assert.assertEquals("the failed half left memory allocated: " +
+					describeAllocatedMemory(5), 0, left);
+			Reference.reachabilityFence(codec);
+			set.weights.forEach((name, weight) ->
+					Assert.assertFalse(name + " was released", weight.isDestroyed()));
+		}
 	}
 
 	/** Compiles a block on its own inside a {@link Model} and runs one input through it. */
