@@ -26,6 +26,7 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -69,16 +70,58 @@ public class Qwen3OmniCheckpointHashTest extends TestSuiteBase {
 		}
 
 		Assert.assertEquals(SystemUtils.digest(SystemUtils.SHA_256, joined),
-				Qwen3OmniCaptioner.contentHash(directory, () -> false));
+				Qwen3OmniCaptioner.contentHash(directory,
+						Qwen3OmniCaptioner.checkpointFingerprint(directory), () -> false));
 	}
 
 	/** A cancellation asked for while a shard is being read stops the hashing there. */
 	@Test(timeout = 60000)
 	public void hashingStopsWhenCancelled() throws IOException {
 		Path directory = checkpoint();
+		String fingerprint = Qwen3OmniCaptioner.checkpointFingerprint(directory);
 		AtomicInteger asked = new AtomicInteger();
 		Assert.assertThrows(CancellationException.class,
-				() -> Qwen3OmniCaptioner.contentHash(directory, () -> asked.incrementAndGet() == 4));
+				() -> Qwen3OmniCaptioner.contentHash(directory, fingerprint, () -> asked.incrementAndGet() == 4));
 		Assert.assertEquals("nothing more is read once it asks to stop", 4, asked.get());
+	}
+
+	/**
+	 * Files that are not the ones the fingerprint was taken of, whether replaced before the hashing
+	 * or during it, are never given an identity; a file that is not part of the identity may change.
+	 */
+	@Test(timeout = 60000)
+	public void replacedFilesAreNotHashed() throws IOException {
+		Path directory = checkpoint();
+		Path shard = directory.resolve("model-00002-of-00002.safetensors");
+		String fingerprint = Qwen3OmniCaptioner.checkpointFingerprint(directory);
+		Files.writeString(directory.resolve("README.md"), "still not part of the identity");
+		Assert.assertEquals(fingerprint, Qwen3OmniCaptioner.checkpointFingerprint(directory));
+
+		AtomicInteger asked = new AtomicInteger();
+		Assert.assertThrows(IllegalStateException.class,
+				() -> Qwen3OmniCaptioner.contentHash(directory, fingerprint, () -> {
+					if (asked.getAndIncrement() == 0) replace(shard, new byte[] { 4, 5, 6, 7 });
+					return false;
+				}));
+		Assert.assertTrue("the files were read before they were found replaced", asked.get() > 1);
+
+		asked.set(0);
+		Assert.assertThrows(IllegalStateException.class,
+				() -> Qwen3OmniCaptioner.contentHash(directory, fingerprint, () -> asked.incrementAndGet() < 0));
+		Assert.assertEquals("files already replaced are not read at all", 0, asked.get());
+	}
+
+	/**
+	 * Replaces a file's contents.
+	 *
+	 * @param file    the file
+	 * @param content the new contents
+	 */
+	private static void replace(Path file, byte[] content) {
+		try {
+			Files.write(file, content);
+		} catch (IOException e) {
+			throw new UncheckedIOException(e);
+		}
 	}
 }
