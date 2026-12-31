@@ -500,7 +500,10 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * the terms. A nested sum is created before the sum it is merged into, so when it already joins
 	 * {@code x} with the other places the form still depends on the grouping; the value does not.
 	 * Like terms are found by the expression they scale, so they are combined whatever the number
-	 * of terms, and each combination takes the position of the first term in it.</p>
+	 * of terms, and each combination takes the position of the first term in it. When every term
+	 * is like the others, as in a term added to itself, they are combined before nested sums are
+	 * merged (see {@link #combineLikeTerms(List)}), so a repeated sum is scaled as a whole and
+	 * a repeated term is scaled to the same expression however its additions are grouped.</p>
 	 *
 	 * <p>Like terms whose combination would leave the sum narrower than it was, as
 	 * {@code 64 * k - 64 * k} for the kernel index {@code k}, are kept as they are when no other
@@ -512,10 +515,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * @return the simplified expression or a new {@link Sum}
 	 */
 	protected static <T> Expression<T> create(Expression<?>... values) {
-		Expression<T> repeated = checkRepeated(values);
-		if (repeated != null)
-			return repeated;
-
 		double constant = 0.0;
 		boolean fp = false;
 		List<Expression<?>> operands = new ArrayList<>();
@@ -553,9 +552,13 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			operands.add(c);
 		}
 
-		if (operands.size() > 1 && operands.stream().allMatch(operands.get(0)::equals)) {
-			return (Expression) Product.of(operands.get(0), new IntegerConstant(operands.size()));
+		if (operands.size() > 1 && likeTerms(operands).size() == 1) {
+			Expression<?> combined = combineLikeTerms(operands);
+			if (!isWidthDropped(operands, List.of(combined))) return (Expression) combined;
 		}
+
+		Expression<T> repeated = checkRepeated(values);
+		if (repeated != null) return repeated;
 
 		i: if (operands.size() == 2) {
 			// A sum which contains a value and its opposite can be replaced with zero, unless that narrows it

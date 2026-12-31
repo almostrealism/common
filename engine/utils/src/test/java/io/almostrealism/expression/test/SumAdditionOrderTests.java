@@ -17,6 +17,7 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.StaticReference;
@@ -150,6 +151,31 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 		Expression<?> sum = Sum.of(fp("a"), Sum.of(fp("b"), fp("c")), fp("d"));
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.flatten()));
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.simplify().flatten()));
+	}
+
+	/**
+	 * A term added to itself is scaled to the same expression however the additions are grouped:
+	 * {@code t + t + t} written as one sum, as {@code (t + t) + t} and as {@code t + (t + t)}.
+	 * The sum of one repeated term and the sum of like terms are one rewrite, so the generated code
+	 * does not depend on the grouping.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedTermIsScaledAlikeHoweverGrouped() {
+		List<Expression<?>> terms = List.of(
+				integer("x"),
+				Product.of(integer("x"), e(2)),
+				integer("x").minus(),
+				Sum.of(integer("x"), integer("y")),
+				fp("a"),
+				Product.of(fp("a"), new DoubleConstant(0.5)),
+				fp("a").minus());
+
+		for (Expression<?> t : terms) {
+			Expression<?> whole = Sum.of(t, t, t);
+			String name = t.getExpression(Expression.defaultLanguage());
+			Assert.assertEquals(name + " added left first", whole, Sum.of(Sum.of(t, t), t));
+			Assert.assertEquals(name + " added right first", whole, Sum.of(t, Sum.of(t, t)));
+		}
 	}
 
 	/**

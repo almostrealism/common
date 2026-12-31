@@ -804,6 +804,30 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests the image of a spectrogram given as {@code [frames, bins]} without a trailing axis.
+	 * The magnitudes are 0, {@code e - 1} and {@code e^2 - 1}, so {@code log(1 + magnitude)} is
+	 * 0, 1 or 2. That puts every brightness at 0, 0.5 or 1, and each pixel is checked against
+	 * its frame and its flipped bin.
+	 */
+	@Test(timeout = 120000)
+	public void spectrogramImageOfTwoDimensionalSpectrum() {
+		try (PackedCollection spectrum =
+					 pack(6.38905609893065, 0.0, 1.718281828459045, 0.0, 1.718281828459045, 0.0)) {
+			try (PackedCollection image = spectrogramImage(cp(spectrum).reshape(2, 3)).evaluate()) {
+				Assert.assertArrayEquals(new int[] { 3, 2, 3 }, image.getShape().extent());
+
+				double[] expected = { 0.5, 0.0, 0.0, 0.5, 1.0, 0.0 };
+				double[] pixels = image.toArray();
+				for (int p = 0; p < expected.length; p++) {
+					for (int c = 0; c < 3; c++) {
+						Assert.assertEquals("pixel " + p, expected[p], pixels[p * 3 + c], 1e-5);
+					}
+				}
+			}
+		}
+	}
+
+	/**
 	 * Tests that {@link WaveData#signature()} depends only on the audio: two
 	 * separately built instances holding the same samples have the same signature,
 	 * which {@link Signature#of(Object)} reports too, and it is a 64-character

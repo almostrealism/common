@@ -803,15 +803,18 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	protected void generateSpectrogram(String wavPath, String outputPath) {
 		try {
 			WaveData waveData = WaveData.load(new File(wavPath));
-			CollectionProducer spectrogram = spectrogramImage(cp(waveData.fft(0, true)));
 
-			int bins = shape(spectrogram).length(0);
-			int timeSlices = shape(spectrogram).length(1);
+			try (PackedCollection spectrum = waveData.fft(0, true)) {
+				CollectionProducer spectrogram = spectrogramImage(cp(spectrum));
 
-			saveRgb(outputPath, spectrogram).get().run();
-			log("Generated spectrogram: " + outputPath + " (" + bins + "x" + timeSlices + ")");
+				int bins = shape(spectrogram).length(0);
+				int timeSlices = shape(spectrogram).length(1);
 
-			waveData.destroy();
+				saveRgb(outputPath, spectrogram).get().run();
+				log("Generated spectrogram: " + outputPath + " (" + bins + "x" + timeSlices + ")");
+			} finally {
+				waveData.destroy();
+			}
 		} catch (Exception e) {
 			log("Failed to generate spectrogram for " + wavPath + ": " + e.getMessage());
 		}
