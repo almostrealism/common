@@ -17,13 +17,17 @@
 package org.almostrealism.music.notes;
 
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.notes.NoteAudioProvider;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.music.pattern.PatternLayerManager;
 
+import java.io.File;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A {@link NoteAudioSource} backed by a single audio file.
@@ -65,8 +69,22 @@ public class FileNoteSource implements NoteAudioSource {
 	 * @param root       the root key position
 	 */
 	public FileNoteSource(String sourceFile, KeyPosition<?> root) {
+		this(sourceFile, root, null);
+	}
+
+	/**
+	 * Creates a {@code FileNoteSource} for the given file, root key position and
+	 * tuning, as a source added to a scene's category is made: every source of a
+	 * category plays in the scene's tuning.
+	 *
+	 * @param sourceFile path to the audio file
+	 * @param root       the root key position
+	 * @param tuning     the keyboard tuning, or {@code null} for none yet
+	 */
+	public FileNoteSource(String sourceFile, KeyPosition<?> root, KeyboardTuning tuning) {
 		this.source = sourceFile;
 		this.root = root;
+		this.tuning = tuning;
 	}
 
 	@Override
@@ -81,16 +99,40 @@ public class FileNoteSource implements NoteAudioSource {
 	public String getOrigin() { return source; }
 
 	public String getSource() { return source; }
-	public void setSource(String source) { this.source = source; }
+
+	/**
+	 * Sets the path of the audio file. If it changed, the note already created for the old
+	 * file releases its cached audio and is created again for the new one when next asked
+	 * for, and the note audio that patterns rendered from this source is discarded at their
+	 * next render ({@link PatternLayerManager#invalidateCaches()}).
+	 *
+	 * @param source path to the audio file
+	 */
+	public void setSource(String source) {
+		if (!Objects.equals(this.source, source)) {
+			this.source = source;
+			if (note != null) note.releaseCachedAudio();
+			note = null;
+			PatternLayerManager.invalidateCaches();
+		}
+	}
 
 	public KeyPosition<?> getRoot() { return root; }
 
 	/**
 	 * Sets the root key position. A stored root is the name of a key, resolved by
-	 * {@link KeyPosition#of(String)}.
+	 * {@link KeyPosition#of(String)}. If it changed, the note already created takes the new
+	 * root, and the note audio that patterns rendered from this source is discarded at their
+	 * next render ({@link PatternLayerManager#invalidateCaches()}).
 	 */
 	@JsonDeserialize(using = KeyPositionDeserializer.Named.class)
-	public void setRoot(KeyPosition<?> root) { this.root = root; }
+	public void setRoot(KeyPosition<?> root) {
+		if (!Objects.equals(this.root, root)) {
+			this.root = root;
+			if (note != null) note.setRoot(root);
+			PatternLayerManager.invalidateCaches();
+		}
+	}
 
 	/**
 	 * Returns a singleton list containing the note provider for this file,
@@ -106,6 +148,20 @@ public class FileNoteSource implements NoteAudioSource {
 		}
 
 		return List.of(note);
+	}
+
+	/**
+	 * Forgets what was read of this source's file when the file is gone
+	 * ({@link FileWaveDataProvider#forgetFile}). A provider keeps the header it read, so
+	 * without this a source that was played before its file was deleted would still offer
+	 * its note.
+	 */
+	@Override
+	public void refresh() {
+		if (source == null) return;
+
+		File file = new File(source);
+		if (!file.isFile()) FileWaveDataProvider.forgetFile(file);
 	}
 
 	/**
