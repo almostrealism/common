@@ -594,7 +594,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 	/**
 	 * Creates a weighted-sum (attention value aggregation) layer factory that multiplies
-	 * attention weights against a value block and sums over the head dimension.
+	 * attention weights against a value block and sums over the key/value positions. This is
+	 * {@link #scaledDotProduct(CollectionProducer, CollectionProducer, boolean) scaledDotProduct}
+	 * of the weights and the transposed values, read from the value block by {@link #compose}.
 	 *
 	 * <p>The value block must produce a 4-D output of shape {@code (batch, heads, dimHead, size)}.
 	 * The resulting layer output has shape {@code (batch, heads, size, dimHead)}.</p>
@@ -617,20 +619,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		int batchSize = v.getOutputShape().length(0);
 
 		return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
-				(a, b) -> {
-					CollectionProducer pa = c(a)
-							.traverse(4)
-							.repeat(dimHead);
-					CollectionProducer pb = c(b)
-							.traverse(2)
-							.enumerate(3, 1)
-							.traverse(2)
-							.repeat(size);
-					return multiply(pa, pb)
-							.reshape(batchSize, heads, size, size, dimHead)
-							.traverse(3)
-							.enumerate(4, 1)
-							.sum(4);
-				});
+				(a, b) -> scaledDotProduct(c(a), c(b), true));
 	}
 }

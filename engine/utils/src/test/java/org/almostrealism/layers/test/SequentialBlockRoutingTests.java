@@ -172,6 +172,48 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	}
 
 	/**
+	 * The backward pass of {@code weightedSum} gives the input the gradient that reaches it as the
+	 * attention weights and the one that reaches it as the values. The values are the first rows of
+	 * each head's weights, so those rows receive both.
+	 */
+	@Test(timeout = 120000)
+	public void weightedSumDifferentiatesWeightsAndValues() {
+		int heads = 2;
+		int size = 3;
+		int features = 2;
+		TraversalPolicy weightShape = shape(1, heads, size, size);
+		PackedCollection input = randn(weightShape, 0.0, 1.0, new Random(27)).evaluate();
+		PackedCollection gradient = randn(shape(1, heads, size, features), 0.0, 1.0, new Random(29)).evaluate();
+
+		SequentialBlock block = new SequentialBlock(weightShape);
+		Block values = block.branch(subset(weightShape, shape(1, heads, features, size), 0, 0, 0, 0));
+		block.add(weightedSum(values, heads, features, size));
+
+		Model model = new Model(weightShape);
+		model.add(block);
+
+		double[] w = input.toArray();
+		double[] g = gradient.toArray();
+		double[] expected = new double[w.length];
+		for (int h = 0; h < heads; h++) {
+			for (int q = 0; q < size; q++) {
+				for (int d = 0; d < features; d++) {
+					double out = g[(h * size + q) * features + d];
+					for (int k = 0; k < size; k++) {
+						expected[(h * size + q) * size + k] += out * w[(h * size + d) * size + k];
+						expected[(h * size + d) * size + k] += out * w[(h * size + q) * size + k];
+					}
+				}
+			}
+		}
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input);
+			Assert.assertArrayEquals(expected, compiled.backward(gradient).toArray(), 1e-5);
+		}
+	}
+
+	/**
 	 * Compiles a model containing only the given block and runs one forward pass.
 	 *
 	 * @param block the block under test
