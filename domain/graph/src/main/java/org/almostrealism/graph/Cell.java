@@ -26,6 +26,7 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.temporal.TemporalFactorFromCell;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.heredity.Cellular;
 import org.almostrealism.heredity.CellularTemporalFactor;
 import org.almostrealism.io.ConsoleFeatures;
@@ -215,10 +216,10 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * {@link CompositeEvaluable} whose components are that operation and the evaluable of the
 	 * output, so releasing it releases what both have memoized.</p>
 	 *
-	 * <p>A cell that pushes nothing to its receptor until its operation is compiled has its output
-	 * resolved for each evaluation instead, by {@link Producer#evaluate(Object...)}, which optimizes
-	 * it and releases what its evaluable has memoized, since nothing refers to that evaluable
-	 * afterwards.</p>
+	 * <p>The output of a cell that pushes nothing to its receptor until its operation is compiled is
+	 * not known when the evaluable is obtained. It is held as a {@link HardwareEvaluable}, which
+	 * optimizes and compiles it when it is first evaluated, after the operation has been compiled
+	 * and run, and reuses it for every later evaluation.</p>
 	 *
 	 * @return a factor representing this cell's transformation
 	 */
@@ -230,11 +231,14 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			Supplier<Runnable> push = push(input);
 			SuppliedRunnable operation = new SuppliedRunnable(() -> Process.optimized(push).get());
 			Evaluable<T> result = Optional.ofNullable(capture.getReceipt())
-					.map(output -> (Evaluable<T>) Process.optimized(output).get()).orElse(null);
+					.map(output -> (Evaluable<T>) Process.optimized(output).get())
+					.orElseGet(() -> new HardwareEvaluable<>(
+							() -> (Evaluable<T>) Process.optimized(capture.getReceipt()).get(),
+							null, null, false));
 
 			return new CompositeEvaluable<>(args -> {
 				operation.run();
-				return result == null ? capture.getReceipt().evaluate(args) : result.evaluate(args);
+				return result.evaluate(args);
 			}, operation, result);
 		};
 	}

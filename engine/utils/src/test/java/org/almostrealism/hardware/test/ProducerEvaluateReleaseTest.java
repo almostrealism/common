@@ -464,15 +464,43 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
-	 * The output of a cell that pushes to its receptor only when its operation is compiled is
-	 * resolved for each evaluation, and what its evaluable memoized is released each time, since
-	 * nothing refers to that evaluable once the evaluation is over.
+	 * The output of a cell that pushes to its receptor only when its operation is compiled is held
+	 * by the evaluable of the resultant: its evaluable is created once and kept between evaluations,
+	 * and what it memoized is released exactly once by each release of the resultant's evaluable,
+	 * after which it can still be evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void lateCellOutputIsHeldUntilReleased() {
+		AtomicInteger created = new AtomicInteger();
+		ReleaseCountingEvaluable<PackedCollection> output = ReleaseCountingEvaluable.returning(pack(3.0));
+		Producer<PackedCollection> input = () -> {
+			created.incrementAndGet();
+			return output;
+		};
+		Evaluable<PackedCollection> resultant = new LateCell().apply(input).get();
+		Assert.assertEquals("the output must not be created before it is pushed", 0, created.get());
+
+		for (int i = 1; i <= 2; i++) {
+			assertEquals(3.0, resultant.evaluate().toDouble(0));
+			assertEquals(3.0, resultant.evaluate().toDouble(0));
+			Assert.assertEquals("evaluating must not release the output", i - 1, output.releases().get());
+
+			Memoizing.releaseMemoized(resultant);
+			Assert.assertEquals("each release must reach the output once", i, output.releases().get());
+			Assert.assertEquals("the output must be created only once", 1, created.get());
+		}
+	}
+
+	/**
+	 * A top-level {@link Producer#evaluate(Object...)} of the resultant of a cell that pushes its
+	 * output late releases that output after each evaluation, since nothing refers to the evaluable
+	 * it creates once the evaluation is over.
 	 */
 	@Test(timeout = 30000)
 	public void lateCellOutputIsReleasedAfterEachEvaluation() {
 		ReleaseCountingEvaluable<PackedCollection> output = ReleaseCountingEvaluable.returning(pack(3.0));
 		Producer<PackedCollection> input = () -> output;
-		Evaluable<PackedCollection> resultant = new LateCell().apply(input).get();
+		Producer<PackedCollection> resultant = new LateCell().apply(input);
 
 		for (int i = 1; i <= 2; i++) {
 			assertEquals(3.0, resultant.evaluate().toDouble(0));
@@ -492,7 +520,7 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 		Producer<PackedCollection> input = () -> new ReleaseCountingEvaluable<>(args -> {
 			throw evaluationFailure;
 		}, releases, releaseFailure);
-		Evaluable<PackedCollection> resultant = new LateCell().apply(input).get();
+		Producer<PackedCollection> resultant = new LateCell().apply(input);
 
 		Assert.assertSame(evaluationFailure,
 				Assert.assertThrows(IllegalStateException.class, () -> resultant.evaluate()));
