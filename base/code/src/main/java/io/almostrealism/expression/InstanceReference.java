@@ -88,6 +88,10 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 	public Variable<T, ?> getReferent() { return var; }
 	public Expression<?> getIndex() { return index; }
 
+	/** {@inheritDoc} An element is as wide as its type, whatever its position is computed in. */
+	@Override
+	protected boolean computeWide() { return isLong(); }
+
 	@Override
 	public boolean isVariableReference() { return true; }
 
@@ -165,7 +169,7 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 			if (pos == null) {
 				reads.addEverything();
 			} else {
-				reads.add(pos.lowerBound(null), pos.upperBound(null));
+				reads.add(pos);
 			}
 		}
 

@@ -42,6 +42,7 @@ import org.almostrealism.music.pattern.PatternElement;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGBFeatures;
 import org.almostrealism.heredity.Genome;
@@ -794,7 +795,7 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	/**
 	 * Generates a spectrogram image from a WAV file and saves it as a PNG.
 	 *
-	 * <p>Uses hardware-accelerated spectrogram generation via {@link WaveData#spectrogram(int)}.</p>
+	 * <p>Uses hardware-accelerated spectrogram generation via {@link #spectrogramImage}.</p>
 	 *
 	 * @param wavPath    path to the WAV file
 	 * @param outputPath path to save the spectrogram PNG
@@ -802,16 +803,18 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	protected void generateSpectrogram(String wavPath, String outputPath) {
 		try {
 			WaveData waveData = WaveData.load(new File(wavPath));
-			PackedCollection spectrogram = waveData.spectrogram(0);
 
-			int bins = spectrogram.getShape().length(0);
-			int timeSlices = spectrogram.getShape().length(1);
+			try (PackedCollection spectrum = waveData.fft(0, true)) {
+				CollectionProducer spectrogram = spectrogramImage(cp(spectrum));
 
-			saveRgb(outputPath, cp(spectrogram)).get().run();
-			log("Generated spectrogram: " + outputPath + " (" + bins + "x" + timeSlices + ")");
+				int bins = shape(spectrogram).length(0);
+				int timeSlices = shape(spectrogram).length(1);
 
-			spectrogram.destroy();
-			waveData.destroy();
+				saveRgb(outputPath, spectrogram).get().run();
+				log("Generated spectrogram: " + outputPath + " (" + bins + "x" + timeSlices + ")");
+			} finally {
+				waveData.destroy();
+			}
 		} catch (Exception e) {
 			log("Failed to generate spectrogram for " + wavPath + ": " + e.getMessage());
 		}

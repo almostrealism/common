@@ -108,6 +108,17 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 	 * value is finite everywhere yet whose fast-math implementation can produce NaN, which is why
 	 * they alone are made precise.</p>
 	 *
+	 * <p>Fast math also lets the compiler reassociate floating-point sums, which undoes the order of
+	 * operations the expression tree chose. A finite-difference stencil such as
+	 * {@code ((f[i+1] - f[i]) - (f[i] - f[i-1]))} subtracts neighbouring values first so that the
+	 * small variation of a field offset by a large constant survives single precision; reassociated
+	 * into {@code (f[i+1] + f[i-1]) - 2 f[i]} it rounds at the magnitude of the field instead, and
+	 * which form a kernel gets then depends on incidental details of its source, such as the order in
+	 * which its index variables are declared. {@code #pragma clang fp reassociate(off)} keeps the
+	 * arithmetic in the order the expression tree wrote it, while the other fast-math relaxations
+	 * stay in effect. It applies to every kernel, and its effect on the speed of reductions and matrix
+	 * products, which the compiler may no longer reorder, has not been measured.</p>
+	 *
 	 * <p>Fast math also makes {@code pow} inexact where an exact result is expected: it returned
 	 * {@code 0.49999994} for {@code pow(2, -1)}, and even the precise {@code pow} is specified only
 	 * to within several units in the last place. A power whose base is a constant power of two is
@@ -133,7 +144,9 @@ public class MetalComputeContext extends AbstractComputeContext implements Conso
 									"using metal::tan;\n" +
 									// Only atan2 and tanh; see the field javadoc for why the others stay fast-math.
 									"using metal::precise::atan2;\n" +
-									"using metal::precise::tanh;\n";
+									"using metal::precise::tanh;\n" +
+									// Keeps the expression tree's order of operations; see the field javadoc.
+									"#pragma clang fp reassociate(off)\n";
 
 	/**
 	 * Selects safe floating-point math for the rest of the source, overriding the fast math

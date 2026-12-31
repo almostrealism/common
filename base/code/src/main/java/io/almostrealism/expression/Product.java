@@ -49,7 +49,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, detects a leading {@code -1} constant factor and converts it
 	 * to a {@link Negation} expression during simplification.
 	 */
-	public static boolean enableMinusDetection = true;
+	public static final boolean enableMinusDetection = true;
 
 	/**
 	 * When {@code true}, constant factors are extracted and combined into a single
@@ -61,7 +61,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, throws an {@link IllegalArgumentException} if all operands
 	 * are constant (a product of only constants should be folded rather than kept).
 	 */
-	public static boolean enableConstantExtractionValidation = false;
+	public static final boolean enableConstantExtractionValidation = false;
 
 	/**
 	 * When {@code true}, operands are put in the order {@link NAryExpression#combinationOrder(List,
@@ -69,7 +69,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * of the same operands always generates the same code, and floating-point operands in the
 	 * order they were written in.
 	 */
-	public static boolean enableSort = true;
+	public static final boolean enableSort = true;
 
 	/**
 	 * Constructs a product from a list of numeric expressions, inferring the result type.
@@ -437,6 +437,9 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * a two-factor form, such as a negation, so those still see the factors as they were
 	 * given.</p>
 	 *
+	 * <p>An integer constant times an {@link ArithmeticGenerator}, or times the quotient that one
+	 * scales (see {@link Quotient#generator(long)}), is a generator.</p>
+	 *
 	 * @param values the operand expressions to multiply together
 	 * @return the simplified expression or a new {@link Product}
 	 * @throws IllegalArgumentException if no operands are provided
@@ -524,8 +527,13 @@ public class Product<T extends Number> extends NAryExpression<T> {
 		if (enableSort)
 			operands = combinationOrder(operands, fp);
 
-		if (operands.size() == 2 && operands.get(0) instanceof ArithmeticGenerator && operands.get(1).longValue().isPresent()) {
-			return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));
+		if (!fp && operands.size() == 2 && operands.get(1).longValue().isPresent()) {
+			if (operands.get(0) instanceof ArithmeticGenerator) {
+				return ((ArithmeticGenerator<?>) operands.get(0)).multiply(operands.get(1));
+			} else if (operands.get(0) instanceof Quotient) {
+				Expression<?> generator = ((Quotient<?>) operands.get(0)).generator(operands.get(1).longValue().getAsLong());
+				if (generator != null) return generator;
+			}
 		}
 
 		return fp ? new Product(Double.class, operands) : new Product(operands);

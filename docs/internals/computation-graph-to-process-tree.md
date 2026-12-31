@@ -316,28 +316,25 @@ Runnable compiled = optimized.get();
 ### Which entry points optimize
 
 `Process` is not the only way a graph reaches `get()`. The convenience methods on
-`Producer` are the common route. `evaluate(args)` optimizes; the lower-level entry
-points (`get()`, `evaluateExplicit(args)`, `into(...)`) do **not**:
+`Producer` are the common route. `evaluate(args)` and `into(destination)` optimize; the
+lower-level entry points (`get()`, `evaluateExplicit(args)`, `get().into(...)`) do **not**:
 
 | Call | Optimizes? |
 |---|---|
 | `producer.get()` | No |
 | `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
 | `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
-| `producer.into(destination)` | No — `get().into(destination)` |
+| `producer.into(destination)` | **Yes** — `Process.optimized(this).get().into(destination)` |
+| `producer.get().into(destination)` | No |
 | `Process.optimized(producer).get()` | **Yes** |
 | `operationList.optimize().get()` | **Yes** |
 
 For an `OperationList`, `get()` performs automatic optimization only when
 `OperationList.enableAutomaticOptimization` is enabled; that flag defaults to `false`.
 
-To write into a pre-allocated destination *and* optimize, there is no single
-convenience method — combine the two:
-
-```java
-Evaluable scale = Process.optimized(producer).get();
-scale.into(destination).evaluate();
-```
+Writing into a pre-allocated destination optimizes the same way, so
+`producer.into(destination).evaluate()` compiles the same kernels as
+`producer.evaluate()`.
 
 Reaching `get()` directly remains valid when the caller knows the tree needs no
 isolation, but it is a deliberate choice, not the default.

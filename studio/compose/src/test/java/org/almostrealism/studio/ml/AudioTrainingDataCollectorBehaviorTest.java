@@ -25,7 +25,11 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -67,6 +71,18 @@ public class AudioTrainingDataCollectorBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(1, mono.getChannelCount());
 		Assert.assertEquals(2, mono.getFrameCount());
 		Assert.assertArrayEquals(new double[] { 2.0, 3.0 }, mono.getChannelData(0).toArray(), 1e-5);
+	}
+
+	/** Every channel counts in the mono result, not only the first two. */
+	@Test(timeout = 60000)
+	public void monoConversionAveragesEveryChannel() {
+		AudioTrainingDataCollector collector = new AudioTrainingDataCollector();
+		WaveData audio = new WaveData(pack(1, 2, 3, 4, 8, 12).reshape(shape(3, 2)), SAMPLE_RATE);
+
+		WaveData mono = collector.convertToMono(audio);
+
+		Assert.assertEquals(shape(1, 2), mono.getData().getShape());
+		Assert.assertArrayEquals(new double[] { 4.0, 6.0 }, mono.getChannelData(0).toArray(), 1e-5);
 	}
 
 	/** Mono audio is returned unchanged by the mono conversion. */
@@ -174,6 +190,47 @@ public class AudioTrainingDataCollectorBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(2, splits.size());
 		Assert.assertEquals(0, count(splits.get(0)));
 		Assert.assertEquals(0, count(splits.get(1)));
+	}
+
+	/**
+	 * Processing a stereo file with mono conversion gives the average of its channels, and frees
+	 * the stereo audio that the mono audio replaces.
+	 *
+	 * @throws IOException if the temporary file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void processingFreesTheStereoSourceOfMonoAudio() throws IOException {
+		List<PackedCollection> sources = new ArrayList<>();
+		AudioTrainingDataCollector collector = new AudioTrainingDataCollector() {
+			@Override
+			protected WaveData convertToMono(WaveData audio) {
+				sources.add(audio.getData());
+				return super.convertToMono(audio);
+			}
+		};
+		DataCollectionConfig config = DataCollectionConfig.forTesting()
+				.segmentLength(1.0).normalizeAmplitude(false).convertToMono(true);
+
+		File file = File.createTempFile("stereo", ".wav");
+
+		try (PackedCollection data = pack(
+				0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
+				-0.25, -0.25, -0.25, -0.25, -0.25, -0.25, -0.25, -0.25, -0.25, -0.25)
+				.reshape(shape(2, SAMPLE_RATE))) {
+			Assert.assertTrue(new WaveData(data, SAMPLE_RATE).save(file));
+
+			List<ValueTarget<PackedCollection>> samples = collector.processAudioFile(file.toPath(), config);
+
+			Assert.assertEquals(1, samples.size());
+			double[] segment = samples.get(0).getInput().toArray();
+			Assert.assertEquals(SAMPLE_RATE, segment.length);
+			for (double value : segment) Assert.assertEquals(0.125, value, 1e-5);
+
+			Assert.assertEquals(1, sources.size());
+			Assert.assertTrue("the stereo audio is freed", sources.get(0).isDestroyed());
+		} finally {
+			Files.delete(file.toPath());
+		}
 	}
 
 	/** Counts the number of value targets in a dataset. */

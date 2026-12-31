@@ -23,7 +23,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 /**
- * {@link MemoryPeakSampler} keeps the highest tracked memory seen since its last reset, after the
+ * {@link MemoryPeakSampler} reports the highest tracked memory since its last reset, after the
  * memory that produced it has been released, and a reset brings the peak back down to the
  * current reading.
  */
@@ -63,6 +63,26 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 			sampler.resetPeaks();
 			assertTrue("a reset must drop the released buffer from the peak",
 					sampler.getPeakTracked() < before + bufferBytes);
+		}
+	}
+
+	/**
+	 * A buffer allocated and released at once, with no sample taken while it is held, still raises
+	 * the peak by its size, because the providers record their own peak at every allocation.
+	 */
+	@Test(timeout = 120000)
+	public void briefAllocationRaisesPeak() {
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
+			long before = allocatedMemory();
+			sampler.resetPeaks();
+
+			PackedCollection buffer = new PackedCollection(SIZE);
+			long bufferBytes = allocatedMemory() - before;
+			buffer.destroy();
+
+			assertTrue("the buffer must be tracked", bufferBytes > 0);
+			assertTrue("the peak must include a buffer released before any sample",
+					sampler.getPeakTracked() >= before + bufferBytes);
 		}
 	}
 }

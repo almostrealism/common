@@ -16,7 +16,10 @@
 
 package io.almostrealism.scope;
 
+import io.almostrealism.expression.Expression;
+
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -47,7 +50,9 @@ public class ReadPositions {
 	private final List<Long> lower;
 	/** The upper bound of each recorded read, {@link Long#MAX_VALUE} when it is open. */
 	private final List<Long> upper;
-	/** Whether a read of any position at all has been recorded. */
+	/** The position expression of each read recorded by {@link #add(Expression)}. */
+	private final List<Expression<?>> positions;
+	/** Whether a read that names no element, and so may reach any position, has been recorded. */
 	private boolean everything;
 
 	/**
@@ -60,6 +65,7 @@ public class ReadPositions {
 		this.visited = Collections.newSetFromMap(new IdentityHashMap<>());
 		this.lower = new ArrayList<>();
 		this.upper = new ArrayList<>();
+		this.positions = new ArrayList<>();
 	}
 
 	/**
@@ -99,29 +105,40 @@ public class ReadPositions {
 	}
 
 	/**
-	 * Records a read of a position between {@code lowerBound} and {@code upperBound}, inclusive;
-	 * a bound that is empty leaves that side of the range open.
+	 * Records a read of the element at {@code position}: a read of the range between the bounds
+	 * of the position, inclusive, where a side without a bound is left open. The position itself
+	 * is kept as well, for {@link #isWithin(Collection)}.
 	 *
-	 * @param lowerBound the lowest position the read may reach, if known
-	 * @param upperBound the highest position the read may reach, if known
+	 * @param position the position of the element that is read
 	 */
-	public void add(OptionalLong lowerBound, OptionalLong upperBound) {
-		if (lowerBound.isEmpty() && upperBound.isEmpty()) {
-			addEverything();
-			return;
-		}
+	public void add(Expression<?> position) {
+		OptionalLong lowerBound = position.lowerBound(null);
+		OptionalLong upperBound = position.upperBound(null);
 
+		positions.add(position);
 		lower.add(lowerBound.orElse(Long.MIN_VALUE));
 		upper.add(upperBound.orElse(Long.MAX_VALUE));
 	}
 
-	/** Records a read that may reach any position of the array. */
+	/** Records a read that names no element, and so may reach any position of the array. */
 	public void addEverything() {
 		everything = true;
 	}
 
-	/** Returns whether a read that may reach any position of the array has been recorded. */
+	/** Returns whether a read that names no element of the array has been recorded. */
 	public boolean isEverything() { return everything; }
+
+	/**
+	 * Returns whether every recorded read is of the element at one of the {@code expected}
+	 * positions. Positions are compared as expressions, so this is true only when each read is
+	 * certain to be at one of them, whatever the values the positions are computed from.
+	 *
+	 * @param expected the positions in question
+	 * @return false if a recorded read may be of an element at any other position
+	 */
+	public boolean isWithin(Collection<? extends Expression<?>> expected) {
+		return !everything && expected.containsAll(positions);
+	}
 
 	/**
 	 * Returns whether a recorded read may reach a position in {@code [start, end)}.

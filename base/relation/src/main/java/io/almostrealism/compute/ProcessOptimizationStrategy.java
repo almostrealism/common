@@ -118,15 +118,9 @@ public interface ProcessOptimizationStrategy {
 											Process<P, T> parent,
 										  	Collection<P> children,
 											boolean isolateChildren) {
-		if (isolateChildren) {
-			return parent.generate(children.stream()
-					.map(c -> (P) parent.isolate((Process) c))
-					.collect(Collectors.toList()));
-		} else {
-			return parent.generate(children.stream()
-					.map(c -> (P) c)
-					.collect(Collectors.toList()));
-		}
+		return parent.generate(children.stream()
+				.map(c -> isolateChildren ? (P) parent.isolate((Process) c) : c)
+				.collect(Collectors.toList()));
 	}
 
 	/**

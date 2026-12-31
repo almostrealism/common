@@ -27,9 +27,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Test support that samples <em>tracked</em> and <em>physical</em> memory on a daemon thread and
- * keeps the peaks since the last reset, for measurements of how much memory a workload needs at
- * its worst moment.
+ * Test support that reports the peaks of <em>tracked</em> and <em>physical</em> memory since the
+ * last reset, for measurements of how much memory a workload needs at its worst moment.
  *
  * <p><em>Tracked</em> memory is the sum of {@link HardwareMemoryProvider#getAllocatedMemory()}
  * over the accounting memory providers of the configured backends (see
@@ -38,17 +37,19 @@ import java.util.regex.Pattern;
  * reported by {@code /usr/bin/footprint} for this process, and its {@code IOAccelerator (graphics)}
  * category is the GPU-buffer part of it; both read 0 where {@code footprint} is unavailable.</p>
  *
- * <p>Tracked memory is sampled every {@link #TICK_MILLIS} ms and the footprint only every
- * {@link #PHYSICAL_EVERY_TICKS} ticks, because each footprint sample starts a process. A peak is
- * therefore a lower bound: a spike shorter than the interval can be missed, and the physical peak
- * is a looser bound than the tracked one.</p>
+ * <p>The tracked peak is the one the providers record themselves at every allocation
+ * ({@link HardwareMemoryProvider#getPeakAllocatedMemory()}), so no spike is too short to be
+ * included. With one accounting provider it is exact; with several it is an upper bound, since
+ * their peaks need not have occurred at the same moment. A {@link #resetPeaks() reset} starts a
+ * new measurement on the providers, so two samplers cannot measure different stages at once.</p>
+ *
+ * <p>The physical footprint has no such record and is sampled on a daemon thread every
+ * {@link #PHYSICAL_SAMPLE_MILLIS} ms, because each sample starts a process. Its peak is therefore
+ * a lower bound: a spike shorter than the interval can be missed.</p>
  */
 public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable {
-	/** The interval between tracked-memory samples, in milliseconds. */
-	public static final long TICK_MILLIS = 200;
-
-	/** How many ticks pass between physical-footprint samples. */
-	public static final int PHYSICAL_EVERY_TICKS = 5;
+	/** The interval between physical-footprint samples, in milliseconds. */
+	public static final long PHYSICAL_SAMPLE_MILLIS = 1000;
 
 	/** Bytes in a megabyte, for formatted rows. */
 	public static final double MB = 1024.0 * 1024.0;
@@ -59,15 +60,12 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/** The GPU-buffer category line of {@code /usr/bin/footprint}. */
 	private static final Pattern FOOTPRINT_GRAPHICS = Pattern.compile("^\\s*(\\d+) B.*IOAccelerator \\(graphics\\)");
 
-	/** The peak tracked memory since the last reset, in bytes. */
-	private final AtomicLong peakTracked = new AtomicLong();
-
 	/** The peak physical footprint since the last reset, in bytes. */
 	private final AtomicLong peakPhysical = new AtomicLong();
 
 	/**
-	 * Guards every read-and-accumulate of a peak and every reset, so a sample read before a reset
-	 * cannot be accumulated after it and carry the previous stage's memory into the new peak.
+	 * Guards every read-and-accumulate of the physical peak and every reset, so a sample read before
+	 * a reset cannot be accumulated after it and carry the previous stage's memory into the new peak.
 	 */
 	private final Object sampleLock = new Object();
 
@@ -78,7 +76,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	private volatile boolean running;
 
 	/**
-	 * Starts the sampling thread, resetting the peaks first.
+	 * Starts the thread that samples the physical footprint, resetting the peaks first.
 	 *
 	 * @return this sampler
 	 */
@@ -86,16 +84,14 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		resetPeaks();
 		running = true;
 		thread = new Thread(() -> {
-			int tick = 0;
 			while (running) {
-				sampleTracked();
-				if (++tick % PHYSICAL_EVERY_TICKS == 0) samplePhysical();
-
 				try {
-					Thread.sleep(TICK_MILLIS);
+					Thread.sleep(PHYSICAL_SAMPLE_MILLIS);
 				} catch (InterruptedException e) {
 					return;
 				}
+
+				samplePhysical();
 			}
 		}, "memory peak sampler");
 		thread.setDaemon(true);
@@ -118,23 +114,19 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/** Resets the peaks to the current readings, at the start of a stage. */
 	public void resetPeaks() {
 		synchronized (sampleLock) {
-			peakTracked.set(trackedBytes());
+			resetPeakAllocatedMemory();
 			peakPhysical.set(footprint()[0]);
 		}
 	}
 
 	/**
-	 * Takes a tracked-memory sample now, in addition to the sampling thread's, so a caller that
-	 * knows it is at a high point (just before releasing a large buffer) cannot have it missed.
+	 * Reads the tracked memory now. The peak does not depend on it, because the providers record
+	 * their own.
 	 *
 	 * @return the tracked bytes read
 	 */
 	public long sampleTracked() {
-		synchronized (sampleLock) {
-			long tracked = trackedBytes();
-			peakTracked.accumulateAndGet(tracked, Math::max);
-			return tracked;
-		}
+		return trackedBytes();
 	}
 
 	/**
@@ -148,12 +140,15 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	}
 
 	/**
-	 * The peak tracked memory since the last reset.
+	 * The peak tracked memory since the last reset. Unlike {@link #peakAllocatedMemory()}, this
+	 * reads 0 rather than failing on a backend that does not account for its allocations.
 	 *
 	 * @return the peak, in bytes
 	 */
 	public long getPeakTracked() {
-		return Math.max(peakTracked.get(), trackedBytes());
+		long peak = accountingMemoryProviders().stream()
+				.mapToLong(HardwareMemoryProvider::getPeakAllocatedMemory).sum();
+		return Math.max(peak, trackedBytes());
 	}
 
 	/**
@@ -183,7 +178,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 		long tracked = trackedBytes();
 		long[] physical = footprint();
-		return new Reading(tracked, Math.max(peakTracked.get(), tracked),
+		return new Reading(tracked, Math.max(getPeakTracked(), tracked),
 				physical[0], Math.max(peakPhysical.get(), physical[0]), physical[1]);
 	}
 

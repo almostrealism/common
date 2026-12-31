@@ -1302,16 +1302,66 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * @return a new set of the positions of the arguments this scope may write
 	 */
 	public BitSet getWrittenArguments() {
-		List<? extends ArrayVariable<?>> arguments = getArgumentVariables();
-		BitSet written = new BitSet(arguments.size());
+		return getArgumentPositions(argument -> containsAssignment(argument, Long.MIN_VALUE, Long.MAX_VALUE));
+	}
 
-		for (int i = 0; i < arguments.size(); i++) {
-			if (containsAssignment(arguments.get(i), Long.MIN_VALUE, Long.MAX_VALUE)) {
-				written.set(i);
-			}
+	/**
+	 * Returns the positions in {@link #getArgumentVariables()} of the arguments this scope
+	 * {@link #isReadApart(ArrayVariable, ArrayVariable) may read apart} from {@code output}, for the
+	 * code that binds memory to each argument and needs to know which of it {@code output} may share.
+	 *
+	 * @param output the array this scope writes its result to
+	 * @return a new set of the positions of the arguments that may be read apart from {@code output}
+	 */
+	public BitSet getArgumentsReadApart(ArrayVariable<?> output) {
+		return getArgumentPositions(argument -> isReadApart(argument, output));
+	}
+
+	/**
+	 * Returns the positions in {@link #getArgumentVariables()} of the arguments {@code included} accepts.
+	 *
+	 * @param included which arguments are wanted
+	 * @return a new set of the positions of those arguments
+	 */
+	private BitSet getArgumentPositions(Predicate<ArrayVariable<?>> included) {
+		List<? extends ArrayVariable<?>> arguments = getArgumentVariables();
+		return IntStream.range(0, arguments.size())
+				.filter(i -> included.test(arguments.get(i)))
+				.collect(BitSet::new, BitSet::set, BitSet::or);
+	}
+
+	/**
+	 * Returns whether this scope may read an element of {@code array} other than one it writes in
+	 * {@code output} later. If the arrays were the same memory, such an element could
+	 * already have been replaced, by an earlier assignment or another work item. An array that is not
+	 * read apart can share its memory with {@code output}, as in an in-place {@code x = x + y}.
+	 *
+	 * <p>Only a plain {@link #collectAssignments() sequence of assignments} says in which order
+	 * elements are read and written. With any other code (a loop, a branch or a call), or when an
+	 * assignment may write {@code output} at a position it does not name (as through a
+	 * {@link io.almostrealism.expression.Mask} of an element), any read of {@code array} counts.</p>
+	 *
+	 * @param array  the array whose reads are in question
+	 * @param output the array this scope writes its result to
+	 * @return true unless every read of {@code array} is certain to be of an element still to be written
+	 */
+	public boolean isReadApart(ArrayVariable<?> array, ArrayVariable<?> output) {
+		List<ExpressionAssignment<?>> assignments = getRequiredScopes().isEmpty() ? collectAssignments() : null;
+		if (assignments == null || assignments.stream().anyMatch(assignment ->
+				assignment.getAssignedPositions(output).isEmpty()
+						&& assignment.containsAssignment(output, Long.MIN_VALUE, Long.MAX_VALUE))) {
+			return containsRead(array, Long.MIN_VALUE, Long.MAX_VALUE);
 		}
 
-		return written;
+		List<Expression<?>> unwritten = new ArrayList<>();
+		assignments.forEach(assignment -> unwritten.addAll(assignment.getAssignedPositions(output)));
+
+		for (ExpressionAssignment<?> assignment : assignments) {
+			if (!assignment.getReadPositions(array).isWithin(unwritten)) return true;
+			unwritten.removeAll(assignment.getAssignedPositions(output));
+		}
+
+		return false;
 	}
 
 	/**

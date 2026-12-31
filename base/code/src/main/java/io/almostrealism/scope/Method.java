@@ -232,6 +232,10 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 		reads.addEverything();
 	}
 
+	/** {@inheritDoc} A call is as wide as its return type, whatever its arguments are. */
+	@Override
+	protected boolean computeWide() { return isLong(); }
+
 	/**
 	 * {@inheritDoc}
 	 *

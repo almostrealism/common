@@ -223,8 +223,8 @@ public class MyProcessor implements CodeFeatures {
 
                 <div class="code-example">
                     <h4>Using into() Pattern for Evaluated Results</h4>
-                    <pre><code class="language-java">// Evaluate producer directly into existing collection
-producer.get().into(destination).evaluate();
+                    <pre><code class="language-java">// Evaluate producer directly into existing collection (optimizes, like evaluate())
+producer.into(destination).evaluate();
 
 // Example: normalize and store in-place
 normalize(cp(vector)).into(vector).evaluate();</code></pre>

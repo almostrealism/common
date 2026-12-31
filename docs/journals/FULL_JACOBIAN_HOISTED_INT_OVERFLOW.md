@@ -102,3 +102,30 @@ when it held the very same `PackedCollection` instance, which a reshape view is 
 also match when their values are views that `MemoryData.hasSameElements` recognizes as the same
 elements of the same memory in the same order, so a reshape of a collection and the collection
 itself are one input to the derivative, and the filter gradient agrees with the host definition.
+
+## Recurrence: a rewrite that removes the kernel index
+
+The same test failed again on Metal, this time from `gradient[1]`, without any hoisted variable being
+involved. `Sum.joinPlaces` had been extended to replace `x + (x / n) * -n` by `x % n` for an integer of
+any size. With `x = (((_48_i * 16384) + global_id) * 64 + 1) % 1048576` and `n = 64` the remainder is
+the constant `1`. The kernel index, and the 64-bit arithmetic it brings, disappears from the sum, and
+the flattened position was left as `((_48_i * 64) + 1) * 16384`: `int` arithmetic that reaches about
+`1.7 × 10^10`.
+
+- **Smallest form:** `(x + (x / 64) * -64 + i * 64) * 16384` with `x = (64 * k + 1) % 1048576`, which
+  became `(1 + i * 64) * 16384`. The two have the same value but not the same width.
+- **Why only Metal reported it:** signed overflow is undefined in C, and `gcc -O3` happened to compute
+  the product in 64 bits. With `-fwrapv` the test fails on Linux too, at the same `gradient[1]`. Set
+  `AR_HARDWARE_NATIVE_COMPILER` to a script whose name ends in `gcc` and which runs `gcc -fwrapv "$@"`.
+- **Fix:** `Sum.isWidthKept` refuses a join that would leave no 64-bit term in a sum that had one. The
+  join still applies when the remainder, or another term, is 64-bit.
+- **What counts as 64-bit:** `Expression.isWide()`, which follows only the operands of the result. A
+  kernel index in the condition of a `Mask` or `Conditional`, in the operand of a cast to `int` or in
+  an array position does not make the result 64-bit, although `containsKernelIndex()` reports it.
+  `getDeclarationType()` keeps using `containsKernelIndex()`: a variable declared wider than its
+  expression is harmless, so it can afford the broader question.
+- **Not an option:** widening every integer product whose bounds exceed 32 bits. An integer operation
+  keeps its declared width (`ExpressionSimplificationTests`), so a rewrite has to preserve the width.
+
+`SumPlacesTests.higherPlacesTakenAwayKeepArithmeticWidth` evaluates the smallest form with the operand
+widths of generated code, so it reports the defect on any host.

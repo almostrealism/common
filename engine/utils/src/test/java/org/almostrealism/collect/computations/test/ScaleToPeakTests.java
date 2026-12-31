@@ -16,7 +16,6 @@
 
 package org.almostrealism.collect.computations.test;
 
-import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -122,6 +121,17 @@ public class ScaleToPeakTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The result does not depend on the peak having a kernel of its own: a graph that is
+	 * compiled without being optimized scales by the same factor.
+	 */
+	@Test(timeout = 60000)
+	public void unoptimizedGraphHasTheSameValue() {
+		PackedCollection input = ramp(8, 0.3);
+
+		assertScaled(input, 0.9 / 0.3, scaleToPeak(cp(input), 1e-6, 0.9).get().evaluate());
+	}
+
+	/**
 	 * A realistic-length buffer compiles and scales correctly when evaluated to a
 	 * fresh collection through the optimizing path.
 	 */
@@ -136,17 +146,46 @@ public class ScaleToPeakTests extends TestSuiteBase {
 	}
 
 	/**
-	 * A realistic-length buffer compiles and scales correctly when the optimized
-	 * graph is written back into the buffer it reads.
+	 * A realistic-length buffer compiles and scales correctly when it is evaluated
+	 * into a destination of its own, which leaves the input as it was.
+	 */
+	@Test(timeout = 120000)
+	public void realisticLengthScalesToSeparateDestination() {
+		PackedCollection data = ramp(LONG_LENGTH, 4.0);
+		double middle = data.toDouble(LONG_LENGTH / 2);
+
+		try (PackedCollection scaled = new PackedCollection(LONG_LENGTH)) {
+			scaleToPeak(cp(data), 1.0, 0.95).into(scaled).evaluate();
+			Assert.assertEquals(middle, data.toDouble(LONG_LENGTH / 2), 0.0);
+			Assert.assertEquals(middle * 0.95 / 4.0, scaled.toDouble(LONG_LENGTH / 2), 1e-6);
+		}
+	}
+
+	/**
+	 * A realistic-length buffer compiles and scales correctly when the result is
+	 * written back into the buffer it reads.
 	 */
 	@Test(timeout = 120000)
 	public void realisticLengthScalesInPlace() {
 		PackedCollection data = ramp(LONG_LENGTH, 4.0);
 		double middle = data.toDouble(LONG_LENGTH / 2);
 
-		Process.optimized(scaleToPeak(cp(data), 1.0, 0.95)).get().into(data).evaluate();
+		scaleToPeak(cp(data), 1.0, 0.95).into(data).evaluate();
 
 		Assert.assertEquals(0.95, Math.abs(data.toDouble(LONG_LENGTH - 1)), 1e-6);
 		Assert.assertEquals(middle * 0.95 / 4.0, data.toDouble(LONG_LENGTH / 2), 1e-6);
+	}
+
+	/**
+	 * Every element is scaled by the peak of the original buffer when the graph is written
+	 * back into it without being optimized, so that each element computes the peak itself.
+	 */
+	@Test(timeout = 60000)
+	public void unoptimizedGraphScalesInPlace() {
+		PackedCollection data = ramp(8, 4.0);
+		PackedCollection original = ramp(8, 4.0);
+
+		scaleToPeak(cp(data), 1.0, 0.95).get().into(data).evaluate();
+		assertScaled(original, 0.95 / 4.0, data);
 	}
 }

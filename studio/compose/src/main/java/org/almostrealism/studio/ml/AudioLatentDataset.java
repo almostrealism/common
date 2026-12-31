@@ -20,6 +20,7 @@ import org.almostrealism.ml.audio.OobleckEncoder;
 import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.CollectionFeatures;
@@ -183,16 +184,14 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 		Console.root().println("Encoder built. Output shape: (1, 64, " + encoderOutputLength + ")");
 
 		// Process audio files
-		List<PackedCollection> latents = new ArrayList<>();
+		AudioLatentDataset dataset = new AudioLatentDataset(List.of(), 64, encoderOutputLength);
 
 		try {
 			for (Path audioFile : audioFiles) {
 				Console.root().println("Processing: " + audioFile.getFileName());
 				try {
-					List<PackedCollection> fileLatents = encodeAudioFile(
-							audioFile, compiledEncoder, segmentSamples);
-					latents.addAll(fileLatents);
-					Console.root().println("Encoded " + fileLatents.size() + " segments");
+					int segments = dataset.addAudioFile(audioFile, compiledEncoder, segmentSamples);
+					Console.root().println("Encoded " + segments + " segments");
 				} catch (Exception e) {
 					Console.root().warn("Failed to process: " + e.getMessage(), e);
 				}
@@ -203,95 +202,55 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 			encoderModel.destroy();
 		}
 
-		Console.root().println("Total latents: " + latents.size());
+		Console.root().println("Total latents: " + dataset.size());
 
-		return new AudioLatentDataset(latents, 64, encoderOutputLength);
+		return dataset;
 	}
 
 	/**
-	 * Encodes a single audio file into a list of fixed-length latent segments.
+	 * Encodes the whole segments of an audio file and adds their latents to this dataset, or
+	 * adds none, and releases those already encoded, when the file cannot be read or encoded.
+	 *
+	 * <p>The encoder is given stereo audio with a peak of 1: {@link WaveData#conform} supplies a
+	 * second channel to mono audio and drops any beyond two, and {@link #scaleToPeak} scales any
+	 * audio that is not silent. Both are one computation, evaluated once for the file. Samples
+	 * after the last whole segment are not encoded.</p>
 	 *
 	 * @param audioFile      path to the WAV file to encode
-	 * @param encoder        the compiled encoder model
+	 * @param encoder        the compiled encoder, whose input is {@code (1, 2, segmentSamples)}
 	 * @param segmentSamples number of audio samples per segment
-	 * @return the list of encoded latent tensors, one per segment
+	 * @return the number of latents added, one per segment
 	 * @throws IOException if the audio file cannot be read
 	 */
-	private static List<PackedCollection> encodeAudioFile(Path audioFile,
-														  CompiledModel encoder,
-														  int segmentSamples) throws IOException {
-		List<PackedCollection> latents = new ArrayList<>();
+	int addAudioFile(Path audioFile, CompiledModel encoder, int segmentSamples) throws IOException {
+		List<PackedCollection> encoded = new ArrayList<>();
 
-		// Load audio
 		WaveData audio = WaveData.load(audioFile.toFile());
 		int frameCount = audio.getFrameCount();
 
-		// Convert to stereo if mono using bulk memory operations
-		PackedCollection audioData = new PackedCollection(new TraversalPolicy(1, 2, frameCount));
-		if (audio.getChannelCount() == 1) {
-			// Duplicate mono to stereo using bulk copy
-			PackedCollection mono = audio.getChannelData(0);
-			audioData.setFrom(0, mono);                // Left channel (bulk copy)
-			audioData.setFrom(frameCount, mono);       // Right channel (bulk copy of same data)
-		} else {
-			// Already stereo - bulk copy both channels
-			PackedCollection left = audio.getChannelData(0);
-			PackedCollection right = audio.getChannelData(1);
-			audioData.setFrom(0, left);                // Left channel (bulk copy)
-			audioData.setFrom(frameCount, right);      // Right channel (bulk copy)
+		try (PackedCollection audioData = scaleToPeak(
+				audio.conform(audio.getSampleRate(), 2, frameCount), 0.0, 1.0).evaluate()) {
+			for (int offset = 0; offset + segmentSamples <= frameCount; offset += segmentSamples) {
+				try (PackedCollection segment = new PackedCollection(shape(1, 2, segmentSamples))) {
+					segment.setFrom(0, audioData, offset, segmentSamples);
+					segment.setFrom(segmentSamples, audioData, frameCount + offset, segmentSamples);
+
+					// The encoder may reuse its output for the next segment
+					PackedCollection latent = encoder.forward(segment);
+					PackedCollection latentCopy = new PackedCollection(latent.getShape());
+					latentCopy.setFrom(0, latent);
+					encoded.add(latentCopy);
+				}
+			}
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> encoded.forEach(PackedCollection::destroy));
+			throw e;
+		} finally {
+			audio.destroy();
 		}
 
-		// Release the raw WaveData now that we have copied its samples
-		audio.destroy();
-
-		// Normalize amplitude using hardware acceleration
-		PackedCollection normalizedData = normalizeAmplitude(audioData);
-		if (normalizedData != audioData) {
-			audioData.destroy();
-			audioData = normalizedData;
-		}
-
-		// Split into segments and encode
-		int offset = 0;
-
-		while (offset + segmentSamples <= frameCount) {
-			// Extract segment using bulk copy operations
-			PackedCollection segment = new PackedCollection(new TraversalPolicy(1, 2, segmentSamples));
-			// Copy left channel segment
-			segment.setFrom(0, audioData, offset, segmentSamples);
-			// Copy right channel segment
-			segment.setFrom(segmentSamples, audioData, frameCount + offset, segmentSamples);
-
-			// Encode segment
-			PackedCollection latent = encoder.forward(segment);
-
-			// Release the segment now that encoding is done
-			segment.destroy();
-
-			// Clone the latent using bulk copy (encoder may reuse buffers)
-			PackedCollection latentCopy = new PackedCollection(latent.getShape());
-			latentCopy.setFrom(0, latent);
-
-			latents.add(latentCopy);
-			offset += segmentSamples;
-		}
-
-		// Release the normalized audio data
-		audioData.destroy();
-		return latents;
-	}
-
-	/**
-	 * Normalizes audio amplitude to the range [-1, 1] using hardware acceleration.
-	 *
-	 * <p>Always returns a freshly allocated {@link PackedCollection}. The caller is
-	 * responsible for destroying the original {@code data}. Callers should not rely
-	 * on reference identity with the input. Any audio that is not silent is scaled to
-	 * a peak of 1 with {@link CollectionFeatures#scaleToPeak}.</p>
-	 */
-	private static PackedCollection normalizeAmplitude(PackedCollection data) {
-		CollectionFeatures cf = CollectionFeatures.getInstance();
-		return cf.scaleToPeak(cf.cp(data), 0.0, 1.0).evaluate();
+		latents.addAll(encoded);
+		return encoded.size();
 	}
 
 	/**

@@ -27,6 +27,7 @@ import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 
 import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 
 /**
  * Provides convenient factory methods for creating {@link Pair} computations and complex number operations.
@@ -102,6 +103,47 @@ public interface PairFeatures extends CollectionFeatures {
 	default CollectionProducer pair(Producer<PackedCollection> x,
 									Producer<PackedCollection> y) {
 		return concat(batchShape(shape(2), x, y), x, y);
+	}
+
+	/**
+	 * Returns the coordinates of every pixel of a viewport, computed on the device. Pair
+	 * {@code j * width + i}, for column {@code i} and row {@code j} of the viewport, holds
+	 * {@code (x + i, height - 1 - j - y)}. This is the screen position a camera is given for
+	 * each pixel of an image whose rows are stored from the top, since the camera's screen
+	 * {@code y} increases upwards.
+	 *
+	 * @param x      the left offset of the viewport
+	 * @param y      the top offset of the viewport
+	 * @param width  the number of columns
+	 * @param height the number of rows
+	 * @return the {@code (width * height, 2)} pixel coordinates, traversed to the pairs
+	 */
+	default CollectionProducer pixelCoordinates(int x, int y, int width, int height) {
+		return gridPairs(width, height,
+				column -> column.add(c((double) x)),
+				row -> c((double) (height - 1 - y)).subtract(row));
+	}
+
+	/**
+	 * Returns one pair for every cell of a grid of {@code height} rows and {@code width} columns,
+	 * computed on the device. Pair {@code j * width + i}, for column {@code i} and row {@code j},
+	 * holds the {@link #gridIndex(TraversalPolicy, int) integer index} of the column and that of the
+	 * row, each transformed by the given computation. Pixel coordinates and supersampled pixel
+	 * locations are such pairs.
+	 *
+	 * @param width  the number of columns
+	 * @param height the number of rows
+	 * @param column the computation of the first element of a pair from the column index
+	 * @param row    the computation of the second element of a pair from the row index
+	 * @return the {@code (width * height, 2)} pairs, traversed to the pairs
+	 */
+	default CollectionProducer gridPairs(int width, int height,
+										 UnaryOperator<CollectionProducer> column,
+										 UnaryOperator<CollectionProducer> row) {
+		TraversalPolicy grid = shape(height, width);
+		TraversalPolicy cells = shape(width * height, 1).traverse(1);
+		return pair(column.apply(gridIndex(grid, 1)).reshape(cells),
+				row.apply(gridIndex(grid, 0)).reshape(cells));
 	}
 
 	/**

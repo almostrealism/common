@@ -17,6 +17,7 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.StaticReference;
@@ -32,8 +33,8 @@ import java.util.List;
  * Tests the order in which a {@link Sum} adds its terms.
  *
  * <p>Floating-point addition is not associative, so a floating-point sum must keep the terms in
- * the order they were written: through creation, through the like-term pass of a sum wider than
- * {@link Sum#maxCoefficientExtractionWidth}, through {@link Sum#flatten()} of nested sums and
+ * the order they were written: through creation, through the like-term pass of a wide sum,
+ * through {@link Sum#flatten()} of nested sums and
  * through {@link Expression#simplify()}. An integer sum is still put in depth order, so integer
  * sums of the same terms share one form.</p>
  */
@@ -105,12 +106,11 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
-	 * A floating-point sum with more distinct terms than the like-term pass examines keeps
-	 * them in order, rather than moving the examined terms behind the rest.
+	 * A floating-point sum of many distinct terms keeps them in the order they are written.
 	 */
 	@Test(timeout = 30000)
 	public void wideFloatingPointSumIsNotRotated() {
-		int count = Sum.maxCoefficientExtractionWidth + 3;
+		int count = 11;
 		List<String> expected = new ArrayList<>();
 		Expression<?>[] terms = new Expression[count];
 		for (int i = 0; i < count; i++) {
@@ -151,6 +151,75 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 		Expression<?> sum = Sum.of(fp("a"), Sum.of(fp("b"), fp("c")), fp("d"));
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.flatten()));
 		Assert.assertEquals(List.of("a", "b", "c", "d"), names(sum.simplify().flatten()));
+	}
+
+	/**
+	 * A term added to itself is scaled to the same expression however the additions are grouped:
+	 * {@code t + t + t} written as one sum, as {@code (t + t) + t} and as {@code t + (t + t)}.
+	 * The sum of one repeated term and the sum of like terms are one rewrite, so the generated code
+	 * does not depend on the grouping.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedTermIsScaledAlikeHoweverGrouped() {
+		List<Expression<?>> terms = List.of(
+				integer("x"),
+				Product.of(integer("x"), e(2)),
+				integer("x").minus(),
+				Sum.of(integer("x"), integer("y")),
+				fp("a"),
+				Product.of(fp("a"), new DoubleConstant(0.5)),
+				fp("a").minus());
+
+		for (Expression<?> t : terms) {
+			Expression<?> whole = Sum.of(t, t, t);
+			String name = t.getExpression(Expression.defaultLanguage());
+			Assert.assertEquals(name + " added left first", whole, Sum.of(Sum.of(t, t), t));
+			Assert.assertEquals(name + " added right first", whole, Sum.of(t, Sum.of(t, t)));
+		}
+	}
+
+	/**
+	 * A repeated sum is scaled as a whole beside another term, as it is on its own, so
+	 * {@code t + t + z} and {@code (t + t) + z} are one expression when {@code t} is a sum.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedSumIsScaledWholeBesideOtherTerms() {
+		Expression<?> t = Sum.of(integer("x"), integer("y"));
+		Assert.assertEquals(Sum.of(Sum.of(t, t), integer("z")), Sum.of(t, t, integer("z")));
+
+		Expression<?> f = Sum.of(fp("a"), fp("b"));
+		Assert.assertEquals(Sum.of(Sum.of(f, f), fp("c")), Sum.of(f, f, fp("c")));
+	}
+
+	/**
+	 * A value and its opposite cancel however deep the value is.
+	 */
+	@Test(timeout = 30000)
+	public void deepOppositesCancel() {
+		Expression<?> deep = integer("x");
+		for (int i = 0; i < 20; i++) {
+			deep = Sum.of(Product.of(deep, integer("p" + i)), integer("q" + i));
+		}
+
+		Assert.assertTrue(deep.treeDepth() > 20);
+		Assert.assertEquals(e(0), Sum.of(deep, deep.minus()));
+		Assert.assertEquals(e(0), Sum.of(deep.minus(), deep));
+	}
+
+	/**
+	 * Constants added at separate levels of an {@code int} sum fold into one when their total is
+	 * an {@code int}, and are kept apart when it is not, since folding them would make the sum a
+	 * {@code long} that no longer wraps. That holds for a sum of two operands as for any other.
+	 */
+	@Test(timeout = 30000)
+	public void constantsAreFoldedOnlyWithinTheWidthOfTheSum() {
+		Expression<?> x = integer("x");
+		Assert.assertEquals(Sum.of(x, e(5)), Sum.of(Sum.of(x, e(2)), e(3)));
+
+		Expression<?> pair = Sum.of(Sum.of(x, e(Integer.MAX_VALUE)), e(1));
+		Assert.assertEquals(Integer.class, pair.getType());
+		Assert.assertEquals(Integer.class,
+				Sum.of(Sum.of(x, e(Integer.MAX_VALUE)), integer("y"), e(1)).getType());
 	}
 
 	/**

@@ -17,7 +17,6 @@
 package org.almostrealism.texture.test;
 
 import org.almostrealism.algebra.Pair;
-import org.almostrealism.color.RGB;
 import org.almostrealism.color.RealizableImage;
 import org.almostrealism.texture.Animation;
 import org.almostrealism.util.TestSuiteBase;
@@ -74,7 +73,7 @@ public class AnimationTest extends TestSuiteBase {
 	 * @return a realizable image
 	 */
 	private RealizableImage image() {
-		return new RealizableImage(p -> new RGB(0.0, 0.0, 0.0), new Pair(1, 1));
+		return new RealizableImage(c(0.0, 0.0, 0.0), new Pair(1, 1));
 	}
 
 	/**

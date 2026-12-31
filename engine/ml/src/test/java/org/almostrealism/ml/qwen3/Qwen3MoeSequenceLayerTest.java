@@ -247,8 +247,8 @@ public class Qwen3MoeSequenceLayerTest extends TestSuiteBase implements Transfor
 	 * The forward and backward passes of a {@value #LONG_ROWS}-row sequence through the layer with
 	 * adapters on its attention complete with finite results. Their peak memory is recorded as the
 	 * growth of the tracked memory of the hardware's memory providers over its value before the model
-	 * was compiled, sampled every {@link MemoryPeakSampler#TICK_MILLIS} ms while the model is
-	 * compiled and run (a lower bound on the true peak, since a spike between samples can be missed).
+	 * was compiled, as recorded by the providers at every allocation (see
+	 * {@link MemoryPeakSampler#getPeakTracked()}).
 	 */
 	@Test(timeout = 40 * 60000)
 	public void peakMemoryForLongSequence() {

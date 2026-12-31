@@ -75,10 +75,13 @@ import java.util.OptionalLong;
  * the arithmetic generator form where possible:
  * </p>
  * <ul>
- *   <li>{@link #add(Expression)}: Combines compatible arithmetic generators</li>
  *   <li>{@link #multiply(Expression)}: Scales the generator when multiplied by a constant</li>
  *   <li>{@link #divide(Expression)}: Adjusts granularity or scale when divided by a constant</li>
  * </ul>
+ * <p>
+ * Addition is not overridden: a generator is a term of a {@link Sum} like any other, and the
+ * sum combines generators that differ only in scale into one generator.
+ * </p>
  *
  * @param <T> the numeric type of this expression (typically {@code Integer} or {@code Long})
  *
@@ -120,13 +123,9 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * which performs validation and optimization.
 	 * </p>
 	 * <p>
-	 * The inner quotient {@code (index % mod) / granularity} is this generator's own internal
-	 * representation and is built with the raw {@link Quotient} constructor on purpose. The
-	 * {@link Quotient#of(Expression...) factory} recognises a modulus of an index divided by a
-	 * constant and rewrites it back into an {@code ArithmeticGenerator} (see
-	 * {@link Quotient#create(Expression...)}), so routing this construction through the factory
-	 * would re-enter this constructor without bound. The modulus itself is already simplified,
-	 * since {@link Expression#imod(long)} routes through {@link Mod#of(Expression...)}.
+	 * The scale is never 1: the quotient {@code (index % mod) / granularity} is what a generator
+	 * of unit scale would be, and {@link #create(Expression, long, long, long)} returns it as it
+	 * is, so that a factor of 1 is not written in the generated code.
 	 * </p>
 	 *
 	 * @param index       the index expression that drives this generator
@@ -135,9 +134,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * @param mod         the modulus defining the sequence period (must be positive)
 	 */
 	protected ArithmeticGenerator(Expression<?> index, long scale, long granularity, long mod) {
-		// Built raw to avoid re-entering this constructor via Quotient.of (see the javadoc)
-		super(List.of(new Quotient(List.of(index.imod(mod),
-						ExpressionFeatures.getInstance().e(granularity))),
+		super(List.of(index.imod(mod).divide(granularity),
 				ExpressionFeatures.getInstance().e(scale)));
 		this.index = index;
 		this.scale = scale;
@@ -197,63 +194,18 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	}
 
 	/**
-	 * Adds another expression to this arithmetic generator.
-	 * <p>
-	 * This method performs algebraic optimizations when possible:
-	 * </p>
-	 * <ul>
-	 *   <li>If the operand is zero, returns this generator unchanged</li>
-	 *   <li>If the operand is another {@code ArithmeticGenerator} with the same index,
-	 *       granularity, and modulus, the scales are combined</li>
-	 *   <li>Special cases are handled for compatible generator combinations</li>
-	 * </ul>
-	 * <p>
-	 * When optimization is not possible, falls back to the raw {@link Sum} constructor rather
-	 * than the {@link Sum#of(Expression...) factory}: this method is the fallback
-	 * {@link Sum#create(Expression...) Sum.create} itself delegates to when one term of a
-	 * two-term sum is an {@code ArithmeticGenerator}, so calling the factory here would re-enter
-	 * this method without bound. The raw constructor is the terminal base case of that
-	 * delegation.
-	 * </p>
-	 *
-	 * @param operand the expression to add to this generator
-	 * @return an optimized expression if possible, otherwise a {@link Sum} containing
-	 *         this generator and the operand
-	 */
-	@Override
-	public Expression<? extends Number> add(Expression<?> operand) {
-		if (operand.intValue().orElse(1) == 0) {
-			return this;
-		} else if (operand instanceof ArithmeticGenerator) {
-			ArithmeticGenerator<?> ag = (ArithmeticGenerator<?>) operand;
-
-			if (Objects.equals(getIndex(), ag.getIndex())) {
-				if (getGranularity() == ag.getGranularity() && getMod() == ag.getMod()) {
-					return ArithmeticGenerator.create(getIndex(), getScale() + ag.getScale(), getGranularity(), getMod());
-				} else if (getMod() % ag.getMod() == 0 && ag.getMod() == getScale() &&
-						getScale() == getGranularity() && ag.getScale() == ag.getGranularity()) {
-					return ArithmeticGenerator.create(getIndex(), ag.getScale(), ag.getGranularity(), getMod());
-				}
-			}
-		}
-
-		// Raw constructor: the terminal base case of Sum.create's generator delegation
-		return new Sum(List.of(this, operand));
-	}
-
-	/**
 	 * Multiplies this arithmetic generator by another expression.
 	 * <p>
-	 * When the operand is a constant value, the multiplication is absorbed into the
+	 * When the operand is an integer constant, the multiplication is absorbed into the
 	 * generator's scale factor, producing a new optimized {@code ArithmeticGenerator}.
 	 * This preserves the arithmetic generator form for further optimizations.
 	 * </p>
 	 * <p>
-	 * When the operand is not a constant, falls back to the inherited
+	 * When the operand is not an integer constant, falls back to the inherited
 	 * {@link ExpressionArithmetic#multiply(Expression)}, which builds the product through the
 	 * {@link Product#of(Expression...) factory} so the product picks up zero-detection, {@code Mask} promotion and nested-product
-	 * merging. This is safe here, unlike {@link #add(Expression)}: {@link Product#create(Expression...)
-	 * Product.create} only delegates back to this method when the other operand is a constant, which
+	 * merging. This does not recurse: {@link Product#create(Expression...)
+	 * Product.create} only delegates back to this method when the other operand is an integer constant, which
 	 * the branch above has already absorbed, so the factory does not re-enter this method.
 	 * </p>
 	 *
@@ -265,7 +217,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	public Expression<? extends Number> multiply(Expression<?> operand) {
 		OptionalLong d = operand.longValue();
 
-		if (d.isPresent()) {
+		if (d.isPresent() && !operand.isFP()) {
 			return ArithmeticGenerator.create(getIndex(), getScale() * d.getAsLong(), getGranularity(), getMod());
 		}
 
@@ -275,20 +227,20 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	/**
 	 * Divides this arithmetic generator by another expression.
 	 * <p>
-	 * This method performs several optimizations when the operand is a constant value:
+	 * This method performs several optimizations when the operand is an integer constant:
 	 * </p>
 	 * <ul>
 	 *   <li>If the generator's upper bound is less than the divisor (and non-negative),
 	 *       the result is always zero</li>
-	 *   <li>If the scale is 1 and the divisor is positive, the granularity is increased
-	 *       by the divisor factor</li>
 	 *   <li>If the scale is evenly divisible by the operand, the scale is reduced</li>
+	 *   <li>If a positive operand is a multiple of the scale, the granularity is increased
+	 *       by the remaining factor, leaving only the sign of the scale</li>
 	 * </ul>
 	 * <p>
 	 * These are integer divisions, so they apply only to an integer operand. A floating-point
 	 * operand, even one with an integer value such as {@code 2.0}, divides exactly, and coarsening
-	 * the granularity by it would truncate the result. For such operands, non-constant operands or
-	 * when optimizations don't apply, falls back to creating a {@link Quotient} expression.
+	 * the granularity by it would truncate the result. For any other operand, or when these
+	 * optimizations don't apply, falls back to creating a {@link Quotient} expression.
 	 * </p>
 	 *
 	 * @param operand the expression to divide this generator by
@@ -296,18 +248,13 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 */
 	@Override
 	public Expression<? extends Number> divide(Expression<?> operand) {
-		OptionalLong d = operand.isFP() ? OptionalLong.empty() : operand.longValue();
+		OptionalLong d = operand.longValue();
 
-		if (d.isPresent()) {
+		if (d.isPresent() && !operand.isFP()) {
 			long bound = upperBound().orElse(Long.MAX_VALUE);
 
 			if (!isPossiblyNegative() && bound < d.getAsLong()) {
 				return new IntegerConstant(0);
-			} else if (getScale() == 1 && d.getAsLong() > 0) {
-				// Coarsening the granularity by a negative divisor would produce a
-				// negative granularity, which is not a valid divisor; fall through
-				// to the scale-reduction branches, or ultimately the Quotient fallback
-				return ArithmeticGenerator.create(getIndex(), 1, d.getAsLong() * getGranularity(), getMod());
 			} else if (getScale() % d.getAsLong() == 0) {
 				return ArithmeticGenerator.create(getIndex(), getScale() / d.getAsLong(), getGranularity(), getMod());
 			} else if (d.getAsLong() > 0 && d.getAsLong() % Math.abs(getScale()) == 0) {
@@ -315,10 +262,6 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 				long q = d.getAsLong() / Math.abs(getScale());
 				return ArithmeticGenerator.create(getIndex(), Long.signum(getScale()), q * getGranularity(), getMod());
 			}
-		}
-
-		if (getScale() == 1 && getGranularity() == 1) {
-			return getIndex().imod(getMod()).divide(operand);
 		}
 
 		return new Quotient<>(List.of(this, operand));
@@ -349,6 +292,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *   <li>If the granularity is greater than or equal to the modulus (in absolute terms)
 	 *       and the index is non-negative, the result is always zero because the quotient
 	 *       of a value less than the divisor is always zero</li>
+	 *   <li>If the scale is 1, the result is the quotient {@code (index % mod) / granularity}</li>
 	 *   <li>Otherwise, creates a new {@code ArithmeticGenerator} with the specified parameters</li>
 	 * </ul>
 	 *
@@ -367,7 +311,8 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * @param granularity the divisor that controls step size
 	 * @param mod         the modulus defining the sequence period
 	 * @return a new {@code ArithmeticGenerator} if the parameters are valid,
-	 *         or an {@link IntegerConstant} of zero if the result would always be zero
+	 *         the quotient alone if the scale is 1, or an {@link IntegerConstant} of zero if
+	 *         the result would always be zero
 	 */
 	public static Expression<? extends Number> create(Expression<?> index, long scale, long granularity, long mod) {
 		if (scale == 0) {
@@ -381,6 +326,8 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 			// hence is always zero
 			return new IntegerConstant(0);
 		}
+
+		if (scale == 1) return index.imod(mod).divide(granularity);
 
 		return new ArithmeticGenerator<>(index, scale, granularity, mod);
 	}

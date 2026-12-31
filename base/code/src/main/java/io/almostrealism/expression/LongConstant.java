@@ -78,6 +78,10 @@ public class LongConstant extends Constant<Long> {
 		return OptionalInt.of(Math.toIntExact(value));
 	}
 
+	/** {@inheritDoc} A value that fits in 32 bits is written as a 32-bit literal. */
+	@Override
+	protected boolean computeWide() { return value != (int) value; }
+
 	@Override
 	public OptionalLong longValue() { return OptionalLong.of(value); }
 

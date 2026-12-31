@@ -213,7 +213,11 @@ inside its own `tick()` exactly like this.
   `ε |f| / h²`; at `ε ≈ 1e-7` this stays well below truncation error for the grid sizes above
   (n ≲ 100 on an O(1) domain), but very fine grids or many accumulated relaxation sweeps reach the
   rounding floor (the RMS residual stops falling around `1e-4` for an O(1) solution with
-  `h = 1/16`). Use a CPU (FP64) backend for validation runs that need more.
+  `h = 1/16`). Use a CPU (FP64) backend for validation runs that need more. The stencils subtract
+  neighbouring values before combining them, which keeps a field offset by a large constant
+  precise; Metal kernels are compiled with fast math but with floating-point reassociation turned
+  off (`MetalComputeContext`), so the compiler keeps that grouping instead of summing neighbours
+  first and rounding at the magnitude of the field.
 - **Building index fields.** `gridIndex(shape, axis)` is built from `integers(0, length(axis))` —
   one value per cell along the requested axis — repeated across the inner axes and tiled under the
   outer axes. The only values it ever stores are the `[0, length(axis))` coordinates of a single

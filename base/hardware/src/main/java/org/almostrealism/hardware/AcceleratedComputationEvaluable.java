@@ -63,7 +63,7 @@ import java.util.function.IntFunction;
  * PackedCollection output = PackedCollection.create(1000);
  *
  * // Compute directly into output (zero-copy)
- * producer.get().into(output).evaluate();
+ * producer.into(output).evaluate();
  *
  * // output now contains the result
  * }</pre>
@@ -162,7 +162,7 @@ import java.util.function.IntFunction;
  * <h3>In-Place Evaluation</h3>
  * <pre>{@code
  * PackedCollection buffer = PackedCollection.create(1000);
- * transform.get().into(buffer).evaluate();
+ * transform.into(buffer).evaluate();
  * // buffer modified in-place
  * }</pre>
  *
@@ -303,7 +303,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * <p>Example:</p>
 	 * <pre>{@code
 	 * PackedCollection buffer = PackedCollection.create(1000);
-	 * producer.get().into(buffer).evaluate();
+	 * producer.into(buffer).evaluate();
 	 * // buffer now contains the result
 	 * }</pre>
 	 *
@@ -349,7 +349,9 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 *
 	 * <p>The output variable is determined by analyzing the computation's variable bindings.
 	 * The root delegate of the output variable is located in the argument list, and its
-	 * index and offset are stored for later result extraction.</p>
+	 * index and offset are stored for later result extraction. The arguments the kernel reads
+	 * apart from that output are recorded with them, for evaluations into memory the kernel also
+	 * reads (see {@link ComputableInstructionSetManager#isArgumentReadApart(int)}).</p>
 	 *
 	 * @throws IllegalArgumentException if no output variable is found or if the output
 	 *         variable is not one of the kernel arguments
@@ -379,6 +381,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		if (manager instanceof ScopeInstructionsManager mgr) {
 			mgr.setOutputArgumentIndex(getExecutionKey(), outputArgIndex);
 			mgr.setOutputOffset(getExecutionKey(), offset);
+			mgr.setArgumentsReadApart(getScope().getArgumentsReadApart(outputVariable));
 		} else {
 			warn("Compilation post processing on " + getName() +
 					" with unexpected InstructionSetManager (" +

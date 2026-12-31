@@ -48,24 +48,24 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * When {@code true}, {@code input % 2^n} is replaced with a bitwise-AND
 	 * {@code input & (2^n - 1)} for integer expressions.
 	 */
-	public static boolean enableMod2Optimization = false;
+	public static final boolean enableMod2Optimization = false;
 
 	/**
 	 * When {@code true}, mod applied to a sum of the form {@code (k * x + (x % k)) % k^2}
 	 * is rewritten to a simpler product expression.
 	 */
-	public static boolean enableInnerSumSimplify = true;
+	public static final boolean enableInnerSumSimplify = true;
 
 	/**
 	 * When {@code true}, a redundant outer mod is replaced by its inner mod operand
 	 * when the outer modulus is a multiple of the inner modulus.
 	 */
-	public static boolean enableRedundantModReplacement = true;
+	public static final boolean enableRedundantModReplacement = true;
 
 	/**
 	 * When {@code true}, multiples of the modulus are removed from integer sum operands.
 	 */
-	public static boolean enableRemoveMultiples = true;
+	public static final boolean enableRemoveMultiples = true;
 
 	/**
 	 * When {@code true}, an integer mod by a known positive constant whose dividend
@@ -74,7 +74,7 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * modulus). Otherwise, and whenever this is {@code false}, the upper bound for a
 	 * known constant modulus is {@code |modulus| - 1}.
 	 */
-	public static boolean enableSpanUpperBound = true;
+	public static final boolean enableSpanUpperBound = true;
 
 	/** Whether this is a floating-point modulo ({@code true}) or integer modulo ({@code false}). */
 	private boolean fp;
@@ -347,9 +347,13 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * tightest sound bound. Deriving the bound from the residues of the range
 	 * endpoints alone is unsound, because such a straddling range attains
 	 * {@code 0} at an interior point that is neither endpoint.</p>
+	 *
+	 * <p>A dividend that may be negative is floored rather than truncated, so under a
+	 * positive constant modulus its residue is bounded below by {@code 0} too.</p>
 	 */
 	@Override
 	protected OptionalLong computeLowerBound(KernelStructureContext context) {
+		if (!isPossiblyNegative() && getLeft().isPossiblyNegative()) return OptionalLong.of(0);
 		if (isFP() || getLeft().isPossiblyNegative() || getRight().isPossiblyNegative())
 			return super.computeLowerBound(context);
 
@@ -371,6 +375,19 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		}
 
 		return OptionalLong.of(0);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An integer modulo by a positive constant is never negative, whatever the sign of the
+	 * dividend, since a dividend that may be negative is floored (see
+	 * {@link #intMod(long, long)}).</p>
+	 */
+	@Override
+	protected boolean computePossiblyNegative() {
+		if (!isFP() && getRight().longValue().orElse(0) > 0) return false;
+		return super.computePossiblyNegative();
 	}
 
 	@Override

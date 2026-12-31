@@ -424,6 +424,18 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The answer is the one the compiled instructions this operation dispatches give (see
+	 * {@link ComputableInstructionSetManager#isArgumentReadApart(int)}), on the same terms as
+	 * {@link #isArgumentWritten(int)}.</p>
+	 */
+	@Override
+	protected boolean isArgumentReadApart(int index) {
+		return instructions == null || instructions.isArgumentReadApart(index);
+	}
+
+	/**
 	 * Returns the execution key uniquely identifying this operation's kernel.
 	 *
 	 * <p>The execution key type depends on whether signature-based caching is enabled:</p>

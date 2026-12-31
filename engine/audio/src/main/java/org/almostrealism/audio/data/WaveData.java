@@ -44,8 +44,6 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -467,7 +465,8 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 			throw new IllegalArgumentException("Cannot fit audio to " + frames + " frames");
 		}
 
-		PackedCollection fitted = conform(getSampleRate(), getChannelCount(), frames).evaluate();
+		PackedCollection fitted = conform(getSampleRate(), getChannelCount(), frames)
+				.into(new PackedCollection(getChannelCount(), frames)).evaluate();
 		if (getData().getShape().getDimensions() == 1) fitted = fitted.reshape(frames);
 		return new WaveData(fitted, sampleRate);
 	}
@@ -803,6 +802,18 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * stays in the same computation as the conforming, so a fixed-size model input is produced in
 	 * one evaluation.</p>
 	 *
+	 * <p>When the source has {@code channels} channels and at least {@code frames} frames at the
+	 * given rate, this is the same computation as {@link #atRate(int, int)}.</p>
+	 *
+	 * <p>The result is a producer; the caller evaluates it where the samples are needed. As with
+	 * {@link CollectionProducer#reshape}, when these samples are already at the given rate and
+	 * have the requested size the result may read them in place, so a caller that needs its own
+	 * copy evaluates into a collection it owns.</p>
+	 *
+	 * <p>The converted samples are read as one input, whatever the channel count: the kept
+	 * channels are a subset of it and the duplicated last channel is a repetition of one row
+	 * of it.</p>
+	 *
 	 * @param sampleRate the sample rate in Hz the conformed samples are at
 	 * @param channels   the target channel count
 	 * @param frames     the target frame count
@@ -814,15 +825,16 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		CollectionProducer audio = converted(cp(getData()).reshape(shape(sourceChannels, getFrameCount())),
 				sampleRate, frames);
 
-		// Each target channel is a row of the converted audio; the rows are joined and the
-		// joined channels are zero-padded to the clip length once.
-		Producer<PackedCollection>[] rows = new Producer[channels];
-		for (int c = 0; c < channels; c++) {
-			rows[c] = subset(shape(1, copy), audio, Math.min(c, sourceChannels - 1), 0);
+		CollectionProducer rows = audio;
+
+		if (channels < sourceChannels) {
+			rows = audio.subset(shape(channels, copy), 0, 0);
+		} else if (channels > sourceChannels) {
+			CollectionProducer last = audio.subset(shape(1, copy), sourceChannels - 1, 0).reshape(copy);
+			rows = concat(0, audio, repeatItems(shape(channels - sourceChannels, copy), last));
 		}
 
-		CollectionProducer joined = concat(shape(channels, copy), rows);
-		return copy == frames ? joined : pad(shape(channels, frames), joined, 0, 0);
+		return pad(shape(channels, frames), rows, 0, 0);
 	}
 
 	/**
@@ -869,29 +881,19 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Applies a factor to each frame of the specified channel and returns a new WaveData.
-	 *
-	 * @param channel   channel index to process
-	 * @param processor factor that maps each frame to a transformed value
-	 * @return new WaveData containing the processed samples
-	 */
-	public WaveData sample(int channel, Factor<PackedCollection> processor) {
-		return sample(channel, () -> processor);
-	}
-
-	/**
-	 * Applies a factor (from a supplier) to each frame of the specified channel and returns a new WaveData.
+	 * Applies a factor to each frame of the specified channel. The factor is
+	 * obtained and applied while this audio's sample rate and its frame positions are the
+	 * {@link SamplingFeatures sampling context}, so it may depend on {@link #time()}.
 	 *
 	 * @param channel   channel index to process
 	 * @param processor supplier of the factor used to transform each frame
-	 * @return new WaveData containing the processed samples
+	 * @return a producer of the processed samples, one for each frame of the channel
 	 */
-	public WaveData sample(int channel, Supplier<Factor<PackedCollection>> processor) {
-		PackedCollection result = new PackedCollection(getChannelData(channel).getShape());
-		sampling(getSampleRate(), getDuration(),
-					() -> processor.get().getResultant(c(p(getChannelData(channel)), frame())))
-				.get().into(result).evaluate();
-		return new WaveData(result, getSampleRate());
+	public CollectionProducer sample(int channel, Supplier<Factor<PackedCollection>> processor) {
+		int frames = getFrameCount();
+		Producer<PackedCollection> samples = sampleRate(getSampleRate(), () -> frames(integers(0, frames),
+				() -> processor.get().getResultant(c(p(getChannelData(channel)), frame()))));
+		return c(samples).reshape(shape(frames));
 	}
 
 	/**
@@ -1164,85 +1166,6 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 									offset == null ? null : Ops.o().c(offset),
 									repeat == null ? null : Ops.o().c(repeat),
 									Ops.o().c(0.0), Ops.o().c(getFrameCount()));
-	}
-
-	/**
-	 * Generates a spectrogram image from this audio data.
-	 *
-	 * <p>The spectrogram shows frequency content over time, with:</p>
-	 * <ul>
-	 *   <li>X-axis: time (left to right)</li>
-	 *   <li>Y-axis: frequency (low at bottom, high at top)</li>
-	 *   <li>Brightness: magnitude (log-scaled for better visibility)</li>
-	 * </ul>
-	 *
-	 * <p>The returned collection has shape (height, width, 3) suitable for
-	 * saving as an RGB image. All computation is hardware-accelerated.</p>
-	 *
-	 * @param channel the audio channel to analyze
-	 * @return PackedCollection with shape (bins, timeSlices, 3) containing RGB data
-	 */
-	public PackedCollection spectrogram(int channel) {
-		return spectrogram(channel, true);
-	}
-
-	/**
-	 * Generates a spectrogram image from this audio data.
-	 *
-	 * @param channel the audio channel to analyze
-	 * @param pooling if true, reduces resolution for faster processing
-	 * @return PackedCollection with shape (bins, timeSlices, 3) containing RGB data
-	 */
-	public PackedCollection spectrogram(int channel, boolean pooling) {
-		PackedCollection spectrum = fft(channel, pooling);
-
-		int timeSlices = spectrum.getShape().length(0);
-		int bins = spectrum.getShape().length(1);
-
-		// Find max value using hardware-accelerated max operation
-		double maxVal = cp(spectrum).max().evaluate().toDouble(0);
-
-		if (maxVal <= 0) {
-			// Return black image if no signal
-			return new PackedCollection(bins, timeSlices, 3);
-		}
-
-		// Compute log(1 + maxVal) for normalization denominator
-		double logMaxPlusOne = Math.log1p(maxVal);
-
-		// Transpose spectrum from (time, bins, 1) to (bins, time) for proper memory layout
-		// and flip vertically (low frequencies at bottom = high Y index)
-		PackedCollection transposed = cp(spectrum).reshape(timeSlices, bins).transpose().evaluate();
-		// transposed now has shape (bins, timeSlices) with frequency bins as rows
-
-		// Normalize: log(1 + x) / log(1 + max) for all values
-		CollectionProducer normalized = c(1.0).add(cp(transposed)).log().divide(c(logMaxPlusOne));
-		PackedCollection normalizedData = normalized.evaluate();
-
-		// Flip vertically: row 0 becomes row (bins-1), etc.
-		PackedCollection flipped = new PackedCollection(bins, timeSlices);
-		for (int b = 0; b < bins; b++) {
-			int srcBin = bins - 1 - b;  // Flip: low frequencies at bottom
-			flipped.setFrom(b * timeSlices, normalizedData, srcBin * timeSlices, timeSlices);
-		}
-
-		// Create RGB image by repeating grayscale values across 3 channels
-		// Output shape: (bins, timeSlices, 3)
-		PackedCollection image = new PackedCollection(bins, timeSlices, 3);
-
-		// Use hardware-accelerated repeat operation
-		// Reshape flipped to (bins * timeSlices, 1) and repeat 3x for RGB channels
-		CollectionProducer gray = cp(flipped).reshape(bins * timeSlices, 1);
-		CollectionProducer rgb = gray.repeat(3).reshape(bins, timeSlices, 3);
-
-		rgb.into(image).evaluate();
-
-		// Clean up intermediate collections
-		transposed.destroy();
-		normalizedData.destroy();
-		flipped.destroy();
-
-		return image;
 	}
 
 	@Override

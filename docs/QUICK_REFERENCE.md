@@ -90,8 +90,8 @@ copyOp.get().run();  // Execute the copy
 
 **Using into() pattern** (for evaluated results):
 ```java
-// Evaluate producer directly into existing collection
-producer.get().into(destination).evaluate();
+// Evaluate producer directly into existing collection (optimizes, like evaluate())
+producer.into(destination).evaluate();
 
 // Example: normalize and store in-place
 normalize(cp(vector)).into(vector).evaluate();

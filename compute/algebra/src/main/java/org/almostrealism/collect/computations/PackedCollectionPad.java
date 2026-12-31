@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
@@ -217,11 +218,14 @@ public class PackedCollectionPad extends TraversableExpressionComputation {
 	 * This method is part of the computation graph generation system.
 	 *
 	 * @param children The child processes, where children.get(1) should be the input collection producer
-	 * @return A new CollectionProducerComputation that performs the padding operation
+	 * @return A new CollectionProducerComputation that performs the padding operation, or a zeros
+	 *         collection if the input is zero
 	 */
 	@Override
 	public CollectionProducerComputation generate(List<Process<?, ?>> children) {
-		return pad(getShape(), position, (Producer<?>) children.get(1));
+		Producer<?> input = (Producer<?>) children.get(1);
+		return Algebraic.isZero(input) ? zeros(getShape()) :
+				new PackedCollectionPad(getShape(), position, input);
 	}
 
 	/**

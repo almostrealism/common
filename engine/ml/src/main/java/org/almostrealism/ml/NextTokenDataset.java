@@ -73,6 +73,12 @@ import java.util.stream.IntStream;
  * {@code dropLast} unset instead keeps the remaining windows as a smaller final sample, in the
  * same layout for its number of windows.</p>
  *
+ * <h2>Token targets</h2>
+ * <p>{@link #withTokenTargets()} returns a dataset over the same windows whose targets are the ids
+ * of the next tokens instead of their one-hot rows. A dataset of one window over a padded sequence
+ * is therefore also how a single tokenized sequence reaches the device with its next tokens.</p>
+ *
+ * <h2>Memory</h2>
  * <p>The one-hot targets are built by a single assignment, compiled once for the dataset and re-run
  * over each sample's ids, whose result is copied into that sample's target. Sample collections
  * are allocated per position within a pass, when first needed, and reused by every later pass,
@@ -122,6 +128,9 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * than yielding them as a smaller final sample.
 	 */
 	private final boolean dropLast;
+
+	/** Whether targets hold the id of each position's next token rather than its one-hot row. */
+	private final boolean tokenTargets;
 
 	/** Whether successive passes continue through the windows rather than restarting. */
 	private boolean rotating;
@@ -206,6 +215,7 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		this.maxWindows = maxWindows > 0 ? maxWindows : Integer.MAX_VALUE;
 		this.batchSize = 1;
 		this.dropLast = true;
+		this.tokenTargets = false;
 	}
 
 	/**
@@ -214,15 +224,16 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * token array is shared rather than copied: it is owned by the datasets, never modified, and was
 	 * validated over the parent's region, which contains this one.
 	 *
-	 * @param parent     the dataset whose tokens and configuration are shared
-	 * @param start      the first token of the region, within the parent's region
-	 * @param end        the end (exclusive) of the region, within the parent's region
-	 * @param maxWindows the maximum number of windows per pass, {@link Integer#MAX_VALUE} for no cap
-	 * @param batchSize  the number of consecutive windows in every sample
-	 * @param dropLast   whether a pass leaves out the windows that do not fill a whole batch
+	 * @param parent       the dataset whose tokens and configuration are shared
+	 * @param start        the first token of the region, within the parent's region
+	 * @param end          the end (exclusive) of the region, within the parent's region
+	 * @param maxWindows   the maximum number of windows per pass, {@link Integer#MAX_VALUE} for no cap
+	 * @param batchSize    the number of consecutive windows in every sample
+	 * @param dropLast     whether a pass leaves out the windows that do not fill a whole batch
+	 * @param tokenTargets whether targets hold token ids rather than one-hot rows
 	 */
 	private NextTokenDataset(NextTokenDataset parent, int start, int end, int maxWindows,
-							 int batchSize, boolean dropLast) {
+							 int batchSize, boolean dropLast, boolean tokenTargets) {
 		this.tokens = parent.tokens;
 		this.start = start;
 		this.end = end;
@@ -232,6 +243,7 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		this.maxWindows = maxWindows;
 		this.batchSize = batchSize;
 		this.dropLast = dropLast;
+		this.tokenTargets = tokenTargets;
 	}
 
 	/**
@@ -376,8 +388,8 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 
 		int seam = start + (int) Math.round((end - start) * ratio);
 		List<Dataset<PackedCollection>> parts = new ArrayList<>();
-		parts.add(new NextTokenDataset(this, start, seam, maxWindows, batchSize, dropLast));
-		parts.add(new NextTokenDataset(this, seam, end, maxWindows, batchSize, dropLast));
+		parts.add(new NextTokenDataset(this, start, seam, maxWindows, batchSize, dropLast, tokenTargets));
+		parts.add(new NextTokenDataset(this, seam, end, maxWindows, batchSize, dropLast, tokenTargets));
 		return parts;
 	}
 
@@ -427,7 +439,23 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 			throw new IllegalArgumentException("Batch size must be positive, not " + batchSize);
 		}
 
-		return new NextTokenDataset(this, start, end, getWindowCount(), batchSize, dropLast)
+		return new NextTokenDataset(this, start, end, getWindowCount(), batchSize, dropLast, tokenTargets)
+				.setRotating(rotating);
+	}
+
+	/**
+	 * Returns a dataset over the same windows whose targets are the ids of the next tokens, one per
+	 * position in a {@code (batchSize * seqLen)} collection, rather than their one-hot rows. A loss
+	 * that selects the expected token's score by its id, such as
+	 * {@link org.almostrealism.optimize.MaskedTokenCrossEntropy}, needs no more, and the one-hot
+	 * rows of a large vocabulary are many times the size of everything else in a sample. The
+	 * returned dataset owns its own collections and starts its own rotation; this dataset is not
+	 * affected.
+	 *
+	 * @return the dataset with token targets
+	 */
+	public NextTokenDataset withTokenTargets() {
+		return new NextTokenDataset(this, start, end, maxWindows, batchSize, dropLast, true)
 				.setRotating(rotating);
 	}
 
@@ -528,7 +556,8 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 	 * assignment is run, and the leading rows of its {@link #oneHot} result, as many as the sample
 	 * has positions, are copied into the position's target, so neither later positions nor rotating
 	 * passes compile anything. A position always holds the same number of windows, because every
-	 * pass yields the same number of windows.
+	 * pass yields the same number of windows. With {@link #withTokenTargets() token targets} the
+	 * shifted ids are copied straight into the target and there is no assignment.
 	 *
 	 * @param position  the position within the pass, in {@code 0..getBatchCount()-1}
 	 * @param first     the index of the sample's first window, before wrapping
@@ -543,28 +572,33 @@ public class NextTokenDataset implements Dataset<PackedCollection>, Destroyable,
 		if (slots == null) {
 			slots = new ArrayList<>(Collections.nCopies(getBatchCount(), null));
 			slotWindows = new int[getBatchCount()];
-			shifted = new PackedCollection(shape(positions));
-			oneHot = new PackedCollection(shape(positions, vocabSize));
-			oneHotTarget = a(cp(oneHot.each()), oneHotRows(vocabSize, cp(shifted)).each()).get();
+			if (!tokenTargets) {
+				shifted = new PackedCollection(shape(positions));
+				oneHot = new PackedCollection(shape(positions, vocabSize));
+				oneHotTarget = a(cp(oneHot.each()), oneHotRows(vocabSize, cp(shifted)).each()).get();
+			}
 		}
 
 		ValueTarget<PackedCollection> slot = slots.get(position);
 		if (slot == null) {
 			slot = ValueTarget.of(new PackedCollection(sampleInputShape(size)),
-					new PackedCollection(shape(size * seqLen, vocabSize)));
+					new PackedCollection(tokenTargets ? shape(size * seqLen) : shape(size * seqLen, vocabSize)));
 			slots.set(position, slot);
 		} else if (slotWindows[position] == index) {
 			return slot;
 		}
 
+		PackedCollection next = tokenTargets ? slot.getExpectedOutput() : shifted;
 		for (int w = 0; w < size; w++) {
 			int offset = getWindowStart((first + w) % available) - start;
 			slot.getInput().setFrom(w * seqLen, regionTokens(), offset, seqLen);
-			shifted.setFrom(w * seqLen, regionTokens(), offset + 1, seqLen);
+			next.setFrom(w * seqLen, regionTokens(), offset + 1, seqLen);
 		}
 
-		oneHotTarget.run();
-		slot.getExpectedOutput().setFrom(0, oneHot, 0, size * seqLen * vocabSize);
+		if (!tokenTargets) {
+			oneHotTarget.run();
+			slot.getExpectedOutput().setFrom(0, oneHot, 0, size * seqLen * vocabSize);
+		}
 
 		slotWindows[position] = index;
 		return slot;

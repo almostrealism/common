@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntPredicate;
 
 /**
@@ -130,6 +131,16 @@ import java.util.function.IntPredicate;
  * temp.range(500, 200)  // Replaces view2
  * }</pre>
  *
+ * <h2>Arguments That Overlap the Output</h2>
+ *
+ * <p>A kernel may be given an output that overlaps memory it reads. That is harmless when each
+ * element is read only before it is replaced, but a kernel that reads others (to divide a vector
+ * by its length, for example) would find some of them replaced already. A manager that is told
+ * which argument is the output, and which arguments the kernel reads that way, stages each such
+ * argument by itself whenever it overlaps the output, whatever its provider or size, and never
+ * copies it back. The kernel then reads the values from before it ran and writes the output
+ * directly, so the result is the one an evaluation into separate memory gives.</p>
+ *
  * <h2>Common Usage Pattern</h2>
  *
  * <pre>{@code
@@ -185,6 +196,10 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	 * {@link #processArguments(Object[])}; a staged root is copied back only when it may be.
 	 */
 	private final IntPredicate written;
+	/** The position of the kernel's output among the arguments; negative if there is none. */
+	private final int output;
+	/** Whether the kernel may read the argument at a position apart from its output. */
+	private final IntPredicate readApart;
 
 	/** Copies that move data from original memory into temporary replacements before kernel execution. */
 	private final List<Submittable> prepare;
@@ -221,7 +236,29 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 									MemoryProvider target,
 									TempMemoryFactory tempFactory,
 									IntPredicate written) {
-		this(context, target, tempFactory, 1024 * 1024, written);
+		this(context, target, tempFactory, written, -1, argument -> false);
+	}
+
+	/**
+	 * Creates a replacement manager with a default aggregation threshold of 1M elements, for a
+	 * kernel that may write only the arguments {@code written} accepts, and that is evaluated into
+	 * an output that may overlap memory it reads.
+	 *
+	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
+	 * @param target Target memory provider; arguments not in this provider will be replaced
+	 * @param tempFactory Factory for creating temporary replacement buffers
+	 * @param written Whether the kernel may write the argument at a position of the array
+	 *                given to {@link #processArguments(Object[])}
+	 * @param output The position of the kernel's output in that array; negative if there is none
+	 * @param readApart Whether the kernel may read the argument at a position of that array at an
+	 *                  element other than one of the output it is still to write
+	 */
+	public MemoryReplacementManager(ComputeContext<MemoryData> context,
+									MemoryProvider target,
+									TempMemoryFactory tempFactory,
+									IntPredicate written,
+									int output, IntPredicate readApart) {
+		this(context, target, tempFactory, 1024 * 1024, written, output, readApart);
 	}
 
 	/**
@@ -256,11 +293,33 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 									TempMemoryFactory tempFactory,
 									int aggregationThreshold,
 									IntPredicate written) {
+		this(context, target, tempFactory, aggregationThreshold, written, -1, argument -> false);
+	}
+
+	/**
+	 * Creates a replacement manager from everything that configures one.
+	 *
+	 * @param context The {@link ComputeContext} whose copy mechanism moves replacement data
+	 * @param target Target memory provider; arguments not in this provider will be replaced
+	 * @param tempFactory Factory for creating temporary replacement buffers
+	 * @param aggregationThreshold Maximum element count for aggregation eligibility
+	 * @param written Whether the kernel may write the argument at a position
+	 * @param output The position of the kernel's output; negative if there is none
+	 * @param readApart Whether the kernel may read the argument at a position apart from its output
+	 */
+	private MemoryReplacementManager(ComputeContext<MemoryData> context,
+									 MemoryProvider target,
+									 TempMemoryFactory tempFactory,
+									 int aggregationThreshold,
+									 IntPredicate written,
+									 int output, IntPredicate readApart) {
 		this.context = context;
 		this.target = target;
 		this.tempFactory = tempFactory;
 		this.aggregationThreshold = aggregationThreshold;
 		this.written = written;
+		this.output = output;
+		this.readApart = readApart;
 
 		this.prepare = new ArrayList<>();
 		this.postprocess = new ArrayList<>();
@@ -312,7 +371,8 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	 * Processes an argument array, replacing memory blocks not in the target provider with temporary copies.
 	 *
 	 * <p>Groups arguments by their root delegate, then creates temporary buffers and
-	 * registers pre/post-processing copy operations for each group.</p>
+	 * registers pre/post-processing copy operations for each group. An argument that must be kept
+	 * apart from the output it overlaps is a group of its own, copied in and never back.</p>
 	 *
 	 * <p>If creating a temporary fails, the temporaries already created are freed and the
 	 * copies registered so far are discarded before the failure propagates, leaving the
@@ -322,17 +382,22 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 	 * @return New argument array with out-of-provider arguments replaced by temporary copies
 	 */
 	public Object[] processArguments(Object[] args) {
-		Map<MemoryData, Replacement> replacements = new HashMap<>();
+		Map<MemoryData, Replacement> shared = new HashMap<>();
+		List<Replacement> replacements = new ArrayList<>();
 		Replacement[] replacedBy = new Replacement[args.length];
 
 		for (int i = 0; i < args.length; i++) {
-			if (!(args[i] instanceof MemoryData data) || !requiresReplacement(data)) continue;
+			if (!(args[i] instanceof MemoryData data)) continue;
 
-			Replacement replacement = replacements.get(data.getRootDelegate());
+			boolean separate = requiresSeparation(i, args);
+			if (!separate && !requiresReplacement(data)) continue;
+
+			Replacement replacement = separate ? null : shared.get(data.getRootDelegate());
 
 			if (replacement == null) {
 				replacement = new Replacement(data.getRootDelegate());
-				replacements.put(data.getRootDelegate(), replacement);
+				replacements.add(replacement);
+				if (!separate) shared.put(data.getRootDelegate(), replacement);
 			}
 
 			replacement.add(data, written.test(i));
@@ -340,7 +405,7 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		}
 
 		try {
-			for (Replacement replacement : replacements.values()) {
+			for (Replacement replacement : replacements) {
 				replacement.stage();
 			}
 		} catch (RuntimeException | Error e) {
@@ -368,6 +433,26 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		}
 
 		return result;
+	}
+
+	/**
+	 * Returns whether the kernel must be given a copy of an argument because writing the output
+	 * would change what it reads: the argument overlaps the output, and either the kernel may read
+	 * it apart from the output, or the two do not have the same element at each position. An argument the
+	 * kernel also writes is left where it is, since what is written to a copy would be lost.
+	 *
+	 * @param index the position in {@code args} of an argument that is {@link MemoryData}
+	 * @param args  the kernel arguments
+	 * @return true if the argument is staged apart from the output
+	 */
+	private boolean requiresSeparation(int index, Object[] args) {
+		if (output < 0 || index == output || !(args[output] instanceof MemoryData result)) return false;
+
+		MemoryData data = (MemoryData) args[index];
+		if (data.getMem() == null || !data.overlaps(result) || written.test(index)) return false;
+
+		return readApart.test(index) || data.getOffset() != result.getOffset() ||
+				!Objects.equals(data.getMemOrdering(), result.getMemOrdering());
 	}
 
 	/**
@@ -466,7 +551,7 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		 */
 		void stage() {
 			start = children.stream().mapToInt(MemoryData::getOffset).min().getAsInt();
-			int end = children.stream().mapToInt(md -> md.getOffset() + md.getMemLength()).max().getAsInt();
+			int end = children.stream().mapToInt(md -> md.getOffset() + md.getDelegatedLength()).max().getAsInt();
 			int length = end - start;
 
 			MemoryData source = new Bytes(length, root, start);
@@ -493,10 +578,12 @@ public class MemoryReplacementManager implements ConsoleFeatures {
 		 * group once it has been {@link #stage() staged}.
 		 *
 		 * @param child an argument added to this group
-		 * @return the view of the temporary at the argument's position within the root
+		 * @return the view of the temporary at the argument's position within the root, laid out
+		 *         by the argument's own ordering
 		 */
 		MemoryData replacementFor(MemoryData child) {
-			return temporary.range(child.getOffset() - start, child.getMemLength(), child.getAtomicMemLength());
+			return new Bytes(child.getMemLength(), child.getAtomicMemLength(), temporary,
+					child.getOffset() - start, child.getMemOrdering());
 		}
 	}
 

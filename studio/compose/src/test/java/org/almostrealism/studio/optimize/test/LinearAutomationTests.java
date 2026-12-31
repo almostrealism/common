@@ -130,6 +130,7 @@ public class LinearAutomationTests extends TestSuiteBase implements CellFeatures
 						d, m, p, e, time(), c(seconds));
 
 		PackedCollection data = new PackedCollection(seconds * sr);
-		new WaveData(data.traverseEach(), sr).sample(0, freq).save(new File("results/rise-fall-test.wav"));
+		PackedCollection samples = new WaveData(data.traverseEach(), sr).sample(0, () -> freq).evaluate();
+		new WaveData(samples, sr).save(new File("results/rise-fall-test.wav"));
 	}
 }

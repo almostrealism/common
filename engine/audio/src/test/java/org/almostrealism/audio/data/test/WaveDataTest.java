@@ -207,6 +207,23 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that conforming a source already of the requested size into a collection the caller
+	 * owns copies it: releasing or overwriting the conformed samples leaves the source as it was.
+	 */
+	@Test(timeout = 30000)
+	public void conformCopiesSourceOfTheSameSize() {
+		WaveData mono = waveData(1, 4, 1.0, 2.0, 3.0, 4.0);
+
+		PackedCollection conformed = mono.conform(mono.getSampleRate(), 1, 4).into(new PackedCollection(1, 4)).evaluate();
+		Assert.assertEquals(4.0, conformed.toDouble(3), 1e-9);
+
+		conformed.clear();
+		Assert.assertEquals(1.0, mono.getData().toDouble(0), 1e-9);
+		conformed.destroy();
+		Assert.assertEquals(4.0, mono.getData().toDouble(3), 1e-9);
+	}
+
+	/**
 	 * Tests that each channel of a multi-channel source is preserved independently.
 	 */
 	@Test(timeout = 30000)
@@ -264,6 +281,34 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		// Channel 2 duplicates the last source channel (channel 1).
 		Assert.assertEquals(5.0, conformed.toDouble(8), 1e-9);
 		Assert.assertEquals(8.0, conformed.toDouble(11), 1e-9);
+	}
+
+	/**
+	 * Tests that the last source channel is repeated into several additional target channels
+	 * while every channel is truncated: the repeated row is the truncated last channel, not the
+	 * beginning of the source and not its full length.
+	 */
+	@Test(timeout = 30000)
+	public void conformRepeatsTruncatedLastChannelIntoSeveralChannels() {
+		// Channel-major: channel 0 = [1..6], channel 1 = [11..16].
+		WaveData stereo = waveData(2, 6,
+				1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
+				11.0, 12.0, 13.0, 14.0, 15.0, 16.0);
+
+		PackedCollection conformed = stereo.conform(stereo.getSampleRate(), 4, 4).evaluate();
+
+		Assert.assertEquals(4, conformed.getShape().length(0));
+		Assert.assertEquals(4, conformed.getShape().length(1));
+
+		double[] expected = {
+				1.0, 2.0, 3.0, 4.0,
+				11.0, 12.0, 13.0, 14.0,
+				11.0, 12.0, 13.0, 14.0,
+				11.0, 12.0, 13.0, 14.0
+		};
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("index " + i, expected[i], conformed.toDouble(i), 1e-9);
+		}
 	}
 
 	/**
@@ -694,6 +739,95 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that a spectrogram is the log magnitude of the transform relative to its peak, with
+	 * time across, the lowest frequency in the last row and the same value in every color.
+	 */
+	@Test(timeout = 120000)
+	public void spectrogramIsNormalizedLogMagnitude() {
+		WaveData audio = new WaveData(new PackedCollection(3 * WaveData.FFT_BINS).randnFill(), TEST_SAMPLE_RATE);
+		assertSpectrogram(audio, false);
+		audio.destroy();
+	}
+
+	/**
+	 * Tests the pooled spectrogram, which is the one written for a rendered clip, of thirty
+	 * seconds of audio.
+	 */
+	@Test(timeout = 240000)
+	public void pooledSpectrogramOfLongClip() {
+		WaveData audio = new WaveData(new PackedCollection(30 * TEST_SAMPLE_RATE).randnFill(), TEST_SAMPLE_RATE);
+		assertSpectrogram(audio, true);
+		audio.destroy();
+	}
+
+	/**
+	 * Asserts that the spectrogram of the first channel has the value computed from its
+	 * {@link WaveData#fft(int, boolean) spectrum} at every pixel.
+	 *
+	 * @param audio   the audio, which is not silent
+	 * @param pooling whether the spectrum is pooled
+	 */
+	private void assertSpectrogram(WaveData audio, boolean pooling) {
+		PackedCollection spectrum = audio.fft(0, pooling);
+		int slices = spectrum.getShape().length(0);
+		int bins = spectrum.getShape().length(1);
+		double[] magnitude = spectrum.toArray();
+
+		double peak = 0.0;
+		for (double m : magnitude) peak = Math.max(peak, m);
+		Assert.assertTrue(peak > 0.0);
+
+		PackedCollection image = audio.spectrogramImage(cp(spectrum)).evaluate();
+		Assert.assertArrayEquals(new int[] { bins, slices, 3 }, image.getShape().extent());
+
+		double[] pixels = image.toArray();
+		spectrum.destroy();
+		image.destroy();
+
+		for (int b = 0; b < bins; b++) {
+			for (int t = 0; t < slices; t++) {
+				double expected = Math.log1p(magnitude[t * bins + b]) / Math.log1p(peak);
+				for (int c = 0; c < 3; c++) {
+					Assert.assertEquals(expected, pixels[((bins - 1 - b) * slices + t) * 3 + c], 1e-5);
+				}
+			}
+		}
+	}
+
+	/** Tests that the spectrogram of silence is black. */
+	@Test(timeout = 120000)
+	public void spectrogramOfSilenceIsBlack() {
+		WaveData silence = new WaveData(new PackedCollection(2 * WaveData.FFT_BINS), TEST_SAMPLE_RATE);
+		for (double pixel : silence.spectrogramImage(cp(silence.fft(0, false))).evaluate().toArray()) {
+			Assert.assertEquals(0.0, pixel, 0.0);
+		}
+	}
+
+	/**
+	 * Tests the image of a spectrogram given as {@code [frames, bins]} without a trailing axis.
+	 * The magnitudes are 0, {@code e - 1} and {@code e^2 - 1}, so {@code log(1 + magnitude)} is
+	 * 0, 1 or 2. That puts every brightness at 0, 0.5 or 1, and each pixel is checked against
+	 * its frame and its flipped bin.
+	 */
+	@Test(timeout = 120000)
+	public void spectrogramImageOfTwoDimensionalSpectrum() {
+		try (PackedCollection spectrum =
+					 pack(6.38905609893065, 0.0, 1.718281828459045, 0.0, 1.718281828459045, 0.0)) {
+			try (PackedCollection image = spectrogramImage(cp(spectrum).reshape(2, 3)).evaluate()) {
+				Assert.assertArrayEquals(new int[] { 3, 2, 3 }, image.getShape().extent());
+
+				double[] expected = { 0.5, 0.0, 0.0, 0.5, 1.0, 0.0 };
+				double[] pixels = image.toArray();
+				for (int p = 0; p < expected.length; p++) {
+					for (int c = 0; c < 3; c++) {
+						Assert.assertEquals("pixel " + p, expected[p], pixels[p * 3 + c], 1e-5);
+					}
+				}
+			}
+		}
+	}
+
+	/**
 	 * Tests that {@link WaveData#signature()} depends only on the audio: two
 	 * separately built instances holding the same samples have the same signature,
 	 * which {@link Signature#of(Object)} reports too, and it is a 64-character
@@ -748,5 +882,54 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		second.setMem(last, 1.0);
 		Assert.assertNotEquals(new WaveData(first, TEST_SAMPLE_RATE).signature(),
 				new WaveData(second, TEST_SAMPLE_RATE).signature());
+	}
+
+	/**
+	 * Tests that {@link WaveData#sample(int, java.util.function.Supplier)} applies the
+	 * factor to every frame of the chosen channel, as a computation that leaves the
+	 * source samples unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void sampleAppliesFactorToEveryFrameOfChannel() {
+		int frames = 64;
+		WaveData source = new WaveData(
+				integers(0, 2 * frames).reshape(2, frames).evaluate(), TEST_SAMPLE_RATE);
+
+		WaveData scaled = new WaveData(source.sample(1, () -> in -> multiply(in, c(2.0))).evaluate(), TEST_SAMPLE_RATE);
+		Assert.assertEquals(frames, scaled.getFrameCount());
+
+		double[] values = scaled.getData().toArray();
+		for (int i = 0; i < frames; i++) {
+			Assert.assertEquals("frame " + i, 2.0 * (frames + i), values[i], 0.0);
+			Assert.assertEquals(frames + i, source.getChannelData(1).toDouble(i), 0.0);
+		}
+
+		scaled.destroy();
+		source.destroy();
+	}
+
+	/**
+	 * Tests that the factor given to {@link WaveData#sample(int, java.util.function.Supplier)}
+	 * is applied with the audio's own sample rate and frame positions as the sampling context,
+	 * so a factor that reads {@link WaveData#time()} sees the time of each frame at that rate,
+	 * not at the default output rate.
+	 */
+	@Test(timeout = 30000)
+	public void sampleFactorSeesTimeOfEachFrameAtTheAudioSampleRate() {
+		int frames = 64;
+		int sampleRate = 8000;
+		Assert.assertNotEquals(OutputLine.sampleRate, sampleRate);
+
+		WaveData source = new WaveData(integers(0, frames).reshape(1, frames).evaluate(), sampleRate);
+		PackedCollection timed = source.sample(0, () -> in -> add(in, source.time())).evaluate();
+		Assert.assertEquals(frames, timed.getShape().getTotalSize());
+
+		double[] values = timed.toArray();
+		for (int i = 0; i < frames; i++) {
+			Assert.assertEquals("frame " + i, i + (double) i / sampleRate, values[i], 1e-4);
+		}
+
+		timed.destroy();
+		source.destroy();
 	}
 }

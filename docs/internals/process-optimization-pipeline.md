@@ -298,25 +298,19 @@ isolation. `OperationList.get()` performs this automatically only when
 `false`. Raw `Process` trees always require an explicit `optimize()` call.
 
 This includes the case where the graph is a `Producer` rather than an `OperationList`
-or a hand-built `Process` tree. `Producer.evaluate(...)` optimizes on the way to `get()`;
-the lower-level convenience methods `Producer.evaluateExplicit(...)` and
-`Producer.into(...)` call `get()` without optimizing:
+or a hand-built `Process` tree. `Producer.evaluate(...)` and `Producer.into(...)` optimize
+on the way to `get()`; the lower-level paths `Producer.evaluateExplicit(...)` and
+`Producer.get().into(...)` call `get()` without optimizing:
 
 ```java
-// Optimizes (the default)
+// These optimize (the default)
 producer.evaluate();
+producer.into(destination).evaluate();
 
 // Neither of these optimizes
 producer.evaluateExplicit();
-producer.into(destination).evaluate();
-
-// Optimizing into a destination has to be written as two steps
-Evaluable e = Process.optimized(producer).get();
-e.into(destination).evaluate();
+producer.get().into(destination).evaluate();
 ```
-
-There is no optimizing counterpart to `into(...)`, so the destination case has to be
-written as the two steps above.
 
 ## Common Pitfalls
 

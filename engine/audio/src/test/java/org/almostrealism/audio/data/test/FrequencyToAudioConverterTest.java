@@ -16,6 +16,8 @@
 
 package org.almostrealism.audio.data.test;
 
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.FrequencyToAudioConverter;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -676,17 +678,27 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	/**
 	 * If a step fails after the audio buffer has been allocated but before it is handed
 	 * to the {@link WaveDetails}, the conversion must release that buffer rather than
-	 * strand its native allocation. The failure is forced in the normalization step,
-	 * after the overlap-added output has already been written into the buffer.
+	 * strand its native allocation. The failure is forced in the normalization step, when
+	 * its evaluation is given the buffer to write.
 	 */
 	@Test(timeout = 120000)
 	public void failureAfterOutputAllocationReleasesIt() {
 		PackedCollection[] allocated = new PackedCollection[1];
 		FrequencyToAudioConverter failing = new FrequencyToAudioConverter(new Random(1234)) {
 			@Override
-			protected void normalizeAudio(PackedCollection audio) {
-				allocated[0] = audio;
-				throw new IllegalStateException("Forced failure after output allocation");
+			protected Producer<PackedCollection> normalizeAudio(Producer<PackedCollection> audio) {
+				return () -> new Evaluable<>() {
+					@Override
+					public Evaluable<PackedCollection> into(Object destination) {
+						allocated[0] = (PackedCollection) ((PackedCollection) destination).getRootDelegate();
+						return this;
+					}
+
+					@Override
+					public PackedCollection evaluate(Object... args) {
+						throw new IllegalStateException("Forced failure after output allocation");
+					}
+				};
 			}
 		};
 

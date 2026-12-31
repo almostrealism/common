@@ -812,7 +812,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randFill() {
-		rand(getShape()).get().into(this).evaluate();
+		rand(getShape()).into(this).evaluate();
 		return this;
 	}
 
@@ -823,7 +823,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randFill(Random source) {
-		rand(getShape(), source).get().into(this).evaluate();
+		rand(getShape(), source).into(this).evaluate();
 		return this;
 	}
 
@@ -833,7 +833,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randnFill() {
-		randn(getShape()).get().into(this).evaluate();
+		randn(getShape()).into(this).evaluate();
 		return this;
 	}
 
@@ -844,7 +844,7 @@ public class PackedCollection extends MemoryDataAdapter
 	 * @return this collection
 	 */
 	public PackedCollection randnFill(Random source) {
-		randn(getShape(), source).get().into(this).evaluate();
+		randn(getShape(), source).into(this).evaluate();
 		return this;
 	}
 
@@ -861,6 +861,10 @@ public class PackedCollection extends MemoryDataAdapter
 	 * Returns the transpose of this 2D collection.
 	 * Only valid for collections with exactly 2 dimensions.
 	 *
+	 * <p>This evaluates {@link CollectionProducer#transpose()} of this collection, whatever its
+	 * traversal axis, into new memory. A computation that needs the transpose uses that producer
+	 * directly.</p>
+	 *
 	 * @return a new collection with rows and columns swapped
 	 * @throws IllegalArgumentException if this collection does not have exactly 2 dimensions
 	 */
@@ -872,12 +876,7 @@ public class PackedCollection extends MemoryDataAdapter
 		PackedCollection result = new PackedCollection(
 				getShape().length(1),
 				getShape().length(0)).traverse(1);
-		double[] data = toArray();
-		result.setMem(IntStream.range(0, result.getShape().getTotalSize())
-				.mapToObj(result.getShape()::position)
-				.mapToInt(pos -> getShape().index(pos[1], pos[0]))
-				.mapToDouble(i -> data[i])
-				.toArray());
+		cp(this).traverse(0).transpose().into(result.traverseEach()).evaluate();
 		return result;
 	}
 

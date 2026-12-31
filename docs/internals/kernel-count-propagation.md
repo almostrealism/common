@@ -26,6 +26,18 @@ Determines whether the kernel count is known at compile time:
 - `CollectionProducerComputationBase.isFixedCount()`: Combines shape and input fixedness
 - `ComputationBase.isFixedCount()`: True if all inputs have fixed counts
 
+### Arguments With a Variable Count
+
+A variable count describes one item of the data an evaluation is given. When a
+variable-count kernel reads an argument that another variable-count kernel computes (an
+isolated reduction, for example), `ProcessDetailsFactory` sizes the argument from the items
+the reader covers: the argument's own count for every multiple of the reader's count in the
+reader's kernel size. It does not use the count of the data passed to the evaluation, which
+depends on the axis that data is traversed along. `CollectionVariable.getValueAt` then reads
+each item at its own position; only a fixed-count argument is read modulo its size.
+
+This is why the optimizer can isolate variable-count children as freely as any other.
+
 ### Count Propagation Through Operations
 
 When operations are composed, counts propagate:

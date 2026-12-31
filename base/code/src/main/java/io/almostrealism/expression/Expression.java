@@ -204,6 +204,9 @@ public abstract class Expression<T> implements
 	/** Sign analysis memoized by {@link #isPossiblyNegative()}, or {@code null}. */
 	private Boolean memoizedPossiblyNegative;
 
+	/** Generated width memoized by {@link #isWide()}, or {@code null}. */
+	private Boolean memoizedWide;
+
 	/**
 	 * Creates a leaf expression with the specified result type and no children.
 	 *
@@ -654,6 +657,21 @@ public abstract class Expression<T> implements
 		return lowerBound(null).orElse(-1) < 0;
 	}
 
+	/** {@inheritDoc} Memoized as the sign is; subclasses override {@link #computeWide()}. */
+	@Override
+	public final boolean isWide() {
+		if (!isBoundsMemoized(null)) return computeWide();
+		if (memoizedWide == null) memoizedWide = computeWide();
+		return memoizedWide;
+	}
+
+	/** Determines {@link #isWide()} from all of the children; override to disregard any that are not operands. */
+	protected boolean computeWide() {
+		if (isFP() || getType() == Boolean.class) return false;
+		if (getChildren().isEmpty()) return isKernelIndex() || isLong();
+		return getChildren().stream().anyMatch(Expression::isWide);
+	}
+
 	/**
 	 * Returns whether the bounds of this expression requested under the given context
 	 * are memoized on this node.
@@ -677,31 +695,6 @@ public abstract class Expression<T> implements
 	 */
 	private boolean isBoundsMemoized(KernelStructureContext context) {
 		return ScopeSettings.enableBoundsMemoization && context == null && !getChildren().isEmpty();
-	}
-
-	/**
-	 * Returns a simplified form of the equality {@code this == other} that follows from
-	 * the structure of this expression, if there is one. {@link Equals} consults the
-	 * left-hand side of every equality it creates; subtypes that know how an equality
-	 * against them reduces (for example {@link Mask}) override this. A reduction must preserve
-	 * the value of the equality for every value of its operands: under integer division,
-	 * for instance, {@code x / d == c} is not {@code x == c * d}, so {@link Quotient} offers none.
-	 *
-	 * @param other  the right-hand side of the equality
-	 * @return the simplified equality; empty if this expression offers none (the default)
-	 */
-	public Optional<Expression<?>> equalityWith(Expression<?> other) {
-		return Optional.empty();
-	}
-
-	/**
-	 * Returns the additive terms of this expression. An expression that is not a
-	 * sum is its own single term; {@link Sum} overrides this to return its operands.
-	 *
-	 * @return the list of additive terms
-	 */
-	public List<Expression<?>> getTerms() {
-		return List.of(this);
 	}
 
 	/**

@@ -358,4 +358,51 @@ public class VectorMathTest extends TestSuiteBase {
 			}
 		}
 	}
+
+	/**
+	 * Tests that {@link Vector#normalize()}, which replaces the vector it reads, divides
+	 * every component by the length of the original vector rather than by a length computed after
+	 * some of the components were replaced.
+	 */
+	@Test(timeout = 60000)
+	public void normalizeInPlaceUsesOriginalLength() {
+		double[][] vectors = { { 3.0, 4.0, 12.0 }, { -12.0, 3.0, 4.0 }, { 0.0, -8.0, 6.0 }, { 100.0, 0.0, 0.0 } };
+		double[] lengths = { 13.0, 13.0, 10.0, 100.0 };
+
+		for (int i = 0; i < vectors.length; i++) {
+			Vector v = new Vector(vectors[i][0], vectors[i][1], vectors[i][2]);
+			v.normalize();
+
+			for (int j = 0; j < 3; j++) {
+				Assert.assertEquals("vector " + i + " component " + j,
+						vectors[i][j] / lengths[i], v.toDouble(j), 1e-6);
+			}
+		}
+	}
+
+	/**
+	 * Tests that {@link Vector#views(PackedCollection)} gives one vector for each row, in order, that
+	 * shares the memory of the collection, including when the collection starts partway through it.
+	 */
+	@Test(timeout = 30000)
+	public void viewsShareMemoryWithEachRow() {
+		try (PackedCollection data = pack(1, 2, 3, 4, 5, 6, 7, 8, 9)) {
+			Vector[] views = Vector.views(data.range(shape(2, 3), 3));
+
+			Assert.assertEquals(2, views.length);
+			Assert.assertArrayEquals(new double[] { 4, 5, 6 }, views[0].toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { 7, 8, 9 }, views[1].toArray(), 0.0);
+
+			views[1].setMem(0, 10.0);
+			Assert.assertEquals(10.0, data.toDouble(6), 0.0);
+		}
+	}
+
+	/** Tests that a collection whose rows are not vectors has no vector views. */
+	@Test(timeout = 30000)
+	public void viewsOfRowsThatAreNotVectorsAreRejected() {
+		try (PackedCollection pairs = new PackedCollection(shape(3, 2))) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> Vector.views(pairs));
+		}
+	}
 }

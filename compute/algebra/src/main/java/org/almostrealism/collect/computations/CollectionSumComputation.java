@@ -188,9 +188,11 @@ public class CollectionSumComputation extends AggregatedProducerComputation {
 	}
 
 	/**
-	 * Returns a sum over the same input with the requested loop replacement setting. The sum
-	 * rebuilds its own concrete type (preserving its {@code deltaDependent} override) rather
-	 * than falling back to a raw aggregation.
+	 * Returns a sum over the same input with the requested loop replacement setting.
+	 * The sum rebuilds its own concrete type, preserving its {@code deltaDependent} override,
+	 * rather than falling back to a raw aggregation. Callers need not disable the replacement
+	 * to avoid its cost: a sum whose terms overlap is recognised from a few rows
+	 * ({@link io.almostrealism.collect.TraversableExpression#hasOverlappingValues}).
 	 *
 	 * @param replaceLoop the requested loop replacement setting
 	 * @return this computation when the setting already matches, otherwise a new

@@ -390,12 +390,13 @@ public class MixdownManagerFilterAutomationTest extends TestSuiteBase
 	private void writeSpectrogram(File wavFile) {
 		try {
 			WaveData wav = WaveData.load(wavFile);
-			PackedCollection spectrogram = wav.spectrogram(0);
 			File png = new File(wavFile.getParentFile(),
 					wavFile.getName().replace(".wav", ".spectrogram.png"));
-			saveRgb(png.getPath(), cp(spectrogram)).get().run();
-			spectrogram.destroy();
-			wav.destroy();
+			try (PackedCollection spectrum = wav.fft(0, true)) {
+				saveRgb(png.getPath(), spectrogramImage(cp(spectrum))).get().run();
+			} finally {
+				wav.destroy();
+			}
 		} catch (Exception e) {
 			log("Failed to write spectrogram for " + wavFile + ": " + e.getMessage());
 		}

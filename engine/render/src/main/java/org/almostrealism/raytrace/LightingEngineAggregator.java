@@ -16,15 +16,14 @@
 
 package org.almostrealism.raytrace;
 
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import io.almostrealism.code.CollectionUtils;
-import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.ProducerWithRank;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.algebra.PairFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.RGB;
@@ -66,7 +65,7 @@ import java.util.List;
  *
  * @see LightingEngine
  */
-public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implements DimensionAware, ConsoleFeatures, CollectionFeatures {
+public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implements DimensionAware, ConsoleFeatures, PairFeatures {
 	/** When true, additional ranked-choice selection details are logged to stdout. */
 	public static boolean enableVerbose = false;
 
@@ -119,11 +118,9 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 		int totalWidth = w * ssw;
 		int totalHeight = h * ssh;
 
-		PackedCollection pixelLocations = Pair.bank(totalWidth * totalHeight);
-		a(cp(pixelLocations), pixelLocations(totalWidth, totalHeight)
-				.reshape(pixelLocations.getShape())).get().run();
-
-		setKernelInput(pixelLocations);
+		PackedCollection locations = Pair.bank(totalWidth * totalHeight);
+		pixelLocations(totalWidth, totalHeight).into(locations).evaluate();
+		setKernelInput(locations);
 
 		stream().filter(p -> p instanceof DimensionAware)
 				.forEach(p -> ((DimensionAware) p).setDimensions(width, height, ssw, ssh));
@@ -132,18 +129,18 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 	/**
 	 * Returns the location of every supersampled pixel, computed on the device: pair {@code p},
 	 * in row-major order over the supersampled grid, holds {@code (column / ssw, row / ssh)}.
-	 * The row and column come from {@link #gridIndex(TraversalPolicy, int) integer index
-	 * arithmetic}, so the first pixel of every row lies in that row whatever the width.
+	 * These are the {@link #gridPairs grid pairs} of the supersampled grid, so the row and column
+	 * come from integer index arithmetic and the first pixel of every row lies in that row
+	 * whatever the width.
 	 *
 	 * @param totalWidth  the supersampled width, the image width times {@code ssw}
 	 * @param totalHeight the supersampled height, the image height times {@code ssh}
-	 * @return the {@code (totalHeight, totalWidth, 2)} pixel locations
+	 * @return the {@code (totalWidth * totalHeight, 2)} pixel locations, traversed to the pairs
 	 */
 	protected CollectionProducer pixelLocations(int totalWidth, int totalHeight) {
-		TraversalPolicy grid = shape(totalHeight, totalWidth, 2);
-		CollectionProducer x = gridIndex(grid, 1).divide(c((double) ssw));
-		CollectionProducer y = gridIndex(grid, 0).divide(c((double) ssh));
-		return greaterThan(gridIndex(grid, 2), c(0.5), y, x);
+		return gridPairs(totalWidth, totalHeight,
+				column -> column.divide(c((double) ssw)),
+				row -> row.divide(c((double) ssh)));
 	}
 
 	/**
@@ -169,7 +166,7 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 			this.ranks.add(rankCollection);
 
 			Producer rankProducer = get(i).getRank();
-			rankProducer.get().into(rankCollection.each()).evaluate(input);
+			rankProducer.into(rankCollection.each()).evaluate(input);
 		}
 	}
 

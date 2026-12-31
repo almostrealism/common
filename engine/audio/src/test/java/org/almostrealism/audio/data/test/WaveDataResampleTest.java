@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import io.almostrealism.uml.Signature;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -377,6 +378,39 @@ public class WaveDataResampleTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link WaveData#withFrameCount(int)} fits audio with more long channels than a kernel takes
+	 * arguments on a backend with a small argument limit, since the samples are read as one input
+	 * whatever the channel count, and the result does not share memory with the source.
+	 */
+	@Test(timeout = 120000)
+	public void withFrameCountFitsMoreChannelsThanAKernelTakes() {
+		int channels = 40;
+		int frames = 1200;
+		WaveData source = new WaveData(
+				integers(0, channels * frames).reshape(channels, frames).evaluate(), 8000);
+
+		for (int length : new int[] { frames - 100, frames, frames + 100 }) {
+			WaveData fitted = source.withFrameCount(length);
+			Assert.assertEquals(channels, fitted.getChannelCount());
+			Assert.assertEquals(length, fitted.getFrameCount());
+
+			double[] values = fitted.getData().toArray();
+			for (int i = 0; i < values.length; i++) {
+				int frame = i % length;
+				double expected = frame < frames ? i / length * frames + frame : 0.0;
+				Assert.assertEquals("length " + length + " at " + i, expected, values[i], 0.0);
+			}
+
+			fitted.getData().clear();
+			fitted.destroy();
+			Assert.assertEquals(channels * frames - 1.0,
+					source.getData().toDouble(channels * frames - 1), 0.0);
+		}
+
+		source.destroy();
+	}
+
+	/**
 	 * {@link WaveData#mono(int, int)} keeps exactly the beginning of {@link WaveData#mono(int)}
 	 * when lowering, raising or keeping the rate of stereo audio, so converting only the frames a
 	 * clip needs changes none of them.
@@ -541,6 +575,47 @@ public class WaveDataResampleTest extends TestSuiteBase {
 				audio.atRate(44100, 8).evaluate().toArray(), 0.0);
 		Assert.assertArrayEquals(new double[] { 0.0, 1.0 },
 				audio.atRate(44100, 2).evaluate().toArray(), 0.0);
+	}
+
+	/**
+	 * When there is no channel to add or drop and no frame to pad, conforming is the same
+	 * computation as {@link WaveData#atRate(int, int)}, at the audio's own rate and at another.
+	 */
+	@Test(timeout = 60000)
+	public void conformIsAtRateWhenNothingIsFitted() {
+		WaveData stereo = new WaveData(new PackedCollection(2, 600).randnFill(), 48000);
+
+		for (int rate : new int[] { 48000, 16000 }) {
+			for (int frames : new int[] { 600, 150 }) {
+				if (WaveData.resampledFrameCount(600, 48000, rate) < frames) continue;
+
+				String expected = Signature.of(stereo.atRate(rate, frames));
+				Assert.assertNotNull(expected);
+				Assert.assertEquals(expected, Signature.of(stereo.conform(rate, 2, frames)));
+				Assert.assertArrayEquals(stereo.atRate(rate, frames).evaluate().toArray(),
+						stereo.conform(rate, 2, frames).evaluate().toArray(), 0.0);
+			}
+		}
+	}
+
+	/**
+	 * Audio with more channels than a kernel takes arguments is converted to another rate, and its
+	 * last channel repeated, as each of its channels is alone.
+	 */
+	@Test(timeout = 240000)
+	public void conformManyChannelsAtAnotherRate() {
+		int channels = 40;
+		WaveData audio = new WaveData(new PackedCollection(channels, 300).randnFill(), 48000);
+
+		PackedCollection conformed = audio.conform(16000, channels + 2, 110).evaluate();
+		Assert.assertArrayEquals(new int[] { channels + 2, 110 }, conformed.getShape().extent());
+
+		for (int c : new int[] { 0, 17, channels - 1, channels + 1 }) {
+			double[] channel = mono(audio.getChannelData(Math.min(c, channels - 1)), 48000)
+					.mono(16000, 100).getChannelData(0).toArray(0, 100);
+			Assert.assertArrayEquals(channel, conformed.toArray(c * 110, 100), 1e-6);
+			Assert.assertArrayEquals(new double[10], conformed.toArray(c * 110 + 100, 10), 0.0);
+		}
 	}
 
 	/**

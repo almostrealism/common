@@ -28,6 +28,7 @@ import org.almostrealism.hardware.mem.Heap;
 import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 /**
  * A hardware-accelerated 3D vector with x, y, z coordinates stored contiguously in memory.
@@ -729,6 +730,19 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 		}
 
 		return new Vector(collection, pos * 3);
+	}
+
+	/**
+	 * Returns a Vector {@link #view(PackedCollection, int) view} of every position of the given
+	 * collection of vectors. Each vector shares memory with the collection (no copy is made).
+	 *
+	 * @param collection the vectors, shaped {@code (N, 3)}
+	 * @return the {@code N} vectors, in order
+	 * @throws IllegalArgumentException if the collection's last dimension is not 3
+	 */
+	public static Vector[] views(PackedCollection collection) {
+		return IntStream.range(0, collection.getShape().length(0))
+				.mapToObj(i -> view(collection, i)).toArray(Vector[]::new);
 	}
 
 	/**

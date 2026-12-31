@@ -791,6 +791,21 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Returns {@code true} if the storage of this instance and of {@code other} share any
+	 * element: they refer to the same {@link Memory}, and the ranges of it from the
+	 * {@link #getOffset() offset} of each over its {@link #getDelegatedLength() delegated length}
+	 * intersect.
+	 *
+	 * @param other the memory data to compare with
+	 * @return {@code true} if writing one may change the values of the other
+	 */
+	default boolean overlaps(MemoryData other) {
+		return getMem() == other.getMem()
+				&& getOffset() < other.getOffset() + other.getDelegatedLength()
+				&& other.getOffset() < getOffset() + getDelegatedLength();
+	}
+
+	/**
 	 * Returns a stream of all double values in this memory data.
 	 *
 	 * @return A {@link DoubleStream} of all values

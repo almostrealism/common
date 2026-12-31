@@ -78,7 +78,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		r.get().run();
 
 		WaveData wav = WaveData.load(new File("results/delay-cell-test.wav"));
-		saveRgb("results/delay-cell-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/delay-cell-test-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -106,7 +106,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		r.get().run();
 
 		WaveData wav = WaveData.load(new File("results/delay-cell-sum-test.wav"));
-		saveRgb("results/delay-cell-sum-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/delay-cell-sum-test-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -135,7 +135,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		r.get().run();
 
 		WaveData wav = WaveData.load(new File("results/delay-cell-scale-factor-test.wav"));
-		saveRgb("results/delay-cell-scale-factor-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/delay-cell-scale-factor-test-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -166,7 +166,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		r.get().run();
 
 		WaveData wav = WaveData.load(new File("results/filter-delay-cell.wav"));
-		saveRgb("results/filter-delay-cell-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/filter-delay-cell-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -226,11 +226,11 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		log("");
 
 		WaveData wavA = WaveData.load(new File("results/filter-loop-comparison-a.wav"));
-		saveRgb("results/filter-loop-comparison-a-spectrogram.png", cp(wavA.spectrogram(0))).get().run();
+		saveSpectrogram("results/filter-loop-comparison-a-spectrogram.png", wavA);
 		wavA.destroy();
 
 		WaveData wavB = WaveData.load(new File("results/filter-loop-comparison-b.wav"));
-		saveRgb("results/filter-loop-comparison-b-spectrogram.png", cp(wavB.spectrogram(0))).get().run();
+		saveSpectrogram("results/filter-loop-comparison-b-spectrogram.png", wavB);
 		wavB.destroy();
 	}
 
@@ -264,7 +264,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		r.get().run();
 
 		WaveData wav = WaveData.load(new File("results/reverb-delay-cell-test.wav"));
-		saveRgb("results/reverb-delay-cell-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/reverb-delay-cell-test-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -309,7 +309,7 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		log(v);
 
 		WaveData wav = WaveData.load(new File("results/adjust-delay-cell-test.wav"));
-		saveRgb("results/adjust-delay-cell-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/adjust-delay-cell-test-spectrogram.png", wav);
 		wav.destroy();
 	}
 
@@ -356,8 +356,20 @@ public class DelayCellTest extends TestSuiteBase implements CellFeatures, AudioT
 		op.run();
 
 		WaveData wav = WaveData.load(new File("results/delay-cell-abort-test.wav"));
-		saveRgb("results/delay-cell-abort-test-spectrogram.png", cp(wav.spectrogram(0))).get().run();
+		saveSpectrogram("results/delay-cell-abort-test-spectrogram.png", wav);
 		wav.destroy();
+	}
+
+	/**
+	 * Saves the pooled spectrogram of the first channel as an image.
+	 *
+	 * @param path the PNG file to write
+	 * @param wav  the audio
+	 */
+	private void saveSpectrogram(String path, WaveData wav) {
+		try (PackedCollection spectrum = wav.fft(0, true)) {
+			saveRgb(path, spectrogramImage(cp(spectrum))).get().run();
+		}
 	}
 
 }

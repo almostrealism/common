@@ -415,16 +415,15 @@ public class StableDurationHealthComputation extends SilenceDurationHealthComput
 		if (pngFile == null) return;
 
 		WaveData waveData = null;
-		PackedCollection spectrogram = null;
 		try {
 			waveData = WaveData.load(wavFile);
-			spectrogram = waveData.spectrogram(0);
-			saveRgb(pngFile.getPath(), cp(spectrogram)).get().run();
+			try (PackedCollection spectrum = waveData.fft(0, true)) {
+				saveRgb(pngFile.getPath(), spectrogramImage(cp(spectrum))).get().run();
+			}
 		} catch (Exception e) {
 			warn("Failed to write spectrogram for " + wavFile.getPath() +
 					": " + e.getMessage());
 		} finally {
-			if (spectrogram != null) spectrogram.destroy();
 			if (waveData != null) waveData.destroy();
 		}
 	}

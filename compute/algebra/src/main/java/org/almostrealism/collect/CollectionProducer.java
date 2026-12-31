@@ -334,12 +334,12 @@ public interface CollectionProducer extends
 	 * 
 	 * @param depths Padding depth for each dimension. depths[i] specifies the amount of
 	 *               zero-padding to add before and after the data in dimension i
-	 * @return A CollectionProducerComputation that produces the padded collection
+	 * @return A CollectionProducer that produces the padded collection
 	 * 
 	 * @see org.almostrealism.collect.computations.PackedCollectionPad
 	 * @see org.almostrealism.collect.CollectionFeatures#pad(Producer, int...)
 	 */
-	default CollectionProducerComputation pad(int... depths) {
+	default CollectionProducer pad(int... depths) {
 		return pad(this, depths);
 	}
 

@@ -126,6 +126,23 @@ public interface ExpressionProperties<T> {
 	}
 
 	/**
+	 * Checks if generated code evaluates this expression in 64-bit integer arithmetic, which its
+	 * {@link Expression#getType() type} does not tell: the {@link #isKernelIndex() kernel index} is
+	 * typed {@link Integer} but is a 64-bit integer in every generated language, and so is every
+	 * operation on it, while a {@link LongConstant} that fits in 32 bits is written as a 32-bit
+	 * literal.
+	 *
+	 * <p>An operation is as wide as the widest of its operands. A child that is not an operand of
+	 * the result (the condition of a {@link Conditional}, the operand of a {@link Cast} or the
+	 * position of an {@link InstanceReference}) is disregarded. This makes it narrower than
+	 * {@link #containsKernelIndex()}, which reports the kernel index anywhere within the
+	 * expression.</p>
+	 *
+	 * @return {@code true} if the result is a 64-bit integer in generated code
+	 */
+	boolean isWide();
+
+	/**
 	 * Returns whether this node is a literal whose value is infinite or not a number. Such a
 	 * literal needs a language that keeps non-finite values: a compiler that assumes finite
 	 * math (such as Metal with fast math) folds it to an arbitrary value.
@@ -186,6 +203,27 @@ public interface ExpressionProperties<T> {
 	 *         default implementation returns {@code false}
 	 */
 	public default boolean isValue(IndexValues values) { return false; }
+
+	/**
+	 * Computes the numeric value of this expression at the given index values, which must
+	 * {@link #isValue(IndexValues) determine it}.
+	 *
+	 * @param values the index values
+	 * @return the value
+	 */
+	Number value(IndexValues values);
+
+	/**
+	 * Returns whether the given index values are enough to know that this expression is zero.
+	 * An expression can be zero without its value being {@link #isValue(IndexValues) determined}:
+	 * a {@link Mask} is zero wherever its condition does not hold, whatever it masks.
+	 *
+	 * @param values the index values
+	 * @return {@code true} if this expression is known to be zero
+	 */
+	public default boolean isKnownZero(IndexValues values) {
+		return isValue(values) && value(values).doubleValue() == 0.0;
+	}
 
 	/**
 	 * Returns the type of a local variable that this expression can be hoisted into
@@ -409,6 +447,31 @@ public interface ExpressionProperties<T> {
 	 *         an equality test against that constant (the default)
 	 */
 	public default Optional<Expression<?>> equalityOperand(double value) { return Optional.empty(); }
+
+	/**
+	 * Returns a simplified form of the equality {@code this == other} that follows from
+	 * the structure of this expression, if there is one. {@link Equals} consults the
+	 * left-hand side of every equality it creates; subtypes that know how an equality
+	 * against them reduces (for example {@link Mask}) override this. A reduction must preserve
+	 * the value of the equality for every value of its operands: under integer division,
+	 * for instance, {@code x / d == c} is not {@code x == c * d}, so {@link Quotient} offers none.
+	 *
+	 * @param other  the right-hand side of the equality
+	 * @return the simplified equality; empty if this expression offers none (the default)
+	 */
+	public default Optional<Expression<?>> equalityWith(Expression<?> other) {
+		return Optional.empty();
+	}
+
+	/**
+	 * Returns the additive terms of this expression. An expression that is not a
+	 * sum is its own single term; {@link Sum} overrides this to return its operands.
+	 *
+	 * @return the list of additive terms
+	 */
+	public default List<Expression<?>> getTerms() {
+		return List.of(self());
+	}
 
 	/**
 	 * Returns the compile-time integer value of this expression, if known.

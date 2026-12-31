@@ -348,21 +348,6 @@ public class PassThroughProducer<T extends MemoryData> extends ProducerComputati
 	public boolean isMatchRoot() { return true; }
 
 	/**
-	 * Returns this placeholder: it is already an argument of every kernel that reads it, so
-	 * there is no computation to move into a kernel of its own. The inherited isolation wraps
-	 * a process in an anonymous {@link Process} that is neither a {@link io.almostrealism.relation.Producer}
-	 * nor a {@link io.almostrealism.collect.Shape}, and a parent regenerated over that wrapper
-	 * (a reshape of the placeholder, or a projection of that reshape) can no longer find the
-	 * shape it reads.
-	 *
-	 * @return this placeholder
-	 */
-	@Override
-	public Process<Process<?, ?>, Evaluable<? extends T>> isolate() {
-		return this;
-	}
-
-	/**
 	 * Returns the memory length in bytes.
 	 *
 	 * @return The size from the traversal shape
@@ -504,6 +489,25 @@ public class PassThroughProducer<T extends MemoryData> extends ProducerComputati
 	 */
 	@Override
 	public PassThroughProducer<T> generate(List<Process<?, ?>> children) {
+		return this;
+	}
+
+	/**
+	 * Returns this producer unchanged: a kernel argument is already memory of its own, so
+	 * there is no computation to give a kernel of its own.
+	 *
+	 * <p>Wrapping it as {@link io.almostrealism.code.Operator#isolate()} does would only copy the
+	 * argument into a new buffer. The wrapper is an anonymous {@link Process} that is neither a
+	 * {@link io.almostrealism.relation.Producer} nor a {@link io.almostrealism.collect.Shape}, so
+	 * it would hide the {@link TraversalPolicy shape} that the computations reading it (a subset,
+	 * a reshape, or a projection of that reshape) are rebuilt from when the optimizer isolates
+	 * them. For an argument with a variable count, the copy cannot even be compiled,
+	 * because its size is known only from the argument it copies.</p>
+	 *
+	 * @return this producer
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends T>> isolate() {
 		return this;
 	}
 
