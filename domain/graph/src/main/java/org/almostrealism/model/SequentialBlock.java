@@ -763,6 +763,13 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 						first.getBackward().setReceptor(r);
 					}
 				}
+
+				@Override
+				public Receptor<PackedCollection> getReceptor() {
+					Block first = firstBlock();
+					if (first == null) return SequentialBlock.this.upstream;
+					return first.getBackward() == null ? null : first.getBackward().getReceptor();
+				}
 			};
 		}
 

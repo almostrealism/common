@@ -16,8 +16,10 @@
 
 package org.almostrealism.studio.ml;
 
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -26,7 +28,8 @@ import org.junit.Test;
  * Tests the rate accessors and the unsupported-direction contract of
  * {@link CompiledModelAutoEncoder}. An instance built with no encoder and no decoder reports
  * the configured rates but refuses to encode, decode, or expose an audio shape, and exposes
- * both compiled models as {@code null}.
+ * both compiled models as {@code null}. An instance with an encoder returns encodings that a
+ * computation can be composed over.
  */
 public class CompiledModelAutoEncoderTest extends TestSuiteBase {
 	/** Audio sample rate used by the test instances. */
@@ -101,6 +104,32 @@ public class CompiledModelAutoEncoderTest extends TestSuiteBase {
 
 		Assert.assertNull(autoencoder.getEncoder());
 		Assert.assertNull(autoencoder.getDecoder());
+	}
+
+	/**
+	 * An encoding has the shape the encoder was compiled to produce, so it can be composed with
+	 * before anything is computed, and nothing is until the whole is evaluated.
+	 */
+	@Test(timeout = 60000)
+	public void encodingIsComposedBeforeItIsComputed() {
+		Model encoder = new Model(shape(1, 2, 3));
+		encoder.add(scale(shape(1, 2, 3), 2.0));
+		CompiledModelAutoEncoder autoencoder = new CompiledModelAutoEncoder(encoder.compile(false), null,
+				SAMPLE_RATE, LATENT_RATE, MAX_DURATION);
+
+		try {
+			PackedCollection audio = new PackedCollection(shape(2, 3)).fill(1.0);
+			CollectionProducer encoding = c(autoencoder.encode(
+					cp(audio).multiply(cp(pack(1, 2, 3, 4, 5, 6).reshape(2, 3))).reshape(shape(1, 2, 3))));
+			Assert.assertEquals(shape(1, 2, 3), encoding.getShape());
+
+			CollectionProducer transposed = encoding.reshape(shape(2, 3)).transpose();
+			audio.fill(10.0);
+			Assert.assertArrayEquals(new double[] { 20, 80, 40, 100, 60, 120 },
+					transposed.evaluate().toArray(), 1e-4);
+		} finally {
+			autoencoder.destroy();
+		}
 	}
 
 	/**

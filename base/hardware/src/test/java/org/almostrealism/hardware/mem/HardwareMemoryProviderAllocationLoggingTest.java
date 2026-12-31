@@ -61,7 +61,13 @@ public class HardwareMemoryProviderAllocationLoggingTest {
 		 * @param numberSize the number of bytes per element
 		 */
 		private TestProvider(int numberSize) {
+			super(Long.MAX_VALUE);
 			this.numberSize = numberSize;
+		}
+
+		@Override
+		protected RAM createMemory(int size, long bytes) {
+			throw new UnsupportedOperationException("No allocation is ever made by these tests");
 		}
 
 		@Override

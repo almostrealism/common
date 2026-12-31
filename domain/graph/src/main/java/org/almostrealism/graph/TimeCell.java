@@ -257,6 +257,10 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 		this.r = r;
 	}
 
+	/** {@inheritDoc} */
+	@Override
+	public Receptor<PackedCollection> getReceptor() { return r; }
+
 	/**
 	 * Sets the current frame position directly.
 	 *

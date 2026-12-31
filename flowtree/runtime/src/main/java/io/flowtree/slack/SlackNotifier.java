@@ -558,65 +558,6 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
     }
 
     /**
-     * Finds a non-archived workstream whose {@code defaultBranch} matches
-     * {@code branch} and that lists {@code repoUrl} among its dependent
-     * repositories.
-     *
-     * <p>This recognises the case where a branch is already covered by a
-     * workstream whose primary repo is a downstream repository: the shared
-     * branch belongs to that workstream, which clones {@code repoUrl} as a
-     * dependent, rather than to a duplicate registered for {@code repoUrl}
-     * itself. The repository comparison is by identity (see
-     * {@link Workstream#dependsOnRepo(String)}), so SSH/HTTPS/{@code .git}
-     * spellings match. Archived workstreams are skipped so an archived
-     * downstream workstream never suppresses a fresh registration.</p>
-     *
-     * @param branch  the branch name to match
-     * @param repoUrl the repository URL to find among dependent repos
-     * @return the first matching workstream, or {@code null} if none matches
-     */
-    public Workstream findWorkstreamByBranchAndDependentRepo(String branch, String repoUrl) {
-        List<Workstream> matches = findWorkstreamsByBranchAndDependentRepo(branch, repoUrl);
-        return matches.isEmpty() ? null : matches.get(0);
-    }
-
-    /**
-     * Returns every non-archived workstream whose {@code defaultBranch} matches
-     * {@code branch} and that lists {@code repoUrl} among its dependent
-     * repositories.
-     *
-     * <p>Where {@link #findWorkstreamByBranchAndDependentRepo} yields only the
-     * first such workstream, this yields all of them so a caller can choose
-     * among several downstream workstreams that depend on {@code repoUrl} and
-     * share the branch — the registration path reuses whichever still carries a
-     * live companion pull request rather than being bound to the first match.
-     * The matching rules are identical: identity-based repository comparison
-     * (see {@link Workstream#dependsOnRepo(String)}) and archived workstreams
-     * skipped.</p>
-     *
-     * @param branch  the branch name to match
-     * @param repoUrl the repository URL to find among dependent repos
-     * @return all matching workstreams, in iteration order (never {@code null})
-     */
-    public List<Workstream> findWorkstreamsByBranchAndDependentRepo(String branch, String repoUrl) {
-        List<Workstream> matches = new ArrayList<>();
-        if (branch == null || branch.isEmpty()) {
-            return matches;
-        }
-        if (repoUrl == null || repoUrl.isEmpty()) {
-            return matches;
-        }
-
-        for (Workstream ws : workstreams.values()) {
-            if (ws.isArchived()) continue;
-            if (!branch.equals(ws.getDefaultBranch())) continue;
-            if (ws.dependsOnRepo(repoUrl)) matches.add(ws);
-        }
-
-        return matches;
-    }
-
-    /**
      * Sets a callback for receiving formatted messages (useful for testing).
      *
      * @param callback the callback to receive message text
@@ -1126,13 +1067,11 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
      * because newer ones finished. Without a store the in-memory history is
      * all there is.</p>
      *
-     * <p>The store is not the only record of a submission: a job accepted
-     * through a path that notifies without persisting (a Slack message, the
-     * shell-command endpoint) exists only in the in-memory history until a
-     * worker reports it started. Every in-flight job of that history is
-     * therefore included too, unless the store records it as finished. Each
-     * job is listed once, even when it moves from pending to running between
-     * the two store queries.</p>
+     * <p>The store is not the only record of a submission: a job whose row
+     * could not be written exists only in the in-memory history. Every
+     * in-flight job of that history is therefore included too, unless the store
+     * records it as finished. Each job is listed once, even when it moves from
+     * pending to running between the two store queries.</p>
      *
      * @param workstreamId the workstream identifier
      * @return a (possibly empty) list of distinct running or pending job IDs
@@ -1351,7 +1290,7 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         if (event.isPrimaryPushed()) {
             parts.add(event.getStagedFiles().size() + " file(s) to the primary repository");
         }
-        for (DependentRepoPush push : event.getDependentRepoPushes()) {
+        for (DependentRepoPush push : event.getDependentWorkPushes()) {
             parts.add("to " + push.repoName());
         }
         return String.join(", ", parts);
@@ -1375,9 +1314,11 @@ public class SlackNotifier implements JobCompletionListener, ConsoleFeatures {
         }
         // Dependent-repo commits that got no companion PR are unreviewed and
         // cannot merge; name each so a human can act.
-        List<DependentRepoPush> pushes = event.getDependentRepoPushes();
-        if (!pushes.isEmpty() && event.getCompanionPullRequestUrls().isEmpty()) {
-            for (DependentRepoPush push : pushes) {
+        // A branch only brought up to date has nothing to review.
+        for (DependentRepoPush push : event.getDependentRepoPushes()) {
+            if (push.onlyBaseContent()) {
+                sb.append("   Brought up to date with its base: ").append(push.describe()).append("\n");
+            } else if (event.getCompanionPullRequestUrls().isEmpty()) {
                 sb.append("   :warning: Unreviewed dependent-repo commit: ")
                         .append(push.describe()).append("\n");
             }

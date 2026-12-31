@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.git.GitOperations;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.IOException;
@@ -36,12 +37,12 @@ import java.util.Set;
  * bind-mounted host path. Neither prevents two <em>separate</em> agent nodes
  * from working the same repository: each node has its own checkout, both branch
  * from the same {@code origin/<targetBranch>} during
- * {@link GitRepositorySetup#prepare()}, and whichever node pushes second is
+ * {@link BranchSynchronization#prepare()}, and whichever node pushes second is
  * rejected with a non-fast-forward error. This reconciler resolves that race at
  * push time.</p>
  *
  * <h2>How it differs from base-branch sync</h2>
- * <p>{@link GitRepositorySetup} synchronizes with the base branch <em>before</em>
+ * <p>{@link BranchSynchronization} synchronizes with the base branch <em>before</em>
  * {@code doWork()} — the coding agent is still running and resolves any conflict
  * markers in place. Push reconciliation runs <em>after</em> the agent has exited,
  * so there is no in-flight agent to resolve a conflict. Instead, the reconciler
@@ -65,9 +66,8 @@ import java.util.Set;
  *   <li>Give up after {@link #MAX_RECONCILE_ATTEMPTS} attempts, failing loudly.</li>
  * </ol>
  *
- * <p>The reconciler is generic over a git executor so the same logic serves the
- * primary repository (via {@link GitManagedJob#executeGit(String...)}) and
- * dependent repositories (via {@code GitOperations}).</p>
+ * <p>The same logic serves the primary repository and every dependent one: each
+ * reconciler is bound to one repository path.</p>
  *
  * @author Michael Murray
  * @see GitCommitHandler
@@ -78,54 +78,14 @@ class GitPushReconciler implements ConsoleFeatures {
     /** Maximum number of push attempts before giving up and failing loudly. */
     static final int MAX_RECONCILE_ATTEMPTS = 4;
 
-    /**
-     * Runs a git sub-command and returns its exit code.
-     * Implemented by {@link GitManagedJob#executeGit(String...)} for the primary
-     * repo and {@code GitOperations#execute(String...)} for dependent repos.
-     */
-    @FunctionalInterface
-    interface GitCommand {
-        /**
-         * Runs a git sub-command.
-         *
-         * @param args the sub-command and its arguments
-         * @return the process exit code (0 on success)
-         * @throws IOException          if the process cannot be started
-         * @throws InterruptedException if the calling thread is interrupted
-         */
-        int run(String... args) throws IOException, InterruptedException;
-    }
-
-    /**
-     * Runs a git sub-command and returns its combined output.
-     * Implemented by {@link GitManagedJob#executeGitWithOutput(String...)} for
-     * the primary repo and {@code GitOperations#executeWithOutput(String...)}
-     * for dependent repos.
-     */
-    @FunctionalInterface
-    interface GitQuery {
-        /**
-         * Runs a git sub-command and returns its output.
-         *
-         * @param args the sub-command and its arguments
-         * @return the combined standard output and standard error
-         * @throws IOException          if the process cannot be started
-         * @throws InterruptedException if the calling thread is interrupted
-         */
-        String run(String... args) throws IOException, InterruptedException;
-    }
-
     /** The job that owns this reconciler; supplies the conflict-resolution hook and identity. */
     private final GitManagedJob job;
 
     /** Filesystem path of the repository being pushed, passed to the conflict hook. */
     private final String repoPath;
 
-    /** Executes git sub-commands against {@link #repoPath}. */
-    private final GitCommand exec;
-
-    /** Queries git sub-commands against {@link #repoPath}. */
-    private final GitQuery query;
+    /** Git operations bound to {@link #repoPath}. */
+    private final GitOperations git;
 
     /** FlowTree artifacts the job's commits may carry, passed to the merge's {@link RepositoryCommitter}. */
     private final Set<String> flowtreeCommitWhitelist;
@@ -137,20 +97,18 @@ class GitPushReconciler implements ConsoleFeatures {
     private final List<String> skippedWork = new ArrayList<>();
 
     /**
-     * Creates a reconciler bound to a single repository.
+     * Creates a reconciler bound to a single repository. Its git operations are
+     * derived from {@code job} and {@code repoPath}, as {@link RepositoryCommitter}'s
+     * are, so they cannot be bound to a different repository than the one pushed.
      *
      * @param job      the owning job, used for the conflict hook and commit identity
      * @param repoPath filesystem path of the repository being pushed
-     * @param exec     executor for git sub-commands that return an exit code
-     * @param query    executor for git sub-commands that return output
      * @param flowtreeCommitWhitelist FlowTree artifacts the job's commits may carry
      */
-    GitPushReconciler(GitManagedJob job, String repoPath, GitCommand exec, GitQuery query,
-                      Set<String> flowtreeCommitWhitelist) {
+    GitPushReconciler(GitManagedJob job, String repoPath, Set<String> flowtreeCommitWhitelist) {
         this.job = job;
         this.repoPath = repoPath;
-        this.exec = exec;
-        this.query = query;
+        this.git = job.gitOperations(repoPath);
         this.flowtreeCommitWhitelist = flowtreeCommitWhitelist;
     }
 
@@ -190,7 +148,7 @@ class GitPushReconciler implements ConsoleFeatures {
             log("Pushing to origin/" + targetBranch + " (attempt " + attempt
                     + " of " + MAX_RECONCILE_ATTEMPTS + ")...");
 
-            if (exec.run("push", "-u", "origin", refspec) == 0) {
+            if (git.execute("push", "-u", "origin", refspec) == 0) {
                 log("Pushed to origin/" + targetBranch);
                 return;
             }
@@ -213,7 +171,7 @@ class GitPushReconciler implements ConsoleFeatures {
      * @throws RuntimeException     if reconciliation cannot proceed
      */
     private void reconcile(String targetBranch) throws IOException, InterruptedException {
-        if (exec.run("fetch", "origin") != 0) {
+        if (git.execute("fetch", "origin") != 0) {
             throw new RuntimeException("Failed to fetch origin while reconciling push to "
                     + targetBranch);
         }
@@ -222,19 +180,19 @@ class GitPushReconciler implements ConsoleFeatures {
 
         // If the remote is an ancestor of HEAD, it did not advance -- the push
         // was rejected for some other reason (auth, network, protected branch).
-        if (exec.run("merge-base", "--is-ancestor", remote, "HEAD") == 0) {
+        if (git.isAncestor(remote, "HEAD")) {
             throw new RuntimeException("Push to origin/" + targetBranch
                     + " was rejected but " + remote + " did not advance -- "
                     + "push failed for another reason (authentication, network, "
                     + "or a protected branch)");
         }
 
-        String remoteHead = query.run("rev-parse", remote).trim();
-        int mergeResult = exec.run("merge", remote, "--no-edit", "-m",
+        String remoteHead = git.executeWithOutput("rev-parse", remote).trim();
+        int mergeResult = git.execute("merge", remote, "--no-edit", "-m",
                 "Merge " + remote + " into " + targetBranch + " (push reconciliation)");
 
         if (mergeResult == 0) {
-            String headHash = query.run("rev-parse", "--short", "HEAD").trim();
+            String headHash = git.executeWithOutput("rev-parse", "--short", "HEAD").trim();
             log("Reconciled cleanly with " + remote + " (now at " + headHash + ")");
             return;
         }
@@ -278,7 +236,7 @@ class GitPushReconciler implements ConsoleFeatures {
         for (String file : conflicted) {
             if (hasConflictMarkers(file)) {
                 marked.add(file);
-            } else if (exec.run("add", file) != 0) {
+            } else if (git.execute("add", file) != 0) {
                 throw new RuntimeException("Failed to mark resolved file '" + file
                         + "' in " + repoPath);
             }
@@ -288,7 +246,7 @@ class GitPushReconciler implements ConsoleFeatures {
                     + repoPath + ": conflict markers are still present in " + String.join(", ", marked));
         }
 
-        String unmerged = query.run("ls-files", "--unmerged").trim();
+        String unmerged = git.executeWithOutput("ls-files", "--unmerged").trim();
         if (!unmerged.isEmpty()) {
             throw new RuntimeException("Unresolved conflicts remain after onPushConflict() "
                     + "in " + repoPath + ":\n" + unmerged);
@@ -351,7 +309,7 @@ class GitPushReconciler implements ConsoleFeatures {
      */
     private List<String> conflictedFiles() throws IOException, InterruptedException {
         List<String> files = new ArrayList<>();
-        String output = query.run("diff", "--name-only", "--diff-filter=U");
+        String output = git.executeWithOutput("diff", "--name-only", "--diff-filter=U");
         for (String line : output.split("\n")) {
             String file = line.trim();
             if (!file.isEmpty()) {

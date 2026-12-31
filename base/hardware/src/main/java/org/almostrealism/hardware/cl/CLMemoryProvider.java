@@ -35,7 +35,6 @@ import org.jocl.cl_event;
 import org.jocl.cl_mem;
 
 import java.lang.ref.Reference;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * {@link MemoryProvider} implementation for OpenCL memory management.
@@ -78,7 +77,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * @see HardwareMemoryProvider
  */
 public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
-	/** Allocations larger than this many bytes are logged when enabled; see {@link #allocate(int)}. */
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #createMemory(int, long)}. */
 	public static long largeAllocationSize = 10L * 1024 * 1024;
 
 	/** Distribution metric tracking OpenCL memory allocation sizes in bytes. */
@@ -147,12 +146,6 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	/** The size in bytes of each numeric element (4 for FP32, 8 for FP64). */
 	private final int numberSize;
 
-	/** The maximum total memory that can be allocated in bytes. */
-	private final long memoryMax;
-
-	/** The total amount of memory currently allocated in bytes. */
-	private final AtomicLong memoryUsed = new AtomicLong();
-
 	/**
 	 * Creates a new OpenCL memory provider.
 	 *
@@ -164,10 +157,10 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 */
 	public CLMemoryProvider(CLDataContext context, cl_command_queue queue,
 							int numberSize, long memoryMax, Location location) {
+		super(memoryMax);
 		this.context = context;
 		this.queue = queue;
 		this.numberSize = numberSize;
-		this.memoryMax = memoryMax;
 
 		if (location != Location.DEVICE) {
 			warn("location=" + location + " is no longer supported; allocating device memory instead");
@@ -183,14 +176,6 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	public int getNumberSize() { return numberSize; }
 
 	/**
-	 * Returns the total amount of memory currently allocated in bytes.
-	 *
-	 * @return the allocated memory in bytes
-	 */
-	@Override
-	public long getAllocatedMemory() { return memoryUsed.get(); }
-
-	/**
 	 * Returns the OpenCL data context associated with this provider.
 	 *
 	 * @return the CL data context
@@ -200,26 +185,28 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Reserves a {@link #beginAllocation()} lease before {@link #buffer(int)} creates the
-	 * backend OpenCL buffer, so a concurrent {@link #destroy()} cannot release the OpenCL
-	 * context this call depends on until the buffer has been created and either registered
-	 * via {@link #allocated(RAM)} or released again.</p>
+	 * @throws IllegalArgumentException if {@code size} is not positive
+	 * @throws ArithmeticException if the block would exceed {@link Integer#MAX_VALUE} bytes, the
+	 *                             same refusal {@link org.almostrealism.nio.NativeMemoryProvider}
+	 *                             gives for a block beyond its limit
 	 */
 	@Override
-	public CLMemory allocate(int size) {
+	protected long getAllocationSize(int size) {
+		if (size <= 0) throw new IllegalArgumentException();
+		return Math.toIntExact(super.getAllocationSize(size));
+	}
+
+	/** {@inheritDoc} */
+	@Override
+	protected CLMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		beginAllocation();
-
 		try {
-			long s = numberSize * (long) size;
-			CLMemory mem = allocated(new CLMemory(this, buffer(size), s));
-			allocationSizes.addEntry(s);
+			CLMemory mem = new CLMemory(this, buffer(bytes), bytes);
+			allocationSizes.addEntry(bytes);
 			return mem;
 		} catch (CLException e) {
-			throw new HardwareException(e, (long) size * getNumberSize());
-		} finally {
-			endAllocation();
+			throw new HardwareException(e, bytes);
 		}
 	}
 
@@ -239,8 +226,7 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 * explicitly deallocated.
 	 *
 	 * <p>Called by {@link HardwareMemoryProvider}, which has already claimed the reference
-	 * for release (preventing double frees). Releases the underlying {@code cl_mem} and
-	 * updates memory usage tracking.</p>
+	 * for release (preventing double frees) and returns the bytes once this completes.</p>
 	 *
 	 * @param ref the {@link CLMemoryRef} identifying the buffer to release
 	 */
@@ -248,7 +234,6 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	protected void deallocate(NativeRef<CLMemory> ref) {
 		try {
 			CL.clReleaseMemObject(((CLMemoryRef) ref).getMem());
-			memoryUsed.addAndGet(-ref.getSize());
 		} finally {
 			deallocationSizes.addEntry(ref.getSize());
 		}
@@ -257,23 +242,12 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	/**
 	 * Creates a device-resident OpenCL buffer.
 	 *
-	 * @param len the number of elements to allocate
+	 * @param bytes the size of the buffer in bytes
 	 * @return the created OpenCL buffer object
-	 * @throws IllegalArgumentException if length is not positive
-	 * @throws UnsupportedOperationException if the allocation size exceeds {@link Integer#MAX_VALUE} bytes
-	 * @throws HardwareException if memory maximum would be exceeded
 	 */
-	protected cl_mem buffer(int len) {
-		if (len <= 0) throw new IllegalArgumentException();
-
-		long sizeOf = (long) len * getNumberSize();
-		if (sizeOf > Integer.MAX_VALUE) {
-			throw new UnsupportedOperationException("It is not possible to allocate " + sizeOf + " bytes of memory at once");
-		}
-
-		return allocateReserved(memoryUsed, memoryMax, sizeOf, () ->
-				CL.clCreateBuffer(getContext().getClContext(),
-						CL.CL_MEM_READ_WRITE, sizeOf, null, null));
+	protected cl_mem buffer(long bytes) {
+		return CL.clCreateBuffer(getContext().getClContext(),
+				CL.CL_MEM_READ_WRITE, bytes, null, null);
 	}
 
 	/** {@inheritDoc} */

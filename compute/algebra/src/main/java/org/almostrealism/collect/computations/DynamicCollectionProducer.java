@@ -16,13 +16,18 @@
 
 package org.almostrealism.collect.computations;
 
+import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.DynamicProducerForMemoryData;
 
+import java.util.Arrays;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -79,6 +84,15 @@ import java.util.stream.Stream;
  * with the item shape {@code shape(1)} (or the variable shape {@code shape(-1, 1)}) and its
  * function returns one value per row. Declaring it as {@code shape(rows, 1)} with a variable count
  * instead asks for {@code rows} values in every item.</p>
+ *
+ * <h3>Producer Arguments</h3>
+ *
+ * <p>The producer arguments are evaluated on the host each time this producer is evaluated, and
+ * their values are handed to the function. Each is therefore the root of a computation of its own,
+ * which {@link #optimize(ProcessContext)} optimizes. The memory an argument is computed into for one
+ * evaluation belongs to that evaluation: it is released when the function has returned, unless the
+ * function's result is that memory or a view of it. A function that keeps an argument's value for
+ * later must copy it.</p>
  *
  * @see CollectionProducer
  * @see DynamicProducerForMemoryData
@@ -231,17 +245,82 @@ public class DynamicCollectionProducer extends DynamicProducerForMemoryData<Pack
 	@Override
 	protected Function<Object[], PackedCollection> getFunction() {
 		if (args != null && args.length > 0) {
-			Evaluable[] eval = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
-			return args -> {
-				PackedCollection[] inputs = Stream.of(eval)
-						.map(ev -> ev.evaluate(args))
-						.toArray(PackedCollection[]::new);
-				Function<Object[], PackedCollection> func = inputFunction.apply(inputs);
-				return func.apply(args);
-			};
+			Evaluable<PackedCollection>[] eval = Stream.of(args).map(Producer::get).toArray(Evaluable[]::new);
+			return args -> apply(eval, args);
 		}
 
 		return super.getFunction();
+	}
+
+	/**
+	 * Evaluates the producer arguments, applies the function to their values, and releases the
+	 * memory allocated for those values, unless the result is part of it.
+	 *
+	 * @param eval the evaluables of the producer arguments
+	 * @param args the arguments of the evaluation
+	 * @return the output of the function
+	 */
+	private PackedCollection apply(Evaluable<PackedCollection>[] eval, Object[] args) {
+		PackedCollection[] owned = new PackedCollection[eval.length];
+		PackedCollection[] inputs = new PackedCollection[eval.length];
+		PackedCollection result = null;
+
+		try {
+			for (int i = 0; i < eval.length; i++) {
+				// An argument that computes its value does so into memory this evaluation owns;
+				// one that only refers to an existing collection provides no destination
+				owned[i] = (PackedCollection) eval[i].createDestinationFor(args);
+				inputs[i] = (owned[i] == null ? eval[i] : eval[i].into(owned[i])).evaluate(args);
+			}
+
+			result = inputFunction.apply(inputs).apply(args);
+			return result;
+		} finally {
+			for (PackedCollection input : owned) {
+				if (input != null && (result == null || result.getRootDelegate() != input.getRootDelegate())) {
+					input.destroy();
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns this producer with each of its producer arguments optimized. An argument is evaluated
+	 * on the host rather than compiled into a kernel that reads this producer, so it is the root of
+	 * its own process tree and is optimized as one.
+	 *
+	 * @param ctx the context of the process that reads this producer, which does not reach the arguments
+	 * @return the producer with optimized arguments, or this producer when there is nothing to optimize
+	 */
+	@Override
+	public ParallelProcess<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext ctx) {
+		if (args == null || args.length == 0) return this;
+
+		Producer<?>[] optimized = Stream.of(args)
+				.map(arg -> (Producer<?>) Process.optimized((Producer) arg))
+				.toArray(Producer[]::new);
+		if (Arrays.equals(args, optimized)) return this;
+
+		return new DynamicCollectionProducer(shape, inputFunction, kernel, fixedCount, optimized);
+	}
+
+	/**
+	 * Returns a signature that depends only on the {@link #getShape() shape}, when the
+	 * {@link #isFixedCount() count is fixed} and the shape therefore describes the whole collection.
+	 * The function never becomes part of a kernel: a kernel receives the collection it returns as an
+	 * argument, evaluated on every run, so otherwise identical computations that read dynamic
+	 * producers of the same shape share one compiled kernel.
+	 *
+	 * @return the signature, or {@code null} when the count is variable or the shape has an ordering
+	 *         without a signature
+	 */
+	@Override
+	public String signature() {
+		if (!isFixedCount()) return null;
+
+		TraversalOrdering order = shape.getOrder();
+		String ordering = order == null ? "" : order.signature();
+		return ordering == null ? null : "dynamic|" + shape.toStringDetail() + "|order=" + ordering;
 	}
 
 	/**

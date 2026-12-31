@@ -389,8 +389,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			CollectionProducer mask = normalizeToProducer(args.get(0), inputShape, "blend() mask");
 			CollectionProducer alternate = normalizeToProducer(args.get(1), inputShape, "blend() alternate");
 			return layer("blend", inputShape, inputShape,
-					input -> c(input).multiply(mask)
-							.add(alternate.multiply(mask.multiply(-1.0).add(1.0))));
+					input -> lerp(alternate, input, mask));
 		};
 	}
 

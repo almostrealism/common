@@ -76,6 +76,9 @@ public final class MixdownTrace {
 	/** The routing resolution the traced program came from, or {@code null} when not available. */
 	private final MixdownRoutingResolution resolution;
 
+	/** Whether the traced layer was built with the effects on; {@code false} when not available. */
+	private final boolean effects;
+
 	/** One annotation per traced channel, in selection order. */
 	private final List<Map<String, Object>> channelAttrs;
 
@@ -86,15 +89,17 @@ public final class MixdownTrace {
 	 * @param layerName         the traced layer, or {@code null}
 	 * @param trace             the trace, or {@code null}
 	 * @param resolution        the traced resolution, or {@code null}
+	 * @param effects           whether the traced layer was built with the effects on
 	 * @param channelAttrs      the per-channel annotations
 	 */
 	private MixdownTrace(String unavailableReason, String layerName,
-						 PdslTrace trace, MixdownRoutingResolution resolution,
+						 PdslTrace trace, MixdownRoutingResolution resolution, boolean effects,
 						 List<Map<String, Object>> channelAttrs) {
 		this.unavailableReason = unavailableReason;
 		this.layerName = layerName;
 		this.trace = trace;
 		this.resolution = resolution;
+		this.effects = effects;
 		List<Map<String, Object>> attrs = new ArrayList<>();
 		for (Map<String, Object> a : channelAttrs) attrs.add(Collections.unmodifiableMap(a));
 		this.channelAttrs = Collections.unmodifiableList(attrs);
@@ -107,7 +112,7 @@ public final class MixdownTrace {
 	 * @return the unavailable trace
 	 */
 	public static MixdownTrace notAvailable(String reason) {
-		return new MixdownTrace(Objects.requireNonNull(reason), null, null, null, List.of());
+		return new MixdownTrace(Objects.requireNonNull(reason), null, null, null, false, List.of());
 	}
 
 	/**
@@ -116,14 +121,15 @@ public final class MixdownTrace {
 	 * @param layerName       the mixdown layer traced
 	 * @param trace           the recorded trace (possibly carrying a build error)
 	 * @param resolution      the resolution the traced program came from
+	 * @param effects         whether the traced layer was built with the effects on
 	 * @param channelAttrs    one annotation per channel, in selection order
 	 * @return the trace
 	 */
 	public static MixdownTrace of(String layerName, PdslTrace trace,
-								  MixdownRoutingResolution resolution,
+								  MixdownRoutingResolution resolution, boolean effects,
 								  List<Map<String, Object>> channelAttrs) {
 		return new MixdownTrace(null, Objects.requireNonNull(layerName),
-				Objects.requireNonNull(trace), Objects.requireNonNull(resolution), channelAttrs);
+				Objects.requireNonNull(trace), Objects.requireNonNull(resolution), effects, channelAttrs);
 	}
 
 	/**
@@ -164,6 +170,16 @@ public final class MixdownTrace {
 
 	/** Returns the routing resolution the traced program came from, or {@code null}. */
 	public MixdownRoutingResolution getResolution() { return resolution; }
+
+	/**
+	 * Returns whether the traced layer was built with the effects on: the
+	 * {@link org.almostrealism.studio.arrange.MixdownManager#enableEfx} setting read once for the
+	 * whole trace, so it always agrees with {@link #getLayerName()}, the traced input shape and the
+	 * channels' effects sends. {@code false} when no trace is available.
+	 *
+	 * @return true when the effects were on for the traced build
+	 */
+	public boolean isEffects() { return effects; }
 
 	/** Returns one annotation per traced channel, in selection order; empty when not available. */
 	public List<Map<String, Object>> getChannelAttrs() { return channelAttrs; }

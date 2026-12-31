@@ -19,8 +19,10 @@ package org.almostrealism.ml.t5gemma;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -109,6 +111,25 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 		} catch (IllegalStateException e) {
 			assertTrue(e.getMessage().contains("q_proj"));
 		}
+	}
+
+	/**
+	 * A checkpoint with more layers than the configuration is rejected: the asset stacks every layer
+	 * the checkpoint holds, so building it would read the surplus layer rather than leave it unread.
+	 */
+	@Test(timeout = 120000)
+	public void surplusLayerIsRejected() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		for (String key : List.copyOf(weights.keySet())) {
+			if (key.startsWith("encoder.layers.1.")) {
+				weights.put(key.replace("layers.1.", "layers.2."), weights.get(key).clone());
+			}
+		}
+
+		IllegalStateException e = Assert.assertThrows(IllegalStateException.class,
+				() -> new T5GemmaEncoder(config, new StateDictionary(weights)).block());
+		assertTrue(e.getMessage().contains("3 encoder layers"));
 	}
 
 	/**

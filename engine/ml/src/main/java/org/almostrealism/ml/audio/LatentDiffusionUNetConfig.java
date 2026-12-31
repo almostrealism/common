@@ -482,7 +482,7 @@ public final class LatentDiffusionUNetConfig {
 	 * @return the width of the residual blocks' embedding
 	 */
 	public int getBlocksTimeEmbedDim() {
-		return classEmbeddingsConcat ?2 * getTimeEmbedDim() : getTimeEmbedDim();
+		return classEmbeddingsConcat ? 2 * getTimeEmbedDim() : getTimeEmbedDim();
 	}
 
 	@Override
