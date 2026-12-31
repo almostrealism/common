@@ -34,6 +34,7 @@ import io.almostrealism.uml.Named;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.Describable;
@@ -342,7 +343,10 @@ public class ComputationScopeCompiler<T> implements
 
 	/**
 	 * Generates a unique signature for this compilation.
-	 * For {@link Process} computations, appends the distinct child count to the signature.
+	 * For {@link Process} computations, appends the distinct child count to the signature, and
+	 * which provided leaves are views of the same memory
+	 * ({@link MemoryDataArgumentMap#describeSharedMemory(Process)}), since that decides the
+	 * arguments, and the aggregate positions, of the compiled kernel.
 	 *
 	 * @return the signature string, or {@code null} if metadata has no signature
 	 */
@@ -355,8 +359,10 @@ public class ComputationScopeCompiler<T> implements
 			// TODO  This may not be enough information to distinguish between
 			// TODO  operations, as a Process that had arguments (A, A, B) and
 			// TODO  (A, B, B) would retain the same signature
-			int distinct = ((Process<?,?>) computation).countDistinctNodes();
-			return signature + "&distinct=" + distinct + ";";
+			Process<?, ?> process = (Process<?, ?>) computation;
+			int distinct = process.countDistinctNodes();
+			return signature + "&distinct=" + distinct
+					+ MemoryDataArgumentMap.describeSharedMemory(process) + ";";
 		}
 
 		return signature;

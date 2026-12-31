@@ -21,6 +21,7 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedOperation;
@@ -156,6 +157,55 @@ public class KernelBindingListenerTest extends TestSuiteBase {
 			Assert.assertTrue(afterEviction.toString(), afterEviction.contains("compiled true 2 2 12"));
 			Assert.assertTrue(afterEviction.toString(),
 					afterEviction.stream().noneMatch(e -> e.startsWith("reused")));
+		} finally {
+			AcceleratedOperation.bindingListener = previous;
+		}
+	}
+
+	/**
+	 * Builds the product of the first half of {@code first} with the second half of
+	 * {@code second}, each a {@code (4, 8)} view of a {@code (8, 8)} collection.
+	 */
+	private CollectionProducer halvesProduct(PackedCollection first, PackedCollection second) {
+		TraversalPolicy half = shape(4, 8);
+		return cp(first.range(half, 0)).multiply(cp(second.range(half, 32)));
+	}
+
+	/**
+	 * A kernel compiled for two views of one memory reads a single argument for both, so a
+	 * structurally identical computation over views of two separate memories, at the same
+	 * offsets and of the same lengths, must not reuse it: it compiles its own kernel and reads
+	 * both of its inputs, rather than colliding with the cached aggregate layout or reading one
+	 * input twice.
+	 */
+	@Test(timeout = 120000)
+	public void sharedMemoryIsPartOfTheSignature() {
+		Recorder recorder = new Recorder();
+		KernelBindingListener previous = AcceleratedOperation.bindingListener;
+		AcceleratedOperation.bindingListener = recorder;
+
+		try {
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+			double[] values = new double[64];
+			for (int i = 0; i < values.length; i++) values[i] = i < 32 ? 2.0 : 3.0;
+			PackedCollection halves = new PackedCollection(8, 8);
+			halves.set(0, values);
+			PackedCollection first = new PackedCollection(8, 8).fill(5.0);
+			PackedCollection second = new PackedCollection(8, 8).fill(7.0);
+
+			PackedCollection shared = halvesProduct(halves, halves).evaluate();
+			log("sharedEvents=" + recorder.drain());
+
+			PackedCollection separate = halvesProduct(first, second).evaluate();
+			List<String> events = recorder.drain();
+			log("separateEvents=" + events);
+
+			assertEquals(6.0, shared.toDouble(0));
+			assertEquals(6.0, shared.toDouble(31));
+			assertEquals(35.0, separate.toDouble(0));
+			assertEquals(35.0, separate.toDouble(31));
+			Assert.assertTrue(events.toString(), events.stream().noneMatch(e -> e.startsWith("reused")));
 		} finally {
 			AcceleratedOperation.bindingListener = previous;
 		}

@@ -255,6 +255,14 @@ return signature;
 
 Appends `&distinct=N;` to distinguish operations with different numbers of unique children (e.g., `add(A, A)` vs `add(A, B)`).
 
+When two provided leaves of the tree are views of the same memory, it also appends
+`&sharedMemory=` followed by the number of each leaf's memory, in depth-first child order
+(`MemoryDataArgumentMap.describeSharedMemory`). A kernel argument map resolves every view of one
+memory to a single argument, so leaves that share memory compile to a kernel with fewer
+arguments, and different aggregate positions, than leaves of the same offsets and lengths that
+view separate memories. Without it the two kernels share a signature and reusing one for the
+other is an instruction cache collision.
+
 **Class-specific extensions.** Computation types whose generated code depends on state the
 two stages above cannot see extend the Stage 1 result with that state:
 

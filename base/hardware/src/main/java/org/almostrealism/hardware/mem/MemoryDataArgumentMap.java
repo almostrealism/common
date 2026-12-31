@@ -42,13 +42,17 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.PassThroughProducer;
 import org.almostrealism.io.SystemUtils;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -760,6 +764,50 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 		mems.clear();
 		replacements.clear();
 		super.destroy();
+	}
+
+	/**
+	 * Describes which of the provided memory leaves of a process tree are views of the same
+	 * memory, for inclusion in the signature of a kernel compiled from the tree.
+	 *
+	 * <p>A map resolves every view of one {@link Memory} to a single kernel argument (see
+	 * {@link #get(Supplier)}), so how the provided leaves of a computation share memory decides
+	 * how many arguments its kernel declares and, when they are folded, the positions of the
+	 * aggregate the kernel reads. A provider's own signature describes only its offset, length
+	 * and shape, so {@code a * a} and {@code a * b} over two views of equal layout would
+	 * otherwise share a signature while compiling to different kernels.</p>
+	 *
+	 * <p>The leaves are visited depth first in child order, each node object once, and every
+	 * {@link Provider#valueOf(Supplier, Class) provided} {@link MemoryData} is numbered by the
+	 * first leaf that reached its memory. Nothing is evaluated or compiled.</p>
+	 *
+	 * @param process the root of the tree
+	 * @return an empty string when no two provided leaves share memory, otherwise
+	 *         {@code &sharedMemory=} followed by the number of each leaf's memory
+	 */
+	public static String describeSharedMemory(Process<?, ?> process) {
+		Set<Process<?, ?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Map<Memory, Integer> memories = new IdentityHashMap<>();
+		List<Integer> numbers = new ArrayList<>();
+		Deque<Process<?, ?>> pending = new ArrayDeque<>();
+		pending.push(process);
+
+		while (!pending.isEmpty()) {
+			Process<?, ?> node = pending.pop();
+			if (node == null || !visited.add(node)) continue;
+
+			MemoryData value = Provider.valueOf(node, MemoryData.class);
+			if (value != null && value.getMem() != null) {
+				numbers.add(memories.computeIfAbsent(value.getMem(), m -> memories.size()));
+			}
+
+			List<Process<?, ?>> children = new ArrayList<>(node.getChildren());
+			Collections.reverse(children);
+			children.forEach(pending::push);
+		}
+
+		if (memories.size() == numbers.size()) return "";
+		return "&sharedMemory=" + numbers.stream().map(String::valueOf).collect(Collectors.joining(","));
 	}
 
 	/**
