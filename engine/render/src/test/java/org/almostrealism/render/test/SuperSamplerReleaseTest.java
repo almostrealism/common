@@ -192,6 +192,23 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A sampler with a single sample writes that sample's color to every pixel of a batch. With
+	 * one sample the average is only a reshape of its color, which must keep the count of the batch.
+	 */
+	@Test(timeout = 60000)
+	public void singleSampleBatchWritesEveryPixel() {
+		Producer<PackedCollection>[][] samples = new Producer[][] { { batchSample(0.7) } };
+
+		int pixels = 5;
+		PackedCollection colors = RGB.bank(pixels);
+		new SuperSampler(samples).get().into(colors).evaluate(Pair.bank(pixels));
+
+		for (int i = 0; i < pixels * 3; i++) {
+			assertEquals(0.7, colors.toDouble(i), 1e-5);
+		}
+	}
+
+	/**
 	 * Creates a sample whose color at position {@code (x, y)} is {@code (x, y, x + y)}, which can
 	 * also be evaluated into a bank of colors at a bank of positions.
 	 *
