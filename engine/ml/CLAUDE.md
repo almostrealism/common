@@ -222,7 +222,7 @@ export AR_HARDWARE_MEMORY_SCALE=6   # ~16GB
 export AR_HARDWARE_MEMORY_SCALE=7   # ~32GB
 ```
 
-**If you see `HardwareException: Memory max reached`**, increase `AR_HARDWARE_MEMORY_SCALE`.
+**If you see `HardwareException: Memory Max Reached`**, increase `AR_HARDWARE_MEMORY_SCALE`.
 
 ### Test Structure
 

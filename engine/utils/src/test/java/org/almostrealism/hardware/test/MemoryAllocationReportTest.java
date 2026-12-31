@@ -83,7 +83,7 @@ public class MemoryAllocationReportTest extends TestSuiteBase {
 	/**
 	 * Blocks allocated without a recorded site are reported together, with the setting
 	 * that records sites named, and an allocation beyond the ceiling is still rejected with
-	 * the provider's own message.
+	 * the message every provider uses.
 	 */
 	@Test(timeout = 60000)
 	public void unrecordedSitesNameTheTraceSetting() {
@@ -106,7 +106,7 @@ public class MemoryAllocationReportTest extends TestSuiteBase {
 				held.add(provider.allocate(BLOCK_ELEMENTS));
 				Assert.fail("an allocation beyond the ceiling was accepted");
 			} catch (HardwareException expected) {
-				Assert.assertEquals("Memory max reached", expected.getMessage());
+				Assert.assertEquals("Memory Max Reached", expected.getMessage());
 			}
 		} finally {
 			RAM.allocationTraceFrames = frames;
