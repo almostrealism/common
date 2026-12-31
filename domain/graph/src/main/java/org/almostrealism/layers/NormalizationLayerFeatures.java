@@ -493,13 +493,13 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * double, boolean, ComputeRequirement...) norm layer} applies, as a computation: every run of
 	 * {@code size} consecutive values is divided into {@code groups} groups, each group is shifted
 	 * to zero mean and scaled to unit variance ({@code eps} added to the variance), and the
-	 * optional per-feature scale and shift are applied.
+	 * optional scale and shift are applied, per feature or per span of consecutive features.
 	 *
 	 * @param input   the values, whose total size is a multiple of {@code size}
 	 * @param size    the number of features normalized together
 	 * @param groups  the number of groups the features are divided into
-	 * @param weights the per-feature scale, {@code size} values, or null
-	 * @param biases  the per-feature shift, {@code size} values, or null
+	 * @param weights the scale, {@code size} values or one per equal span of features, or null
+	 * @param biases  the shift, {@code size} values or one per equal span of features, or null
 	 * @param eps     the value added to the variance
 	 * @return the normalized values, shaped {@code [rows, size]}
 	 */
@@ -845,12 +845,12 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		int runs = viewShape.length(0);
 		int features = viewShape.length(1);
 		int values = parameter.getShape().getTotalSize();
-		if (values == features) {
-			return repeat(runs, cp(parameter)).reshape(viewShape);
+		CollectionProducer repeated = repeat(runs, cp(parameter));
+		if (values != features) {
+			repeated = broadcast(shape(runs, values, features / values), 1, repeated);
 		}
 
-		return cp(parameter).reshape(values).repeat(runs).traverse(2)
-				.repeat(features / values).reshape(viewShape);
+		return repeated.reshape(viewShape);
 	}
 
 	/**

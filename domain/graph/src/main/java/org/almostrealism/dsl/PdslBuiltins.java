@@ -21,6 +21,7 @@ import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
+import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -1534,9 +1535,10 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * position across the other non-batch axes: the shift-only counterpart of
 	 * {@code modulate(factors, offsets, axis)}, as {@code scale(factors, axis)} is its scale-only one.
 	 *
-	 * <p>Offsets given as a tensor enter the sum as a constant. Offsets given as a branch are the
-	 * sum's second operand, so a backward pass carries their gradient into the branch, as for
-	 * {@link #callScaledDotProduct}; a branch feeds one operand.</p>
+	 * <p>The sum is the same computation for a tensor and for a branch. Offsets given as a tensor
+	 * enter it as a constant. Offsets given as a branch are its second operand, so a backward pass
+	 * carries their gradient into the branch, as for {@link #callScaledDotProduct}; a branch feeds
+	 * one operand.</p>
 	 *
 	 * @param args {@code (addend)}: a collection or a producer; or {@code (offsets, axis)}, the
 	 *             offsets a collection, a producer or a branch
@@ -1545,12 +1547,13 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * @return a factory that creates the addition for an input whose trailing axes are the
 	 *         addend's shape, or which has the axis
 	 * @see org.almostrealism.layers.LayerFeatures#addBroadcast
-	 * @see org.almostrealism.layers.LayerFeatures#modulate(TraversalPolicy, int, Producer, Producer,
-	 *      io.almostrealism.compute.ComputeRequirement...)
+	 * @see org.almostrealism.collect.CollectionFeatures#broadcast(TraversalPolicy, int, Producer)
 	 */
 	private Function<TraversalPolicy, CellularLayer> callAdd(List<Object> args, Set<Block> consumedBranchOperands) {
 		if (args.size() == 2 && args.get(1) instanceof Number) {
 			int axis = toInt(args.get(1));
+			Function<TraversalPolicy, Composition<PackedCollection>> shift = shape ->
+					(input, offsets) -> c(input).add(broadcast(shape, axis, offsets));
 			if (args.get(0) instanceof Block) {
 				Block branch = (Block) args.get(0);
 				if (!consumedBranchOperands.add(branch)) {
@@ -1558,12 +1561,15 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 				}
 				return inputShape -> {
 					PdslAxisValues.requireShape("add() offsets", branch.getOutputShape(), axis, inputShape);
-					return compose("addAlongAxis", inputShape, branch, inputShape,
-							(input, offsets) -> c(input).add(broadcast(inputShape, axis, offsets)));
+					return compose("addAlongAxis", inputShape, branch, inputShape, shift.apply(inputShape));
 				};
 			}
-			PdslAxisValues offsets = axisValues("add() offsets", args.get(0), axis);
-			return inputShape -> modulate(inputShape, axis, null, offsets.forInput(inputShape));
+			PdslAxisValues values = axisValues("add() offsets", args.get(0), axis);
+			return inputShape -> {
+				Producer<PackedCollection> offsets = values.forInput(inputShape);
+				return layer("addAlongAxis", inputShape, inputShape,
+						input -> shift.apply(inputShape).compose(input, offsets));
+			};
 		}
 
 		if (args.size() != 1) {
