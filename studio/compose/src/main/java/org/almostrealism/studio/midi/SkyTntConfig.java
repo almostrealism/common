@@ -16,6 +16,8 @@
 
 package org.almostrealism.studio.midi;
 
+import io.almostrealism.collect.TraversalPolicy;
+
 /**
  * Hyperparameter configuration for the SkyTNT midi-model.
  *
@@ -148,5 +150,17 @@ public class SkyTntConfig {
         this.netTokenHeads = netTokenHeads;
         this.netTokenHeadSize = hiddenSize / netTokenHeads;
         this.netTokenIntermediateSize = netTokenIntermediateSize;
+    }
+
+    /**
+     * The shape of the key or value caches of a transformer of this configuration with
+     * {@code layers} layers: one {@code [maxEventSeqLen, hiddenSize]} cache per layer, stacked
+     * along a leading layer axis, as {@link SkyTntMidi#buildTransformerModel} binds them.
+     *
+     * @param layers the number of layers of the transformer
+     * @return {@code [layers, maxEventSeqLen, hiddenSize]}
+     */
+    public TraversalPolicy keyValueCacheShape(int layers) {
+        return new TraversalPolicy(layers, maxEventSeqLen, hiddenSize);
     }
 }

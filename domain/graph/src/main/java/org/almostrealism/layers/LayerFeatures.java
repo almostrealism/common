@@ -18,8 +18,8 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Countable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -39,7 +39,6 @@ import org.almostrealism.model.DefaultBlock;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -68,6 +67,7 @@ import java.util.function.Supplier;
  *   <li>{@link LayerRoutingFeatures} (subtype) — accumulation, concatenation, residual,
  *       similarity, weighted-sum and other routing constructs that combine multiple sub-blocks</li>
  *   <li>{@link ActivationFeatures} (parent) — ReLU, SiLU, GELU, Softmax, Snake, etc.</li>
+ *   <li>{@link SinusoidalEncodingFeatures} — sinusoidal position tables and timestep embeddings</li>
  * </ul>
  * <p>{@code LayerFeatures} itself retains the foundational layer-construction primitives:
  * the {@code layer(...)} factories that wire forward and backward cells, shape-validation
@@ -161,16 +161,7 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures,
-		ResidualConvolutionFeatures, CouplingFlowFeatures {
-
-	/**
-	 * When {@code false} (default), composite operations (e.g., accumulation, product) are always
-	 * used. When {@code true}, simpler non-composite paths may be taken when available.
-	 */
-	boolean allowNonComposites = false;
-
-	/** When {@code true} (default), weighted-sum accumulation blocks are generated for residual paths. */
-	boolean enableWeightedSum = true;
+		ResidualConvolutionFeatures, CouplingFlowFeatures, SinusoidalEncodingFeatures {
 
 	/** Child console used for layer-level diagnostic output. */
 	Console console = CollectionFeatures.console.child();
@@ -252,25 +243,6 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								ComputeRequirement... requirements) {
 		return layer(name, inputShape, outputShape, forward, backward,
 				Collections.emptyList(), new OperationList(), requirements);
-	}
-
-	/**
-	 * Creates a pass-through layer factory that invokes {@code consumer} with each forward-pass value.
-	 *
-	 * @param consumer the consumer that receives the evaluated output for inspection
-	 * @return a function that creates a monitoring block for any input shape
-	 */
-	default Function<TraversalPolicy, Block> monitor(Consumer<PackedCollection> consumer) {
-		return layer(Cell.of((in, next) -> {
-				OperationList op = new OperationList("Monitor Layer");
-				op.add(() -> {
-					Evaluable<PackedCollection> eval = in.get();
-
-					return () -> consumer.accept(eval.evaluate());
-				});
-				op.add(next.push(in));
-				return op;
-			}), Cell.of((in, next) -> next.push(in)));
 	}
 
 	/**
@@ -410,17 +382,43 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @throws IllegalArgumentException if the operator produces an incompatible shape
 	 * @see #validateFactorShape(String, TraversalPolicy, TraversalPolicy, Factor)
 	 */
-	@Override
 	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 								Factor<PackedCollection> operator,
 								List<PackedCollection> weights,
+								Supplier<Runnable> setup,
+								ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, operator, weights, List.of(), setup, requirements);
+	}
+
+	/**
+	 * Creates a cellular layer with shape validation, as {@link #layer(String, TraversalPolicy,
+	 * TraversalPolicy, Factor, List, Supplier, ComputeRequirement...)} does, that owns the weights
+	 * which were allocated for it.
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the operator
+	 * @param operator     the differentiable forward operator
+	 * @param weights      the learnable parameter collections
+	 * @param owned        the weights, or other state only this layer uses, that the layer releases
+	 *                     when it is destroyed; the other weights belong to whoever supplied
+	 *                     them, and outlive the layer
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the constructed {@link CellularLayer}
+	 * @throws IllegalArgumentException if the operator produces an incompatible shape
+	 */
+	@Override
+	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+								Factor<PackedCollection> operator,
+								List<PackedCollection> weights, List<PackedCollection> owned,
 								Supplier<Runnable> setup,
 								ComputeRequirement... requirements) {
 		validateFactorShape(name, inputShape, outputShape, operator);
 
 		return layer(name, inputShape, outputShape, Cell.of(operator),
 				DefaultGradientPropagation.create(name, operator, weights.stream().map(this::cp)),
-				weights, setup, requirements);
+				weights, owned, setup, requirements);
 	}
 
 	/**
@@ -430,6 +428,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * <p>The backward cell is wrapped in a {@link BackPropagationCell}. Input and output tracking
 	 * is enabled according to {@link Layer#ioTracking}. If monitoring is enabled, a
 	 * {@link MonitorReceptor} is installed on the layer's output.</p>
+	 *
+	 * <p>The layer borrows its weights: they belong to whoever supplied them, typically a
+	 * checkpoint, and destroying the layer leaves them alive.</p>
 	 *
 	 * @param name         a human-readable label for the layer
 	 * @param inputShape   the expected input shape
@@ -445,8 +446,34 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								Cell<PackedCollection> forward, BackPropagation backward,
 								List<PackedCollection> weights, Supplier<Runnable> setup,
 								ComputeRequirement... requirements) {
+		return layer(name, inputShape, outputShape, forward, backward, weights, List.of(), setup, requirements);
+	}
+
+	/**
+	 * Core layer factory, as {@link #layer(String, TraversalPolicy, TraversalPolicy, Cell,
+	 * BackPropagation, List, Supplier, ComputeRequirement...)}, for a layer that owns the weights
+	 * which were allocated for it.
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the forward cell
+	 * @param forward      the forward-pass cell
+	 * @param backward     the backward-pass gradient propagation strategy
+	 * @param weights      the learnable parameter collections
+	 * @param owned        the weights, or other state only this layer uses, that the layer releases
+	 *                     when it is destroyed; the other weights belong to whoever supplied
+	 *                     them, and outlive the layer
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the fully initialised {@link CellularLayer}
+	 */
+	default CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+								Cell<PackedCollection> forward, BackPropagation backward,
+								List<PackedCollection> weights, List<PackedCollection> owned,
+								Supplier<Runnable> setup, ComputeRequirement... requirements) {
 		BackPropagationCell backwardCell = new BackPropagationCell(name, backward);
-		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape, forward, backwardCell, weights, setup);
+		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape, forward, backwardCell,
+				weights, owned, setup);
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);
@@ -955,7 +982,12 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Function<TraversalPolicy, CellularLayer> dense(int size, int nodes,
 														   boolean bias, boolean init,
 														   ComputeRequirement... requirements) {
-		return inputShape -> dense(inputShape, new PackedCollection(shape(nodes, size)), bias, init, requirements);
+		return inputShape -> {
+			PackedCollection weights = new PackedCollection(shape(nodes, size));
+			PackedCollection biases = bias ? new PackedCollection(shape(nodes)) : null;
+			return dense(inputShape, weights, biases,
+					biases == null ? List.of(weights) : List.of(weights, biases), init, requirements);
+		};
 	}
 
 	/**
@@ -1046,94 +1078,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Returns the sinusoidal position table of the Transformer and of Whisper-style audio
-	 * encoders: row {@code p} holds {@code sin(p * w_i)} in its first {@code channels / 2} entries
-	 * and {@code cos(p * w_i)} in the rest, for {@code w_i = 10000^(-i / (channels / 2 - 1))}.
-	 * It is the {@link #sinusoidalPositions(Producer, int, boolean, double, double, double) general
-	 * table} of the positions {@code 0} to {@code length - 1} with a frequency shift of one.
-	 *
-	 * @param length   the number of positions
-	 * @param channels the width of each position's embedding, even and at least four
-	 * @return the producer of the {@code [length, channels]} table
-	 * @throws IllegalArgumentException if {@code channels} is odd or smaller than four
-	 */
-	default CollectionProducer sinusoidalPositions(int length, int channels) {
-		if (channels % 2 != 0 || channels < 4) {
-			throw new IllegalArgumentException("A sinusoidal position table needs an even width of "
-					+ "at least four, not " + channels);
-		}
-
-		return sinusoidalPositions(integers(0, length), channels, false, 1.0, 1.0, 10000.0);
-	}
-
-	/**
-	 * Returns the sinusoidal embeddings of arbitrary positions, such as the timesteps of a diffusion
-	 * model. With {@code h = channels / 2} frequencies {@code w_i = exp(-ln(maxPeriod) * i / (h -
-	 * frequencyShift))}, the row of position {@code t} holds {@code sin(scale * t * w_i)} in its
-	 * first {@code h} entries and {@code cos(scale * t * w_i)} in the next {@code h}, or the cosines
-	 * first when {@code cosineFirst} is set; an odd {@code channels} leaves a final zero. Each cosine
-	 * is computed as the sine a quarter turn ahead, so the table is one element-wise expression. The
-	 * frequencies are the {@link #sinusoidalFrequencies(Producer, int, double, double) ladder} of the
-	 * table.
-	 *
-	 * @param positions      the {@code n} positions, of any shape
-	 * @param channels       the width of each position's embedding, at least two
-	 * @param cosineFirst    whether the cosines come before the sines
-	 * @param frequencyShift the shift of the denominator of the frequency spacing
-	 * @param scale          the factor applied to the arguments of the sinusoids
-	 * @param maxPeriod      the ratio of the first frequency to the one {@code h - frequencyShift}
-	 *                       places after it; below one, the frequencies rise instead of falling
-	 * @return the producer of the {@code [n, channels]} table
-	 * @throws IllegalArgumentException if {@code channels} is smaller than two, or the shift leaves
-	 *                                  a table of several frequencies with no spacing
-	 */
-	default CollectionProducer sinusoidalPositions(Producer<PackedCollection> positions, int channels,
-												   boolean cosineFirst, double frequencyShift,
-												   double scale, double maxPeriod) {
-		int half = channels / 2;
-		int width = 2 * half;
-		int count = shape(positions).getTotalSize();
-		TraversalPolicy halves = shape(count, 2, half);
-		CollectionProducer frequency = sinusoidalFrequencies(
-				gridIndex(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
-		CollectionProducer position = broadcast(shape(count, 1, width), 1,
-				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
-		CollectionProducer secondHalf = gridIndex(halves, 1).reshape(shape(count * width));
-		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
-		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))
-				.add(quarterTurns.multiply(c(Math.PI / 2)))).reshape(shape(count, width));
-		return width == channels ? table : pad(shape(count, channels), table, 0, 0);
-	}
-
-	/**
-	 * Returns the frequency ladder of a {@link #sinusoidalPositions(Producer, int, boolean, double,
-	 * double, double) sinusoidal table}: with {@code h = channels / 2}, the frequency of each index
-	 * {@code i} is {@code w_i = exp(-ln(maxPeriod) * i / (h - frequencyShift))}. A ladder of a single
-	 * frequency ({@code h = 1}) has no spacing: its frequency is one for any shift.
-	 *
-	 * @param index          the indices {@code i}, each below {@code h}
-	 * @param channels       the width of the table the ladder belongs to, at least two
-	 * @param frequencyShift the shift of the denominator of the frequency spacing
-	 * @param maxPeriod      the ratio of the first frequency to the one {@code h - frequencyShift}
-	 *                       places after it; below one, the frequencies rise instead of falling
-	 * @return the producer of the frequency of each index, in the shape of {@code index}
-	 * @throws IllegalArgumentException if {@code channels} is smaller than two, or the shift leaves
-	 *                                  a ladder of several frequencies with no spacing
-	 */
-	default CollectionProducer sinusoidalFrequencies(Producer<PackedCollection> index, int channels,
-													 double frequencyShift, double maxPeriod) {
-		int half = channels / 2;
-		if (half < 1 || (half > 1 && half == frequencyShift)) {
-			throw new IllegalArgumentException("A sinusoidal table of width " + channels
-					+ " has no frequency spacing with a shift of " + frequencyShift);
-		}
-
-		double spacing = half == 1 ? 0.0 : -Math.log(maxPeriod) / (half - frequencyShift);
-		return c(index).multiply(c(spacing)).exp();
-	}
-
-	/**
-	 * Creates a dense layer, optionally allocating a bias collection.
+	 * Creates a dense layer, optionally allocating a bias collection, which the layer owns. The
+	 * weights belong to the caller.
 	 *
 	 * @param inputShape   the expected input shape
 	 * @param weights      the weight matrix of shape {@code [nodes, size]}
@@ -1146,16 +1092,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 								PackedCollection weights,
 								boolean bias, boolean init,
 								ComputeRequirement... requirements) {
-		return dense(inputShape, weights,
-				bias ? new PackedCollection(shape(weights.getShape().length(0))) : null,
-				init, requirements);
+		PackedCollection biases = bias ? new PackedCollection(shape(weights.getShape().length(0))) : null;
+		return dense(inputShape, weights, biases,
+				biases == null ? List.of() : List.of(biases), init, requirements);
 	}
 
 	/**
-	 * Core dense layer factory with explicit weight and bias collections.
-	 *
-	 * <p>Builds a matrix-multiply operator ({@code weights @ input + bias}) and wraps it in
-	 * a {@link CellularLayer} with automatic differentiation for backpropagation.</p>
+	 * Creates a dense layer over a weight and bias that belong to the caller: destroying the
+	 * layer leaves them alive.
 	 *
 	 * @param inputShape   the expected input shape
 	 * @param weights      the weight matrix of shape {@code [nodes, size]}
@@ -1168,6 +1112,31 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default CellularLayer dense(TraversalPolicy inputShape,
 								PackedCollection weights,
 								PackedCollection biases,
+								boolean init,
+								ComputeRequirement... requirements) {
+		return dense(inputShape, weights, biases, List.of(), init, requirements);
+	}
+
+	/**
+	 * Core dense layer factory with explicit weight and bias collections.
+	 *
+	 * <p>Builds a matrix-multiply operator ({@code weights @ input + bias}) and wraps it in
+	 * a {@link CellularLayer} with automatic differentiation for backpropagation.</p>
+	 *
+	 * @param inputShape   the expected input shape
+	 * @param weights      the weight matrix of shape {@code [nodes, size]}
+	 * @param biases       the bias vector of shape {@code [nodes]}, or {@code null} for no bias
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
+	 *                     releases them when it is destroyed
+	 * @param init         when {@code true}, weights are initialised from a scaled random normal distribution
+	 * @param requirements optional compute requirements
+	 * @return the constructed dense {@link CellularLayer}
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or the size does not match the input
+	 */
+	default CellularLayer dense(TraversalPolicy inputShape,
+								PackedCollection weights,
+								PackedCollection biases,
+								List<PackedCollection> owned,
 								boolean init,
 								ComputeRequirement... requirements) {
 		Factor<PackedCollection> operator = denseOperator(inputShape, weights, biases);
@@ -1188,8 +1157,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 		return layer("dense " + size, inputShape.traverseEach(), outputShape.traverseEach(),
 				operator, biases != null ? List.of(weights, biases) : List.of(weights),
-				setup,
-				requirements);
+				owned, setup, requirements);
 	}
 
 	/**
@@ -1538,7 +1506,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 
 	/**
 	 * A {@link Cell} that also implements {@link Learning}, combining data-flow
-	 * propagation with gradient-based weight update support.
+	 * propagation with gradient-based weight update support. It is {@link Destroyable}, as the
+	 * layer that holds it destroys it.
 	 */
-	interface LearningCell extends Cell<PackedCollection>, Learning { }
+	interface LearningCell extends Cell<PackedCollection>, Learning, Destroyable { }
 }

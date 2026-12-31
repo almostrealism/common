@@ -31,6 +31,7 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.ml.midi.HeadGroupConfig;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.WeightedBlock;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -888,10 +889,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 												   int seqLen, Producer<PackedCollection> position,
 												   double epsilon) {
 		int dim = rmsAttWeight.getShape().length(0);
-		PackedCollection keyCache = new PackedCollection(shape(seqLen, dim));
-		PackedCollection valueCache = new PackedCollection(shape(seqLen, dim));
-		keyCache.clear();
-		valueCache.clear();
+		PackedCollection keyCache = keyValueCache(shape(seqLen, dim));
+		PackedCollection valueCache = keyValueCache(shape(seqLen, dim));
 		return attentionArguments(heads, kvHeads, rmsAttWeight, wk, wv, wq, wo,
 				seqLen, position, epsilon, keyCache, valueCache);
 	}
@@ -1488,13 +1487,14 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 	 * {@code [3 * heads * dimHead, dim, 1, 1]} and the output projection
 	 * {@code [dim, heads * dimHead, 1, 1]} with its bias {@code [dim]}, drawn as
 	 * {@link #convolution2d(TraversalPolicy, int, int, int, boolean, ComputeRequirement...)} draws an
-	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels), and a
+	 * untrained convolution's (normal samples scaled by the reciprocal of its input channels, drawn
+	 * by the block's {@link WeightedBlock#setup() setup}), and a
 	 * normalization scale of ones and shift of zeros for every element of one sample's map, with the
 	 * hardware epsilon.</p>
 	 *
-	 * <p>The layers of the returned block own these weights, so destroying the block destroys them.
-	 * Until the block is built nothing else holds them: if drawing them or building the layer fails,
-	 * they are destroyed before the exception propagates.</p>
+	 * <p>The returned {@link WeightedBlock} owns these weights, and the layer it holds borrows them,
+	 * so destroying the block destroys them. If drawing them or building the layer fails, they are
+	 * destroyed before the exception propagates.</p>
 	 *
 	 * @param batchSize Batch dimension
 	 * @param dim Output dimension, which must equal the input channels
@@ -1516,20 +1516,16 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 
 		TraversalPolicy inputShape = shape(batchSize, inputChannels, rows, cols);
 		int hidden = heads * dimHead;
-		PackedCollection toQkv = new PackedCollection(shape(3 * hidden, dim, 1, 1));
-		PackedCollection toOut = new PackedCollection(shape(dim, hidden, 1, 1));
-		PackedCollection toOutBias = new PackedCollection(shape(dim));
-		PackedCollection normWeight = new PackedCollection(shape(dim, rows, cols));
-		PackedCollection normBias = new PackedCollection(shape(dim, rows, cols));
 
-		try {
-			randnInit(toQkv, 1.0 / dim).get().run();
-			randnInit(toOut, 1.0 / hidden).get().run();
-			randnInit(toOutBias, 1.0 / hidden).get().run();
-			normWeight.fill(1.0);
-			normBias.clear();
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention", inputShape,
+				(attention, args) -> {
+			PackedCollection toQkv = attention.weight(shape(3 * hidden, dim, 1, 1), w -> randnInit(w, 1.0 / dim));
+			PackedCollection toOut = attention.weight(shape(dim, hidden, 1, 1), w -> randnInit(w, 1.0 / hidden));
+			PackedCollection toOutBias = attention.weight(shape(dim), b -> randnInit(b, 1.0 / hidden));
+			PackedCollection normWeight = attention.weight(shape(dim, rows, cols), w -> a(p(w.each()), c(1.0)));
+			PackedCollection normBias = attention.weight(shape(dim, rows, cols), b -> a(p(b.each()), c(0.0)));
 
-			Map<String, Object> args = new HashMap<>();
 			args.put("batch", batchSize);
 			args.put("heads", heads);
 			args.put("dim_head", dimHead);
@@ -1541,14 +1537,7 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 			args.put("norm_weight", normWeight);
 			args.put("norm_bias", normBias);
 			args.put("epsilon", Hardware.getLocalHardware().epsilon());
-
-			PdslLoader loader = new PdslLoader();
-			return loader.buildLayer(loader.parseResource(LINEAR_ATTENTION_ASSET), "linear_attention",
-					inputShape, args);
-		} catch (RuntimeException e) {
-			List.of(toQkv, toOut, toOutBias, normWeight, normBias).forEach(PackedCollection::destroy);
-			throw e;
-		}
+		});
 	}
 
 	/**

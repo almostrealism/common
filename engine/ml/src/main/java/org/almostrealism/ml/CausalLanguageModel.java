@@ -73,10 +73,9 @@ import java.util.Random;
  * such as an inference model of weights being trained, is a second instance over the same
  * {@link StateDictionary}. A {@link SlidingWindowAutoregressiveModel} generates text from it.</p>
  *
- * <p>As for any {@link Model}, {@link #destroy()} releases the layers, and the layers release the
- * weights they were built over. Instances that share a {@link StateDictionary} therefore share
- * those weights' lifetime: destroy at most one of them, after the others are no longer used, or
- * release the dictionary itself instead.</p>
+ * <p>As for any {@link Model}, {@link #destroy()} releases the layers and what they allocated. The
+ * weights are borrowed from the {@link StateDictionary}, so instances that share a dictionary can
+ * be destroyed independently, and the dictionary is released after the last of them.</p>
  *
  * @see CausalLanguageModelConfig
  * @see NextTokenDataset
@@ -364,10 +363,8 @@ public final class CausalLanguageModel extends Model implements SequenceAttentio
 		Model model = new Model(tokenShape);
 
 		for (int i = 0; i < config.layerCount; i++) {
-			PackedCollection keyCache = new PackedCollection(shape(config.seqLen, config.dim));
-			PackedCollection valueCache = new PackedCollection(shape(config.seqLen, config.dim));
-			keyCache.clear();
-			valueCache.clear();
+			PackedCollection keyCache = keyValueCache(shape(config.seqLen, config.dim));
+			PackedCollection valueCache = keyValueCache(shape(config.seqLen, config.dim));
 			keyCaches.add(keyCache);
 			valueCaches.add(valueCache);
 
