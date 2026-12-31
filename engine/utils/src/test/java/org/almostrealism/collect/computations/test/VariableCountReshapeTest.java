@@ -45,8 +45,7 @@ public class VariableCountReshapeTest extends TestSuiteBase {
 		assertTrue(reshaped instanceof ReshapeProducer);
 		assertFalse(((ReshapeProducer) reshaped).isFixedCount());
 
-		PackedCollection values = new PackedCollection(shape(ITEMS, 3));
-		for (int i = 0; i < ITEMS * 3; i++) values.setMem(i, i + 1);
+		PackedCollection values = integers(1, ITEMS * 3 + 1).evaluate().reshape(shape(ITEMS, 3));
 
 		PackedCollection destination = new PackedCollection(shape(ITEMS, 3));
 		PackedCollection result = Process.optimized(reshaped).get().into(destination).evaluate(values);
