@@ -881,13 +881,12 @@ public class PdslInterpreter {
 									   PdslEnvironment env, MixtureRouting routing,
 									   IntFunction<Object> member) {
 		TraversalPolicy inputShape = block.getOutputShape();
-		IntFunction<Block> slotBody = slot ->
-				Try.initialize(new SequentialBlock(inputShape), body -> {
-					PdslEnvironment slotEnv = new PdslEnvironment(env);
-					slotEnv.set(mixture.getName(), member.apply(slot));
-					interpretBody(mixture.getBody(), body, slotEnv);
-					body.add(routing.gate(body.getOutputShape(), slot));
-				});
+		IntFunction<Block> slotBody = slot -> {
+			PdslEnvironment slotEnv = new PdslEnvironment(env);
+			slotEnv.set(mixture.getName(), member.apply(slot));
+			return Try.initialize(bodyBlock(mixture.getBody(), inputShape, slotEnv),
+					body -> body.add(routing.gate(body.getOutputShape(), slot)));
+		};
 		Try.initialize(routing, stage ->
 				Try.<Block>initialize(stage.getSlots(), slotBody, slots -> {
 					block.add(stage);
@@ -951,10 +950,8 @@ public class PdslInterpreter {
 			Try.initialize(stage(expr, env).apply(block.getOutputShape()),
 					accumBlock -> block.accum(accumBlock));
 		} else {
-			Try.initialize(new SequentialBlock(block.getOutputShape()), subBlock -> {
-				interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env));
-				block.accum(subBlock);
-			});
+			Try.initialize(bodyBlock(accumStmt.getBody(), block.getOutputShape(), new PdslEnvironment(env)),
+					accumBlock -> block.accum(accumBlock));
 		}
 	}
 
@@ -1323,10 +1320,8 @@ public class PdslInterpreter {
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
-				Try.initialize(new SequentialBlock(new TraversalPolicy(channels, signalSize)), bankBlock -> {
-					interpretBody(stmt.getBody(), bankBlock, bankEnv);
-					block.add(bankBlock);
-				});
+				Try.initialize(bodyBlock(stmt.getBody(), new TraversalPolicy(channels, signalSize), bankEnv),
+						bankBlock -> block.add(bankBlock));
 				Console.root().features(PdslInterpreter.class)
 						.log("forEachChannel vectorized=true channels=" + channels
 								+ " signalSize=" + signalSize);
@@ -1344,11 +1339,11 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
-		Try.<Block>initialize(channels, i -> Try.initialize(new SequentialBlock(singleChannelShape), channelBlock -> {
+		Try.<Block>initialize(channels, i -> {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
-			interpretBody(stmt.getBody(), channelBlock, channelEnv);
-		}), channelBlocks -> Try.initialize(
+			return bodyBlock(stmt.getBody(), singleChannelShape, channelEnv);
+		}, channelBlocks -> Try.initialize(
 				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize), block::add));
 	}
 
@@ -1418,6 +1413,20 @@ public class PdslInterpreter {
 	// ---- Block construction helpers ----
 
 	/**
+	 * Interprets the statements of a body into a new block. If a statement fails, what the body
+	 * already built is destroyed before the failure propagates.
+	 *
+	 * @param body       the statements of the body
+	 * @param inputShape the input shape of the block
+	 * @param env        the scope the body is interpreted in, holding whatever it binds for itself
+	 * @return the block, which the caller owns
+	 */
+	private SequentialBlock bodyBlock(List<PdslNode.Statement> body, TraversalPolicy inputShape,
+									  PdslEnvironment env) {
+		return Try.initialize(new SequentialBlock(inputShape), block -> interpretBody(body, block, env));
+	}
+
+	/**
 	 * Evaluates an expression that gives a block, and returns the factory of that block for the
 	 * shape where it is placed. An expression is evaluated here, once; the factory only converts
 	 * its result with {@link #objectToBlock}. The body of an inline block is interpreted by the
@@ -1432,8 +1441,7 @@ public class PdslInterpreter {
 	private Function<TraversalPolicy, Block> stage(PdslNode.Expression expr, PdslEnvironment env) {
 		if (expr instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inline = (PdslNode.InlineBlock) expr;
-			return shape -> Try.initialize(new SequentialBlock(shape),
-					subBlock -> interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env)));
+			return shape -> bodyBlock(inline.getBody(), shape, new PdslEnvironment(env));
 		}
 
 		Object result = evaluateExpression(expr, env);
