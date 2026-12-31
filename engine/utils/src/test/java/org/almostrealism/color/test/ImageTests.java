@@ -180,6 +180,32 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures, Compilatio
 	}
 
 	/**
+	 * Tests that a {@link RealizableImage} evaluates its source over the pixel coordinates of
+	 * the image: with a source whose red and green components are the coordinate pair it is
+	 * given, pixel {@code [i][j]} reads {@code (i, height - 1 - j, 0)}.
+	 */
+	@Test(timeout = 60000)
+	public void realizableImageEvaluatesSourceOverPixelCoordinates() {
+		int width = 4;
+		int height = 3;
+		int size = width * height;
+
+		CollectionProducer source = pad(shape(size, 3), v(shape(size, 2), 0), 0, 0);
+		RGB[][] image = new RealizableImage(source, new Pair(width, height)).get().evaluate();
+
+		Assert.assertEquals(width, image.length);
+		for (int i = 0; i < width; i++) {
+			Assert.assertEquals(height, image[i].length);
+			for (int j = 0; j < height; j++) {
+				Assert.assertEquals("red of [" + i + "][" + j + "]", i, image[i][j].getRed(), 1e-9);
+				Assert.assertEquals("green of [" + i + "][" + j + "]",
+						height - 1 - j, image[i][j].getGreen(), 1e-9);
+				Assert.assertEquals("blue of [" + i + "][" + j + "]", 0.0, image[i][j].getBlue(), 1e-9);
+			}
+		}
+	}
+
+	/**
 	 * Tests that the pixel coordinates a {@link RealizableImage} evaluates its source over hold,
 	 * for column {@code i} and row {@code j} of a viewport offset by {@code (x, y)}, the pair
 	 * {@code (x + i, height - 1 - j - y)} at position {@code j * width + i}.

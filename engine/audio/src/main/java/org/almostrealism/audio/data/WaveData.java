@@ -44,6 +44,8 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -192,6 +194,12 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/** The underlying audio sample data stored as a PackedCollection. */
 	private PackedCollection collection;
+
+	/**
+	 * The spectra read by the producers {@link #spectrogram(int, boolean)} returned, which this
+	 * audio owns and releases when it is {@link #destroy() destroyed}.
+	 */
+	private final List<PackedCollection> spectra = new ArrayList<>();
 
 	/** The sample rate of this audio data in Hz. */
 	private int sampleRate;
@@ -1204,7 +1212,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 * Generates a spectrogram image from this audio data.
 	 *
 	 * <p>The spectrum is computed by {@link #fft(int, boolean)} when this method is called. Only
-	 * the image is left to the returned producer, which holds the spectrum it reads.</p>
+	 * the image is left to the returned producer. The spectrum it reads belongs to this audio and
+	 * is released by {@link #destroy()}, so the producer is evaluated before this audio is
+	 * destroyed.</p>
 	 *
 	 * @param channel the audio channel to analyze
 	 * @param pooling if true, reduces resolution for faster processing
@@ -1212,6 +1222,9 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	 */
 	public CollectionProducer spectrogram(int channel, boolean pooling) {
 		PackedCollection spectrum = fft(channel, pooling);
+		synchronized (spectra) {
+			spectra.add(spectrum);
+		}
 
 		int timeSlices = spectrum.getShape().length(0);
 		int bins = spectrum.getShape().length(1);
@@ -1229,6 +1242,11 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		Destroyable.super.destroy();
 		if (collection != null) collection.destroy();
 		collection = null;
+
+		synchronized (spectra) {
+			spectra.forEach(PackedCollection::destroy);
+			spectra.clear();
+		}
 	}
 
 	/** Forces static initialization of FFT kernels. Call once during application startup. */

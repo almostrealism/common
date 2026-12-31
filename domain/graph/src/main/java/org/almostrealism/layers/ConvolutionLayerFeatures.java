@@ -419,9 +419,14 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		}
 		PackedCollection filters = weights.reshape(filterShape);
 
-		Factor<PackedCollection> operator = input -> convTranspose1d(
-				c(input).reshape(inputShape), filters, bias, stride, padding, outputPadding);
-		TraversalPolicy outputShape = shape(operator.getResultant(zeros(inputShape)));
+		int[] strides = { stride };
+		int[] cropBefore = { padding };
+		int[] cropAfter = { padding - outputPadding };
+		Factor<PackedCollection> transpose = convTransposeOperator(inputShape, filters, bias,
+				strides, cropBefore, cropAfter);
+		Factor<PackedCollection> operator = input -> transpose.getResultant(c(input).reshape(inputShape));
+		TraversalPolicy outputShape = convTransposeOutputShape(inputShape, filterShape,
+				strides, cropBefore, cropAfter);
 
 		return layer("convTranspose1d", inputShape.traverseEach(), outputShape.traverseEach(),
 				operator, bias != null ? List.of(filters, bias) : List.of(filters),

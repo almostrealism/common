@@ -367,8 +367,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	}
 	
 	/**
-	 * Clears the ignore cache, resetting the array that tracks which triangles
-	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling).
+	 * Clears the ignore cache, releasing the flags that track which triangles
+	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling),
+	 * so that no triangle is flagged until {@link #downsample(double, double)} is called again.
 	 */
 	public void clearIgnoreCache() {
 		if (this.ignore != null) this.ignore.destroy();
@@ -746,9 +747,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * Downsamples this mesh by setting the ignore flag for some triangles.
 	 * Each triangle is given an 'l' value that is the sum of the side lengths.
 	 * If this value is below the specified threshold, it is ignored with a
-	 * with the specified probability. This can be undone by calling
-	 * clearIgnoreCache. Also note that the cache must be loaded for this to work,
-	 * so before using it you must call clearIgnoreCache.
+	 * with the specified probability. The flags are allocated on first use and
+	 * accumulate across calls; {@link #clearIgnoreCache()} releases them.
 	 * 
 	 * @param l  Threshold perimeter value.
 	 * @param p  Probability of elimination (0.0 - 1.0).
