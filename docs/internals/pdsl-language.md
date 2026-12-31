@@ -266,7 +266,8 @@ A program is a set of named definitions. Each kind has its own namespace: a `lay
 **Ownership of arguments.** What the caller passes in still belongs to the caller: destroying the
 built block or model leaves its weight arguments and its block arguments alive. A block created only
 for the program to place is passed as `PdslLoader.owned(block)`, which gives it to the block or model
-the build returns, to be destroyed with it. The result of any other factory argument
+the build returns, to be destroyed with it. A build that fails destroys every block given to it this
+way, whether or not it had reached the stage that places it. The result of any other factory argument
 (`Function<TraversalPolicy, Block>`) belongs to the build in the same way.
 
 **The shape annotation.** `layer f(...) -> [s] { }` declares the *input* shape `f` is built for

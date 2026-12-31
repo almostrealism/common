@@ -39,7 +39,7 @@ import java.util.Random;
  * Each applies its blocks to the sequential block's <em>current</em> output, so every test
  * first appends a bias-free dense layer that changes the shape, which proves the new step is
  * built over that output rather than over the sequential block's input. The attention value
- * aggregation of {@link LayerRoutingFeatures#weightedSum} is tested over a branch of the block.
+ * aggregation of {@link LayerRoutingFeatures#scaledDotProduct(Block, boolean)} is tested over a branch of the block.
  */
 public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerRoutingFeatures {
 	/** Input size of the sequential block. */
@@ -137,7 +137,7 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	}
 
 	/**
-	 * {@code weightedSum} aggregates a branched value block by the attention weights on the main
+	 * {@code scaledDotProduct} aggregates a branched value block by the attention weights on the main
 	 * path: position {@code q} of a head holds, for each feature {@code d}, the sum over the keys
 	 * {@code k} of the weight {@code [q, k]} and the value {@code [d, k]}. The values here are the
 	 * first rows of each head's weights, fewer than the positions, so a transposed result fails.
@@ -152,7 +152,7 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 
 		SequentialBlock block = new SequentialBlock(weightShape);
 		Block values = block.branch(subset(weightShape, shape(1, heads, features, size), 0, 0, 0, 0));
-		block.add(weightedSum(values, heads, features, size));
+		block.add(scaledDotProduct(values, true));
 		Assert.assertEquals(heads * size * features, block.getOutputShape().getTotalSize());
 
 		double[] weights = input.toArray();
@@ -172,7 +172,7 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	}
 
 	/**
-	 * The backward pass of {@code weightedSum} gives the input the gradient that reaches it as the
+	 * The backward pass of {@code scaledDotProduct} gives the input the gradient that reaches it as the
 	 * attention weights and the one that reaches it as the values. The values are the first rows of
 	 * each head's weights, so those rows receive both.
 	 */
@@ -187,7 +187,7 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 
 		SequentialBlock block = new SequentialBlock(weightShape);
 		Block values = block.branch(subset(weightShape, shape(1, heads, features, size), 0, 0, 0, 0));
-		block.add(weightedSum(values, heads, features, size));
+		block.add(scaledDotProduct(values, true));
 
 		Model model = new Model(weightShape);
 		model.add(block);

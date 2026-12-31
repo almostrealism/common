@@ -39,7 +39,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -215,9 +214,10 @@ public class PdslLoader {
 	 * block passed as an argument directly still belongs to the caller, and outlives the block or
 	 * model the build returns. An assembler that creates a block only for the program to place
 	 * passes this instead: like the result of any other factory argument, the block then belongs
-	 * to what the build returns, and is destroyed with it. When the build fails before reaching the
-	 * stage, the block remains the caller's; when it cannot place the block, for example because of
-	 * its shape, or fails after placing it, it destroys the block.
+	 * to what the build returns, and is destroyed with it. A build that fails destroys the block,
+	 * whether it failed before reaching the stage, could not place the block, for example because
+	 * of its shape, or failed after placing it. A build that succeeds without placing the block
+	 * leaves it the caller's.
 	 *
 	 * <p>The block is given away once: it can be placed at one position of the program, whose
 	 * input shape it must accept, so a program that places the argument a second time is refused
@@ -227,14 +227,7 @@ public class PdslLoader {
 	 * @return the value to supply for a {@code block} or {@code projection} parameter
 	 */
 	public static Function<TraversalPolicy, Block> owned(Block block) {
-		AtomicBoolean placed = new AtomicBoolean();
-		return inputShape -> {
-			if (placed.getAndSet(true)) {
-				throw new IllegalStateException("A block given to a program as an argument can be placed only once");
-			}
-
-			return block;
-		};
+		return new PdslOwnedBlock(block);
 	}
 
 	/**
@@ -290,8 +283,10 @@ public class PdslLoader {
 							BiConsumer<WeightedBlock, Map<String, Object>> bindings) {
 		return Try.initialize(new WeightedBlock(inputShape), block -> {
 			Map<String, Object> args = new HashMap<>();
-			bindings.accept(block, args);
-			block.add(buildLayer(program, layerName, inputShape, args));
+			block.add(PdslOwnedBlock.releasingUnplaced(args, () -> {
+				bindings.accept(block, args);
+				return buildLayer(program, layerName, inputShape, args);
+			}));
 		});
 	}
 

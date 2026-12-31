@@ -125,6 +125,29 @@ public class ConvolutionWeightsTest extends TestSuiteBase implements AllocationT
 	}
 
 	/**
+	 * The filters of a transposed convolution are refused where a convolution is applied, even when
+	 * its channel counts are equal and nothing in their shape shows that the axes are exchanged.
+	 */
+	@Test(timeout = 60000)
+	public void transposedFiltersAreNotAConvolution() {
+		StateDictionary dict = new StateDictionary(new HashMap<>(
+				Map.of("conv.weight", pack(1, 2, 3, 4).reshape(2, 2, 1))));
+		WeightedBlock block = new WeightedBlock(shape(1));
+		PackedCollection input = pack(1, 10).reshape(1, 2, 1);
+
+		ConvolutionWeights conv = new ConvolutionWeights(block, dict, "conv");
+		Assert.assertFalse(conv.isTransposed());
+		Assert.assertArrayEquals(new double[] {21, 43},
+				sameConvolution1d(cp(input), conv, 1).evaluate().toArray(), 1e-6);
+
+		ConvolutionWeights transposed = ConvolutionWeights.transposed(block, dict, "conv");
+		Assert.assertTrue(transposed.isTransposed());
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> sameConvolution1d(cp(input), transposed, 1));
+		block.destroy();
+	}
+
+	/**
 	 * When weight-normalised parameters do not fit together, because the magnitude does not hold
 	 * one value per channel or the bias does not match, the filters already allocated for them
 	 * belong to the block all the same, and are released with it.

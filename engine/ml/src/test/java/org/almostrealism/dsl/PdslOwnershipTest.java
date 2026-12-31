@@ -170,6 +170,41 @@ public class PdslOwnershipTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A build that fails before it reaches the stage of a block given to it with
+	 * {@link PdslLoader#owned} releases the block: when the definition does not exist, when an
+	 * argument is missing, and when the block is an entry of a record. A block supplied directly
+	 * still belongs to the caller.
+	 */
+	@Test(timeout = 60000)
+	public void failedBuildReleasesUnplacedOwnedBlocks() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(FIXTURE);
+
+		for (String name : List.of("absent_layer", "staged", "staged_record", "absent_model", "staged_model")) {
+			for (boolean owned : new boolean[] { true, false }) {
+				CellularLayer features = dense(SIZE, SIZE, false, false).apply(shape(SIZE));
+				PackedCollection featureWeight = features.getWeights().get(0);
+
+				Object argument = owned ? PdslLoader.owned(features) : features;
+				Map<String, Object> args = new HashMap<>();
+				args.put(name.equals("staged_record") ? "other" : "features",
+						name.equals("staged_record") ? Map.of("features", argument) : argument);
+
+				Assert.assertThrows(name, PdslParseException.class, () -> {
+					if (name.endsWith("_model")) {
+						loader.buildModel(program, name, shape(SIZE), args);
+					} else {
+						loader.buildLayer(program, name, shape(SIZE), args);
+					}
+				});
+
+				Assert.assertEquals(name + " owned=" + owned, owned, featureWeight.isDestroyed());
+				if (!owned) features.destroy();
+			}
+		}
+	}
+
+	/**
 	 * A weight created through the block {@link PdslLoader#buildLayer(PdslNode.Program, String,
 	 * TraversalPolicy, java.util.function.BiConsumer)} hands to its bindings belongs to the block
 	 * returned: it is alive while the block is, and released when the block is destroyed.

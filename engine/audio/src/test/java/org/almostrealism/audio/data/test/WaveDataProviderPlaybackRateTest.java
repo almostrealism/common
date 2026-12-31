@@ -76,6 +76,36 @@ public class WaveDataProviderPlaybackRateTest extends TestSuiteBase implements A
 	}
 
 	/**
+	 * Positions stay exact late in a long clip, one of more than 230 seconds: doubling the rate
+	 * reads whole source frames, and halving it reads whole frames and the midpoints between them,
+	 * which are within half a frame of their position where single precision cannot hold them.
+	 */
+	@Test(timeout = 240000)
+	public void longClipReadsExactPositions() {
+		int frames = 240 * OutputLine.sampleRate;
+		PackedCollection ramp = integers(0, frames).evaluate();
+		WaveDataProvider provider =
+				new SupplierWaveDataProvider("playback-rate-long", () -> ramp, OutputLine.sampleRate);
+
+		for (double rate : new double[] {2.0, 0.5}) {
+			PackedCollection result = provider.getChannelData(0, rate);
+			Assert.assertEquals((int) (frames / rate), result.getMemLength());
+
+			int last = (int) ((frames - 2) / rate);
+			double[] tail = result.toArray(last - 5000, 5000);
+			for (int i = 0; i < tail.length; i++) {
+				int frame = last - 5000 + i;
+				Assert.assertEquals("frame " + frame + " at rate " + rate, frame * rate, tail[i],
+						rate < 1.0 ? 0.5 : 0.0);
+			}
+
+			result.destroy();
+		}
+
+		ramp.destroy();
+	}
+
+	/**
 	 * Once the resampling operation is compiled, a call allocates only the audio it returns: the
 	 * playback rate it passes to the operation is released, and no timeline is read.
 	 */

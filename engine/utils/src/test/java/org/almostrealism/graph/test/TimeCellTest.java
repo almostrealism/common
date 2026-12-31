@@ -21,6 +21,7 @@ import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.CellAdapter;
 import org.almostrealism.graph.PassThroughCell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.TimeCell;
@@ -29,6 +30,8 @@ import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
 
 /**
  * Tests for TimeCell temporal operations.
@@ -54,6 +57,33 @@ public class TimeCellTest extends TestSuiteBase {
 		chain.setReceptor(last);
 		Assert.assertSame(last, relay.getReceptor());
 		Assert.assertSame(last, chain.getReceptor());
+		time.destroy();
+	}
+
+	/**
+	 * A time cell and a pass-through cell without a receptor push nothing, and a meter set on
+	 * either observes what the receptor is given: the frame of a time cell, whatever is pushed to
+	 * it, and the input of a pass-through cell.
+	 */
+	@Test(timeout = 30000)
+	public void pushesToMeterAndReceptor() {
+		TimeCell time = new TimeCell();
+		time.setFrame(7.0);
+
+		for (CellAdapter<PackedCollection> cell : List.of(time, new PassThroughCell<PackedCollection>())) {
+			cell.push(c(3.0)).get().run();
+
+			PackedCollection metered = new PackedCollection(1);
+			PackedCollection received = new PackedCollection(1);
+			cell.setMeter(in -> a(cp(metered), in));
+			cell.setReceptor(in -> a(cp(received), in));
+			cell.push(c(3.0)).get().run();
+
+			double expected = cell == time ? 7.0 : 3.0;
+			Assert.assertEquals(cell + " meter", expected, metered.toDouble(0), 0.0);
+			Assert.assertEquals(cell + " receptor", expected, received.toDouble(0), 0.0);
+		}
+
 		time.destroy();
 	}
 

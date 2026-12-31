@@ -19,7 +19,6 @@ package org.almostrealism.audio.data;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
-import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.PassThroughProducer;
 import org.almostrealism.hardware.ctx.ContextSpecific;
@@ -51,8 +50,9 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 
 	/**
 	 * Compiled interpolation evaluable for resampling audio at non-native playback rates. Its
-	 * arguments are the source audio and the playback rate; the time of each output frame is
-	 * computed from the frame's index, so no timeline has to be held in memory.
+	 * arguments are the source audio and the playback rate. Positions are counted in frames, so an
+	 * output frame's position is its own index: no timeline has to be held in memory, and nothing
+	 * is lost by converting an index to seconds and back.
 	 */
 	private static final ContextSpecific<Evaluable<PackedCollection>> interpolate;
 
@@ -61,9 +61,8 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 		interpolate = new DefaultContextSpecific<>(() ->
 				Ops.o().interpolate(
 						new PassThroughProducer<>(Ops.o().shape(1), 0),
-						Ops.o().integers().multiply(1.0 / OutputLine.sampleRate),
-						new PassThroughProducer<>(Ops.o().shape(1), 1),
-						OutputLine.sampleRate).get());
+						Ops.o().integers(),
+						new PassThroughProducer<>(Ops.o().shape(1), 1)).get());
 	}
 
 	/**

@@ -165,6 +165,12 @@ public class ConvolutionWeights implements LayerFeatures {
 	/** Returns the bias, shaped {@code [outputChannels]}, or null. */
 	public PackedCollection getBias() { return bias; }
 
+	/**
+	 * Returns whether these are the parameters of a {@link #transposed} convolution, whose filters
+	 * count the input channels on their leading axis.
+	 */
+	public boolean isTransposed() { return outputAxis == 1; }
+
 	/** Returns the number of output channels. */
 	public int getOutputChannels() { return weight.getShape().length(outputAxis); }
 

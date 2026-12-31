@@ -297,12 +297,14 @@ public class PdslInterpreter {
 	 */
 	public Block buildLayer(String name, TraversalPolicy inputShape,
 							Map<String, Object> args, ComputeRequirement... requirements) {
-		PdslNode.LayerDef def = layerDefs.get(name);
-		if (def == null) {
-			throw new PdslParseException("Layer '" + name + "' not found");
-		}
-		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
-		return buildLayer(def, inputShape, args, programScope(args, requirements));
+		return PdslOwnedBlock.releasingUnplaced(args, () -> {
+			PdslNode.LayerDef def = layerDefs.get(name);
+			if (def == null) {
+				throw new PdslParseException("Layer '" + name + "' not found");
+			}
+			if (trace != null) trace.recordInterpreted(definitionRecords(), args);
+			return buildLayer(def, inputShape, args, programScope(args, requirements));
+		});
 	}
 
 	/**
@@ -429,11 +431,8 @@ public class PdslInterpreter {
 	 */
 	public Model buildModel(String name, TraversalPolicy inputShape,
 							Map<String, Object> args, ComputeRequirement... requirements) {
-		PdslNode.ModelDef def = modelDefs.get(name);
-		if (def == null) {
-			throw new PdslParseException("Model '" + name + "' not found");
-		}
-		return Try.initialize(new Model(inputShape), model -> {
+		return PdslOwnedBlock.releasingUnplaced(args, () -> Try.initialize(new Model(inputShape), model -> {
+			PdslNode.ModelDef def = requireModel(name);
 			PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
@@ -444,7 +443,22 @@ public class PdslInterpreter {
 			}
 			if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 			interpretModelBody(def.getBody(), model, env);
-		});
+		}));
+	}
+
+	/**
+	 * Returns the definition of the model {@code name}.
+	 *
+	 * @param name the model name as defined in the PDSL source
+	 * @return the definition
+	 * @throws PdslParseException if the program defines no such model
+	 */
+	private PdslNode.ModelDef requireModel(String name) {
+		PdslNode.ModelDef def = modelDefs.get(name);
+		if (def == null) {
+			throw new PdslParseException("Model '" + name + "' not found");
+		}
+		return def;
 	}
 
 	/**
@@ -463,25 +477,22 @@ public class PdslInterpreter {
 	 */
 	public Model buildModel(String name, TraversalPolicy inputShape, WeightGroup stateDict,
 							Map<String, Object> extraArgs, ComputeRequirement... requirements) {
-		PdslNode.ModelDef def = modelDefs.get(name);
-		if (def == null) {
-			throw new PdslParseException("Model '" + name + "' not found");
-		}
-
-		Map<String, Object> args = new HashMap<>(extraArgs);
-		boolean bound = false;
-		for (PdslNode.Parameter param : def.getParameters()) {
-			if ("checkpoint".equals(param.getTypeName())) {
-				args.put(param.getName(), stateDict);
-				bound = true;
+		return PdslOwnedBlock.releasingUnplaced(extraArgs, () -> {
+			Map<String, Object> args = new HashMap<>(extraArgs);
+			boolean bound = false;
+			for (PdslNode.Parameter param : requireModel(name).getParameters()) {
+				if ("checkpoint".equals(param.getTypeName())) {
+					args.put(param.getName(), stateDict);
+					bound = true;
+				}
 			}
-		}
-		if (!bound) {
-			throw new PdslParseException("Model '" + name
-					+ "' declares no checkpoint parameter to bind the weights to");
-		}
+			if (!bound) {
+				throw new PdslParseException("Model '" + name
+						+ "' declares no checkpoint parameter to bind the weights to");
+			}
 
-		return buildModel(name, inputShape, args, requirements);
+			return buildModel(name, inputShape, args, requirements);
+		});
 	}
 
 	/**

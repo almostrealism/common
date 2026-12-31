@@ -1130,13 +1130,13 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 *                               operand's last two axes before the product
 	 * @param consumedBranchOperands the branches already consumed as an operand in this build; a
 	 *                               branch operand is added to it, and reuse of one is rejected
-	 * @return a factory that creates the batched-product layer for a 4-D input shape
+	 * @return a factory that creates the batched-product layer for a 4-D input shape, and throws a
+	 *         {@link PdslParseException} for an input the operand does not fit
 	 * @throws PdslParseException if the operand is a branch already consumed by another product
-	 * @see org.almostrealism.algebra.MatrixFeatures#scaledDotProduct
-	 * @see org.almostrealism.layers.LayerRoutingFeatures#compose(String, TraversalPolicy, Block,
-	 *      TraversalPolicy, io.almostrealism.relation.Composition, io.almostrealism.compute.ComputeRequirement...)
+	 * @see org.almostrealism.layers.LayerRoutingFeatures#scaledDotProduct(Block, boolean)
+	 * @see org.almostrealism.layers.LayerRoutingFeatures#scaledDotProduct(CollectionProducer, boolean)
 	 */
-	private Function<TraversalPolicy, Block> callScaledDotProduct(
+	private Function<TraversalPolicy, CellularLayer> callScaledDotProduct(
 			List<Object> args, Set<Block> consumedBranchOperands) {
 		if (args.size() != 2) {
 			throw new PdslParseException(
@@ -1154,60 +1154,12 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 						+ " by another product; a branch feeds one product, so split a separate branch"
 						+ " for each product that reads it");
 			}
-			return scaledDotProductLayer(branch.getOutputShape(), transpose, (inputShape, outputShape) ->
-					compose("scaledDotProduct", inputShape, branch, outputShape,
-							(input, other) -> scaledDotProduct(
-									c(input), c(other), transpose)));
+			return reportingAs("scaled_dot_product()", scaledDotProduct(branch, transpose));
 		}
 
 		CollectionProducer other =
 				normalizeToProducer(args.get(0), null, "scaled_dot_product() other");
-		return scaledDotProductLayer(shape(other), transpose, (inputShape, outputShape) ->
-				layer("scaledDotProduct", inputShape, outputShape,
-						input -> scaledDotProduct(c(input), other, transpose)));
-	}
-
-	/**
-	 * Builds the factory of a {@code scaled_dot_product} stage once its operand's shape is known,
-	 * checking the operand and the stage's input shape against each other before the product layer
-	 * is created.
-	 *
-	 * @param otherShape the operand's shape, {@code [batch, heads, seq, dim]}
-	 * @param transpose  true for a {@code Q Kᵀ} product, false for an {@code A V} product
-	 * @param product    creates the product layer for the checked input shape and its output shape
-	 * @return a factory that creates the product layer for a compatible 4-D input shape
-	 * @throws PdslParseException if the operand, or later the input shape, is not 4-D, or the two
-	 *                            disagree on the batch, head or contracted axis
-	 */
-	private Function<TraversalPolicy, Block> scaledDotProductLayer(
-			TraversalPolicy otherShape, boolean transpose,
-			BiFunction<TraversalPolicy, TraversalPolicy, Block> product) {
-		if (otherShape.getDimensions() != 4) {
-			throw new PdslParseException(
-					"scaled_dot_product() other must be [batch, heads, seq, dim], got " + otherShape);
-		}
-		int cols = transpose ? otherShape.length(2) : otherShape.length(3);
-		// The input's last axis is the extent contracted against other: dim for a Q Kᵀ product
-		// (transpose true) and keys for an A V product (transpose false).
-		String expectedInput = transpose
-				? "[batch, heads, queries, dim]"
-				: "[batch, heads, queries, keys]";
-		return inputShape -> {
-			if (inputShape.getDimensions() != 4) {
-				throw new PdslParseException("scaled_dot_product() expects a " + expectedInput
-						+ " input shape, got " + inputShape);
-			}
-			// Batch/head axes and the contracted axis must agree rather than being reinterpreted.
-			int contracted = transpose ? otherShape.length(3) : otherShape.length(2);
-			if (inputShape.length(0) != otherShape.length(0)
-					|| inputShape.length(1) != otherShape.length(1)
-					|| inputShape.length(3) != contracted) {
-				throw new PdslParseException("scaled_dot_product() input " + inputShape
-						+ " is incompatible with other " + otherShape + " for transpose=" + transpose);
-			}
-			return product.apply(inputShape, shape(inputShape.length(0), inputShape.length(1),
-					inputShape.length(2), cols));
-		};
+		return reportingAs("scaled_dot_product()", scaledDotProduct(other, transpose));
 	}
 
 	/**
@@ -1503,13 +1455,25 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			throw new PdslParseException("add() expects one tensor, got " + args.size() + " arguments");
 		}
 
-		Function<TraversalPolicy, CellularLayer> factory =
-				addBroadcast(normalizeToProducer(args.get(0), null, "add() tensor"));
+		return reportingAs("add()", addBroadcast(normalizeToProducer(args.get(0), null, "add() tensor")));
+	}
+
+	/**
+	 * Returns {@code factory}, reporting a shape or argument it rejects as an error of the program
+	 * that names the built-in it was called through.
+	 *
+	 * @param operation the built-in as it is written in a program, such as {@code "add()"}
+	 * @param factory   the layer factory the built-in delegates to
+	 * @return a factory that throws a {@link PdslParseException} where {@code factory} throws an
+	 *         {@link IllegalArgumentException}
+	 */
+	private Function<TraversalPolicy, CellularLayer> reportingAs(
+			String operation, Function<TraversalPolicy, CellularLayer> factory) {
 		return inputShape -> {
 			try {
 				return factory.apply(inputShape);
 			} catch (IllegalArgumentException e) {
-				throw new PdslParseException("add() " + e.getMessage());
+				throw new PdslParseException(operation + " " + e.getMessage(), e);
 			}
 		};
 	}

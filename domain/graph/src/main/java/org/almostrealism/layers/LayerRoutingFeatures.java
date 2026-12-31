@@ -51,7 +51,7 @@ import java.util.function.Supplier;
  *   <li><strong>Simple layers</strong> ({@link LayerFeatures}): dense, rmsnorm, softmax, activation —
  *       apply a transformation to one input and produce one output</li>
  *   <li><strong>Routing layers</strong> ({@link LayerRoutingFeatures}): accum, concat, product,
- *       residual, similarity, weightedSum — combine or route outputs of multiple sub-blocks</li>
+ *       residual, similarity, scaledDotProduct — combine or route outputs of multiple sub-blocks</li>
  * </ul>
  *
  * <h2>Typical Usage</h2>
@@ -593,32 +593,66 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Creates a weighted-sum (attention value aggregation) layer factory that multiplies
-	 * attention weights against a value block and sums over the key/value positions. This is
-	 * {@link #scaledDotProduct(CollectionProducer, CollectionProducer, boolean) scaledDotProduct}
-	 * of the weights and the transposed values, read from the value block by {@link #compose}.
+	 * Creates a layer factory for the batched matrix product of the layer's input and the output
+	 * of another block, {@link #scaledDotProduct(CollectionProducer, CollectionProducer, boolean)
+	 * scaledDotProduct} read from the block by {@link #compose}, so a backward pass reaches both.
+	 * This is each of the products attention is built from: the scores {@code Q Kᵀ} of queries and
+	 * keys, and the aggregation of values by the attention weights.
 	 *
-	 * <p>The value block must produce a 4-D output of shape {@code (batch, heads, dimHead, size)}.
-	 * The resulting layer output has shape {@code (batch, heads, size, dimHead)}.</p>
-	 *
-	 * @param v       the value block whose output is aggregated by the attention weights
-	 * @param heads   the number of attention heads
-	 * @param dimHead the per-head feature dimension
-	 * @param size    the sequence length (number of key/value positions)
-	 * @return a function that creates the weighted-sum {@link CellularLayer} for any attention-weight input shape
+	 * @param other     the block whose output, {@code (batch, heads, rows, cols)}, is the second operand
+	 * @param transpose whether the operand's last two axes are transposed before the product
+	 * @return a function that creates the product {@link CellularLayer} for any input shape that
+	 *         {@link #scaledDotProductShape} accepts
 	 */
-	default Function<TraversalPolicy, CellularLayer> weightedSum(
-			Block v, int heads, int dimHead, int size) {
-		if (v.getOutputShape().getDimensions() != 4 ||
-				v.getOutputShape().length(1) != heads ||
-				v.getOutputShape().length(2) != dimHead ||
-				v.getOutputShape().length(3) != size) {
-			throw new IllegalArgumentException();
+	default Function<TraversalPolicy, CellularLayer> scaledDotProduct(Block other, boolean transpose) {
+		return inputShape -> compose("scaledDotProduct", inputShape, other,
+				scaledDotProductShape(inputShape, other.getOutputShape(), transpose),
+				(a, b) -> scaledDotProduct(c(a), c(b), transpose));
+	}
+
+	/**
+	 * Creates a layer factory for the batched matrix product of the layer's input and a tensor, as
+	 * {@link #scaledDotProduct(Block, boolean)} does for the output of a block. The tensor enters
+	 * the product as a constant: a backward pass gives it no gradient.
+	 *
+	 * @param other     the second operand, {@code (batch, heads, rows, cols)}
+	 * @param transpose whether the operand's last two axes are transposed before the product
+	 * @return a function that creates the product {@link CellularLayer} for any input shape that
+	 *         {@link #scaledDotProductShape} accepts
+	 */
+	default Function<TraversalPolicy, CellularLayer> scaledDotProduct(CollectionProducer other, boolean transpose) {
+		return inputShape -> layer("scaledDotProduct", inputShape,
+				scaledDotProductShape(inputShape, shape(other), transpose),
+				input -> scaledDotProduct(c(input), other, transpose));
+	}
+
+	/**
+	 * Returns the shape of the batched matrix product of two 4-D operands, checking that they agree
+	 * on the batch, head and contracted axes rather than reinterpreting one to fit the other.
+	 *
+	 * @param inputShape the first operand's shape, {@code (batch, heads, queries, contracted)}
+	 * @param otherShape the second operand's shape, {@code (batch, heads, contracted, cols)}, or
+	 *                   {@code (batch, heads, cols, contracted)} when it is transposed
+	 * @param transpose  whether the second operand's last two axes are transposed before the product
+	 * @return the product's shape, {@code (batch, heads, queries, cols)}
+	 * @throws IllegalArgumentException if either operand is not 4-D, or the two disagree
+	 */
+	default TraversalPolicy scaledDotProductShape(TraversalPolicy inputShape,
+												  TraversalPolicy otherShape, boolean transpose) {
+		if (inputShape.getDimensions() != 4 || otherShape.getDimensions() != 4) {
+			throw new IllegalArgumentException("operands must be [batch, heads, rows, cols], got "
+					+ inputShape + " and " + otherShape);
 		}
 
-		int batchSize = v.getOutputShape().length(0);
+		int contracted = transpose ? 3 : 2;
+		if (inputShape.length(0) != otherShape.length(0)
+				|| inputShape.length(1) != otherShape.length(1)
+				|| inputShape.length(3) != otherShape.length(contracted)) {
+			throw new IllegalArgumentException("input " + inputShape
+					+ " is incompatible with other " + otherShape + " for transpose=" + transpose);
+		}
 
-		return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
-				(a, b) -> scaledDotProduct(c(a), c(b), true));
+		return shape(inputShape.length(0), inputShape.length(1),
+				inputShape.length(2), otherShape.length(transpose ? 2 : 3));
 	}
 }
