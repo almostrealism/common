@@ -150,6 +150,23 @@ public class CosineSimilarityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The traversal axis the inputs arrive with does not change the computation: the same
+	 * rows compared at axis 1 have one {@link Signature}, so they share a compiled kernel.
+	 */
+	@Test(timeout = 60000)
+	public void inputTraversalDoesNotChangeTheSignature() {
+		PackedCollection a = pack(1.0, 0.0, 0.0, 2.0, 0.0, 0.0).reshape(3, 2);
+		PackedCollection b = pack(1.0, 1.0, 0.0, -3.0, 1.0, 1.0).reshape(3, 2);
+		String expected = Signature.of(cosineSimilarity(1, cp(a), cp(b)));
+
+		Assert.assertNotNull(expected);
+		Assert.assertEquals(expected, Signature.of(cosineSimilarity(1, cp(a).each(), cp(b).each())));
+		Assert.assertEquals(expected,
+				Signature.of(cosineSimilarity(1, cp(a).traverse(1), cp(b).traverse(1))));
+		Assert.assertNotEquals(expected, Signature.of(cosineSimilarity(0, cp(a), cp(b))));
+	}
+
+	/**
 	 * Computes the expected cosine similarity over all elements of both collections.
 	 *
 	 * @param a the first collection

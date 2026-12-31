@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -206,9 +207,45 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 *
 	 * @param library the audio library containing the sample
 	 * @param key     the path of the audio file
+	 * @throws IllegalStateException if the file cannot be analysed, which is not the same
+	 *                               as a file that has no similar sounds (see
+	 *                               {@link AudioLibrary#getDetailsForFile(String, boolean)})
 	 */
 	public WaveDetailsNode(AudioLibrary library, String key) {
-		this(library, library.getDetailsForFileAwait(key, false), key, DEFAULT_CHILD_LIMIT, Collections.emptySet());
+		this(library, key, file -> true);
+	}
+
+	/**
+	 * Creates a node for the audio file at the given path, as
+	 * {@link #WaveDetailsNode(AudioLibrary, String)} does, that lists as children only
+	 * the files it is given leave to, as does every node below it.
+	 *
+	 * @param library  the audio library containing the sample
+	 * @param key      the path of the audio file
+	 * @param listable which of the library's files may be listed as children
+	 * @throws IllegalStateException if the file cannot be analysed
+	 */
+	public WaveDetailsNode(AudioLibrary library, String key, Predicate<File> listable) {
+		this(library, analysed(library, key), key, DEFAULT_CHILD_LIMIT, Collections.emptySet(), listable);
+	}
+
+	/**
+	 * Waits for the details of the file at a path, computed at high priority and not
+	 * persisted, through {@link AudioLibrary#getDetailsForFile(String, boolean)}, which
+	 * reports a file that cannot be analysed as a failure rather than as no details.
+	 *
+	 * @param library the audio library
+	 * @param key     the path of the audio file
+	 * @return the details, never {@code null}
+	 * @throws IllegalStateException if the file cannot be analysed
+	 */
+	private static WaveDetails analysed(AudioLibrary library, String key) {
+		try {
+			return library.getDetailsForFile(key, true).join();
+		} catch (CompletionException e) {
+			if (e.getCause() instanceof RuntimeException failure) throw failure;
+			throw e;
+		}
 	}
 
 	/**
@@ -412,6 +449,8 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 *       this node and all siblings</li>
 	 * </ol>
 	 * <p>
+	 * A node's own file is never one of its children.
+	 * <p>
 	 * This method can be called multiple times to update the children based on
 	 * changes to the library's similarity data.
 	 */
@@ -459,7 +498,10 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	private List<WaveDetailsNode> selectChildren(Map<String, Double> similarities, PathResolver paths) {
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
-		if (resourcePath != null) listedSounds.add(ListedSound.of(contentIdentifier, resourcePath, 1.0));
+		if (resourcePath != null) {
+			listedPaths.add(resourcePath);
+			listedSounds.add(ListedSound.of(contentIdentifier, resourcePath, 1.0));
+		}
 
 		List<WaveDetailsNode> nodes = new ArrayList<>();
 		for (WaveDetailsStore.NeighborResult entry : SimilaritySearch.mostSimilarFirst(similarities)) {
@@ -510,8 +552,8 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * <p>An identifier the index cannot resolve (the index is absent, or was
 	 * built before the file appeared) triggers one re-index of the tree per
 	 * resolver, after which misses are final: the item has no file in the
-	 * library, and is skipped. An identifier whose copies the node may not list
-	 * ({@link #listable}) is skipped the same way.</p>
+	 * library, and is skipped. An identifier the index does resolve, but only to copies
+	 * the node may not list ({@link #listable}), is skipped without a re-index.</p>
 	 */
 	private final class PathResolver {
 		/** Whether this resolver has already re-indexed the tree. */
@@ -527,7 +569,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		String pathFor(String identifier) {
 			File file = library.indexedFileFor(identifier, listable);
 
-			if (file == null && !reindexed) {
+			if (file == null && !reindexed && library.indexedFileFor(identifier) == null) {
 				reindexed = true;
 				library.indexFiles();
 				file = library.indexedFileFor(identifier, listable);
@@ -672,5 +714,18 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	@Override
 	public Collection<WaveDetailsNode> getChildren() {
 		return children == null ? Collections.emptyList() : children;
+	}
+
+	/**
+	 * Returns the paths of the files this node lists as most like its own, most similar
+	 * first: the {@link #getResourcePath() paths} of its children, which are
+	 * {@link #prepareChildren() prepared} first if they have not been. For a caller that
+	 * needs only the first column of similar sounds rather than the nodes below it.
+	 *
+	 * @return the paths of the children, most similar first
+	 */
+	public List<String> getChildPaths() {
+		prepareChildren();
+		return getChildren().stream().map(WaveDetailsNode::getResourcePath).toList();
 	}
 }

@@ -149,8 +149,10 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase implements Allocati
 		int runs = 10;
 		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
 		WaveDetails query = item("query", frames, bins, 11, 1.0);
-		List<WaveDetails> targets = List.of(query,
-				item("t1", frames, bins, 12, 1.0), item("t2", frames, bins, 13, 1.0));
+		List<WaveDetails> targets = new ArrayList<>(List.of(query));
+		while (targets.size() < WaveDetailsFactory.SIMILARITY_BATCH_SIZE) {
+			targets.add(item("t" + targets.size(), frames, bins, 11 + targets.size(), 1.0));
+		}
 
 		// The first run compiles the kernel, so what that keeps is part of the baseline
 		double[] first = factory.batchSimilarity(query, targets);

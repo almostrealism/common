@@ -16,6 +16,11 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Isolated;
+import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.ParallelProcessContext;
+import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -415,5 +420,82 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}
+	}
+
+	/**
+	 * Returns whether optimizing the given graph computes a concatenation in a kernel of its own.
+	 *
+	 * @param graph the graph to optimize
+	 * @return {@code true} if an isolated process of the optimized graph is a concatenation
+	 */
+	private static boolean isolatesConcatenation(CollectionProducer graph) {
+		return Process.asProcess(graph).optimize().all()
+				.filter(p -> p instanceof Isolated)
+				.flatMap(p -> p.getChildren().stream())
+				.anyMatch(CollectionConcatenateComputation.class::isInstance);
+	}
+
+	/**
+	 * The cosine of each row of a concatenation of {@link #INPUTS} inputs with a row of another
+	 * collection reads the concatenation in three reductions over 32 columns. The concatenation is
+	 * computed by a kernel of its own instead of being embedded once per column, and the values
+	 * are exactly those for a collection that already holds the joined rows.
+	 */
+	@Test(timeout = 120000)
+	public void reductionsReadTheConcatenationFromItsOwnKernel() {
+		TraversalPolicy item = shape(48, 32);
+		List<PackedCollection> inputs = new ArrayList<>();
+		for (int e = 0; e < INPUTS; e++) inputs.add(new PackedCollection(item).randnFill());
+
+		PackedCollection other = new PackedCollection(shape(INPUTS * 48, 32)).randnFill();
+		Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+		PackedCollection joined = concat(0, producers).evaluate();
+
+		CollectionProducer cosines = cosineSimilarity(1, cp(other), concat(0, producers));
+		Assert.assertTrue(isolatesConcatenation(cosines));
+		Assert.assertArrayEquals(cosineSimilarity(1, cp(other), cp(joined)).evaluate().toArray(),
+				cosines.evaluate().toArray(), 1e-6);
+	}
+
+	/**
+	 * A concatenation is not an isolation target where a kernel of its own would not pay for
+	 * itself: in an element-wise product, which embeds it only twice, in a reduction when it has
+	 * too few inputs for its conditionals to matter, and in the product of a vector with a few
+	 * rows gathered from it, which reads less than the whole concatenation.
+	 */
+	@Test(timeout = 120000)
+	public void concatenationReadLittleIsNotAnIsolationTarget() {
+		int count = 100;
+		TraversalPolicy item = shape(16, 32);
+		Producer[] producers = new Producer[count];
+		for (int e = 0; e < count; e++) producers[e] = cp(new PackedCollection(item).randnFill());
+		CollectionProducer all = concat(0, producers);
+		CollectionProducer two = concat(0, producers[0], producers[1]);
+
+		PackedCollection other = new PackedCollection(shape(count * 16, 32)).randnFill();
+		Assert.assertFalse("element-wise", isIsolatedBy(all.multiply(cp(other)), all));
+		Assert.assertTrue("a reduction of every row", isIsolatedBy(all.multiply(cp(other)).sum(1), all));
+
+		PackedCollection pair = new PackedCollection(shape(32, 32)).randnFill();
+		Assert.assertFalse("two inputs", isIsolatedBy(two.multiply(cp(pair)).sum(1), two));
+
+		CollectionProducer chosen = rows(shape(1, 16 * 32),
+				all.reshape(shape(count, 16 * 32)), p(PackedCollection.of(37.0))).reshape(item);
+		PackedCollection weights = new PackedCollection(item).randnFill();
+		Assert.assertFalse("gathered rows", isIsolatedBy(chosen.multiply(cp(weights)).sum(1), all));
+	}
+
+	/**
+	 * Returns whether a concatenation is an isolation target at the position directly inside the
+	 * given consumer.
+	 *
+	 * @param consumer the computation reading the concatenation
+	 * @param concat   the concatenation
+	 * @return {@code true} if the concatenation is an isolation target there
+	 */
+	private static boolean isIsolatedBy(CollectionProducer consumer, CollectionProducer concat) {
+		Process<?, ?> root = Process.asProcess(consumer);
+		return Process.asProcess(concat).isIsolationTarget(
+				ParallelProcessContext.of(ProcessContext.base(root), (ParallelProcess) root));
 	}
 }

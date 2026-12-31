@@ -17,10 +17,12 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Conditional;
@@ -76,6 +78,27 @@ import java.util.stream.Stream;
  */
 public class CollectionConcatenateComputation extends TransitiveDeltaExpressionComputation
 		implements CollectionFeatures {
+
+	/**
+	 * The fewest inputs a concatenation has when it is isolated because of how often it is read
+	 * (see {@link #isIsolationTarget(ProcessContext)}). Fewer inputs add at most two conditionals
+	 * to each read, which costs less than a buffer holding the whole concatenation.
+	 */
+	public static final int isolationInputCount = 4;
+
+	/**
+	 * The fewest copies of a concatenation a consumer embeds when the concatenation is isolated
+	 * because of how often it is read (see {@link #isIsolationTarget(ProcessContext)}), which
+	 * leaves it inline in an element-wise consumer, whose expression repeats it a few times.
+	 */
+	public static final int isolationCopyCount = 8;
+
+	/**
+	 * The number of input reads, over every copy of this concatenation that a consumer would
+	 * embed, from which the concatenation is computed by a kernel of its own (see
+	 * {@link #isIsolationTarget(ProcessContext)}).
+	 */
+	public static final int isolationReadCount = 128;
 
 	/** The axis along which inputs are concatenated (0-indexed). */
 	private final int axis;
@@ -165,15 +188,35 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 
 	/**
 	 * Returns {@code true} when this concatenation is a {@link #isGroup() group} of the inputs
-	 * of a larger concatenation, so that the larger one reads it as a single argument; otherwise
-	 * defers to the supertype.
+	 * of a larger concatenation, so that the larger one reads it as a single argument, or when
+	 * a consumer would embed too many copies of it; otherwise defers to the supertype.
 	 *
-	 * @param context the current process context
+	 * <p>The expression for one element of a concatenation is a chain of conditionals that reads
+	 * every input. A consumer that repeats the expression, as a reduction unrolled over the
+	 * elements it combines does, embeds the whole chain once for each repetition
+	 * ({@link ParallelProcessContext#getExpansionWidth()}), and the time to compile the consumer
+	 * grows with the product of the two. A concatenation of at least {@link #isolationInputCount}
+	 * inputs is therefore isolated when at least {@link #isolationCopyCount} copies would be
+	 * embedded and that product reaches {@link #isolationReadCount}.</p>
+	 *
+	 * <p>That holds only for a consumer that reads at least as many elements as the
+	 * concatenation has. One that reads fewer, such as the product with the few experts gathered
+	 * from the stack of every expert of a mixture, would materialize inputs it never reads.</p>
+	 *
+	 * @param context the context of the consumer
 	 * @return {@code true} if this computation should be isolated
 	 */
 	@Override
 	public boolean isIsolationTarget(ProcessContext context) {
-		return group || super.isIsolationTarget(context);
+		if (group || super.isIsolationTarget(context)) return true;
+		if (context == null || inputShapes.length < isolationInputCount) return false;
+		if (!isIsolationPermitted() || getOutputSize() > MemoryProvider.MAX_RESERVATION) return false;
+
+		ParallelProcessContext consumer = ParallelProcessContext.of(context);
+		long copies = consumer.getExpansionWidth();
+		if (copies < isolationCopyCount || copies < isolationReadCount / inputShapes.length) return false;
+
+		return consumer.getCountLong() >= getShape().getTotalSizeLong() / copies;
 	}
 
 	/**
