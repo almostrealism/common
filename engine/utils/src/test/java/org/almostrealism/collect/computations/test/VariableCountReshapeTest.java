@@ -51,6 +51,9 @@ public class VariableCountReshapeTest extends TestSuiteBase {
 		PackedCollection result = Process.optimized(reshaped).get().into(destination).evaluate(values);
 
 		assertEquals(ITEMS * 3, result.getShape().getTotalSize());
+		assertEquals(2, result.getShape().getDimensions());
+		assertEquals(ITEMS, result.getShape().length(0));
+		assertEquals(3, result.getShape().length(1));
 		for (int i = 0; i < ITEMS * 3; i++) {
 			assertEquals(i + 1, destination.toDouble(i));
 		}
