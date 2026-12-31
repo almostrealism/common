@@ -367,8 +367,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * {@code out_length = (seq_length - 1) * stride - 2 * padding + kernel_size}</p>
 	 *
 	 * <p>The layer applies
-	 * {@link #convTranspose1d(Producer, PackedCollection, PackedCollection, int, int, int)}, and
-	 * takes its output shape from the computation that method returns.</p>
+	 * {@link #convTransposeOperator}, and takes its output shape from
+	 * {@link #convTransposeOutputShape}.</p>
 	 *
 	 * @param batchSize Batch size
 	 * @param inputChannels Number of input channels

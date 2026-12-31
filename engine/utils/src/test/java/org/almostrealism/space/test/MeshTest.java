@@ -315,12 +315,37 @@ public class MeshTest extends TestSuiteBase {
 	public void downsampleFlagsSmallTriangles() {
 		Mesh m = singleTriangle();
 		// A huge threshold with probability 1.0 always eliminates the single small triangle.
-		int removed = m.downsample(1.0e9, 1.0);
+		int removed = eliminated(m, 1.0e9, 1.0);
 		Assert.assertEquals(1, removed);
 
 		// A zero probability never eliminates anything.
 		Mesh m2 = singleTriangle();
-		Assert.assertEquals(0, m2.downsample(1.0e9, 0.0));
+		Assert.assertEquals(0, eliminated(m2, 1.0e9, 0.0));
+	}
+
+	/** downsample flags the triangles themselves, in order, and refuses a mesh without any. */
+	@Test(timeout = 30000)
+	public void downsampleFlagsEachTriangle() {
+		Assert.assertArrayEquals(new double[] {1.0, 1.0, 0.0},
+				threeRightTriangles().downsample(6.84, 1.0).evaluate().toArray(), 0.0);
+		Assert.assertThrows(IllegalStateException.class, () -> new Mesh().downsample(1.0, 1.0));
+	}
+
+	/**
+	 * Returns the number of triangles {@link Mesh#downsample(double, double)} eliminates.
+	 *
+	 * @param m         the mesh
+	 * @param threshold the perimeter below which a triangle may be eliminated
+	 * @param p         the probability of eliminating it
+	 * @return the number of flags that are 1 in one evaluation
+	 */
+	private int eliminated(Mesh m, double threshold, double p) {
+		int count = 0;
+		for (double flag : m.downsample(threshold, p).evaluate().toArray()) {
+			Assert.assertTrue("flag " + flag, flag == 0.0 || flag == 1.0);
+			if (flag == 1.0) count++;
+		}
+		return count;
 	}
 
 	/**
@@ -335,7 +360,7 @@ public class MeshTest extends TestSuiteBase {
 
 		for (int i = 0; i < thresholds.length; i++) {
 			Assert.assertEquals("threshold " + thresholds[i], expected[i],
-					threeRightTriangles().downsample(thresholds[i], 1.0));
+					eliminated(threeRightTriangles(), thresholds[i], 1.0));
 		}
 	}
 

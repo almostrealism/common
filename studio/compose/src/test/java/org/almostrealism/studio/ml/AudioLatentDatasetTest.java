@@ -23,6 +23,7 @@ import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -40,7 +41,7 @@ import java.util.stream.DoubleStream;
  * and random access, order-preserving iteration as reconstruction targets, in-place shuffle,
  * and conversion to a diffusion training dataset.
  */
-public class AudioLatentDatasetTest extends TestSuiteBase {
+public class AudioLatentDatasetTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** Number of latent channels used by the test latents. */
 	private static final int CHANNELS = 64;
 
@@ -165,6 +166,51 @@ public class AudioLatentDatasetTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void encodesSilentFileAsSilence() throws IOException {
 		assertEncoded(new PackedCollection(shape(1, 9)));
+	}
+
+	/**
+	 * A file whose second segment cannot be encoded adds nothing, and the latent already copied
+	 * for its first segment is released. The latent is far larger than the audio, so holding on
+	 * to it would show in the memory that remains allocated.
+	 */
+	@Test(timeout = 120000)
+	public void failedFileAddsNothingAndReleasesItsLatents() throws IOException {
+		int segment = 4;
+		PackedCollection latent = new PackedCollection(1 << 22);
+		int[] calls = new int[1];
+		CompiledModel failing = new CompiledModel(List.of(), latent, null, null, null, null, null) {
+			@Override
+			public PackedCollection forward(PackedCollection input, PackedCollection... args) {
+				if (++calls[0] == 2) throw new IllegalStateException("Forced failure of the second segment");
+				return latent;
+			}
+		};
+
+		WaveData audio = new WaveData(new PackedCollection(shape(1, 2 * segment)).fill(0.5), 44100);
+		File file = File.createTempFile("latent-dataset", ".wav");
+
+		try {
+			Assert.assertTrue(audio.save(file));
+
+			AudioLatentDataset dataset = new AudioLatentDataset(List.of(), 1, latent.getMemLength());
+			long limit = allocatedMemory() + allocatedMemoryOf(List.of(latent)) / 2;
+
+			try {
+				dataset.addAudioFile(file.toPath(), failing, segment);
+				Assert.fail("The forced failure was not propagated");
+			} catch (IllegalStateException e) {
+				Assert.assertEquals("Forced failure of the second segment", e.getMessage());
+			}
+
+			Assert.assertEquals(2, calls[0]);
+			Assert.assertEquals(0, dataset.size());
+			Assert.assertTrue("The latent of the first segment was not released",
+					settledAllocatedMemory(limit, 5000) <= limit);
+		} finally {
+			latent.destroy();
+			audio.destroy();
+			Assert.assertTrue(file.delete());
+		}
 	}
 
 	/**

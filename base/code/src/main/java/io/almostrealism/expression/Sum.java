@@ -55,8 +55,8 @@ import java.util.stream.Stream;
  *
  * <p>Generates code of the form {@code a + b + c}. Multiple simplification passes are
  * applied during factory construction including zero-pruning, constant folding, opposite-term
- * cancellation, coefficient extraction, and mod-pattern detection. The static flags on this
- * class control which passes are active.</p>
+ * cancellation, the combination of terms that differ only in coefficient, and the joining of
+ * quotients and remainders of one value.</p>
  *
  * @param <T> the numeric result type
  */
@@ -73,18 +73,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * rather than falling through, so reordering is treated as required wherever it applies.</p>
 	 */
 	public static boolean enableGenerateReordering = true;
-
-	/**
-	 * When {@code true}, a repeated sum (i.e. {@code a + a}) is always flattened to
-	 * {@code 2 * a} regardless of whether the addend is a constant.
-	 */
-	public static final boolean enableFlattenRepeatedSumAlways = false;
-
-	/**
-	 * When {@code true}, a repeated sum is flattened only when one of the operands
-	 * is a known constant.
-	 */
-	public static final boolean enableFlattenRepeatedSumConstants = true;
 
 	/**
 	 * Maximum tree depth allowed for the opposite-term cancellation check
@@ -453,24 +441,21 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Checks for a repeated-operand pattern (e.g. {@code a + a}) and, when enabled,
-	 * returns an equivalent {@code 2 * a} expression.
+	 * Merges the terms of nested sums when a sum of two operands involves an integer constant:
+	 * the second operand is one, or the first has two children of which the second is one.
 	 *
 	 * @param values the candidate operands (checked only for pairs)
 	 * @param <T>    the numeric result type
-	 * @return the simplified expression, or {@code null} if no simplification applies
+	 * @return the merged sum, or {@code null} if neither operand is a sum or no constant is involved
 	 */
 	protected static <T> Expression<T> checkRepeated(Expression<?>... values) {
 		if (values.length != 2) return null;
 
-		boolean allowed = enableFlattenRepeatedSumAlways;
-		if (!allowed && enableFlattenRepeatedSumConstants) {
-			allowed = values[1].longValue().isPresent() ||
-					(values[0].getChildren().size() == 2 &&
-							values[0].getChildren().get(1).longValue().isPresent());
-		}
+		boolean constant = values[1].longValue().isPresent() ||
+				(values[0].getChildren().size() == 2 &&
+						values[0].getChildren().get(1).longValue().isPresent());
 
-		if (allowed) {
+		if (constant) {
 			List<Expression<?>> args = new ArrayList<>();
 			boolean containsSum = false;
 

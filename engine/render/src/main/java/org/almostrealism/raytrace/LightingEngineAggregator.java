@@ -16,7 +16,6 @@
 
 package org.almostrealism.raytrace;
 
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import io.almostrealism.code.CollectionUtils;
@@ -25,6 +24,7 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.ProducerWithRank;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.algebra.PairFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.Light;
 import org.almostrealism.color.RGB;
@@ -66,7 +66,7 @@ import java.util.List;
  *
  * @see LightingEngine
  */
-public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implements DimensionAware, ConsoleFeatures, CollectionFeatures {
+public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implements DimensionAware, ConsoleFeatures, PairFeatures {
 	/** When true, additional ranked-choice selection details are logged to stdout. */
 	public static boolean enableVerbose = false;
 
@@ -137,13 +137,14 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 	 *
 	 * @param totalWidth  the supersampled width, the image width times {@code ssw}
 	 * @param totalHeight the supersampled height, the image height times {@code ssh}
-	 * @return the {@code (totalHeight, totalWidth, 2)} pixel locations
+	 * @return the {@code (totalWidth * totalHeight, 2)} pixel locations
 	 */
 	protected CollectionProducer pixelLocations(int totalWidth, int totalHeight) {
-		TraversalPolicy grid = shape(totalHeight, totalWidth, 2);
+		TraversalPolicy grid = shape(totalHeight, totalWidth);
+		TraversalPolicy pixels = shape(totalWidth * totalHeight, 1);
 		CollectionProducer x = gridIndex(grid, 1).divide(c((double) ssw));
 		CollectionProducer y = gridIndex(grid, 0).divide(c((double) ssh));
-		return greaterThan(gridIndex(grid, 2), c(0.5), y, x);
+		return pair(x.reshape(pixels), y.reshape(pixels));
 	}
 
 	/**

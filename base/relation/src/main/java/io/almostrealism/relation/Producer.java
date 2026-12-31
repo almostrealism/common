@@ -106,6 +106,11 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * kernels as evaluating without one. To reach the unoptimized path, call
 	 * {@code get().into(destination)} instead.</p>
 	 *
+	 * <p>The destination may be memory the computation reads only when each element of the result
+	 * depends on no other element of that memory. A result that depends on a reduction of its input
+	 * (a vector divided by its length, a signal scaled to its peak) must be written to a separate
+	 * destination, since elements written first would change what the others read.</p>
+	 *
 	 * @param destination the object to receive computation results
 	 * @return an {@link Evaluable} that writes to the destination
 	 */

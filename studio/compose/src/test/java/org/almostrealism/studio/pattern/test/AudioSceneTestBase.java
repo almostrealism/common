@@ -795,7 +795,7 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	/**
 	 * Generates a spectrogram image from a WAV file and saves it as a PNG.
 	 *
-	 * <p>Uses hardware-accelerated spectrogram generation via {@link WaveData#spectrogram(int)}.</p>
+	 * <p>Uses hardware-accelerated spectrogram generation via {@link #spectrogramImage}.</p>
 	 *
 	 * @param wavPath    path to the WAV file
 	 * @param outputPath path to save the spectrogram PNG
@@ -803,7 +803,7 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 	protected void generateSpectrogram(String wavPath, String outputPath) {
 		try {
 			WaveData waveData = WaveData.load(new File(wavPath));
-			CollectionProducer spectrogram = waveData.spectrogram(0);
+			CollectionProducer spectrogram = spectrogramImage(cp(waveData.fft(0, true)));
 
 			int bins = shape(spectrogram).length(0);
 			int timeSlices = shape(spectrogram).length(1);

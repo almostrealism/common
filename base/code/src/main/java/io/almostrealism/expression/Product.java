@@ -49,7 +49,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, detects a leading {@code -1} constant factor and converts it
 	 * to a {@link Negation} expression during simplification.
 	 */
-	public static boolean enableMinusDetection = true;
+	public static final boolean enableMinusDetection = true;
 
 	/**
 	 * When {@code true}, constant factors are extracted and combined into a single
@@ -61,7 +61,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, throws an {@link IllegalArgumentException} if all operands
 	 * are constant (a product of only constants should be folded rather than kept).
 	 */
-	public static boolean enableConstantExtractionValidation = false;
+	public static final boolean enableConstantExtractionValidation = false;
 
 	/**
 	 * When {@code true}, operands are put in the order {@link NAryExpression#combinationOrder(List,
@@ -69,7 +69,7 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	 * of the same operands always generates the same code, and floating-point operands in the
 	 * order they were written in.
 	 */
-	public static boolean enableSort = true;
+	public static final boolean enableSort = true;
 
 	/**
 	 * Constructs a product from a list of numeric expressions, inferring the result type.

@@ -48,24 +48,24 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * When {@code true}, {@code input % 2^n} is replaced with a bitwise-AND
 	 * {@code input & (2^n - 1)} for integer expressions.
 	 */
-	public static boolean enableMod2Optimization = false;
+	public static final boolean enableMod2Optimization = false;
 
 	/**
 	 * When {@code true}, mod applied to a sum of the form {@code (k * x + (x % k)) % k^2}
 	 * is rewritten to a simpler product expression.
 	 */
-	public static boolean enableInnerSumSimplify = true;
+	public static final boolean enableInnerSumSimplify = true;
 
 	/**
 	 * When {@code true}, a redundant outer mod is replaced by its inner mod operand
 	 * when the outer modulus is a multiple of the inner modulus.
 	 */
-	public static boolean enableRedundantModReplacement = true;
+	public static final boolean enableRedundantModReplacement = true;
 
 	/**
 	 * When {@code true}, multiples of the modulus are removed from integer sum operands.
 	 */
-	public static boolean enableRemoveMultiples = true;
+	public static final boolean enableRemoveMultiples = true;
 
 	/**
 	 * When {@code true}, an integer mod by a known positive constant whose dividend
@@ -74,7 +74,7 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * modulus). Otherwise, and whenever this is {@code false}, the upper bound for a
 	 * known constant modulus is {@code |modulus| - 1}.
 	 */
-	public static boolean enableSpanUpperBound = true;
+	public static final boolean enableSpanUpperBound = true;
 
 	/** Whether this is a floating-point modulo ({@code true}) or integer modulo ({@code false}). */
 	private boolean fp;

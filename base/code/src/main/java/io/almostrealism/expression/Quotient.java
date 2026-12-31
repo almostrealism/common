@@ -51,7 +51,7 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, enables the rewrite of {@code (a % n) * (n + 1) / (n + 1)}
 	 * patterns to {@code a % n}.
 	 */
-	public static boolean enableProductModSimplify = true;
+	public static final boolean enableProductModSimplify = true;
 
 	/**
 	 * When {@code true}, a quotient {@code (index % mod) / granularity} that is multiplied by an
@@ -63,7 +63,7 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 	 * The maximum combined denominator value allowed before the arithmetic-generator
 	 * simplification pass is skipped.
 	 */
-	public static long maxCombinedDenominator = Integer.MAX_VALUE;
+	public static final long maxCombinedDenominator = Integer.MAX_VALUE;
 
 	/**
 	 * Constructs a quotient from a list of expressions where the first element is

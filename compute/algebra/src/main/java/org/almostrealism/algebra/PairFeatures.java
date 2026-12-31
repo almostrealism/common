@@ -117,10 +117,11 @@ public interface PairFeatures extends CollectionFeatures {
 	 * @return the {@code (width * height, 2)} pixel coordinates
 	 */
 	default CollectionProducer pixelCoordinates(int x, int y, int width, int height) {
-		TraversalPolicy grid = shape(height, width, 2);
+		TraversalPolicy grid = shape(height, width);
+		TraversalPolicy pixels = shape(width * height, 1);
 		CollectionProducer column = gridIndex(grid, 1).add(c((double) x));
 		CollectionProducer row = c((double) (height - 1 - y)).subtract(gridIndex(grid, 0));
-		return greaterThan(gridIndex(grid, 2), c(0.5), row, column).reshape(shape(width * height, 2));
+		return pair(column.reshape(pixels), row.reshape(pixels));
 	}
 
 	/**

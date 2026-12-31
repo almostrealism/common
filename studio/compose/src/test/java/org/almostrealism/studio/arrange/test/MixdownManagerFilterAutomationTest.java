@@ -392,7 +392,7 @@ public class MixdownManagerFilterAutomationTest extends TestSuiteBase
 			WaveData wav = WaveData.load(wavFile);
 			File png = new File(wavFile.getParentFile(),
 					wavFile.getName().replace(".wav", ".spectrogram.png"));
-			saveRgb(png.getPath(), wav.spectrogram(0)).get().run();
+			saveRgb(png.getPath(), spectrogramImage(cp(wav.fft(0, true)))).get().run();
 			wav.destroy();
 		} catch (Exception e) {
 			log("Failed to write spectrogram for " + wavFile + ": " + e.getMessage());

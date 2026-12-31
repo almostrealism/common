@@ -20,6 +20,7 @@ import org.almostrealism.ml.audio.OobleckEncoder;
 import org.almostrealism.ml.audio.DiffusionNoiseScheduler;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.CollectionFeatures;
@@ -208,7 +209,7 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 
 	/**
 	 * Encodes the whole segments of an audio file and adds their latents to this dataset, or
-	 * adds none when the file cannot be read or encoded.
+	 * adds none, and releases those already encoded, when the file cannot be read or encoded.
 	 *
 	 * <p>The encoder is given stereo audio with a peak of 1: {@link WaveData#conform} supplies a
 	 * second channel to mono audio and drops any beyond two, and {@link #scaleToPeak} scales any
@@ -241,6 +242,9 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 					encoded.add(latentCopy);
 				}
 			}
+		} catch (RuntimeException | Error e) {
+			Try.runAfterFailure(e, () -> encoded.forEach(PackedCollection::destroy));
+			throw e;
 		} finally {
 			audio.destroy();
 		}

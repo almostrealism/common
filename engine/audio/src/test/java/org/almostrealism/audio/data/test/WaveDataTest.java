@@ -777,7 +777,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		for (double m : magnitude) peak = Math.max(peak, m);
 		Assert.assertTrue(peak > 0.0);
 
-		PackedCollection image = audio.spectrogram(0, pooling).evaluate();
+		PackedCollection image = audio.spectrogramImage(cp(spectrum)).evaluate();
 		Assert.assertArrayEquals(new int[] { bins, slices, 3 }, image.getShape().extent());
 
 		double[] pixels = image.toArray();
@@ -798,7 +798,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	@Test(timeout = 120000)
 	public void spectrogramOfSilenceIsBlack() {
 		WaveData silence = new WaveData(new PackedCollection(2 * WaveData.FFT_BINS), TEST_SAMPLE_RATE);
-		for (double pixel : silence.spectrogram(0, false).evaluate().toArray()) {
+		for (double pixel : silence.spectrogramImage(cp(silence.fft(0, false))).evaluate().toArray()) {
 			Assert.assertEquals(0.0, pixel, 0.0);
 		}
 	}

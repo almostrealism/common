@@ -1004,6 +1004,26 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	}
 
 	/**
+	 * Draws a time-major magnitude spectrogram as a grayscale RGB image, with time from left to
+	 * right and frequency from bottom to top. The brightness of a pixel is
+	 * {@code log(1 + magnitude) / log(1 + peak)} for the largest magnitude of the spectrogram, so
+	 * the peak is white and silence is black.
+	 *
+	 * @param spectrogram the magnitudes, not negative, of shape {@code [frames, bins]} or
+	 *                    {@code [frames, bins, 1]}, time-major with the lowest frequency first
+	 * @return the image, shape {@code [bins, frames, 3]}, one row for each bin with the lowest
+	 *         frequency last
+	 */
+	default CollectionProducer spectrogramImage(Producer<PackedCollection> spectrogram) {
+		TraversalPolicy shape = shape(spectrogram);
+		int frames = shape.length(0);
+		int bins = shape.length(1);
+		CollectionProducer level = c(1.0).add(c(spectrogram).reshape(frames, bins)).log();
+		CollectionProducer brightness = scaleToPeak(level, 0.0, 1.0);
+		return broadcast(shape(bins, frames, 3), 1, reverse(0, brightness.transpose()));
+	}
+
+	/**
 	 * Converts a frequency value from Hz to mel scale.
 	 *
 	 * <p>Formula: mel = 2595 * log10(1 + hz/700)</p>

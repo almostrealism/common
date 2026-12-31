@@ -190,12 +190,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   /** Cache of preconstructed {@link Triangle} objects indexed by triangle number. */
   private Triangle[] tcache;
 
-  /**
-   * One flag per triangle, 1 for a triangle to skip during intersection tests and 0 otherwise,
-   * or {@code null} until {@link #downsample(double, double)} first flags any.
-   */
-  private PackedCollection ignore;
-
   /** When true, vertex normals are averaged across shared vertices for smooth shading. */
   private boolean smooth;
 
@@ -220,7 +214,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   	public Mesh() {
   		this.points = new ArrayList<>();
   		this.triangles = new ArrayList();
-  		this.clearIgnoreCache();
   		this.clearTriangleCache();
   	}
   	
@@ -263,7 +256,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   	public Mesh(VertexData data) {
   		this.vertexData = data;
 
-	  	this.clearIgnoreCache();
 	  	this.clearTriangleCache();
   	}
 
@@ -355,10 +347,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 			v2.addNormal(tn);
 			v3.addNormal(tn);
 
-			if (clearcache) {
-				this.clearIgnoreCache();
-				this.clearTriangleCache();
-			}
+			if (clearcache) this.clearTriangleCache();
 
 			return (this.triangles.size() - 1);
 		} else {
@@ -367,31 +356,18 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	}
 	
 	/**
-	 * Clears the ignore cache, releasing the flags that track which triangles
-	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling),
-	 * so that no triangle is flagged until {@link #downsample(double, double)} is called again.
-	 */
-	public void clearIgnoreCache() {
-		if (this.ignore != null) this.ignore.destroy();
-		this.ignore = null;
-	}
-
-	/**
 	 * Instructs the Mesh to build and return spatial representation of the current vertex
 	 * data. Will clear any existing built representation. Use getSpatialVertexTree() to
 	 * retrieve a previously built tree.
 	 *
+	 * <p>This is not implemented yet: it is meant to add every vertex, keyed by its position, to a
+	 * three dimensional {@link KdTree} that compares squared Euclidean distances.</p>
+	 *
 	 * @return The newly built tree.
+	 * @throws UnsupportedOperationException always
 	 */
 	public KdTree<Positioned> buildSpatialVertexTree() {
 		throw new UnsupportedOperationException();
-		// TODO
-//		spatialVertexTree = new KdTree.SqrEuclid<>(3, points.size());
-//		for (Object vector : points) {
-//			Vertex v = (Vertex) vector;
-//			spatialVertexTree.addPoint(v.getData(), v);
-//		}
-//		return spatialVertexTree;
 	}
 
 	/**
@@ -499,8 +475,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   	public void setTriangleData(int[][] data) {
   		this.triangles.clear();
   		for (int i = 0; i < data.length; i++) this.triangles.add(data[i]);
-  		
-  		this.clearIgnoreCache();
+
   		this.clearTriangleCache();
   	}
 
@@ -744,31 +719,26 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	public int getIndex(Vector v) { return this.points.indexOf(v); }
 	
 	/**
-	 * Downsamples this mesh by setting the ignore flag for some triangles.
-	 * Each triangle is given an 'l' value that is the sum of the side lengths.
-	 * If this value is below the specified threshold, it is ignored with a
-	 * with the specified probability. The flags are allocated on first use and
-	 * accumulate across calls; {@link #clearIgnoreCache()} releases them.
-	 * 
+	 * Returns which triangles of this mesh to eliminate in order to downsample it. A triangle whose
+	 * perimeter is below the specified threshold is eliminated with the specified probability; the
+	 * others are kept. This mesh is not changed.
+	 *
+	 * <p>The random draw belongs to the returned producer, so each evaluation makes its own
+	 * choice, and the number of eliminated triangles is the sum of the flags of one evaluation.</p>
+	 *
 	 * @param l  Threshold perimeter value.
 	 * @param p  Probability of elimination (0.0 - 1.0).
-	 * @return  The number of ignored triangles.
+	 * @return  One flag per triangle, 1 for a triangle to eliminate and 0 otherwise.
+	 * @throws IllegalStateException if this mesh has no triangles
 	 */
-	public int downsample(double l, double p) {
+	public CollectionProducer downsample(double l, double p) {
 		int count = this.vertexData == null ? this.triangles.size() : this.vertexData.getTriangleCount();
-		if (count == 0) return 0;
-		if (this.ignore == null) this.ignore = new PackedCollection(count);
+		if (count == 0) throw new IllegalStateException("There are no triangles to downsample");
 
 		TraversalPolicy flags = shape(count).traverseEach();
 		CollectionProducer small = lessThan(perimeter(cp(getMeshPointData())).reshape(flags),
 				c(l), c(1.0), c(0.0));
-		CollectionProducer drawn = lessThan(rand(flags), c(p), c(1.0), c(0.0));
-
-		try (PackedCollection eliminated = small.multiply(drawn).evaluate()) {
-			greaterThan(cp(this.ignore).add(cp(eliminated)), c(0.0), c(1.0), c(0.0))
-					.into(this.ignore).evaluate();
-			return (int) Math.round(cp(eliminated).reshape(shape(count)).sum().evaluate().toDouble(0));
-		}
+		return small.multiply(lessThan(rand(flags), c(p), c(1.0), c(0.0)));
 	}
 	
 	/**
