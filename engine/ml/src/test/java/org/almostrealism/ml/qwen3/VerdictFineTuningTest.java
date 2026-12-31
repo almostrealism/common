@@ -427,9 +427,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * is 5, a factor no other size of the synthetic decoder has, so a block of exactly a matrix's
 	 * size belongs to an adapter. The Adam state is three such blocks per matrix (a gradient copy
 	 * and two moments), which stay allocated while the tuning is reachable unless it releases them.
-	 * Only the random values the first of each adapter's two matrices is initialized from may
-	 * remain, one block each: they belong to the generator that drew them and are left to garbage
-	 * collection.
+	 * The random values the first of each adapter's two matrices is initialized from are such a
+	 * block too, and are released once the matrix holds them.
 	 */
 	@Test(timeout = 30 * 60000)
 	public void destroyReleasesAdapterUpdateState() {
@@ -454,10 +453,9 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			tuning.destroy();
 		}
 
-		long series = matrixCount / 2;
-		long left = settledBlocksSince(baseline, sizes::contains, series, 2000);
+		long left = settledBlocksSince(baseline, sizes::contains, 0, 2000);
 		log("left=" + left);
-		Assert.assertTrue("training state was left allocated: " + left, left <= series);
+		Assert.assertEquals("training state was left allocated", 0, left);
 		Reference.reachabilityFence(tuning);
 	}
 
@@ -515,11 +513,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * later build is part of it. The sizes read are those {@link #encodingReleasesLayerBuffers()}
 	 * reads, for the reason given there.
 	 *
-	 * <p>The random values an adapter's first matrix is initialized from belong to the generator
-	 * that drew them and are left to garbage collection. The rank is 5, as in
-	 * {@link #destroyReleasesAdapterUpdateState()}, so a block of an adapter matrix's size is either
-	 * such a series or a matrix: the matrices are asserted destroyed by name, and blocks of every
-	 * other size are counted.</p>
+	 * <p>The adapter matrices, some of which may be smaller than the sizes counted, are also
+	 * asserted destroyed by name.</p>
 	 */
 	@Test(timeout = 30 * 60000)
 	public void destroyReleasesSequenceModelButNotCheckpoint() {
@@ -533,13 +528,9 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			Set<NativeRef<?>> baseline = allocatedBlocks();
 			Qwen3MoeSequenceModel model = sequenceModel(decoder);
 			Map<String, PackedCollection> matrices = model.getAdapterWeights();
-			Set<Long> matrixSizes = matrices.values().stream()
-					.map(matrix -> matrix.getMemLength() * precision)
-					.collect(Collectors.toSet());
 
 			double[] second = runSequenceModel(model, input);
-			long left = settledBlocksSince(baseline,
-					size -> size >= bufferBytes && !matrixSizes.contains(size), 0, 2000);
+			long left = settledBlocksSince(baseline, size -> size >= bufferBytes, 0, 2000);
 			log("left=" + left + " leftBytes=" + allocatedSince(baseline));
 			Assert.assertEquals("destroying the model left layer buffers allocated", 0, left);
 			Assert.assertFalse("the model has no adapters", matrices.isEmpty());

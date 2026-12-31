@@ -24,6 +24,7 @@ import io.almostrealism.relation.Factor;
 import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.RandomProducer;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.hardware.OperationList;
 
@@ -236,12 +237,15 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 
 	/**
 	 * Initialize LoRA A matrix with small Gaussian values.
-	 * Following the original LoRA paper, A is initialized from N(0, sigma).
+	 * Following the original LoRA paper, A is initialized from N(0, sigma). The generator is
+	 * destroyed once its values are in the matrix, so that they do not stay allocated beside it.
 	 */
 	private PackedCollection initializeLoraA(int inputSize, int rank) {
 		PackedCollection a = new PackedCollection(shape(inputSize, rank));
 		double std = 1.0 / Math.sqrt(inputSize);
-		randn(shape(inputSize, rank), random).multiply(c(std)).into(a).evaluate();
+		try (RandomProducer values = randn(shape(inputSize, rank), random)) {
+			values.multiply(c(std)).into(a).evaluate();
+		}
 		return a;
 	}
 

@@ -367,6 +367,10 @@ public class HardwareEvaluable<T> implements
 	 * through instead of the calling thread. With neither set, the destination-based evaluable
 	 * is returned as is.</p>
 	 *
+	 * <p>Either way the result holds the destination-based evaluable from the start, rather than
+	 * once it is first evaluated, so {@link #destroy() destroying} the result releases the
+	 * underlying operation, and the memory it was loaded with, even if the result never ran.</p>
+	 *
 	 * @param destination Memory bank to write results into
 	 * @return Evaluable targeting the specified destination, dispatched through the same
 	 *         {@link #async(Executor) executor} as this evaluable when one is set
@@ -403,6 +407,9 @@ public class HardwareEvaluable<T> implements
 		if (resultProcessor != null) {
 			result.setResultProcessor(resultProcessor);
 		}
+
+		// Held from the start, so that destroying the result releases it even if it never ran
+		result.getKernel().getValue();
 		return result;
 	}
 

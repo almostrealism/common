@@ -18,6 +18,7 @@ package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
@@ -45,6 +46,11 @@ import java.util.stream.IntStream;
  * using the {@link #refresh()} method. Values are drawn when the generator is
  * constructed and cached until explicitly refreshed or the object is recreated; a
  * {@link #refresh()} draws a fresh series on the next evaluation.</p>
+ *
+ * <p>The cache holds device memory once the generator has been evaluated. Destroying the
+ * generator, or a computation built over it (a computation destroys its inputs), releases that
+ * memory, including the collection an earlier {@code evaluate()} returned. A refresh does not
+ * release it, because a caller may still be reading the previous series.</p>
  *
  * <p><strong>Distribution Types:</strong></p>
  * <ul>
@@ -85,7 +91,11 @@ public class Random implements RandomProducer, Process<Process<?, ?>, Evaluable<
 	 */
 	private double[] drawn;
 
-	/** Cached collection of generated random values, null until first materialized */
+	/**
+	 * Cached collection of generated random values, null until first materialized. It belongs to
+	 * this generator, and destroying the generator releases it.
+	 */
+	@Owned
 	private PackedCollection values;
 
 	/**

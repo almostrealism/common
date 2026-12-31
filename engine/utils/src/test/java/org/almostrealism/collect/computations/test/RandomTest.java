@@ -154,4 +154,21 @@ public class RandomTest extends TestSuiteBase {
 		}
 		Assert.assertTrue("refresh() should regenerate the held values", changed);
 	}
+
+	/**
+	 * Destroying a generator releases the values it holds, and does so again without harm.
+	 * Destroying one that was never evaluated has nothing to release.
+	 */
+	@Test(timeout = 10000)
+	public void destroyReleasesHeldValues() {
+		Random random = new Random(new TraversalPolicy(2, 5), true, 7L);
+		random.destroy();
+
+		PackedCollection held = random.get().evaluate();
+		Assert.assertFalse(held.isDestroyed());
+
+		random.destroy();
+		random.destroy();
+		Assert.assertTrue(held.isDestroyed());
+	}
 }
