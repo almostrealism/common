@@ -75,6 +75,21 @@ public class CJNILanguageOperations extends CLanguageOperations {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Uses {@code ldexpf} and {@code exp2f} for single-precision (non-FP64), as {@link #pow}
+	 * uses {@code powf}, so the kernel does not compute the power in double precision.</p>
+	 */
+	@Override
+	public String powerOfTwo(String fraction, String whole) {
+		if (getPrecision() != Precision.FP64) {
+			return "ldexpf(exp2f(" + fraction + "), (int) (" + whole + "))";
+		}
+
+		return super.powerOfTwo(fraction, whole);
+	}
+
+	/**
 	 * Returns the minimum expression using {@code fmin}.
 	 *
 	 * @param a The first operand

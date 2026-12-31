@@ -25,9 +25,8 @@ import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.cl.CLMemoryProvider;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.Heap;
-import org.almostrealism.hardware.metal.MetalMemoryProvider;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.music.pattern.PatternLayerManager;
 import org.almostrealism.heredity.TemporalCellular;
@@ -243,7 +242,7 @@ public final class RealtimeContinuousRenderer {
 	}
 
 	/**
-	 * Returns the total native (GPU/accelerator) memory currently allocated across
+	 * Returns the total native memory, on the host and on any accelerator, allocated across
 	 * all hardware memory providers, in bytes. Used to monitor for leaks during a
 	 * long continuous render.
 	 *
@@ -253,10 +252,8 @@ public final class RealtimeContinuousRenderer {
 		long total = 0;
 		for (MemoryProvider<? extends Memory> provider :
 				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof MetalMemoryProvider) {
-				total += ((MetalMemoryProvider) provider).getAllocatedMemory();
-			} else if (provider instanceof CLMemoryProvider) {
-				total += ((CLMemoryProvider) provider).getAllocatedMemory();
+			if (provider instanceof HardwareMemoryProvider<?> hardware) {
+				total += hardware.getAllocatedMemory();
 			}
 		}
 		return total;
