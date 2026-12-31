@@ -179,6 +179,50 @@ public class SumAdditionOrderTests extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
+	 * A repeated sum is scaled as a whole beside another term, as it is on its own, so
+	 * {@code t + t + z} and {@code (t + t) + z} are one expression when {@code t} is a sum.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedSumIsScaledWholeBesideOtherTerms() {
+		Expression<?> t = Sum.of(integer("x"), integer("y"));
+		Assert.assertEquals(Sum.of(Sum.of(t, t), integer("z")), Sum.of(t, t, integer("z")));
+
+		Expression<?> f = Sum.of(fp("a"), fp("b"));
+		Assert.assertEquals(Sum.of(Sum.of(f, f), fp("c")), Sum.of(f, f, fp("c")));
+	}
+
+	/**
+	 * A value and its opposite cancel however deep the value is.
+	 */
+	@Test(timeout = 30000)
+	public void deepOppositesCancel() {
+		Expression<?> deep = integer("x");
+		for (int i = 0; i < 20; i++) {
+			deep = Sum.of(Product.of(deep, integer("p" + i)), integer("q" + i));
+		}
+
+		Assert.assertTrue(deep.treeDepth() > 20);
+		Assert.assertEquals(e(0), Sum.of(deep, deep.minus()));
+		Assert.assertEquals(e(0), Sum.of(deep.minus(), deep));
+	}
+
+	/**
+	 * Constants added at separate levels of an {@code int} sum fold into one when their total is
+	 * an {@code int}, and are kept apart when it is not, since folding them would make the sum a
+	 * {@code long} that no longer wraps. That holds for a sum of two operands as for any other.
+	 */
+	@Test(timeout = 30000)
+	public void constantsAreFoldedOnlyWithinTheWidthOfTheSum() {
+		Expression<?> x = integer("x");
+		Assert.assertEquals(Sum.of(x, e(5)), Sum.of(Sum.of(x, e(2)), e(3)));
+
+		Expression<?> pair = Sum.of(Sum.of(x, e(Integer.MAX_VALUE)), e(1));
+		Assert.assertEquals(Integer.class, pair.getType());
+		Assert.assertEquals(Integer.class,
+				Sum.of(Sum.of(x, e(Integer.MAX_VALUE)), integer("y"), e(1)).getType());
+	}
+
+	/**
 	 * Builds a sum node directly, bypassing the creation-time merge of nested sums, so that
 	 * {@link Sum#flatten()} is handed a sum that still holds another sum as a term.
 	 */

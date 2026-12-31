@@ -75,12 +75,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	public static boolean enableGenerateReordering = true;
 
 	/**
-	 * Maximum tree depth allowed for the opposite-term cancellation check
-	 * ({@code a + (-a) = 0}).
-	 */
-	public static final int maxOppositeDetectionDepth = 10;
-
-	/**
 	 * Constructs a sum expression from a list of numeric operands.
 	 *
 	 * @param values the operands; must not contain zero-valued expressions
@@ -441,45 +435,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	}
 
 	/**
-	 * Merges the terms of nested sums when a sum of two operands involves an integer constant:
-	 * the second operand is one, or the first has two children of which the second is one.
-	 *
-	 * @param values the candidate operands (checked only for pairs)
-	 * @param <T>    the numeric result type
-	 * @return the merged sum, or {@code null} if neither operand is a sum or no constant is involved
-	 */
-	protected static <T> Expression<T> checkRepeated(Expression<?>... values) {
-		if (values.length != 2) return null;
-
-		boolean constant = values[1].longValue().isPresent() ||
-				(values[0].getChildren().size() == 2 &&
-						values[0].getChildren().get(1).longValue().isPresent());
-
-		if (constant) {
-			List<Expression<?>> args = new ArrayList<>();
-			boolean containsSum = false;
-
-			if (values[0] instanceof Sum) {
-				args.addAll(values[0].getChildren());
-				containsSum = true;
-			} else {
-				args.add(values[0]);
-			}
-
-			if (values[1] instanceof Sum) {
-				args.addAll(values[1].getChildren());
-				containsSum = true;
-			} else {
-				args.add(values[1]);
-			}
-
-			if (containsSum) return create(args.toArray(new Expression[0]));
-		}
-
-		return null;
-	}
-
-	/**
 	 * Creates a sum expression, applying all active simplification passes including
 	 * zero-pruning, opposite-term cancellation, constant collection, like-term
 	 * combination, and the joining of the places of an integer.
@@ -488,9 +443,10 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * {@link NAryExpression#createMerged(Class, List, java.util.function.Function)}), so a
 	 * sum never has a sum of the same arithmetic and width as a term, and like terms and
 	 * constants are combined across what would otherwise be separate levels. The merge
-	 * follows the rewrites that recognize a two-term form or one term added to itself any
-	 * number of times, so those still see the terms as they were given and a repeated sum is
-	 * scaled as a whole.</p>
+	 * follows the combination of like terms and the rewrite that recognizes a two-term form,
+	 * so those see the terms as they were given and a repeated sum is scaled as a whole,
+	 * whatever is added to it. The merged terms are created as a sum in turn, which combines
+	 * the like terms among them.</p>
 	 *
 	 * <p>Places of one integer are joined, or taken away from it (see {@link #joinPlaces(List)}),
 	 * once nested sums are merged and like terms are combined, so they are joined however the
@@ -500,10 +456,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * the terms. A nested sum is created before the sum it is merged into, so when it already joins
 	 * {@code x} with the other places the form still depends on the grouping; the value does not.
 	 * Like terms are found by the expression they scale, so they are combined whatever the number
-	 * of terms, and each combination takes the position of the first term in it. When every term
-	 * is like the others, as in a term added to itself, they are combined before nested sums are
-	 * merged (see {@link #combineLikeTerms(List)}), so a repeated sum is scaled as a whole and
-	 * a repeated term is scaled to the same expression however its additions are grouped.</p>
+	 * of terms, and each combination takes the position of the first term in it. A value and its
+	 * opposite are like terms whose coefficients add to zero, so they cancel in the same way.</p>
 	 *
 	 * <p>Like terms whose combination would leave the sum narrower than it was, as
 	 * {@code 64 * k - 64 * k} for the kernel index {@code k}, are kept as they are when no other
@@ -552,20 +506,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			operands.add(c);
 		}
 
-		if (operands.size() > 1 && likeTerms(operands).size() == 1) {
-			Expression<?> combined = combineLikeTerms(operands);
-			if (!isWidthDropped(operands, List.of(combined))) return (Expression) combined;
+		// Combine any like terms, each at the position of the first of them
+		List<List<Expression<?>>> groups = likeTerms(operands);
+		if (groups.size() < operands.size()) {
+			List<Expression<?>> combined = groups.stream().map(Sum::combineLikeTerms).collect(Collectors.toList());
+			boolean narrowed = isWidthDropped(operands, combinedTerms(groups, combined, false));
+			List<Expression<?>> terms = combinedTerms(groups, combined, narrowed);
+			operands.clear();
+			operands.addAll(terms);
 		}
 
-		Expression<T> repeated = checkRepeated(values);
-		if (repeated != null) return repeated;
-
 		i: if (operands.size() == 2) {
-			// A sum which contains a value and its opposite can be replaced with zero, unless that narrows it
-			if (checkOpposite(operands.get(0), operands.get(1)) && !isWidthDropped(operands, List.of())) {
-				return (Expression) new IntegerConstant(0);
-			}
-
 			// Detect the presence of an index child
 			int index[] = IntStream.range(0, 2).filter(i -> operands.get(i) instanceof DefaultIndex &&
 					!(operands.get(i) instanceof KernelIndex)).toArray();
@@ -597,16 +548,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		if (merged != null) return (Expression) merged;
 
 		if (operands.size() > 1) {
-			// Combine any like terms, each at the position of the first of them
-			List<List<Expression<?>>> groups = likeTerms(operands);
-			if (groups.size() < operands.size()) {
-				List<Expression<?>> combined = groups.stream().map(Sum::combineLikeTerms).collect(Collectors.toList());
-				boolean narrowed = isWidthDropped(operands, combinedTerms(groups, combined, false));
-				List<Expression<?>> terms = combinedTerms(groups, combined, narrowed);
-				operands.clear();
-				operands.addAll(terms);
-			}
-
 			List<Expression<?>> joined = joinPlaces(operands);
 			if (joined != null) return create(joined.toArray(new Expression[0]));
 		}
@@ -945,28 +886,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	private static boolean isWidthDropped(List<Expression<?>> terms, List<Expression<?>> rewritten) {
 		return terms.stream().anyMatch(Expression::isWide) &&
 				rewritten.stream().noneMatch(Expression::isWide);
-	}
-
-	/**
-	 * Returns {@code true} if the two expressions are arithmetic opposites
-	 * (i.e. one is the negation of the other via a {@link Minus} wrapper).
-	 *
-	 * @param a the first expression
-	 * @param b the second expression
-	 * @return {@code true} if {@code a + b == 0}
-	 */
-	private static boolean checkOpposite(Expression a, Expression b) {
-		if (a.treeDepth() > maxOppositeDetectionDepth || b.treeDepth() > maxOppositeDetectionDepth) {
-			return false;
-		}
-
-		if (a instanceof Minus) {
-			if (a.getChildren().get(0).equals(b)) return true;
-		} else if (b instanceof Minus) {
-			if (b.getChildren().get(0).equals(a)) return true;
-		}
-
-		return false;
 	}
 
 	/**

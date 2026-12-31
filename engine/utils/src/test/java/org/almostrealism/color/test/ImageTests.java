@@ -206,6 +206,37 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures, Compilatio
 	}
 
 	/**
+	 * Tests that one {@link Evaluable} of a {@link RealizableImage} can be evaluated for one
+	 * viewport after another: each image has the coordinates of its own offset, an evaluation
+	 * without an offset starts at the origin again, and an earlier image is not overwritten.
+	 */
+	@Test(timeout = 60000)
+	public void realizableImageIsEvaluatedForEachViewportOffset() {
+		int width = 3;
+		int height = 4;
+		int size = width * height;
+
+		CollectionProducer source = pad(shape(size, 3), v(shape(size, 2), 0), 0, 0);
+		Evaluable<RGB[][]> image = new RealizableImage(source, new Pair(width, height)).get();
+
+		int[][] offsets = { { 5, 2 }, { 0, 0 }, { 7, 1 } };
+		RGB[][][] images = {
+				image.evaluate(new Pair(5, 2)), image.evaluate(), image.evaluate(new Pair(7, 1)) };
+
+		for (int v = 0; v < offsets.length; v++) {
+			for (int i = 0; i < width; i++) {
+				for (int j = 0; j < height; j++) {
+					String pixel = "viewport " + v + " [" + i + "][" + j + "]";
+					Assert.assertEquals("red of " + pixel,
+							offsets[v][0] + i, images[v][i][j].getRed(), 1e-9);
+					Assert.assertEquals("green of " + pixel,
+							height - 1 - j - offsets[v][1], images[v][i][j].getGreen(), 1e-9);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Tests that the pixel coordinates a {@link RealizableImage} evaluates its source over hold,
 	 * for column {@code i} and row {@code j} of a viewport offset by {@code (x, y)}, the pair
 	 * {@code (x + i, height - 1 - j - y)} at position {@code j * width + i}.

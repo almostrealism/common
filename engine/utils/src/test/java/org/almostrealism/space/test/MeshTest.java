@@ -391,7 +391,7 @@ public class MeshTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void extrudeFaceByOffset() {
 		Mesh m = singleTriangle();
-		int last = m.extrudeFace(0, new Vector(0.5, -0.25, 2.0));
+		int last = m.extrudeFace(0, vector(0.5, -0.25, 2.0));
 
 		Assert.assertEquals(7, last);
 		Assert.assertEquals(6, m.countNodes());
@@ -415,7 +415,7 @@ public class MeshTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void extrudeFaceClosesPrism() {
 		Mesh m = singleTriangle();
-		m.extrudeFace(0, new Vector(0.0, 0.0, 1.0));
+		m.extrudeFace(0, vector(0.0, 0.0, 1.0));
 
 		int[][] expected = {
 				{0, 1, 2},

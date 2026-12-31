@@ -339,8 +339,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 
 		Triangle t = new Triangle(v1, v2, v3);
 
-		Producer<PackedCollection> tnp = t.getNormalAt(Vector.blank());
-		Vector tn = new Vector(tnp.get().evaluate(), 0);
+		// The triangle already holds its face normal, so there is nothing to evaluate
+		Vector tn = new Vector(t.getData().get(3), 0);
 
 		if (this.triangles.add(new int[] {p1, p2, p3})) {
 			v1.addNormal(tn);
@@ -724,7 +724,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * others are kept. This mesh is not changed.
 	 *
 	 * <p>The random draw belongs to the returned producer, so each evaluation makes its own
-	 * choice, and the number of eliminated triangles is the sum of the flags of one evaluation.</p>
+	 * choice, and the number of eliminated triangles is the sum of the flags of one evaluation.
+	 * The perimeters are those of the triangles this mesh has when this method is called: a vertex
+	 * or triangle changed later requires a new producer.</p>
 	 *
 	 * @param l  Threshold perimeter value.
 	 * @param p  Probability of elimination (0.0 - 1.0).
@@ -750,17 +752,17 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
 	public int extrudeFace(int face, double l) {
 		Producer<PackedCollection> normal = getTriangle(face).getNormalAt(Vector.blank());
-		return this.extrudeFace(face, new Vector(scale(normal, cp(pack(l))).evaluate(), 0));
+		return this.extrudeFace(face, scale(normal, cp(pack(l))));
 	}
 
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
 	 * @param face  Index of triangle to extrude.
-	 * @param n  Normal to offset by.
+	 * @param n  Producer of the vector to offset by.
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
-	public int extrudeFace(int face, Vector n) {
+	public int extrudeFace(int face, Producer<PackedCollection> n) {
 		Vector[] v = this.getTriangle(face).getVertices();
 		return this.extrudeFace(this.indexOf(v[0]), this.indexOf(v[1]), this.indexOf(v[2]), n);
 	}
@@ -768,7 +770,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	/**
 	 * Extrudes the specified face with an offset of the specified vector.
 	 *
-	 * <p>The three offset vertices are computed together by a single evaluation.
+	 * <p>The three offset vertices are computed together by a single evaluation, which includes
+	 * the computation of the offset, and are copied into this mesh.
 	 * Each edge {@code (pi, pj)} of the face and its offset copy {@code (ai, aj)}
 	 * bound a side quad, which is split into {@code (pi, pj, ai)} and
 	 * {@code (pj, aj, ai)}.</p>
@@ -776,17 +779,20 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @param p1  Index of first point of triangle to extrude.
 	 * @param p2  Index of second point of triangle to extrude.
 	 * @param p3  Index of third point of triangle to extrude.
-	 * @param n  Normal to offset by.
+	 * @param n  Producer of the vector to offset by.
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
-	public int extrudeFace(int p1, int p2, int p3, Vector n) {
+	public int extrudeFace(int p1, int p2, int p3, Producer<PackedCollection> n) {
 		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
-		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate();
+		CollectionProducer shift = c(n).reshape(shape(1, 3));
 
-		int a = this.addVector(new Vector(offset, 0));
-		int b = this.addVector(new Vector(offset, 3));
-		int c = this.addVector(new Vector(offset, 6));
+		int a = this.points.size();
+		int b = a + 1;
+		int c = a + 2;
+
+		try (PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate()) {
+			for (Vector point : rows(offset.reshape(shape(3, 3)))) this.addVector(point);
+		}
 
 		this.addTriangle(p1, p2, a);
 		this.addTriangle(p2, b, a);
