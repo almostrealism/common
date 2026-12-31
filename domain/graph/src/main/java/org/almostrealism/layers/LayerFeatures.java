@@ -694,10 +694,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
-		CollectionProducer index = integers(0, inputSize * n);
-		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
+		TraversalPolicy copies = shape(inputSize / size, n, size);
+		CollectionProducer source = gridIndex(copies, 0).multiply(size).add(gridIndex(copies, 2));
 		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+				source.reshape(shape(inputSize * n)), requirements);
 	}
 
 	/**
@@ -1089,12 +1089,12 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		int half = channels / 2;
 		int width = 2 * half;
 		int count = shape(positions).getTotalSize();
-		CollectionProducer channel = integers(0, count * width).mod((double) width);
-		CollectionProducer frequency = sinusoidalFrequencies(channel.mod((double) half), channels,
-				frequencyShift, maxPeriod);
+		TraversalPolicy halves = shape(count, 2, half);
+		CollectionProducer frequency = sinusoidalFrequencies(
+				gridIndex(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
 		CollectionProducer position = broadcast(shape(count, 1, width), 1,
 				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
-		CollectionProducer secondHalf = floor(channel.divide(c((double) half)));
+		CollectionProducer secondHalf = gridIndex(halves, 1).reshape(shape(count * width));
 		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
 		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))
 				.add(quarterTurns.multiply(c(Math.PI / 2)))).reshape(shape(count, width));
@@ -1459,7 +1459,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *
 	 * @param inputShape must have total size {@code 3 * hiddenSize}
 	 * @param hiddenSize size of the output and of each segment in the input
-	 * @return a CellularLayer computing {@code from + weight * (to - from)}
+	 * @return a CellularLayer computing {@link #lerp(Producer, Producer, Producer) lerp(from, to, weight)}
 	 */
 	default CellularLayer lerpLayer(TraversalPolicy inputShape, int hiddenSize) {
 		TraversalPolicy outputShape = shape(hiddenSize);
@@ -1468,7 +1468,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			CollectionProducer from = subset(outputShape, inp, 0);
 			CollectionProducer weight = subset(outputShape, inp, hiddenSize);
 			CollectionProducer to = subset(outputShape, inp, 2 * hiddenSize);
-			return from.add(weight.multiply(to.subtract(from)));
+			return lerp(from, to, weight);
 		});
 	}
 
@@ -1529,7 +1529,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 				gruGate(weightIh, biasIh, input, 2, size, inputSize),
 				r.multiply(gruGate(weightHh, biasHh, hidden, 2, size, size))));
 
-		return add(c(1.0).subtract(z).multiply(n), z.multiply(hidden)).reshape(shape(size));
+		return lerp(n, hidden, z).reshape(shape(size));
 	}
 
 	/**

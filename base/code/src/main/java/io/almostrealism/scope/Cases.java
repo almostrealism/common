@@ -168,7 +168,7 @@ public class Cases<T> extends Scope<T> {
 	 */
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
 
 		for (int i = 0; i < getChildren().size(); i++) {
@@ -217,6 +217,17 @@ public class Cases<T> extends Scope<T> {
 	@Override
 	public List<ExpressionAssignment<?>> collectAssignments() {
 		return null;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The {@link #getConditions() branch conditions} are part of the program as well.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return super.containsNonFiniteLiteral()
+				|| getConditions().stream().anyMatch(Expression::containsNonFiniteLiteral);
 	}
 
 	/**

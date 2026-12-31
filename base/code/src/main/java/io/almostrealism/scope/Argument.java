@@ -153,10 +153,11 @@ public class Argument<T> implements Named, Delegated<Argument<T>> {
 	 * <p>Arguments without sort hints are placed at the end. Arguments with
 	 * null or empty names are sorted before named arguments when hints are equal.</p>
 	 *
-	 * <p>Names are compared with {@link Named#compareNames(Named, Named)}, so generated
-	 * names keep the order they were created in. Comparing them as text would put
-	 * {@code _v100} before {@code _v99}, and the argument order of a program would depend
-	 * on how many names had been generated before it.</p>
+	 * <p>Names are compared with {@link Named#compareNames(Named, Named)}, which reads their
+	 * numbers as numbers, so arguments named from one counter keep the order they were named
+	 * in, whatever the counter had reached. Comparing them as text would put {@code _v100}
+	 * before {@code _v99}, and the argument order of a program would depend on how many names
+	 * had been generated before it.</p>
 	 *
 	 * @param <T>       the type of argument
 	 * @param arguments the list of arguments to sort (modified in place)

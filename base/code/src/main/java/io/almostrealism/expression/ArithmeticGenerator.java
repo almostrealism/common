@@ -285,8 +285,10 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *   <li>If the scale is evenly divisible by the operand, the scale is reduced</li>
 	 * </ul>
 	 * <p>
-	 * For non-constant operands or when optimizations don't apply, falls back to
-	 * creating a {@link Quotient} expression.
+	 * These are integer divisions, so they apply only to an integer operand. A floating-point
+	 * operand, even one with an integer value such as {@code 2.0}, divides exactly, and coarsening
+	 * the granularity by it would truncate the result. For such operands, non-constant operands or
+	 * when optimizations don't apply, falls back to creating a {@link Quotient} expression.
 	 * </p>
 	 *
 	 * @param operand the expression to divide this generator by
@@ -294,7 +296,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 */
 	@Override
 	public Expression<? extends Number> divide(Expression<?> operand) {
-		OptionalLong d = operand.longValue();
+		OptionalLong d = operand.isFP() ? OptionalLong.empty() : operand.longValue();
 
 		if (d.isPresent()) {
 			long bound = upperBound().orElse(Long.MAX_VALUE);
@@ -315,7 +317,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 			}
 		}
 
-		if (getScale() == 1) {
+		if (getScale() == 1 && getGranularity() == 1) {
 			return getIndex().imod(getMod()).divide(operand);
 		}
 

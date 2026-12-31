@@ -52,7 +52,7 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li>{@link #nameOf(Object)} - Safe name extraction from any object</li>
  *   <li>{@link #removeDuplicates(List)} - Deduplication based on names</li>
- *   <li>{@link #compareNames(Named, Named)} - Ordering by name that respects trailing numbers</li>
+ *   <li>{@link #compareNames(Named, Named)} - Null-safe ordering by name that reads numbers as numbers</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -125,6 +125,93 @@ public interface Named {
 	 * @return The name of this object, should not be null
 	 */
 	String getName();
+
+	/**
+	 * Returns the hash of the shape of the {@link #getName() name}: the name with every digit
+	 * removed (see {@link #isAsciiDigit(char)}). Generated names are often numbered from a global counter ({@code _v12},
+	 * {@code ci_3}), so their numbers depend on how many names were created before rather than
+	 * on what is named. Anything that must not depend on that numbering, such as a canonical
+	 * order of generated code, can compare this instead of the name. Names that differ in more
+	 * than their digits, such as {@code k} and {@code j}, still have different shapes.
+	 *
+	 * @return the hash of the name without its digits, or {@code 0} if there is no name
+	 */
+	default int nameShapeHash() {
+		String name = getName();
+		if (name == null) return 0;
+
+		int hash = 0;
+		for (int i = 0; i < name.length(); i++) {
+			char ch = name.charAt(i);
+			if (!isAsciiDigit(ch)) hash = 31 * hash + ch;
+		}
+
+		return hash;
+	}
+
+	/**
+	 * Orders the {@link #getName() name} of this object against the name of {@code other},
+	 * reading every run of ASCII digits as a number, so {@code _v9} orders before {@code _v10}. Names
+	 * numbered from one counter then keep the order in which they were numbered, whatever the
+	 * counter had reached; a plain text comparison would reverse that order whenever the numbers
+	 * cross into another digit count. A missing name orders as the empty name.
+	 *
+	 * @param other the object whose name to order this one against
+	 * @return a negative, zero or positive value as the name of this object orders before, with
+	 *         or after the name of {@code other}
+	 */
+	default int compareName(Named other) {
+		String name = getName() == null ? "" : getName();
+		String otherName = other == null || other.getName() == null ? "" : other.getName();
+
+		int i = 0;
+		int j = 0;
+		while (i < name.length() && j < otherName.length()) {
+			char a = name.charAt(i);
+			char b = otherName.charAt(j);
+
+			if (isAsciiDigit(a) && isAsciiDigit(b)) {
+				int endA = i;
+				while (endA < name.length() && isAsciiDigit(name.charAt(endA))) endA++;
+				int endB = j;
+				while (endB < otherName.length() && isAsciiDigit(otherName.charAt(endB))) endB++;
+
+				int startA = i;
+				while (startA < endA - 1 && name.charAt(startA) == '0') startA++;
+				int startB = j;
+				while (startB < endB - 1 && otherName.charAt(startB) == '0') startB++;
+
+				int c = Integer.compare(endA - startA, endB - startB);
+				if (c == 0) c = name.substring(startA, endA).compareTo(otherName.substring(startB, endB));
+				if (c == 0) c = Integer.compare(endA - i, endB - j);
+				if (c != 0) return c;
+
+				i = endA;
+				j = endB;
+			} else if (a != b) {
+				return Character.compare(a, b);
+			} else {
+				i++;
+				j++;
+			}
+		}
+
+		return Integer.compare(name.length() - i, otherName.length() - j);
+	}
+
+	/**
+	 * Returns whether {@code ch} is one of the ASCII digits {@code '0'} to {@code '9'}, which are
+	 * the only digits {@link #compareName(Named)} reads as numbers and {@link #nameShapeHash()}
+	 * removes. Digits of other scripts are compared as ordinary characters, because reading them
+	 * as numbers while a digit and a letter compare by character code would make the order of
+	 * {@link #compareName(Named)} non-transitive.
+	 *
+	 * @param ch the character to test
+	 * @return {@code true} if {@code ch} is an ASCII digit
+	 */
+	static boolean isAsciiDigit(char ch) {
+		return ch >= '0' && ch <= '9';
+	}
 
 	/**
 	 * Safely extracts a name from any object, handling null and non-Named types.
@@ -251,12 +338,10 @@ public interface Named {
 	}
 
 	/**
-	 * Compares two {@link Named} objects by the text before the number their names end with,
-	 * then by that number, so {@code item9} is before {@code item10}. An object that is null
-	 * or has no name is before every object with a non-empty name.
-	 *
-	 * <p>Numbers are compared by their count of digits and then as text. This is their numeric
-	 * order, whatever their size, provided they have no leading zeros.</p>
+	 * Compares two {@link Named} objects, either of which may be null, in the order of
+	 * {@link #compareName(Named)}, so {@code item9} is before {@code item10}. An object that is
+	 * null or has no name orders as the empty name, before every object with a non-empty name.
+	 * This is the form to use as a {@link java.util.Comparator} over a list that may hold nulls.
 	 *
 	 * @param a The first object, may be null
 	 * @param b The second object, may be null
@@ -264,28 +349,8 @@ public interface Named {
 	 *         before, equal to or after the name of the second
 	 */
 	static int compareNames(Named a, Named b) {
-		String first = a == null || a.getName() == null ? "" : a.getName();
-		String second = b == null || b.getName() == null ? "" : b.getName();
-
-		int result = first.substring(0, trailingNumberIndex(first))
-				.compareTo(second.substring(0, trailingNumberIndex(second)));
-		if (result != 0) return result;
-
-		result = Integer.compare(first.length(), second.length());
-		return result != 0 ? result : first.compareTo(second);
-	}
-
-	/**
-	 * Returns the position in a name where the number it ends with starts.
-	 *
-	 * @param name The name to examine, not null
-	 * @return The index of the first digit of the trailing number, or the length of the name
-	 *         if it does not end with a digit
-	 */
-	private static int trailingNumberIndex(String name) {
-		int index = name.length();
-		while (index > 0 && name.charAt(index - 1) >= '0' && name.charAt(index - 1) <= '9') index--;
-		return index;
+		if (a != null) return a.compareName(b);
+		return b == null ? 0 : -b.compareName(null);
 	}
 }
 
