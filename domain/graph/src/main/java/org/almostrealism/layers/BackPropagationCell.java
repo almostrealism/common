@@ -94,14 +94,17 @@ public class BackPropagationCell extends CellAdapter<PackedCollection>
 	 * {@inheritDoc}
 	 *
 	 * <p>Invokes the backpropagation strategy with the given gradient and the stored
-	 * forward-pass input, propagating the resulting gradient to the upstream receptor.</p>
+	 * forward-pass input, propagating the resulting gradient to the meter, if there is one,
+	 * and then to the upstream receptor. With neither, the strategy is given no receptor, so that
+	 * it need not compute a gradient nothing reads.</p>
 	 *
 	 * @param gradient the gradient of the loss with respect to this layer's output
 	 * @return a supplier that performs gradient computation and parameter updates
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> gradient) {
-		return propagation.propagate(gradient, p(input == null ? null : input.get()), getReceptor());
+		return propagation.propagate(gradient, p(input == null ? null : input.get()),
+				getMeter() == null ? getReceptor() : super::push);
 	}
 
 	/**

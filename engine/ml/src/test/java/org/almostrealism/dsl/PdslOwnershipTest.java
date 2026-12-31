@@ -247,6 +247,72 @@ public class PdslOwnershipTest extends TestSuiteBase {
 		});
 	}
 
+	/**
+	 * Storage a program allocates with {@code zeros} is zero-filled and belongs to what the build
+	 * returns, whether the layer that allocates it is built directly, called from another layer or
+	 * placed in a model.
+	 */
+	@Test(timeout = 60000)
+	public void allocatedStorageBelongsToResult() {
+		for (String name : List.of("stateful", "nested_state", "stateful_model")) {
+			List<PackedCollection> stored = new ArrayList<>();
+			PdslInterpreter interpreter = storingInterpreter(stored);
+			Destroyable built = name.endsWith("_model") ?
+					interpreter.buildModel(name, shape(SIZE), new HashMap<>()) :
+					interpreter.buildLayer(name, shape(SIZE), new HashMap<>());
+
+			Assert.assertEquals("allocations of " + name, 1, stored.size());
+			PackedCollection storage = stored.get(0);
+			Assert.assertFalse(name + " released its storage early", storage.isDestroyed());
+			Assert.assertArrayEquals(name, new double[SIZE], storage.toArray(), 0.0);
+			built.destroy();
+			Assert.assertTrue(name + " kept its storage", storage.isDestroyed());
+		}
+	}
+
+	/** Storage allocated by a build that then fails is released before the failure propagates. */
+	@Test(timeout = 60000)
+	public void failedBuildReleasesAllocatedStorage() {
+		for (String name : List.of("failing_state", "failing_state_model")) {
+			List<PackedCollection> stored = new ArrayList<>();
+			PdslInterpreter interpreter = storingInterpreter(stored);
+
+			Assert.assertThrows(name, PdslParseException.class, () -> {
+				if (name.endsWith("_model")) {
+					interpreter.buildModel(name, shape(SIZE), new HashMap<>());
+				} else {
+					interpreter.buildLayer(name, shape(SIZE), new HashMap<>());
+				}
+			});
+
+			Assert.assertEquals("allocations of " + name, 1, stored.size());
+			Assert.assertTrue(name + " kept its storage", stored.get(0).isDestroyed());
+		}
+	}
+
+	/** Evaluating a {@code config} builds nothing that could own storage, so it cannot allocate any. */
+	@Test(timeout = 60000)
+	public void storageWithoutOwnerIsRejected() {
+		Assert.assertThrows(PdslParseException.class,
+				() -> storingInterpreter(new ArrayList<>()).evaluateConfig("loose_state"));
+	}
+
+	/**
+	 * An interpreter of the {@link #FIXTURE} program whose {@code stored(storage)} primitive builds
+	 * an empty stage and reports the collection it was given.
+	 *
+	 * @param stored receives every collection given to {@code stored()}
+	 * @return the interpreter
+	 */
+	private PdslInterpreter storingInterpreter(List<PackedCollection> stored) {
+		PdslInterpreter interpreter = recordingInterpreter(new ArrayList<>());
+		interpreter.<Function<TraversalPolicy, Block>>registerPrimitive("stored", (args, ctx) -> {
+			stored.add((PackedCollection) args.get(0));
+			return SequentialBlock::new;
+		});
+		return interpreter;
+	}
+
 	/** A build that fails releases every block it had built, wherever it had placed it. */
 	@Test(timeout = 60000)
 	public void failedBuildReleasesBuiltBlocks() {

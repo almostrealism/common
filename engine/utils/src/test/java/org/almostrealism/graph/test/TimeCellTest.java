@@ -27,10 +27,12 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.TimeCell;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.layers.BackPropagationCell;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -85,6 +87,44 @@ public class TimeCellTest extends TestSuiteBase {
 		}
 
 		time.destroy();
+	}
+
+	/**
+	 * A meter set on a {@link BackPropagationCell} observes the gradient the cell sends upstream,
+	 * whether or not a receptor is set. With neither, the propagation is given no receptor, which
+	 * is how it knows that the gradient is not needed; with only a receptor, it is given that one.
+	 */
+	@Test(timeout = 30000)
+	public void backPropagationPushesToMeterAndReceptor() {
+		List<Receptor<PackedCollection>> given = new ArrayList<>();
+		BackPropagationCell cell = new BackPropagationCell("metered", (gradient, input, next) -> {
+			given.add(next);
+			return next == null ? new OperationList() : next.push(c(2.0).multiply(gradient));
+		});
+
+		try (PackedCollection metered = new PackedCollection(1);
+			 PackedCollection received = new PackedCollection(1)) {
+			cell.push(c(3.0)).get().run();
+			Assert.assertNull(given.get(0));
+
+			cell.setMeter(in -> a(cp(metered), in));
+			cell.push(c(3.0)).get().run();
+			Assert.assertEquals(6.0, metered.toDouble(0), 0.0);
+
+			Receptor<PackedCollection> upstream = in -> a(cp(received), in);
+			cell.setReceptor(upstream);
+			cell.push(c(4.0)).get().run();
+			Assert.assertEquals(8.0, metered.toDouble(0), 0.0);
+			Assert.assertEquals(8.0, received.toDouble(0), 0.0);
+
+			cell.setMeter(null);
+			cell.push(c(5.0)).get().run();
+			Assert.assertSame(upstream, given.get(3));
+			Assert.assertEquals(8.0, metered.toDouble(0), 0.0);
+			Assert.assertEquals(10.0, received.toDouble(0), 0.0);
+		} finally {
+			cell.destroy();
+		}
 	}
 
 	/**

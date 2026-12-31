@@ -36,8 +36,8 @@ import java.util.function.Supplier;
  *
  * <p>Only what the block creates belongs to it, and nothing can be handed to it to look after. A
  * weight a caller already holds, such as a checkpoint tensor, is passed to the layers directly and
- * stays the caller's, and state that outlives one forward pass, such as an attention cache, is
- * allocated and owned by the caller of the model that reads it.</p>
+ * stays the caller's, and so does state the caller has to reach between forward passes, such as an
+ * attention cache it clears for every sequence.</p>
  */
 public class WeightedBlock extends SequentialBlock {
 	/** The weights created through {@link #weight}, in order. */

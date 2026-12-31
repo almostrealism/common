@@ -32,6 +32,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.model.WeightedBlock;
 
 import static org.almostrealism.dsl.PdslPrimitiveContext.toDouble;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
@@ -303,7 +304,8 @@ public class PdslInterpreter {
 				throw new PdslParseException("Layer '" + name + "' not found");
 			}
 			if (trace != null) trace.recordInterpreted(definitionRecords(), args);
-			return buildLayer(def, inputShape, args, programScope(args, requirements));
+			return Try.initialize(new WeightedBlock(inputShape), block ->
+					interpretLayer(def, block, args, programScope(block, args, requirements)));
 		});
 	}
 
@@ -332,54 +334,52 @@ public class PdslInterpreter {
 	 * body, reads these entries through its enclosing scopes, so a block declared once at program
 	 * level means the same thing to every layer that names it.
 	 *
+	 * @param root         the outermost block of the build, which owns the storage it allocates
 	 * @param args         the arguments of the layer or model being built
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 * @return the program scope
 	 */
-	private PdslProgramScope programScope(Map<String, Object> args, ComputeRequirement... requirements) {
-		PdslProgramScope scope = new PdslProgramScope(args.values(), requirements);
+	private PdslProgramScope programScope(WeightedBlock root, Map<String, Object> args,
+										  ComputeRequirement... requirements) {
+		PdslProgramScope scope = new PdslProgramScope(root, args.values(), requirements);
 		populateDataDefs(args, scope);
 		return scope;
 	}
 
 	/**
-	 * Builds a layer definition into a new block for {@code inputShape}, in a scope of its own
+	 * Interprets a layer definition into {@code block}, which is empty, in a scope of its own
 	 * directly inside the program scope: the body sees its parameters and the program's
 	 * {@code data} and {@code state} entries, and nothing of the layer that called it. The build's
 	 * compute requirements are applied to the block as soon as it is complete, so they reach it
 	 * wherever the caller places it, including inside a composition that does not forward
-	 * requirements to its parts. If the build fails, what it already built is destroyed before
-	 * the failure propagates.
+	 * requirements to its parts.
 	 *
 	 * @param def          the layer definition
-	 * @param inputShape   the input shape of the block
+	 * @param block        the empty block to build the layer into, which the caller releases if this fails
 	 * @param args         parameter bindings (name to value)
 	 * @param programScope the program scope of the build, from {@link #programScope}
-	 * @return the block, which the caller owns
 	 */
-	private Block buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
-							 Map<String, Object> args, PdslProgramScope programScope) {
-		return Try.initialize(new SequentialBlock(inputShape), block -> {
-			PdslEnvironment env = new PdslEnvironment(programScope);
-			for (PdslNode.Parameter param : def.getParameters()) {
-				Object value = args.get(param.getName());
-				if (value == null && !args.containsKey(param.getName())) {
-					throw new PdslParseException(
-							"Missing argument '" + param.getName() + "' for layer '" + def.getName() + "'");
-				}
-				if ("producer".equals(param.getTypeName())) {
-					value = bindProducerParameter(param, value, env);
-				}
-				env.set(param.getName(), value);
+	private void interpretLayer(PdslNode.LayerDef def, SequentialBlock block,
+								Map<String, Object> args, PdslProgramScope programScope) {
+		PdslEnvironment env = new PdslEnvironment(programScope);
+		for (PdslNode.Parameter param : def.getParameters()) {
+			Object value = args.get(param.getName());
+			if (value == null && !args.containsKey(param.getName())) {
+				throw new PdslParseException(
+						"Missing argument '" + param.getName() + "' for layer '" + def.getName() + "'");
 			}
-			programScope.enter(def.getName());
-			try {
-				interpretBody(def.getBody(), block, env);
-			} finally {
-				programScope.exit();
+			if ("producer".equals(param.getTypeName())) {
+				value = bindProducerParameter(param, value, env);
 			}
-			programScope.applyRequirements(block);
-		});
+			env.set(param.getName(), value);
+		}
+		programScope.enter(def.getName());
+		try {
+			interpretBody(def.getBody(), block, env);
+		} finally {
+			programScope.exit();
+		}
+		programScope.applyRequirements(block);
 	}
 
 	/**
@@ -431,9 +431,10 @@ public class PdslInterpreter {
 	 */
 	public Model buildModel(String name, TraversalPolicy inputShape,
 							Map<String, Object> args, ComputeRequirement... requirements) {
-		return PdslOwnedBlock.releasingUnplaced(args, () -> Try.initialize(new Model(inputShape), model -> {
+		WeightedBlock root = new WeightedBlock(inputShape);
+		return PdslOwnedBlock.releasingUnplaced(args, () -> Try.initialize(new Model(root), model -> {
 			PdslNode.ModelDef def = requireModel(name);
-			PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
+			PdslEnvironment env = new PdslEnvironment(programScope(root, args, requirements));
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
 					throw new PdslParseException(
@@ -1284,13 +1285,11 @@ public class PdslInterpreter {
 	 *
 	 * @param name         Name of the function
 	 * @param args         Evaluated arguments
-	 * @param programScope the program scope of the current build, whose record of the branches
-	 *                     already consumed as a {@code scaled_dot_product} operand lets that
-	 *                     built-in reject reuse of a branch
+	 * @param programScope the program scope of the current build
 	 * @return The result of the built-in, or {@code null} if the name is not a built-in
 	 */
 	private Object tryCallBuiltin(String name, List<Object> args, PdslProgramScope programScope) {
-		return builtins.call(name, args, programScope.consumedBranchOperands());
+		return builtins.call(name, args, programScope);
 	}
 
 	// ---- Multi-channel statement-level dispatch ----
@@ -1397,7 +1396,8 @@ public class PdslInterpreter {
 		}
 
 		PdslProgramScope programScope = callerEnv.programScope();
-		Function<TraversalPolicy, Block> factory = inputShape -> buildLayer(def, inputShape, args, programScope);
+		Function<TraversalPolicy, Block> factory = inputShape -> Try.initialize(
+				new SequentialBlock(inputShape), block -> interpretLayer(def, block, args, programScope));
 		if (def.getReturnShape() == null) return factory;
 		return factory.apply(declaredInputShape(def, args, programScope));
 	}

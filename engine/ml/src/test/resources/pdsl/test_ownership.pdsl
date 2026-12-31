@@ -4,7 +4,8 @@
 // block arguments the caller supplied, and a build that fails must release the
 // blocks it had already built. The test registers these primitives: recorded()
 // yields a block that records its release, misfit() yields such a block with an
-// input shape that no stage here can take, and rejected() fails.
+// input shape that no stage here can take, rejected() fails, and stored() yields
+// an empty stage and reports the storage it is given.
 
 // The only stage is built but does not fit where it is placed.
 layer misfit_stage() {
@@ -79,4 +80,36 @@ layer per_channel(channels: int) {
         recorded()
         single_channel()
     }
+}
+
+// The layer allocates storage of its own.
+layer stateful() {
+    stored(zeros([4]))
+}
+
+// The storage is allocated by a layer this one calls.
+layer nested_state() {
+    stateful()
+}
+
+// The storage is allocated by a stage of a model.
+model stateful_model() {
+    stateful()
+}
+
+// The build fails after the storage was allocated.
+layer failing_state() {
+    stored(zeros([4]))
+    rejected()
+}
+
+// The same for a model.
+model failing_state_model() {
+    stored(zeros([4]))
+    rejected()
+}
+
+// Nothing is built that could own the storage.
+config loose_state {
+    cache = zeros([4])
 }

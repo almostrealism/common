@@ -102,6 +102,9 @@ import java.util.stream.Stream;
  * @author Michael Murray
  */
 public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
+	/** The learning rate of a model created without one. */
+	private static final double DEFAULT_LEARNING_RATE = 1e-5;
+
 	/** The sequential chain of blocks that constitutes this model's forward path. */
 	private SequentialBlock blocks;
 	/** Auxiliary input blocks whose outputs are injected at specific points in the forward path. */
@@ -129,7 +132,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Creates a new model with no initial shape.
 	 */
 	public Model() {
-		this(null);
+		this((TraversalPolicy) null);
 	}
 
 	/**
@@ -138,7 +141,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param shape the expected input shape for the model
 	 */
 	public Model(TraversalPolicy shape) {
-		this(shape, 1e-5);
+		this(shape, DEFAULT_LEARNING_RATE);
 	}
 
 	/**
@@ -148,7 +151,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param learningRate the learning rate for gradient-based optimization
 	 */
 	public Model(TraversalPolicy shape, double learningRate) {
-		this(shape, ParameterUpdate.scaled(CollectionFeatures.getInstance().c(learningRate)));
+		this(shape, scaledUpdate(learningRate));
 	}
 
 	/**
@@ -159,6 +162,18 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 */
 	public Model(TraversalPolicy shape, ParameterUpdate<PackedCollection> parameterUpdate) {
 		this(new SequentialBlock(shape), parameterUpdate);
+	}
+
+	/**
+	 * Creates a new model with the default learning rate whose main chain is the given empty block,
+	 * as {@link #Model(SequentialBlock, ParameterUpdate)} does.
+	 *
+	 * @param blocks the empty chain that the model's layers are added to; its input shape is the
+	 *               model's
+	 * @throws IllegalArgumentException if the chain already holds blocks
+	 */
+	public Model(SequentialBlock blocks) {
+		this(blocks, scaledUpdate(DEFAULT_LEARNING_RATE));
 	}
 
 	/**
@@ -179,6 +194,16 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 		this.blocks = blocks;
 		this.inputs = new ArrayList<>();
 		setParameterUpdate(parameterUpdate);
+	}
+
+	/**
+	 * Returns the update that scales every gradient by a constant learning rate.
+	 *
+	 * @param learningRate the learning rate
+	 * @return the update
+	 */
+	private static ParameterUpdate<PackedCollection> scaledUpdate(double learningRate) {
+		return ParameterUpdate.scaled(CollectionFeatures.getInstance().c(learningRate));
 	}
 
 	/**

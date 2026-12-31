@@ -21,7 +21,6 @@ import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.model.Block;
 
-import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -88,24 +87,9 @@ final class PdslOwnedBlock implements Function<TraversalPolicy, Block>, Destroya
 		try {
 			return build.get();
 		} catch (RuntimeException | Error e) {
-			releaseAfterFailure(e, args.values());
+			PdslProgramScope.argumentsOfType(PdslOwnedBlock.class, args.values())
+					.forEach(given -> Try.runAfterFailure(e, given::destroy));
 			throw e;
-		}
-	}
-
-	/**
-	 * Releases every block given away among {@code values} that was not placed.
-	 *
-	 * @param failure the failure of the build, which carries any failure to release a block
-	 * @param values  the arguments, or the entries of a record argument
-	 */
-	private static void releaseAfterFailure(Throwable failure, Collection<?> values) {
-		for (Object value : values) {
-			if (value instanceof PdslOwnedBlock) {
-				Try.runAfterFailure(failure, ((PdslOwnedBlock) value)::destroy);
-			} else if (value instanceof Map) {
-				releaseAfterFailure(failure, ((Map<?, ?>) value).values());
-			}
 		}
 	}
 }
