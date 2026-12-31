@@ -64,8 +64,10 @@ public class Product<T extends Number> extends NAryExpression<T> {
 	public static boolean enableConstantExtractionValidation = false;
 
 	/**
-	 * When {@code true}, operands are sorted to enable structural sharing and
-	 * consistent code generation ordering.
+	 * When {@code true}, operands are put in the order {@link NAryExpression#combinationOrder(List,
+	 * boolean)} gives: integer operands in the canonical operand order, so that an integer product
+	 * of the same operands always generates the same code, and floating-point operands in the
+	 * order they were written in.
 	 */
 	public static boolean enableSort = true;
 

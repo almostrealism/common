@@ -497,9 +497,11 @@ public class PassThroughProducer<T extends MemoryData> extends ProducerComputati
 	 * there is no computation to give a kernel of its own.
 	 *
 	 * <p>Wrapping it as {@link io.almostrealism.code.Operator#isolate()} does would only copy the
-	 * argument into a new buffer, and would hide the {@link TraversalPolicy shape} that the
-	 * computations reading it (a subset, for example) are rebuilt from when the optimizer
-	 * isolates them. For an argument with a variable count, the copy cannot even be compiled,
+	 * argument into a new buffer. The wrapper is an anonymous {@link Process} that is neither a
+	 * {@link io.almostrealism.relation.Producer} nor a {@link io.almostrealism.collect.Shape}, so
+	 * it would hide the {@link TraversalPolicy shape} that the computations reading it (a subset,
+	 * a reshape, or a projection of that reshape) are rebuilt from when the optimizer isolates
+	 * them. For an argument with a variable count, the copy cannot even be compiled,
 	 * because its size is known only from the argument it copies.</p>
 	 *
 	 * @return this producer

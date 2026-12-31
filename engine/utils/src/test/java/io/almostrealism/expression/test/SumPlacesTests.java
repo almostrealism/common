@@ -44,6 +44,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -203,6 +204,46 @@ public class SumPlacesTests extends TestSuiteBase implements ExpressionFeatures 
 			terms[width + 2] = k.divide(5).multiply(3);
 			combined[0] = k.divide(5).multiply(5);
 			assertSameTerms(Sum.of(combined), Sum.of(terms));
+		}
+	}
+
+	/**
+	 * Tests that a term and its opposite cancel among other terms as they do on their own, and
+	 * that a negated term is combined with its multiples, whether the values are integers or not.
+	 */
+	@Test(timeout = 30000)
+	public void oppositesAreCombinedAmongOtherTerms() {
+		DefaultIndex x = new DefaultIndex("x", 64);
+		DefaultIndex y = new DefaultIndex("y", 4);
+		Expression<?>[] values = { x, x.divide(3), x.multiply(y), x.toDouble().divide(3.0) };
+
+		for (Expression<?> value : values) {
+			Assert.assertTrue(value.minus() instanceof Minus);
+			Assert.assertEquals(new IntegerConstant(0), Sum.of(value, value.minus()));
+			Assert.assertEquals(y, Sum.of(value, y, value.minus()));
+			Assert.assertEquals(y, Sum.of(value.minus(), value, y));
+		}
+
+		for (Expression<?> value : new Expression[] { x, x.divide(3), x.toDouble().divide(3.0) }) {
+			Assert.assertEquals(Sum.of(value.multiply(2), y), Sum.of(value.multiply(3), y, value.minus()));
+		}
+	}
+
+	/**
+	 * Tests that a term added to itself is scaled as a whole however many times it is repeated,
+	 * including a term that is itself a sum.
+	 */
+	@Test(timeout = 30000)
+	public void repeatedTermIsScaledForAnyCount() {
+		DefaultIndex x = new DefaultIndex("x", 64);
+		DefaultIndex y = new DefaultIndex("y", 4);
+
+		for (Expression<?> value : new Expression[] { x, x.divide(3), x.add(y) }) {
+			for (int count : new int[] { 3, 7, 8, 9, 40 }) {
+				Expression<?>[] terms = new Expression[count];
+				Arrays.fill(terms, value);
+				Assert.assertEquals(value.multiply(count), Sum.of(terms));
+			}
 		}
 	}
 

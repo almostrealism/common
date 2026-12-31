@@ -881,29 +881,30 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Applies a factor to each frame of the specified channel and returns a new WaveData.
+	 * Applies a factor to each frame of the specified channel.
 	 *
 	 * @param channel   channel index to process
 	 * @param processor factor that maps each frame to a transformed value
-	 * @return new WaveData containing the processed samples
+	 * @return a producer of the processed samples, one for each frame of the channel
 	 */
-	public WaveData sample(int channel, Factor<PackedCollection> processor) {
+	public CollectionProducer sample(int channel, Factor<PackedCollection> processor) {
 		return sample(channel, () -> processor);
 	}
 
 	/**
-	 * Applies a factor (from a supplier) to each frame of the specified channel and returns a new WaveData.
+	 * Applies a factor (from a supplier) to each frame of the specified channel. The factor is
+	 * obtained and applied while this audio's sample rate and its frame positions are the
+	 * {@link SamplingFeatures sampling context}, so it may depend on {@link #time()}.
 	 *
 	 * @param channel   channel index to process
 	 * @param processor supplier of the factor used to transform each frame
-	 * @return new WaveData containing the processed samples
+	 * @return a producer of the processed samples, one for each frame of the channel
 	 */
-	public WaveData sample(int channel, Supplier<Factor<PackedCollection>> processor) {
-		PackedCollection result = new PackedCollection(getChannelData(channel).getShape());
-		sampling(getSampleRate(), getDuration(),
-					() -> processor.get().getResultant(c(p(getChannelData(channel)), frame())))
-				.into(result).evaluate();
-		return new WaveData(result, getSampleRate());
+	public CollectionProducer sample(int channel, Supplier<Factor<PackedCollection>> processor) {
+		int frames = getFrameCount();
+		Producer<PackedCollection> samples = sampleRate(getSampleRate(), () -> frames(integers(0, frames),
+				() -> processor.get().getResultant(c(p(getChannelData(channel)), frame()))));
+		return c(samples).reshape(shape(frames));
 	}
 
 	/**
@@ -1220,8 +1221,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 		CollectionProducer brightness = scaleToPeak(level, 0.0, 1.0);
 
 		// One row for each bin, the lowest frequency last
-		CollectionProducer gray = reverse(0, brightness.transpose()).reshape(bins, timeSlices, 1);
-		return gray.repeat(2, 3).reshape(bins, timeSlices, 3);
+		return broadcast(shape(bins, timeSlices, 3), 1, reverse(0, brightness.transpose()));
 	}
 
 	@Override

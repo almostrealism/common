@@ -143,13 +143,40 @@ public interface ExpressionProperties<T> {
 	boolean isWide();
 
 	/**
+	 * Returns whether this node is a literal whose value is infinite or not a number. Such a
+	 * literal needs a language that keeps non-finite values: a compiler that assumes finite
+	 * math (such as Metal with fast math) folds it to an arbitrary value.
+	 *
+	 * @return {@code true} if this node is a non-finite literal; {@code false} by default
+	 * @see Expression#containsNonFiniteLiteral()
+	 */
+	public default boolean isNonFiniteLiteral() { return false; }
+
+	/**
 	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
 	 * so its value is only known at runtime and can be the destination of an assignment.
+	 *
+	 * @return {@code true} if this is a variable reference; {@code false} by default
 	 */
 	public default boolean isVariableReference() { return false; }
 
-	/** Returns {@code true} if this expression references {@code variable} as a whole, at no position. */
+	/**
+	 * Returns {@code true} if this expression references {@code variable} as a whole, at no position.
+	 *
+	 * @param variable the variable to compare against
+	 * @return {@code true} if this is a whole reference to {@code variable}; {@code false} by default
+	 */
 	public default boolean isReferenceTo(Variable<?, ?> variable) { return false; }
+
+	/**
+	 * Returns {@code true} if any subset of the children of this expression may be combined,
+	 * through {@link Expression#generate(List)} of that subset, into one child that takes their
+	 * place without changing the value of this expression. Only an associative and commutative
+	 * operation whose children share one arithmetic, such as {@link Sum}, can promise this.
+	 *
+	 * @return {@code true} if the operands may be grouped; {@code false} by default
+	 */
+	public default boolean isOperandGroupable() { return false; }
 
 	/**
 	 * Checks if this expression consists of exactly one index reference.
@@ -422,6 +449,31 @@ public interface ExpressionProperties<T> {
 	public default Optional<Expression<?>> equalityOperand(double value) { return Optional.empty(); }
 
 	/**
+	 * Returns a simplified form of the equality {@code this == other} that follows from
+	 * the structure of this expression, if there is one. {@link Equals} consults the
+	 * left-hand side of every equality it creates; subtypes that know how an equality
+	 * against them reduces (for example {@link Mask}) override this. A reduction must preserve
+	 * the value of the equality for every value of its operands: under integer division,
+	 * for instance, {@code x / d == c} is not {@code x == c * d}, so {@link Quotient} offers none.
+	 *
+	 * @param other  the right-hand side of the equality
+	 * @return the simplified equality; empty if this expression offers none (the default)
+	 */
+	public default Optional<Expression<?>> equalityWith(Expression<?> other) {
+		return Optional.empty();
+	}
+
+	/**
+	 * Returns the additive terms of this expression. An expression that is not a
+	 * sum is its own single term; {@link Sum} overrides this to return its operands.
+	 *
+	 * @return the list of additive terms
+	 */
+	public default List<Expression<?>> getTerms() {
+		return List.of(self());
+	}
+
+	/**
 	 * Returns the compile-time integer value of this expression, if known.
 	 *
 	 * <p>This method enables constant folding for integer expressions. Subclasses
@@ -460,4 +512,108 @@ public interface ExpressionProperties<T> {
 		return intValue.isPresent() ? OptionalDouble.of(intValue.getAsInt()) : OptionalDouble.empty();
 	}
 
+	/**
+	 * Returns the integer {@code m} for which this expression is the compile-time constant
+	 * {@code 2^m}, such as {@code 1} for {@code 2}, {@code 2} for {@code 4} or {@code -1} for
+	 * {@code 0.5}. Only a power of two within the normal double-precision range qualifies.
+	 *
+	 * @return the power of two this constant is; empty if its {@link #doubleValue() value} is
+	 *         unknown or is not an exact, normal power of two
+	 */
+	public default OptionalInt powerOfTwoExponent() {
+		OptionalDouble value = doubleValue();
+		if (value.isEmpty()) return OptionalInt.empty();
+
+		double v = value.getAsDouble();
+		if (v < Double.MIN_NORMAL || !Double.isFinite(v)) return OptionalInt.empty();
+
+		int m = Math.getExponent(v);
+		return v == Math.scalb(1.0, m) ? OptionalInt.of(m) : OptionalInt.empty();
+	}
+
+	/**
+	 * Orders this expression against {@code other} by structure alone, ignoring the value of
+	 * every {@link Constant} in either tree: nodes are compared by their
+	 * {@link Expression#shapeHash() shape hash}, then by their number of children, and then
+	 * child by child. Two expressions that differ only
+	 * in the values of their constants, such as {@code (k + 5) * 3} and {@code (k + 6) * 4},
+	 * compare equal, so an order built on this keeps them in the same place relative to any
+	 * other expression. {@link #compareConstants(Expression)} orders such expressions.
+	 *
+	 * <p>A result of zero does not imply that the structures are equal, since distinct
+	 * operations can share a shape hash; a total order must break such ties further.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as this expression orders before, with or
+	 *         after {@code other}
+	 */
+	public default int compareShape(Expression<?> other) {
+		if (this == other) return 0;
+
+		int c = Integer.compare(self().shapeHash(), other.shapeHash());
+		if (c != 0) return c;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareShape(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Orders this expression against {@code other} by the values of the constants they hold,
+	 * taken in the order a depth-first walk of both trees meets them, which is meaningful when
+	 * the two {@link #compareShape(Expression) have the same shape}. The first pair of
+	 * constants whose values differ decides the order, so {@code (k + 5) * 3} orders before
+	 * {@code (k + 6) * 3}, and a group of terms whose constants all advance together keeps one
+	 * order throughout.
+	 *
+	 * <p>Two leaves are ordered by numeric value: exactly when both have a
+	 * {@link #longValue() long value}, otherwise by their {@link #doubleValue() double values}.
+	 * A leaf with no numeric value, such as a boolean constant or an index, orders with any
+	 * other leaf. Every leaf is compared the same way, whatever its kind, so the order is the
+	 * same from either side. Expressions with different numbers of children order by that
+	 * number, which a pair of the same shape never has.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as the constants of this expression order
+	 *         before, with or after those of {@code other}
+	 */
+	public default int compareConstants(Expression<?> other) {
+		if (this == other) return 0;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		int c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		if (children.isEmpty()) {
+			OptionalLong value = longValue();
+			OptionalLong otherValue = other.longValue();
+			if (value.isPresent() && otherValue.isPresent()) {
+				return Long.compare(value.getAsLong(), otherValue.getAsLong());
+			}
+
+			OptionalDouble fp = doubleValue();
+			OptionalDouble otherFp = other.doubleValue();
+			if (fp.isPresent() && otherFp.isPresent()) {
+				return Double.compare(fp.getAsDouble(), otherFp.getAsDouble());
+			}
+
+			return 0;
+		}
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareConstants(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
 }

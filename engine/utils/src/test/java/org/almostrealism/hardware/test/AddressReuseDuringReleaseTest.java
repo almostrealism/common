@@ -105,14 +105,26 @@ public class AddressReuseDuringReleaseTest extends TestSuiteBase {
 		/** How many blocks the native release has freed. */
 		private int releases;
 
+		/** The block the next allocation produces. */
+		private RAM next;
+
+		/** Creates a provider whose ceiling the test does not approach. */
+		ReusingProvider() {
+			super(Long.MAX_VALUE);
+		}
+
 		/**
-		 * Registers a block as allocated.
+		 * Registers a block as allocated, by allocating it.
 		 *
 		 * @param ram the block to track
 		 */
 		void register(RAM ram) {
-			allocated(ram);
+			next = ram;
+			allocate((int) SIZE / getNumberSize());
 		}
+
+		@Override
+		protected RAM createMemory(int size, long bytes) { return next; }
 
 		/**
 		 * Returns the reference tracked for the given block's address, if it is this block's.

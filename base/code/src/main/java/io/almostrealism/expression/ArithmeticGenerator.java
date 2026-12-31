@@ -237,9 +237,10 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *       by the remaining factor, leaving only the sign of the scale</li>
 	 * </ul>
 	 * <p>
-	 * For any other operand or when optimizations don't apply, falls back to creating a
-	 * {@link Quotient} expression. A floating-point constant is such an operand even when it is
-	 * integral, since the result keeps the fraction that an integer division would drop.
+	 * These are integer divisions, so they apply only to an integer operand. A floating-point
+	 * operand, even one with an integer value such as {@code 2.0}, divides exactly, and coarsening
+	 * the granularity by it would truncate the result. For any other operand, or when these
+	 * optimizations don't apply, falls back to creating a {@link Quotient} expression.
 	 * </p>
 	 *
 	 * @param operand the expression to divide this generator by

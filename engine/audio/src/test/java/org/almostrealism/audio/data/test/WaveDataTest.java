@@ -862,7 +862,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 
 	/**
 	 * Tests that {@link WaveData#sample(int, io.almostrealism.relation.Factor)} applies the
-	 * factor to every frame of the chosen channel, writing a new collection and leaving the
+	 * factor to every frame of the chosen channel, as a computation that leaves the
 	 * source samples unchanged.
 	 */
 	@Test(timeout = 30000)
@@ -871,7 +871,7 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		WaveData source = new WaveData(
 				integers(0, 2 * frames).reshape(2, frames).evaluate(), TEST_SAMPLE_RATE);
 
-		WaveData scaled = source.sample(1, in -> multiply(in, c(2.0)));
+		WaveData scaled = new WaveData(source.sample(1, in -> multiply(in, c(2.0))).evaluate(), TEST_SAMPLE_RATE);
 		Assert.assertEquals(frames, scaled.getFrameCount());
 
 		double[] values = scaled.getData().toArray();

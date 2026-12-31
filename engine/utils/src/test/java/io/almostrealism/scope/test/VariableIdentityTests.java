@@ -16,24 +16,30 @@
 
 package io.almostrealism.scope.test;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Delegated;
+import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Variable;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.DynamicProducerForMemoryData;
+import org.almostrealism.hardware.PassThroughProducer;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
  * Verifies how variables are identified with one another, through
  * {@link Variable#isSameAs(Variable)} and {@link Variable#hasMatchingProducer(Variable)},
- * and how {@link ArrayVariable#getTraversableExpression()} follows delegates.
+ * how {@link ArrayVariable#getTraversableExpression()} follows delegates, and which computation
+ * {@link Variable#getGeneratingComputation()} finds behind a producer.
  */
 public class VariableIdentityTests extends TestSuiteBase implements ExpressionFeatures {
 
@@ -117,6 +123,39 @@ public class VariableIdentityTests extends TestSuiteBase implements ExpressionFe
 		Assert.assertSame(collection, nested.getTraversableExpression());
 
 		Assert.assertNull(new ArrayVariable<>(plain, e(1)).getTraversableExpression());
+	}
+
+	/**
+	 * The computation that generates a variable is its producer, or the delegate of its producer,
+	 * when that is a computation able to generate a scope. An argument reference and a
+	 * {@link DynamicProducer} are not, directly or through a delegate, and neither is a supplier
+	 * that is no computation, or no producer at all.
+	 */
+	@Test(timeout = 30000)
+	public void generatingComputationFollowsDelegates() {
+		Producer<PackedCollection> computed = cp(new PackedCollection(4)).add(cp(new PackedCollection(4)));
+		Assert.assertSame(computed, generatingComputation(computed));
+		Assert.assertSame(computed, generatingComputation(new DelegatingSupplier(computed)));
+
+		Supplier<?> argument = new PassThroughProducer<>(new TraversalPolicy(4), 0);
+		Supplier<?> dynamic = new DynamicProducerForMemoryData<>(() -> new PackedCollection(4));
+		Supplier<?> opaque = () -> null;
+		for (Supplier<?> excluded : List.of(argument, dynamic, opaque)) {
+			Assert.assertNull(generatingComputation(excluded));
+			Assert.assertNull(generatingComputation(new DelegatingSupplier(excluded)));
+		}
+
+		Assert.assertNull(generatingComputation(null));
+	}
+
+	/**
+	 * Returns the generating computation of a variable with the given producer.
+	 *
+	 * @param producer the producer of the variable, or {@code null}
+	 * @return the computation, or {@code null} if there is none
+	 */
+	private Computation<?> generatingComputation(Supplier<?> producer) {
+		return new ArrayVariable<>("a", (Supplier) producer).getGeneratingComputation();
 	}
 
 	/**

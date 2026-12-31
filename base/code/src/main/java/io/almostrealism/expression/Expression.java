@@ -183,6 +183,9 @@ public abstract class Expression<T> implements
 	/** Flag indicating whether this expression or any descendant has type {@link Long}. */
 	private boolean containsLong;
 
+	/** Flag indicating whether this expression or any descendant is a non-finite literal. */
+	private boolean containsNonFiniteLiteral;
+
 	/** Flag indicating this expression has been fully simplified and needs no further processing. */
 	private boolean isSimple;
 
@@ -283,6 +286,7 @@ public abstract class Expression<T> implements
 		long c = 0;
 		long childCost = 0;
 		boolean childLong = false;
+		boolean childNonFinite = false;
 		int childHash = nodeHash();
 
 		for (int i = 0; i < children.size(); i++) {
@@ -291,6 +295,7 @@ public abstract class Expression<T> implements
 			c += child.countNodes();
 			childCost += child.totalComputeCost();
 			childLong = childLong || child.containsLong();
+			childNonFinite = childNonFinite || child.containsNonFiniteLiteral();
 			childHash = 31 * childHash + child.hash;
 		}
 
@@ -306,6 +311,7 @@ public abstract class Expression<T> implements
 
 		this.computeCost = childCost + getComputeCost();
 		this.containsLong = (getType() == Long.class || childLong) && intValue().isEmpty();
+		this.containsNonFiniteLiteral = childNonFinite || isNonFiniteLiteral();
 		this.hash = (short) (childHash ^ (childHash >>> 16));
 
 		if (depth > ScopeSettings.maxDepth) {
@@ -469,9 +475,8 @@ public abstract class Expression<T> implements
 
 			if (this.indices == null || this.indices.isEmpty()) {
 				this.indices = indices;
-			} else if (!indices.isEmpty() && !Objects.equals(this.indices, indices)) {
-				this.indices = new HashSet<>(this.indices);
-				this.indices.addAll(indices);
+			} else if (!indices.isEmpty() && this.indices != indices) {
+				this.indices = Index.union(this.indices, indices);
 			}
 		}
 
@@ -530,6 +535,15 @@ public abstract class Expression<T> implements
 	 * @return {@code true} if this expression tree contains any long-typed expressions
 	 */
 	public boolean containsLong() { return containsLong; }
+
+	/**
+	 * Checks if this expression or any descendant is a {@link #isNonFiniteLiteral() non-finite
+	 * literal}, which decides whether the program that contains it must be compiled without
+	 * the assumption of finite math.
+	 *
+	 * @return {@code true} if this expression tree contains a non-finite literal
+	 */
+	public boolean containsNonFiniteLiteral() { return containsNonFiniteLiteral; }
 
 	/**
 	 * Returns the kernel series that describes the repetition pattern of this expression.
@@ -681,39 +695,6 @@ public abstract class Expression<T> implements
 	 */
 	private boolean isBoundsMemoized(KernelStructureContext context) {
 		return ScopeSettings.enableBoundsMemoization && context == null && !getChildren().isEmpty();
-	}
-
-	/**
-	 * Returns {@code true} if any subset of the children of this expression may be combined,
-	 * through {@link #generate(List)} of that subset, into one child that takes their place
-	 * without changing the value of this expression. Only an associative and commutative
-	 * operation whose children share one arithmetic, such as {@link Sum}, can promise this.
-	 */
-	public boolean isOperandGroupable() { return false; }
-
-	/**
-	 * Returns a simplified form of the equality {@code this == other} that follows from
-	 * the structure of this expression, if there is one. {@link Equals} consults the
-	 * left-hand side of every equality it creates; subtypes that know how an equality
-	 * against them reduces (for example {@link Mask}) override this. A reduction must preserve
-	 * the value of the equality for every value of its operands: under integer division,
-	 * for instance, {@code x / d == c} is not {@code x == c * d}, so {@link Quotient} offers none.
-	 *
-	 * @param other  the right-hand side of the equality
-	 * @return the simplified equality; empty if this expression offers none (the default)
-	 */
-	public Optional<Expression<?>> equalityWith(Expression<?> other) {
-		return Optional.empty();
-	}
-
-	/**
-	 * Returns the additive terms of this expression. An expression that is not a
-	 * sum is its own single term; {@link Sum} overrides this to return its operands.
-	 *
-	 * @return the list of additive terms
-	 */
-	public List<Expression<?>> getTerms() {
-		return List.of(this);
 	}
 
 	/**
@@ -1397,6 +1378,17 @@ public abstract class Expression<T> implements
 		}
 
 		return true;
+	}
+
+	/**
+	 * Returns the hash of this node apart from its children and any constant value it holds,
+	 * which {@link #compareShape(Expression)} compares: the {@link #nodeHash() node hash}, less
+	 * the value of a {@link Constant}, plus the name a reference has by the time it is ordered.
+	 *
+	 * @return the hash of the shape of this node, excluding its children
+	 */
+	protected int shapeHash() {
+		return nodeHash();
 	}
 
 	/**

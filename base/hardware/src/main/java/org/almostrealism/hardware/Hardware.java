@@ -152,9 +152,9 @@ import java.util.stream.Stream;
  * <p><strong>Purpose:</strong> Per-provider tracked memory ceiling (total live bytes, not the size of any single
  * allocation) = precision.bytes() * 2^MEMORY_SCALE * 64MB (default 4, ~4GB with FP32). The {@code MEMORY_SCALE} field holds the pre-precision element scale.</p>
  * <p><strong>Enforcement:</strong> {@code MetalMemoryProvider}, {@code CLMemoryProvider}, {@code CudaMemoryProvider}
- * and {@code NativeMemoryProvider} each reject an allocation for which {@code memoryUsed + requested > memoryMax}
- * with a {@code HardwareException} (message {@code "Memory Max Reached"} from the three GPU providers, {@code "Memory max reached"} from
- * {@code NativeMemoryProvider}); the tracked-ceiling rejection throws rather than returning a zero pointer, though a raw OS calloc failure below the ceiling can still yield one (caught at dispatch). See the internals doc.</p>
+ * and {@code NativeMemoryProvider} each reject an allocation that would take the bytes they have allocated past the ceiling,
+ * unless reclaiming unreachable memory makes room for it, with a {@code HardwareException} (message {@code "Memory Max Reached"},
+ * thrown by their common parent, {@code HardwareMemoryProvider}); an OS calloc failure below the ceiling is a {@code HardwareException} too. See the internals doc.</p>
  * <pre>export AR_HARDWARE_MEMORY_SCALE=6  # ~16GB max (FP32)</pre>
  *
  * <h3>AR_HARDWARE_MEMORY_LOCATION</h3>

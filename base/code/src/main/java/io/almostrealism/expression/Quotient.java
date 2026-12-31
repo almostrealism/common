@@ -57,7 +57,7 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 	 * When {@code true}, a quotient {@code (index % mod) / granularity} that is multiplied by an
 	 * integer constant becomes an {@link ArithmeticGenerator}; see {@link #generator(long)}.
 	 */
-	public static boolean enableArithmeticGenerator = true;
+	public static final boolean enableArithmeticGenerator = true;
 
 	/**
 	 * The maximum combined denominator value allowed before the arithmetic-generator

@@ -202,7 +202,7 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 
 		/**
 		 * Compiles the case for training and checks the gradients of {@code sum(output * upstream)}
-		 * with respect to the input and the filters.
+		 * with respect to the input, the filters and the biases.
 		 *
 		 * @param label the case name
 		 */
@@ -218,6 +218,10 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 				updated[f] -= g[o] * in[i];
 			});
 
+			double[] updatedBiases = biases.toArray();
+			int volume = g.length / (outputShape.length(0) * outputShape.length(1));
+			for (int i = 0; i < g.length; i++) updatedBiases[i / volume % updatedBiases.length] -= g[i];
+
 			Model model = new Model(inputShape, 1.0);
 			model.add(layer());
 			CompiledModel compiled = model.compile(true, true);
@@ -225,6 +229,7 @@ public class ConvTransposeOperatorTest extends TestSuiteBase implements Compilat
 				compiled.forward(input);
 				assertClose(label + " input", inputGradient, compiled.backward(upstream).toArray());
 				assertClose(label + " filters", updated, filters.toArray());
+				assertClose(label + " biases", updatedBiases, biases.toArray());
 			} finally {
 				Destroyable.destroy(List.of(compiled, upstream));
 			}

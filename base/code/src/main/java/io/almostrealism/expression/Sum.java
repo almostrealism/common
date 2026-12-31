@@ -93,12 +93,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	public static final int maxOppositeDetectionDepth = 10;
 
 	/**
-	 * The number of terms from which a sum of one repeated term is no longer replaced with a
-	 * product before nested sums are merged. Such a sum is combined as like terms afterwards.
-	 */
-	public static final int maxDistinctDetectionWidth = 8;
-
-	/**
 	 * Constructs a sum expression from a list of numeric operands.
 	 *
 	 * @param values the operands; must not contain zero-valued expressions
@@ -284,36 +278,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return children;
 	}
 
-	/**
-	 * Returns the terms of a sum in the order it adds them.
-	 *
-	 * <p>Integer addition is associative, so the terms of an integer sum are put in
-	 * {@link Expression#depthOrder() depth order}, which gives sums of the same terms one form.
-	 * Floating-point addition is not: each partial sum is rounded, so a different order is a
-	 * different value. Two sums of the same values whose terms are indexed through differently
-	 * shaped expressions (the same element of a fused product read once directly and once
-	 * through a repeat, for example) would otherwise be sorted differently and could compare
-	 * unequal. Floating-point terms therefore keep the order they were written in.</p>
-	 *
-	 * <p>A consequence is that floating-point sums have no canonical form: {@code a + b} and
-	 * {@code b + a} are different trees, so they are neither shared by the expression cache
-	 * nor rendered as the same kernel source.</p>
-	 *
-	 * @param terms the terms of the sum
-	 * @param fp    whether the sum is computed in floating-point arithmetic
-	 * @return the terms in the order the sum adds them
-	 */
-	private static List<Expression<?>> additionOrder(List<Expression<?>> terms, boolean fp) {
-		if (fp) return terms;
-		return terms.stream().sorted(depthOrder()).collect(Collectors.toList());
-	}
-
 	@Override
 	public Expression simplify(KernelStructureContext context, int depth) {
 		Expression<?> simple = super.simplify(context, depth);
 		if (!(simple instanceof Sum)) return simple;
 
-		List<Expression<?>> children = additionOrder(simple.flatten(), simple.isFP());
+		List<Expression<?>> children = combinationOrder(simple.flatten(), simple.isFP());
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
@@ -533,8 +503,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * {@link NAryExpression#createMerged(Class, List, java.util.function.Function)}), so a
 	 * sum never has a sum of the same arithmetic and width as a term, and like terms and
 	 * constants are combined across what would otherwise be separate levels. The merge
-	 * follows the rewrites that recognize a two-term form, so those still see the terms as
-	 * they were given.</p>
+	 * follows the rewrites that recognize a two-term form or one term added to itself any
+	 * number of times, so those still see the terms as they were given and a repeated sum is
+	 * scaled as a whole.</p>
 	 *
 	 * <p>Places of one integer are joined, or taken away from it (see {@link #joinPlaces(List)}),
 	 * once nested sums are merged and like terms are combined, so they are joined however the
@@ -597,7 +568,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			operands.add(c);
 		}
 
-		if (operands.size() > 1 && operands.size() < maxDistinctDetectionWidth && operands.stream().distinct().count() == 1) {
+		if (operands.size() > 1 && operands.stream().allMatch(operands.get(0)::equals)) {
 			return (Expression) Product.of(operands.get(0), new IntegerConstant(operands.size()));
 		}
 
@@ -655,7 +626,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
 		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		return (Expression) new Sum(additionOrder(operands, fp));
+		return (Expression) new Sum(combinationOrder(operands, fp));
 	}
 
 	/**
@@ -1035,7 +1006,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		/**
 		 * Separates an expression into a constant coefficient and the rest. The coefficient of a
 		 * product of two factors is the constant one, which for an {@link ArithmeticGenerator} is
-		 * its scale; any other expression has the coefficient 1.
+		 * its scale, and that of a {@link Minus} is -1; any other expression has the coefficient 1.
 		 *
 		 * @param e the expression
 		 * @return the expression as a term
@@ -1046,6 +1017,8 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				Expression<?> right = e.getChildren().get(1);
 				if (left.doubleValue().isPresent()) return new Term(left, right);
 				if (right.doubleValue().isPresent()) return new Term(right, left);
+			} else if (e instanceof Minus) {
+				return new Term(new IntegerConstant(-1), e.getChildren().get(0));
 			}
 
 			return new Term(new IntegerConstant(1), e);

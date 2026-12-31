@@ -216,6 +216,26 @@ public class VariableCountIsolationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A destination that does not hold a whole number of items is refused, whether the reader is
+	 * traversed to its items or to its elements, so a reduction is always sized from whole items.
+	 */
+	@Test(timeout = 60000)
+	public void destinationOfPartOfAnItemIsRefused() {
+		int length = 64;
+
+		for (int size : new int[] { length / 2, length + 1, 2 * length + length / 2 }) {
+			CollectionProducer rows = c(v(shape(-1, length), 0));
+			CollectionProducer sum = rows.sum();
+			CollectionProducer shares = rows.divide(sum).add(sum);
+
+			for (CollectionProducer reader : List.of(shares, shares.traverseEach())) {
+				Assert.assertThrows("size " + size, IllegalArgumentException.class,
+						() -> reader.into(new PackedCollection(shape(size)).each()));
+			}
+		}
+	}
+
+	/**
 	 * Returns items of consecutive integers, starting from zero.
 	 *
 	 * @param items  the number of items

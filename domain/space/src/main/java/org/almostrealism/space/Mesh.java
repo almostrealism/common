@@ -53,7 +53,7 @@ import java.util.stream.IntStream;
  * @author  Michael Murray
  * @author  Dan Chivers
  */
-public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, ConsoleFeatures {
+public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, TriangleFeatures, ConsoleFeatures {
 	/**
 	 * When {@code true}, {@link #intersectAt(Producer)} routes the mesh intersection
 	 * through a {@link BoundingVolumeHierarchy} instead of the linear scan. Off by
@@ -228,15 +228,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 * 					are indices in the points array.
   	 */
   	public Mesh(Vector[] points, int[][] triangles) {
-  		this.points = new ArrayList<>();
-  		this.triangles = new ArrayList();
-  		this.clearIgnoreCache();
-  		this.clearTriangleCache();
-  		
-  		for (int i = 0; i < points.length; i++) this.addVector(points[i]);
-  		
-  		for (int i = 0; i < triangles.length; i++)
-  			this.addTriangle(triangles[i][0], triangles[i][1], triangles[i][2]);
+  		this();
+  		addTriangles(points, triangles);
   	}
   	
 	/**
@@ -251,8 +244,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 *                  of {@code points}
 	 */
 	public Mesh(PackedCollection points, int[][] triangles) {
-		this(IntStream.range(0, points.getShape().length(0))
-				.mapToObj(i -> new Vector(points, i * 3)).toArray(Vector[]::new), triangles);
+		this(rows(points), triangles);
 	}
 
 	/**
@@ -278,6 +270,28 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
   	public void setMeshSource(MeshSource f) { this.source = f; }
   	
+	/**
+	 * Returns the rows of a position tensor as vectors that share its memory.
+	 *
+	 * @param points the positions, shaped {@code (N, 3)}
+	 * @return one vector for each row
+	 */
+	private static Vector[] rows(PackedCollection points) {
+		return IntStream.range(0, points.getShape().length(0))
+				.mapToObj(i -> new Vector(points, i * 3)).toArray(Vector[]::new);
+	}
+
+	/**
+	 * Adds points to this mesh, which must have none yet, and triangles between them.
+	 *
+	 * @param points    the points
+	 * @param triangles the indices of each triangle's corners in {@code points}
+	 */
+	private void addTriangles(Vector[] points, int[][] triangles) {
+		for (Vector point : points) this.addVector(point);
+		for (int[] t : triangles) this.addTriangle(t[0], t[1], t[2]);
+	}
+
   	/**
   	 * Adds the point defined by the specified Vector object to the mesh
   	 * represented by this Mesh object.
@@ -499,8 +513,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	public MeshData getMeshData() {
 		MeshData tdata = new MeshData(tcache.length);
 		PackedCollection points = getMeshPointData();
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		tf.triangle(tf.c(tf.p(points))).into(tdata.traverse(1)).evaluate();
+		triangle(cp(points)).into(tdata.traverse(1)).evaluate();
   		return tdata;
 	}
 
@@ -742,8 +755,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public int downsample(double l, double p) {
 		if (this.ignore.length == 0) return 0;
 
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+		double[] perimeters = perimeter(cp(getMeshPointData())).evaluate().toArray();
 
 		int total = 0;
 
@@ -796,10 +808,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  The index of the triangle at the opposite end of the prism that is created by extrusion.
 	 */
 	public int extrudeFace(int p1, int p2, int p3, Vector n) {
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		CollectionProducer corners = tf.points(vertex(p1), vertex(p2), vertex(p3));
+		CollectionProducer corners = points(vertex(p1), vertex(p2), vertex(p3));
 		CollectionProducer shift = cp(n).reshape(shape(1, 3));
-		PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
+		PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate();
 
 		int a = this.addVector(new Vector(offset, 0));
 		int b = this.addVector(new Vector(offset, 3));
@@ -868,11 +879,13 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		int nx = heights.getShape().length(0);
 		int ny = heights.getShape().length(1);
 
-		TriangleFeatures tf = TriangleFeatures.getInstance();
-		try (PackedCollection nodes = tf.regularGridSurfaceNodes(tf.cp(heights), nx, ny,
+		Mesh mesh = new Mesh();
+		try (PackedCollection nodes = mesh.regularGridSurfaceNodes(mesh.cp(heights), nx, ny,
 				origin.getX(), origin.getY(), origin.getZ(), spacingX, spacingZ).evaluate()) {
-			return new Mesh(nodes, tf.regularGridSurfaceTriangles(nx, ny));
+			mesh.addTriangles(rows(nodes), mesh.regularGridSurfaceTriangles(nx, ny));
 		}
+
+		return mesh;
 	}
 
 	/**

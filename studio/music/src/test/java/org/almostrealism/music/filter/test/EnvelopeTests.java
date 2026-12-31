@@ -16,6 +16,7 @@
 
 package org.almostrealism.music.filter.test;
 
+import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.music.data.ChannelInfo;
@@ -40,6 +41,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.function.Supplier;
 
 /**
  * Tests for audio envelope generation and processing.
@@ -53,13 +55,23 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 	int filterOrder = 40;
 
 	/**
+	 * Evaluates the first channel of the source audio with an envelope applied.
+	 *
+	 * @param source   audio to process
+	 * @param envelope envelope to apply
+	 * @return the processed audio, at the sample rate of the source
+	 */
+	private static WaveData sampled(WaveData source, Supplier<Factor<PackedCollection>> envelope) {
+		return new WaveData(source.sample(0, envelope).evaluate(), source.getSampleRate());
+	}
+
+	/**
 	 * Test attack envelope applied to an audio sample.
 	 */
 	@Test(timeout = 60_000)
 	public void attackSample() throws IOException {
 		Assume.assumeTrue(new File("Library/organ.wav").exists());
-		WaveData.load(new File("Library/organ.wav"))
-				.sample(0,attack(c(1.0)))
+		sampled(WaveData.load(new File("Library/organ.wav")), () -> attack(c(1.0)))
 				.save(new File("results/attack-sample.wav"));
 	}
 
@@ -75,8 +87,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 		PackedCollection data = new PackedCollection(4 * 44100);
 		data = c(p(data.traverseEach())).add(c(1.0)).get().evaluate();
 
-		new WaveData(data, 44100)
-				.sample(0,env).save(new File("results/attack.wav"));
+		sampled(new WaveData(data, 44100), env).save(new File("results/attack.wav"));
 	}
 
 	/**
@@ -99,8 +110,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 		PackedCollection data = new PackedCollection(10 * 44100);
 		data = c(p(data.traverseEach())).add(c(1.0)).get().evaluate();
 
-		new WaveData(data, 44100)
-				.sample(0,env).save(new File("results/adsr.wav"));
+		sampled(new WaveData(data, 44100), env).save(new File("results/adsr.wav"));
 	}
 
 	/**
@@ -125,8 +135,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 		PackedCollection data = new PackedCollection(7 * 44100);
 		data = c(p(data.traverseEach())).add(c(1.0)).get().evaluate();
 
-		new WaveData(data, 44100)
-				.sample(0,env).save(new File("results/asr.wav"));
+		sampled(new WaveData(data, 44100), env).save(new File("results/asr.wav"));
 	}
 
 	/**
@@ -174,7 +183,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 
 		PackedCollection data = new PackedCollection((int) (duration * sampleRate));
 		data = c(p(data.traverseEach())).add(c(1000.0)).get().evaluate();
-		data = new WaveData(data, sampleRate).sample(0, envelope).getChannelData(0);
+		data = sampled(new WaveData(data, sampleRate), envelope).getChannelData(0);
 
 		MultiOrderFilter filter =
 				lowPass(p(audio.getChannelData(0)), cp(data.traverse(0)), audio.getSampleRate(), filterOrder);
@@ -205,7 +214,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 
 		PackedCollection data = new PackedCollection((int) (duration * sampleRate));
 		data = c(p(data.traverseEach())).add(c(1000.0)).get().evaluate();
-		data = new WaveData(data, sampleRate).sample(0,envelope).getChannelData(0);
+		data = sampled(new WaveData(data, sampleRate), envelope).getChannelData(0);
 
 		MultiOrderFilter filter =
 				lowPass(p(audio.getChannelData(0)), cv(shape(maxFrames), 0), audio.getSampleRate(), filterOrder);
@@ -237,7 +246,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 
 		PackedCollection data = new PackedCollection((int) (duration * sampleRate));
 		data = c(p(data.traverseEach())).add(c(1000.0)).get().evaluate();
-		data = new WaveData(data, sampleRate).sample(0, envelope).getChannelData(0);
+		data = sampled(new WaveData(data, sampleRate), envelope).getChannelData(0);
 
 		int inputAxis = 0;
 
@@ -344,8 +353,7 @@ public class EnvelopeTests extends TestSuiteBase implements CellFeatures, Envelo
 		PackedCollection data = new PackedCollection(10 * 44100);
 		data = c(p(data.traverseEach())).add(c(1.0)).get().evaluate();
 
-		new WaveData(data, 44100)
-				.sample(0,env).save(new File("results/envelope.wav"));
+		sampled(new WaveData(data, 44100), env).save(new File("results/envelope.wav"));
 	}
 
 	/**
