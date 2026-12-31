@@ -16,7 +16,13 @@
 
 package org.almostrealism.hardware.mem;
 
+import io.almostrealism.code.ExpressionAssignment;
+import io.almostrealism.collect.RepeatTraversalOrdering;
+import io.almostrealism.collect.TraversalOrdering;
+import io.almostrealism.expression.DoubleConstant;
+import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.expression.Mask;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.ArrayVariable;
@@ -179,6 +185,41 @@ public class OverlappingOutputTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Memory that begins where the output does but is laid out by another ordering does not have the
+	 * same element at each position, so it is staged even when the kernel reads it element by element.
+	 * Memory laid out by the ordering of the output is not.
+	 */
+	@Test(timeout = 30000)
+	public void argumentWithAnotherOrderingIsStaged() {
+		TraversalOrdering ordering = new RepeatTraversalOrdering(2);
+
+		try (PackedCollection root = pack(1.0, 2.0, 3.0, 4.0)) {
+			Bytes ordered = new Bytes(4, 4, root, 0, ordering);
+			Assert.assertEquals("another ordering", 1, countStaged(argument -> false, root, ordered));
+			Assert.assertEquals("the same ordering", 0,
+					countStaged(argument -> false, ordered, new Bytes(4, 4, root, 0, ordering)));
+		}
+	}
+
+	/**
+	 * An argument the kernel also writes is left where it is, although it overlaps the output and is
+	 * read apart from it, since what the kernel wrote to a copy would be lost.
+	 */
+	@Test(timeout = 30000)
+	public void writtenArgumentIsNotStaged() {
+		try (PackedCollection root = pack(1.0, 2.0, 3.0, 4.0)) {
+			Object[] args = { root.range(shape(2), 0), root.range(shape(2), 1) };
+			MemoryReplacementManager manager = new MemoryReplacementManager(null, root.getMem().getProvider(),
+					(length, atomic) -> new Bytes(length, atomic), argument -> true, 0, argument -> true);
+
+			Object[] replaced = manager.processArguments(args);
+			Assert.assertSame(args[0], replaced[0]);
+			Assert.assertSame(args[1], replaced[1]);
+			Assert.assertTrue(manager.isEmpty());
+		}
+	}
+
+	/**
 	 * A sequence of assignments reads its input apart from the output only when a read is of an
 	 * element no later assignment writes: reading the element an assignment writes, or one a later
 	 * assignment writes, is safe, while reading one an earlier assignment already wrote, or one
@@ -232,6 +273,27 @@ public class OverlappingOutputTest extends TestSuiteBase {
 			constantBody.assign(output.reference(new KernelIndex()), new IntegerConstant(1));
 			constant.getChildren().add(constantBody);
 			Assert.assertFalse(constant.isReadApart(input, output));
+		});
+	}
+
+	/**
+	 * A write through a mask names no position of the output, so which element it replaces is not
+	 * known: any read of the input counts then, even one at a position a later assignment writes.
+	 */
+	@Test(timeout = 60000)
+	public void maskedWriteIsReadApartWheneverItReads() {
+		withArguments((input, output) -> {
+			Expression<Boolean> condition = new KernelIndex().lessThan(new IntegerConstant(2));
+			Expression<Double> element = (Expression<Double>) output.reference(new IntegerConstant(1));
+
+			Scope<Void> masked = new Scope<>("masked");
+			masked.getStatements().add(new ExpressionAssignment<>(Mask.of(condition, element), new DoubleConstant(1.0)));
+			masked.assign(output.reference(new IntegerConstant(1)), input.reference(new IntegerConstant(1)));
+			Assert.assertTrue("element 1 may be replaced before it is read", masked.isReadApart(input, output));
+
+			Scope<Void> unread = new Scope<>("unread");
+			unread.getStatements().add(new ExpressionAssignment<>(Mask.of(condition, element), new DoubleConstant(1.0)));
+			Assert.assertFalse("an array that is not read", unread.isReadApart(input, output));
 		});
 	}
 

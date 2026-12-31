@@ -253,25 +253,20 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 	}
 
 	/**
-	 * Converts stereo audio to mono by averaging channels.
+	 * Converts audio to mono by {@link WaveData#mono() averaging all of its channels}. Audio that
+	 * is already mono is returned as it is; otherwise the result has memory of its own, and the
+	 * caller remains responsible for releasing {@code audio}.
 	 *
-	 * @param audio the stereo audio
-	 * @return mono audio
+	 * @param audio the audio to convert
+	 * @return {@code audio} itself if it has one channel, or new mono audio shaped {@code [1, frames]}
 	 */
 	protected WaveData convertToMono(WaveData audio) {
 		if (audio.getChannelCount() == 1) {
 			return audio;
 		}
 
-		int frameCount = audio.getFrameCount();
-		PackedCollection left = audio.getChannelData(0);
-		PackedCollection right = audio.getChannelData(1);
-
-		// Average channels using hardware acceleration: (left + right) / 2
-		PackedCollection mono = c(p(left)).add(c(p(right))).multiply(c(0.5)).get().evaluate();
-		PackedCollection monoShaped = mono.reshape(new TraversalPolicy(1, frameCount));
-
-		return new WaveData(monoShaped, audio.getSampleRate());
+		PackedCollection mono = audio.mono().evaluate();
+		return new WaveData(mono.reshape(shape(1, audio.getFrameCount())), audio.getSampleRate());
 	}
 
 	/**
@@ -295,7 +290,7 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 		while (offset + segmentSamples <= totalSamples) {
 			// Extract segment using subset
 			TraversalPolicy segmentShape = new TraversalPolicy(segmentSamples);
-			PackedCollection segment = subset(segmentShape, p(channelData), offset).get().evaluate();
+			PackedCollection segment = subset(segmentShape, p(channelData), offset).evaluate();
 			segments.add(segment);
 			offset += segmentSamples;
 		}
@@ -304,7 +299,7 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 		int remaining = totalSamples - offset;
 		if (remaining >= (int) (config.getMinDuration() * sampleRate)) {
 			TraversalPolicy remainingShape = new TraversalPolicy(remaining);
-			PackedCollection lastSegment = subset(remainingShape, p(channelData), offset).get().evaluate();
+			PackedCollection lastSegment = subset(remainingShape, p(channelData), offset).evaluate();
 			segments.add(lastSegment);
 		}
 
@@ -352,6 +347,6 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 		CollectionProducer clamped = noisy.greaterThan(c(1.0), c(1.0), noisy);
 		clamped = lessThan(clamped, c(-1.0), c(-1.0), clamped);
 
-		return clamped.get().evaluate();
+		return clamped.evaluate();
 	}
 }

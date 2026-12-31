@@ -129,10 +129,8 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	 * {@code get()} does not, which inlines the reduction at every element and fails
 	 * to compile once the collection is long enough.</p>
 	 *
-	 * <p>The destination must not be the memory of {@code input}. Every element of the
-	 * result depends on every element of the input, so a kernel that writes over its
-	 * input is correct only when the reduction happens to have been isolated from it,
-	 * and whether it is isolated is for the optimizer to decide.</p>
+	 * <p>The destination may be the memory of {@code input}, which scales a signal in
+	 * place: see {@link io.almostrealism.relation.Producer#into(Object)}.</p>
 	 *
 	 * @param input     the collection to scale
 	 * @param threshold the peak magnitude that must be exceeded for scaling to apply
