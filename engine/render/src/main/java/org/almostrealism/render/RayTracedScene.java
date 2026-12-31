@@ -213,6 +213,14 @@ public class RayTracedScene implements Realization<RealizableImage, RenderParame
 		return producer;
 	}
 
+	/**
+	 * Builds the image for the region of {@code p}: the {@code (dx, dy)} pixels whose
+	 * top-left pixel is {@code (x, y)} within the {@code (width, height)} image. Every pixel
+	 * of the region receives the ray it receives in a render of the whole image.
+	 *
+	 * @param p the render parameters, including the region to render
+	 * @return the image of the region
+	 */
 	@Override
 	public RealizableImage realize(RenderParameters p) {
 		this.p = p;
@@ -226,7 +234,7 @@ public class RayTracedScene implements Realization<RealizableImage, RenderParame
 			}
 		}
 
-		return new RealizableImage(px, new Pair(p.dx, p.dy));
+		return new RealizableImage(px, new Pair(p.x, p.y), new Pair(p.dx, p.dy), p.height);
 	}
 
 	/**

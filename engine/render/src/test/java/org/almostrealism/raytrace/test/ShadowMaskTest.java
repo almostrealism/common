@@ -16,64 +16,117 @@
 
 package org.almostrealism.raytrace.test;
 
-import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.AmbientLight;
+import org.almostrealism.color.DirectionalAmbientLight;
+import org.almostrealism.color.Light;
 import org.almostrealism.color.PointLight;
-import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.Intersectable;
-import org.almostrealism.raytrace.ShadowMask;
+import org.almostrealism.primitives.Sphere;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
-import java.util.ArrayList;
 import java.util.List;
 
-import static org.junit.Assert.assertEquals;
-
 /**
- * Tests for {@link ShadowMask}, verifying the lit/shadowed decision for the cases that do not
- * require evaluating scene geometry: a point that evaluates to {@code null} (treated as lit) and
- * an unsupported light type (no shadow computation).
+ * Tests the shadow mask a {@link Light} casts at a point ({@link Light#shadowMask}): white where
+ * the light reaches the point, black where a surface blocks it. The mask is a computation graph,
+ * so each case builds it and evaluates it once at the top of the test.
  */
 public class ShadowMaskTest extends TestSuiteBase {
 
-	/** Asserts the given color is white (1, 1, 1). */
-	private void assertWhite(RGB c) {
-		assertEquals(1.0, c.getRed(), 1e-6);
-		assertEquals(1.0, c.getGreen(), 1e-6);
-		assertEquals(1.0, c.getBlue(), 1e-6);
+	/**
+	 * Evaluates the shadow mask of the given light at the origin.
+	 *
+	 * @param light     the light casting the shadow
+	 * @param blockers  the surfaces that may block it, possibly none
+	 * @return the evaluated mask color
+	 */
+	private PackedCollection maskAtOrigin(Light light, Sphere... blockers) {
+		Producer<PackedCollection> point = v(new Vector(0.0, 0.0, 0.0));
+		List<Intersectable> surfaces = List.of(blockers);
+		return light.shadowMask(surfaces, point).evaluate();
 	}
 
 	/**
-	 * Verifies a {@code null} evaluated point is treated as fully lit (white), short-circuiting
-	 * before any shadow ray is constructed.
+	 * Asserts every channel of the given color equals the given value.
+	 *
+	 * @param expected the expected value of every channel
+	 * @param c        the color
 	 */
-	@Test(timeout = 5000)
-	public void testNullPointIsLit() {
-		Evaluable<PackedCollection> point = args -> null;
-		ShadowMask mask = new ShadowMask(new PointLight(new Vector(0.0, 0.0, 10.0)),
-				new ArrayList<>(), point);
-		assertWhite(mask.evaluate(new Object[0]));
+	private void assertChannels(double expected, PackedCollection c) {
+		assertEquals(expected, c.toDouble(0), 1e-6);
+		assertEquals(expected, c.toDouble(1), 1e-6);
+		assertEquals(expected, c.toDouble(2), 1e-6);
 	}
 
-	/**
-	 * Verifies an unsupported light type (neither point nor directional) performs no shadow
-	 * computation and reports the point as fully lit (white).
-	 */
+	/** A light with no direction to test (neither point nor directional) casts no shadow. */
 	@Test(timeout = 5000)
 	public void testUnsupportedLightIsLit() {
-		List<Intersectable> surfaces = new ArrayList<>();
-		Evaluable<PackedCollection> point = args -> new Vector(0.5, 0.0, 0.0);
-		ShadowMask mask = new ShadowMask(new AmbientLight(), surfaces, point);
-		assertWhite(mask.evaluate(new Object[0]));
+		assertChannels(1.0, maskAtOrigin(new AmbientLight(), new Sphere(new Vector(0.0, 0.0, 5.0), 1.0)));
 	}
 
-	/** Verifies {@link ShadowMask#get()} returns the mask itself (it is its own {@link Evaluable}). */
-	@Test(timeout = 5000)
-	public void testGetReturnsSelf() {
-		ShadowMask mask = new ShadowMask(new AmbientLight(), new ArrayList<>(), args -> null);
-		assertEquals(mask, mask.get());
+	/** A surface between the point and a point light, several units away, shadows the point. */
+	@Test(timeout = 10000)
+	public void pointLightBlockedBySurfaceIsShadowed() {
+		PointLight light = new PointLight(new Vector(0.0, 0.0, 10.0));
+		assertChannels(0.0, maskAtOrigin(light, new Sphere(new Vector(0.0, 0.0, 5.0), 1.0)));
+	}
+
+	/** A surface off the line toward a point light does not shadow the point. */
+	@Test(timeout = 10000)
+	public void pointLightUnblockedIsLit() {
+		PointLight light = new PointLight(new Vector(0.0, 0.0, 10.0));
+		assertChannels(1.0, maskAtOrigin(light, new Sphere(new Vector(5.0, 0.0, 5.0), 1.0)));
+	}
+
+	/** A surface on the line but beyond a point light does not shadow the point. */
+	@Test(timeout = 10000)
+	public void surfaceBeyondPointLightIsLit() {
+		PointLight light = new PointLight(new Vector(0.0, 0.0, 3.0));
+		assertChannels(1.0, maskAtOrigin(light, new Sphere(new Vector(0.0, 0.0, 8.0), 1.0)));
+	}
+
+	/** A surface against the direction of a directional light shadows the point. */
+	@Test(timeout = 10000)
+	public void directionalLightBlockedIsShadowed() {
+		DirectionalAmbientLight light = new DirectionalAmbientLight(new Vector(0.0, 0.0, -1.0));
+		assertChannels(0.0, maskAtOrigin(light, new Sphere(new Vector(0.0, 0.0, 5.0), 1.0)));
+	}
+
+	/** A surface on the lit side of a directional light's direction does not shadow the point. */
+	@Test(timeout = 10000)
+	public void directionalLightUnblockedIsLit() {
+		DirectionalAmbientLight light = new DirectionalAmbientLight(new Vector(0.0, 0.0, -1.0));
+		assertChannels(1.0, maskAtOrigin(light, new Sphere(new Vector(0.0, 0.0, -5.0), 1.0)));
+	}
+
+	/** With no surfaces at all, the shadow ray hits nothing and the point is lit. */
+	@Test(timeout = 10000)
+	public void pointLightWithNoSurfacesIsLit() {
+		PackedCollection mask = maskAtOrigin(new PointLight(new Vector(0.0, 0.0, 10.0)));
+		assertEquals(3, mask.getMemLength());
+		assertChannels(1.0, mask);
+	}
+
+	/** Of two surfaces, the one on the line toward a point light shadows the point, in either order. */
+	@Test(timeout = 10000)
+	public void pointLightBlockedByOneOfTwoSurfacesIsShadowed() {
+		PointLight light = new PointLight(new Vector(0.0, 0.0, 10.0));
+		Sphere aside = new Sphere(new Vector(5.0, 0.0, 5.0), 1.0);
+		Sphere between = new Sphere(new Vector(0.0, 0.0, 5.0), 1.0);
+		assertChannels(0.0, maskAtOrigin(light, aside, between));
+		assertChannels(0.0, maskAtOrigin(light, between, aside));
+	}
+
+	/** Two surfaces, one beyond a point light and one off the line toward it, leave the point lit. */
+	@Test(timeout = 10000)
+	public void pointLightWithTwoNonBlockingSurfacesIsLit() {
+		PointLight light = new PointLight(new Vector(0.0, 0.0, 3.0));
+		Sphere beyond = new Sphere(new Vector(0.0, 0.0, 8.0), 1.0);
+		Sphere aside = new Sphere(new Vector(5.0, 0.0, 1.5), 1.0);
+		assertChannels(1.0, maskAtOrigin(light, beyond, aside));
 	}
 }

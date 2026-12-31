@@ -68,6 +68,31 @@ public class StripeTextureTest extends TextureTestBase {
 	}
 
 	/**
+	 * Verifies smooth mode agrees with hard mode at the centre of each stripe. At X=0.05
+	 * the sine is 1, so {@code t = 1} and the colour must be the first (white), which is
+	 * what hard mode gives there; at X=0.15 the sine is -1, {@code t = 0}, and the colour
+	 * must be the second (black).
+	 */
+	@Test(timeout = 60000)
+	public void smoothStripeMatchesHardStripeAtCentres() {
+		StripeTexture texture = new StripeTexture();
+		texture.setSmooth(true);
+
+		assertColor(1.0, 1.0, 1.0, texture.operate(new Vector(0.05, 0.0, 0.0)));
+		assertColor(0.0, 0.0, 0.0, texture.operate(new Vector(0.15, 0.0, 0.0)));
+	}
+
+	/**
+	 * Verifies that an axis other than X, Y or Z is refused when it is set, rather than
+	 * producing a null colour when the texture is evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void unknownAxisIsRefused() {
+		StripeTexture texture = new StripeTexture();
+		Assert.assertThrows(IllegalArgumentException.class, () -> texture.setAxis(5));
+	}
+
+	/**
 	 * Verifies the Y-axis orientation drives stripe selection off the Y coordinate,
 	 * ignoring X and Z.
 	 */

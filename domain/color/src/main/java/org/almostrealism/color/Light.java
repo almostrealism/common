@@ -18,6 +18,7 @@ package org.almostrealism.color;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.Intersectable;
 
 /**
  * Represents a light source used for rendering in the Almost Realism graphics pipeline.
@@ -57,10 +58,7 @@ import org.almostrealism.collect.PackedCollection;
  * @see Shader
  * @author Michael Murray
  */
-public interface Light {
-	/** Default value indicating whether this light type casts shadows. */
-	boolean castShadows = true;
-
+public interface Light extends RGBFeatures {
 	/**
 	 * Sets the intensity of this light.
 	 *
@@ -132,4 +130,23 @@ public interface Light {
 	 * @return a {@link Producer} yielding the {@link RGB} contribution of this light
 	 */
 	Producer<PackedCollection> lightingCalculation(ShadableSurface surface, ShaderContext context);
+
+	/**
+	 * Returns the shadow mask this light casts at a point: white (1, 1, 1) where the light
+	 * reaches the point and black (0, 0, 0) where one of the given surfaces blocks it. The
+	 * mask is a computation graph over the point, so it is compiled together with the
+	 * shading it multiplies.
+	 *
+	 * <p>This method is the only statement of whether a light casts shadows. A light that
+	 * has no direction to test, such as a plain ambient light, casts no shadow, which is
+	 * what this default returns. A light with a direction overrides it with a shadow ray
+	 * toward the light.</p>
+	 *
+	 * @param surfaces the surfaces that may block the light
+	 * @param point    a {@link Producer} yielding the 3D point to test
+	 * @return a {@link Producer} yielding the {@link RGB} mask
+	 */
+	default Producer<PackedCollection> shadowMask(Iterable<Intersectable> surfaces, Producer<PackedCollection> point) {
+		return white();
+	}
 }

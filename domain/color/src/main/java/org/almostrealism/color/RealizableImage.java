@@ -20,68 +20,84 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.geometry.GeometryFeatures;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.util.function.Function;
-
 /**
  * A {@link Producer} that renders a 2D array of {@link RGB} pixels by evaluating a color
- * source over a grid of pixel coordinates.
+ * source over a grid of pixel coordinates. The source is a {@link Producer} that accepts a
+ * {@link PackedCollection} of pixel coordinates and produces a flat RGB bank, which is then
+ * reshaped into a 2D array.
  *
- * <p>Two modes are supported:</p>
- * <ul>
- *   <li><b>Producer mode:</b> a {@link Producer} that accepts a {@link PackedCollection} of
- *       pixel coordinates and produces a flat RGB bank, which is then reshaped into a 2D array.</li>
- *   <li><b>Function mode:</b> a {@link Function} that maps each pixel coordinate pair directly
- *       to an {@link RGB} value.</li>
- * </ul>
- *
- * <p>The {@link #get()} method generates kernel input (a bank of {@link org.almostrealism.algebra.Pair}
- * coordinates) for all pixels in the image, evaluates the source, and returns the result as
- * a 2D {@code RGB[width][height]} array.</p>
+ * <p>The {@link #get()} method evaluates the screen positions of {@link #pixelPositions()}
+ * into a bank of {@link org.almostrealism.algebra.Pair}s, evaluates the source over them, and
+ * returns the result as a 2D {@code RGB[width][height]} array.</p>
  *
  * @see RGB
  * @author Michael Murray
  */
-public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
+public class RealizableImage implements Producer<RGB[][]>, GeometryFeatures, ConsoleFeatures {
 	/** The producer-based color source evaluated over a grid of pixel coordinates. */
 	private Producer<PackedCollection> source;
 
-	/** The function-based color source mapping pixel coordinates to RGB values. */
-	private Function<Pair, RGB> func;
-
-	/** The width and height of the image as a {@link Pair}. */
+	/** The width and height of the rendered region as a {@link Pair}. */
 	private Pair dim;
 
+	/** The top-left pixel of the rendered region within the full image. */
+	private Pair offset;
+
+	/** The height in pixels of the full image the region belongs to. */
+	private int imageHeight;
+
 	/**
-	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source.
+	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source that
+	 * renders a whole image.
 	 *
 	 * @param source     the producer that evaluates colors over packed pixel coordinates
 	 * @param dimensions the image dimensions as a {@link Pair} (width, height)
 	 */
 	public RealizableImage(Producer<PackedCollection> source, Pair dimensions) {
-		this.source = source;
-		this.dim = dimensions;
+		this(source, new Pair(0, 0), dimensions, (int) dimensions.getY());
 	}
 
 	/**
-	 * Constructs a {@link RealizableImage} backed by a function that maps pixel coordinates
-	 * to {@link RGB} values.
+	 * Constructs a {@link RealizableImage} backed by a {@link Producer} color source that
+	 * renders the region of size {@code dimensions} whose top-left pixel is {@code offset}
+	 * within an image {@code imageHeight} pixels high.
 	 *
-	 * @param source     a function mapping {@link Pair} pixel coordinates to {@link RGB} colors
-	 * @param dimensions the image dimensions as a {@link Pair} (width, height)
+	 * @param source      the producer that evaluates colors over packed pixel coordinates
+	 * @param offset      the top-left pixel (x, y) of the region within the full image
+	 * @param dimensions  the region dimensions as a {@link Pair} (width, height)
+	 * @param imageHeight the height of the full image, which fixes the vertical coordinates
 	 */
-	public RealizableImage(Function<Pair, RGB> source, Pair dimensions) {
-		this.func = source;
+	public RealizableImage(Producer<PackedCollection> source, Pair offset, Pair dimensions, int imageHeight) {
+		this.source = source;
+		this.offset = offset;
 		this.dim = dimensions;
+		this.imageHeight = imageHeight;
 	}
 
 	/**
-	 * Returns the producer-based color source, or {@code null} if the function-based mode is used.
+	 * Returns the top-left pixel of the rendered region within the full image.
 	 *
-	 * @return the color producer, or {@code null}
+	 * @return the region offset (x, y)
+	 */
+	public Pair getOffset() { return offset; }
+
+	/**
+	 * Returns the height in pixels of the full image the rendered region belongs to.
+	 *
+	 * @return the full image height
+	 */
+	public int getImageHeight() { return imageHeight; }
+
+	/**
+	 * Returns the producer-based color source.
+	 *
+	 * @return the color producer
 	 */
 	public Producer<PackedCollection> getSource() { return source; }
 
@@ -93,71 +109,53 @@ public class RealizableImage implements Producer<RGB[][]>, ConsoleFeatures {
 	public Pair getDimensions() { return dim; }
 
 	/**
-	 * Returns an {@link Evaluable} that renders the image by evaluating the color source
-	 * over a grid of pixel coordinates.
-	 *
-	 * <p>An optional argument of type {@link Pair} may be passed to specify the top-left pixel
-	 * offset (default {@code (0, 0)}). The result is a 2D {@code RGB[width][height]} array.</p>
+	 * Returns an {@link Evaluable} that renders the region by evaluating the color source
+	 * over the screen positions of {@link #pixelPositions()}. The positions and the colors are
+	 * compiled here, once, for every image the returned {@link Evaluable} renders; evaluating it
+	 * is the boundary at which the image is realized.
+	 * The result is a 2D {@code RGB[width][height]} array.
 	 *
 	 * @return an {@link Evaluable} producing a 2D array of {@link RGB} pixels
+	 * @throws UnsupportedOperationException if there is no color source
 	 */
 	// TODO  This should be Evaluable<PackedCollection>
 	@Override
 	public Evaluable<RGB[][]> get() {
+		if (source == null) {
+			throw new UnsupportedOperationException("No color source to render");
+		}
+
+		int w = (int) dim.getX();
+		int h = (int) dim.getY();
+		int size = w * h;
+		Evaluable<? extends PackedCollection> positions = Process.optimized(pixelPositions()).get();
+		Evaluable<? extends PackedCollection> colors = Process.optimized(source).get();
+
 		return args -> {
 			if (HardwareOperator.enableVerboseLog)
 				log("Evaluating source kernel...");
 
-			if (args == null || args.length <= 0) {
-				args = new Object[]{new Pair(0, 0)};
-			}
-
-			Pair xy = (args != null && args.length > 0) ? (Pair) args[0] : new Pair(0, 0);
-			int x = (int) xy.getX();
-			int y = (int) xy.getY();
-			int w = (int) dim.getX();
-			int h = (int) dim.getY();
-			int size = w * h;
-			PackedCollection input = generateKernelInput(x, y, w, h);
+			PackedCollection input = Pair.bank(size);
+			positions.into(input).evaluate();
 			PackedCollection output = RGB.bank(size);
-
-			if (source != null) {
-				Process.optimized(source).get().into(output).evaluate(input);
-			} else if (func != null) {
-				RGB result[] = input.stream().map(p -> func.apply((Pair) p)).toArray(RGB[]::new);
-				for (int i = 0; i < result.length; i++) output.set(i, result[i]);
-			} else {
-				throw new UnsupportedOperationException();
-			}
+			colors.into(output).evaluate(input);
 
 			return processKernelOutput(w, h, output);
 		};
 	}
 
 	/**
-	 * Generates a flat bank of pixel coordinate pairs for the given viewport.
+	 * Returns the computation of the screen positions of the pixels of the region this image
+	 * renders, whose top-left pixel is {@link #getOffset()} within the full image of height
+	 * {@link #getImageHeight()}: the {@link #pixelPositions(int, int, int, int, int)} of that
+	 * region, of shape {@code (width * height, 2)}.
 	 *
-	 * <p>For each pixel at grid position {@code (i, j)}, the output contains a
-	 * {@link Pair} with coordinates {@code (x + i, height - 1 - j - y)} (Y-flipped
-	 * so that row 0 of the bank corresponds to the bottom of the viewport).</p>
-	 *
-	 * @param x      the left offset of the viewport in image space
-	 * @param y      the top offset of the viewport in image space
-	 * @param width  the number of columns
-	 * @param height the number of rows
-	 * @return a {@link PackedCollection} of {@code width * height} coordinate pairs
+	 * @return the computation of one screen position per pixel of the region
+	 * @throws IllegalArgumentException if the region extends outside the image vertically
 	 */
-	public static PackedCollection generateKernelInput(int x, int y, int width, int height) {
-		int size = width * height;
-		PackedCollection input = Pair.bank(size);
-
-		for (int i = 0; i < width; i++) {
-			for (int j = 0; j < height; j++) {
-				input.set(j * width + i, x + i, height - 1 - j - y);
-			}
-		}
-
-		return input;
+	public CollectionProducer pixelPositions() {
+		return pixelPositions((int) offset.getX(), (int) offset.getY(),
+				(int) dim.getX(), (int) dim.getY(), imageHeight);
 	}
 
 	/**

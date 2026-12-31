@@ -26,6 +26,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.hardware.MemoryData;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.BiFunction;
 
 /**
@@ -49,16 +51,16 @@ public abstract class RankedChoiceEvaluableForMemoryData<T extends MemoryData> e
 		implements Evaluable<T>, ScalarFeatures {
 	/**
 	 * The selection key of a candidate whose rank is below the epsilon threshold. It is
-	 * lower than {@link #BLANK_KEY}, so such a candidate is never chosen. Both keys are
+	 * greater than {@link #BLANK_KEY}, so such a candidate is never chosen. Both keys are
 	 * representable in single precision.
 	 */
-	private static final double MISS_KEY = -1.0e30;
+	private static final double MISS_KEY = 1.0e30;
 
 	/**
 	 * The selection key of the blank (all zero) value, which is chosen only when no
 	 * candidate has a rank at least the epsilon threshold.
 	 */
-	private static final double BLANK_KEY = -1.0e29;
+	private static final double BLANK_KEY = 1.0e29;
 
 	/**
 	 * Constructs a RankedChoiceEvaluableForMemoryData with the specified epsilon.
@@ -84,17 +86,17 @@ public abstract class RankedChoiceEvaluableForMemoryData<T extends MemoryData> e
 	 * smallest rank that is at least the epsilon threshold, or a blank (all zero) value of
 	 * {@code memLength} elements when there is no such candidate.
 	 *
-	 * <p>Every candidate's rank and value are part of the graph. The selection is an
-	 * element-wise fold over the candidates that keeps the value with the greatest key
-	 * (the negated rank, or a miss key below the blank value's key when the rank is under the
+	 * <p>Every candidate's rank and value are part of the graph. The selection is
+	 * {@link #valueOfLeast(List, List)} over the blank value and the candidates, each keyed by
+	 * its rank (or by a miss key above the blank value's key when the rank is under the
 	 * epsilon threshold), so the result compiles into a single kernel rather than evaluating
 	 * each rank on the host. Because every step is element-wise, each item of a batch (each
 	 * pixel of a render, for example) makes its own selection from its own ranks and values. Unlike
 	 * {@link #evaluate(Object[])}, a missing selection yields the blank value regardless of
 	 * {@link #tolerateNull}.</p>
 	 *
-	 * <p>The blank value's key is finite ({@code -1.0e29}), so a candidate whose rank is
-	 * {@code 1.0e29} or more keys no higher than the blank value and is treated as a miss.
+	 * <p>The blank value's key is finite ({@code 1.0e29}), so a candidate whose rank is
+	 * {@code 1.0e29} or more keys no lower than the blank value and is treated as a miss.
 	 * Ranks are distances along a ray, so this bound is far beyond any meaningful hit; it
 	 * exists because the keys must stay finite in single precision.</p>
 	 *
@@ -102,19 +104,20 @@ public abstract class RankedChoiceEvaluableForMemoryData<T extends MemoryData> e
 	 * @return a producer of the closest candidate's value
 	 */
 	public CollectionProducer getClosestChoice(int memLength) {
-		CollectionProducer bestKey = c(BLANK_KEY);
-		CollectionProducer best = zeros(new TraversalPolicy(memLength));
+		List<Producer<PackedCollection>> keys = new ArrayList<>();
+		List<Producer<PackedCollection>> values = new ArrayList<>();
+
+		// The blank value comes first, so that it wins a tie
+		keys.add(c(BLANK_KEY));
+		values.add(zeros(new TraversalPolicy(memLength)));
 
 		for (int i = 0; i < size(); i++) {
 			CollectionProducer rank = c(get(i).getRank());
-			CollectionProducer key = greaterThan(rank, c(e), rank.minus(), c(MISS_KEY), true);
-
-			// Strictly greater, so that a tie keeps the earlier candidate
-			best = greaterThan(key, bestKey, (Producer) get(i).getProducer(), best);
-			bestKey = max(key, bestKey);
+			keys.add(greaterThan(rank, c(e), rank, c(MISS_KEY), true));
+			values.add((Producer) get(i).getProducer());
 		}
 
-		return best;
+		return c(valueOfLeast(keys, values));
 	}
 
 	/**

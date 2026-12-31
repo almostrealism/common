@@ -308,6 +308,8 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 	/**
 	 * Calculates the inverse of the matrix represented by this TransformMatrix
 	 * object and stores it for later use.
+	 *
+	 * @throws IllegalStateException  If this matrix is singular, since it has no inverse
 	 */
 	public void calculateInverse() {
 		double det = 0.0;
@@ -323,7 +325,7 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 		} else if (det != 0.0) {
 			this.inverseMatrix = this.adjoint().multiply(1.0 / det);
 		} else if (!isIdentity) {
-			this.inverseMatrix = new TransformMatrix(TransformMatrix.identity);
+			throw new IllegalStateException("Singular transform has no inverse:\n" + this);
 		}
 
 		this.inverseTranspose = this.inverseMatrix.transpose();
@@ -388,6 +390,16 @@ public class TransformMatrix extends PackedCollection implements TransformMatrix
 		// Compute determinant with alternating signs
 		return m[0] * m00 - m[1] * m01 + m[2] * m02 - m[3] * m03;
 	}
+
+	/**
+	 * Returns the factor by which this {@link TransformMatrix} scales lengths, the cube root of
+	 * the magnitude of its {@link #determinant()}. This is exact for any combination of
+	 * rotation, translation, reflection and uniform scale; for a transform that scales the axes
+	 * differently it is the geometric mean of the factors.
+	 *
+	 * @return the scale factor
+	 */
+	public double scaleFactor() { return Math.cbrt(Math.abs(determinant())); }
 
 	/**
 	 * Helper method to compute 3x3 determinant.

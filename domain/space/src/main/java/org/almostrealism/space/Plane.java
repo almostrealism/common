@@ -142,6 +142,20 @@ public class Plane extends AbstractSurface implements ParticleGroup, RayFeatures
 		calculateTransform();
 		return normal;
 	}
+
+	/**
+	 * Returns the distance from a point to this plane, which passes through the origin of its
+	 * local space: the magnitude of the local coordinate of the point along the axis the plane
+	 * is perpendicular to, in world space.
+	 *
+	 * @param point  the point in world space
+	 * @return a producer for the distance
+	 */
+	@Override
+	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
+		int axis = type == Plane.YZ ? 0 : type == Plane.XZ ? 1 : 2;
+		return toWorldDistance(vectorComponent(toLocal(point, true), axis).abs());
+	}
 	
 	/**
 	 * Returns a {@link ContinuousField} representing the points along the specified

@@ -119,7 +119,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/** {@inheritDoc} */
 	@Override
 	public Vector getPosition(int index) {
-		return new Vector(vertices.toDouble(index * 3), vertices.toDouble(index * 3 + 1), vertices.toDouble(index * 3 + 2));
+		return new Vector(vertices, index * 3);
 	}
 
 	/** {@inheritDoc} */

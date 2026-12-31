@@ -79,6 +79,29 @@ public class DefaultVertexDataTest extends TestSuiteBase {
 		Assert.assertEquals(0.0, data.getZ(2), 1e-9);
 	}
 
+	/**
+	 * A position is a view of the stored vertex data rather than a copy: a later change to the
+	 * vertex is visible through a position read before it, and the neighbouring vertices are
+	 * not part of the view.
+	 */
+	@Test(timeout = 10000)
+	public void positionIsViewOfVertexData() {
+		DefaultVertexData data = triangleData();
+
+		Vector p1 = data.getPosition(1);
+		data.getVertices().set(1, new Vector(4.0, -5.0, 6.0));
+
+		Assert.assertEquals(3, p1.getMemLength());
+		Assert.assertEquals(4.0, p1.getX(), 1e-9);
+		Assert.assertEquals(-5.0, p1.getY(), 1e-9);
+		Assert.assertEquals(6.0, p1.getZ(), 1e-9);
+
+		Vector p2 = data.getPosition(2);
+		Assert.assertEquals(0.0, p2.getX(), 1e-9);
+		Assert.assertEquals(1.0, p2.getY(), 1e-9);
+		Assert.assertEquals(0.0, p2.getZ(), 1e-9);
+	}
+
 	/** Colors round-trip through both the RGB accessor and the component accessors. */
 	@Test(timeout = 10000)
 	public void colorAccessors() {

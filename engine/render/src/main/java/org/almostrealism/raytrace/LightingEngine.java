@@ -67,7 +67,6 @@ import java.util.function.Supplier;
  *
  * @see org.almostrealism.geometry.ShadableIntersection
  */
-// TODO  T must extend ShadableIntersection so that distance can be used as the rank
 public class LightingEngine<T extends ContinuousField> extends ProducerWithRankAdapter<PackedCollection>
 				implements DimensionAware, CodeFeatures, RGBFeatures {
 	/** When true, shadow masks are computed for each surface point; disabled by default for performance. */
@@ -97,11 +96,11 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 						  ShadableSurface surface,
 						  Collection<? extends ShadableSurface> otherSurfaces,
 						  Light light, Iterable<Light> otherLights, ShaderContext p) {
-		super(((ShadableIntersection) intersections).getDistance());
+		super(intersections.getDistance());
 		this.color = shadowAndShadeProduct(intersections, surface, otherSurfaces, light, otherLights, p);
 		this.intersections = intersections;
 		this.surface = surface;
-		this.distance = ((ShadableIntersection) intersections).getDistance();
+		this.distance = intersections.getDistance();
 	}
 
 	/**
@@ -127,7 +126,9 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 	 * Computes separate shadow and shade suppliers for the given surface-light pair.
 	 *
 	 * <p>Returns a two-element array: {@code [shadow, shade]}. The shadow supplier returns
-	 * white (no shadow) when shadows are disabled or the light does not cast shadows. The
+	 * white (no shadow) when shadows are disabled, and otherwise the light's own
+	 * {@link Light#shadowMask} graph at the intersection point, which is itself white for a
+	 * light that casts no shadow. The
 	 * shade supplier is the light's own {@link Light#lightingCalculation} for the surface.</p>
 	 *
 	 * @param intersections  The ray-surface intersection data
@@ -147,10 +148,10 @@ public class LightingEngine<T extends ContinuousField> extends ProducerWithRankA
 		List<Intersectable> allSurfaces = new ArrayList<>();
 		allSurfaces.add(surface);
 
-		if (enableShadows && light.castShadows) {
-			shadow = new ShadowMask(light, allSurfaces, Ops.o().origin(intersections.get(0)).get());
+		if (enableShadows) {
+			shadow = light.shadowMask(allSurfaces, Ops.o().origin(intersections.get(0)));
 		} else {
-			shadow = RGBFeatures.getInstance().white();
+			shadow = white();
 		}
 
 		ShaderContext context = p.clone();

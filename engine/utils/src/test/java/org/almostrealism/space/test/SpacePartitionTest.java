@@ -18,7 +18,10 @@ package org.almostrealism.space.test;
 
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.ContinuousField;
+import org.almostrealism.primitives.Sphere;
 import org.almostrealism.space.SpacePartition;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.util.TestSuiteBase;
@@ -69,6 +72,27 @@ public class SpacePartitionTest extends TestSuiteBase {
 	}
 
 	/**
+	 * loadTree asks each surface for its extent once, however deep in the tree the surface is
+	 * stored: a small sphere far from every splitting plane descends to the deepest level.
+	 */
+	@Test(timeout = 30000)
+	public void loadTreeReadsEachExtentOnce() {
+		int[] calls = new int[1];
+		SpacePartition<ShadableSurface> partition = new SpacePartition<>();
+		partition.addSurface(new Sphere(new Vector(10.0, 10.0, 10.0), 0.5) {
+			@Override
+			public BoundingSolid calculateBoundingSolid() {
+				calls[0]++;
+				return super.calculateBoundingSolid();
+			}
+		});
+
+		partition.loadTree();
+		Assert.assertEquals(1, calls[0]);
+		Assert.assertEquals(0, partition.getRootSurfaceIndices().length);
+	}
+
+	/**
 	 * After the tree is loaded, a ray that hits the triangle stored at the root
 	 * (it touches the root YZ plane) and a ray that hits the triangle routed to a
 	 * child node both report the hit point on that triangle.
@@ -102,6 +126,23 @@ public class SpacePartitionTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Surfaces other than triangles are partitioned by the extent they report. The root
+	 * splits on the YZ plane x = 0: the unit sphere at x = 3 spans [2, 4] and the unit
+	 * sphere at x = -3 spans [-4, -2], so both go to children, while the unit sphere at the
+	 * origin spans [-1, 1], crosses the plane, and is the only surface held at the root.
+	 */
+	@Test(timeout = 30000)
+	public void spheresArePartitionedByExtent() {
+		SpacePartition<ShadableSurface> partition = new SpacePartition<>();
+		partition.addSurface(new Sphere(new Vector(3.0, 0.0, 0.0), 1.0));
+		partition.addSurface(new Sphere(new Vector(-3.0, 0.0, 0.0), 1.0));
+		partition.addSurface(new Sphere(new Vector(0.0, 0.0, 0.0), 1.0));
+		partition.loadTree();
+
+		Assert.assertArrayEquals(new int[] {2}, partition.getRootSurfaceIndices());
+	}
+
+	/**
 	 * A partition moved away from the origin intersects a loaded tree in its local space,
 	 * exactly as the linear search does: for a ray over the moved triangle, the loaded
 	 * tree and the unloaded partition must report the same hit point.
@@ -117,9 +158,9 @@ public class SpacePartitionTest extends TestSuiteBase {
 		Assert.assertNotNull(loaded.getTransform(true));
 
 		PackedCollection expected = linear.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
-				.get(0).get().evaluate();
+				.get(0).evaluate();
 		PackedCollection actual = loaded.intersectAt(ray(10.2, 0.2, 5.0, 0.0, 0.0, -1.0))
-				.get(0).get().evaluate();
+				.get(0).evaluate();
 
 		Assert.assertNotNull(expected);
 		Assert.assertNotNull(actual);

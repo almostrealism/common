@@ -35,8 +35,8 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.function.Consumer;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 /**
  * A {@link SurfaceGroup} object allows {@link ShadableSurface} objects to be grouped together.
@@ -119,14 +119,33 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 		return this.surfaces.get(index);
 	}
 
-	@Override
-	public void forEach(Consumer<? super T> consumer) {
-		surfaces.forEach(consumer);
+	/**
+	 * Returns the number of surfaces addressable through {@link #getSurface(int)}.
+	 * Subclasses that override {@link #getSurface(int)} to supply surfaces stored
+	 * elsewhere (such as {@link Mesh}) override this to count them.
+	 *
+	 * @return  the number of surfaces
+	 */
+	public int getSurfaceCount() {
+		return this.surfaces.size();
 	}
 
+	/**
+	 * Streams the surfaces of this group in the order of {@link #iterator()}, so a subclass
+	 * that supplies its surfaces from elsewhere (such as {@link Mesh}) overrides only
+	 * {@link #iterator()} and every form of traversal agrees with {@link #getSurfaceCount()}.
+	 *
+	 * @return  the surfaces of this group
+	 */
 	@Override
-	public Stream<T> children() { return surfaces.stream(); }
+	public Stream<T> children() { return StreamSupport.stream(spliterator(), false); }
 
+	/**
+	 * Returns an iterator over the surfaces of this group, the same surfaces
+	 * {@link #getSurface(int)} addresses and {@link #getSurfaceCount()} counts.
+	 *
+	 * @return  an iterator over the surfaces of this group
+	 */
 	@Override
 	public Iterator<T> iterator() { return surfaces.iterator(); }
 	
@@ -156,96 +175,117 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	 * surface contains the point and delegating to that child's
 	 * {@link #getNormalAt(Producer)} method.
 	 *
-	 * <p>The correct child is identified by computing the geometric surface
-	 * distance from the point to each child. For {@link AbstractSurface}
-	 * children, this is {@code |distance_from_center - size|}; for other
-	 * children, the first non-null normal is returned since no position
-	 * information is available. The child with the smallest surface distance
-	 * is selected.</p>
+	 * <p>The children are the surfaces of {@link #iterator()}, so a subclass that
+	 * supplies its surfaces from elsewhere (such as {@link Mesh}) is covered too. The
+	 * correct child is the one nearest to the point by
+	 * {@link ShadableSurface#distanceTo(Producer)}, the earlier one on a tie. A group with a
+	 * single child that has a normal uses that child without measuring it.</p>
 	 *
-	 * @param point a producer for the 3D point at which to compute the normal
-	 * @return a producer for the surface normal vector, or null if the group has no children
+	 * <p>The selection is a single computation, {@link #valueOfLeast(List, List)}, so the
+	 * normal is chosen inside the kernel for every point evaluated. The children are asked for
+	 * their normals in the space of this group, and the transform of this group maps the
+	 * selected one to world space.</p>
+	 *
+	 * @param point a producer for the 3D point, in world space, at which to compute the normal
+	 * @return a producer for the surface normal vector, or null if no child supplies a normal
+	 * @throws UnsupportedOperationException if more than one child supplies a normal and one of
+	 *                                       them does not supply its distance, since the nearest
+	 *                                       child then cannot be chosen
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
-		if (surfaces.isEmpty()) return null;
+		Producer<PackedCollection> p = toLocal(point, true);
+		List<T> children = new ArrayList<>();
+		List<Producer<PackedCollection>> normals = new ArrayList<>();
 
-		TransformMatrix m = getTransform(true);
-		Producer<PackedCollection> p = point;
-		if (m != null) {
-			p = m.getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
+		for (T child : this) {
+			Producer<PackedCollection> normal = child.getNormalAt(p);
+			if (normal == null) continue;
+			children.add(child);
+			normals.add(normal);
 		}
 
-		Producer<PackedCollection> fp = p;
+		if (normals.isEmpty()) return null;
 
-		return () -> args -> {
-			PackedCollection pointVal = fp.get().evaluate(args);
-			if (pointVal == null) return null;
+		Producer<PackedCollection> selected;
 
-			double px = pointVal.toDouble(0);
-			double py = pointVal.toDouble(1);
-			double pz = pointVal.toDouble(2);
+		if (normals.size() == 1) {
+			selected = normals.get(0);
+		} else {
+			List<Producer<PackedCollection>> distances = new ArrayList<>();
 
-			double bestDist = Double.MAX_VALUE;
-			PackedCollection bestNormal = null;
-
-			for (T child : surfaces) {
-				Producer<PackedCollection> childNormal = child.getNormalAt(fp);
-				if (childNormal == null) continue;
-
-				PackedCollection normalVal = childNormal.get().evaluate(args);
-				if (normalVal == null) continue;
-
-				double surfaceDist;
-
-				if (child instanceof AbstractSurface) {
-					AbstractSurface as = (AbstractSurface) child;
-					Vector loc = as.getLocation();
-					double size = as.getSize();
-					double dx = px - (loc != null ? loc.getX() : 0);
-					double dy = py - (loc != null ? loc.getY() : 0);
-					double dz = pz - (loc != null ? loc.getZ() : 0);
-					double distFromCenter = Math.sqrt(dx * dx + dy * dy + dz * dz);
-					surfaceDist = Math.abs(distFromCenter - size);
-				} else {
-					surfaceDist = Double.MAX_VALUE;
+			for (T child : children) {
+				Producer<PackedCollection> distance = child.distanceTo(p);
+				if (distance == null) {
+					throw new UnsupportedOperationException(child.getClass().getName()
+							+ " does not supply its distance, so the nearest surface cannot be chosen");
 				}
 
-				if (surfaceDist < bestDist) {
-					bestDist = surfaceDist;
-					bestNormal = normalVal;
-				}
+				distances.add(distance);
 			}
 
-			return bestNormal;
-		};
+			selected = valueOfLeast(distances, normals);
+		}
+
+		TransformMatrix m = getTransform(true);
+		return m == null ? selected : m.transform(selected, TransformMatrix.TRANSFORM_AS_NORMAL);
 	}
 
+	/**
+	 * Returns the distance from a point to the nearest surface of this group.
+	 *
+	 * @param point  the point in world space
+	 * @return a producer for the distance, or null if this group is empty or any of its
+	 *         surfaces does not supply its distance
+	 */
+	@Override
+	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
+		Producer<PackedCollection> p = toLocal(point, true);
+		Producer<PackedCollection> least = null;
+
+		for (T child : this) {
+			Producer<PackedCollection> distance = child.distanceTo(p);
+			if (distance == null) return null;
+			least = least == null ? distance : min(distance, least);
+		}
+
+		return least == null ? null : toWorldDistance(least);
+	}
+
+	/**
+	 * Returns a {@link Mesh} of the triangles of every surface of this group that can be
+	 * triangulated, in the local space of this group. The vertices of each surface are moved
+	 * into that space together, by one evaluation of the transform of the surface.
+	 *
+	 * @return  the mesh
+	 */
 	@Override
 	public Mesh triangulate() {
 		Mesh mesh = super.triangulate();
-		
+
 		i: for (Gradient s : this) {
 			if (!(s instanceof TriangulatableGeometry)) continue i;
-			
+
 			Mesh m = ((TriangulatableGeometry) s).triangulate();
-			
-			Vector[] v = m.getVectors();
-			Triangle[] t = m.getTriangles();
-			
+
+			Vector[] v = m.getVectors(true);
+			int[][] t = m.getTriangleData(true);
+			if (v.length == 0) continue i;
+
+			TransformMatrix tm = m.getTransform(true);
 			int[] index = new int[v.length];
-			for (int j = 0; j < index.length; j++) {
-				index[j] = mesh.addVector(m.getTransform(true).transformAsLocation(v[j]));
+
+			try (PackedCollection points = Vector.bank(v.length)) {
+				for (int j = 0; j < v.length; j++) points.setFrom(3 * j, v[j], 0, 3);
+
+				PackedCollection moved = tm == null ? points :
+						tm.transform(cp(points), TransformMatrix.TRANSFORM_AS_LOCATION).evaluate();
+				for (int j = 0; j < v.length; j++) index[j] = mesh.addVector(new Vector(moved, 3 * j));
+				if (moved != points) moved.destroy();
 			}
-			
+
 			for (int j = 0; j < t.length; j++) {
-				Vector[] tv = t[j].getVertices();
-				
-				int v0 = index[m.indexOf(tv[0])];
-				int v1 = index[m.indexOf(tv[1])];
-				int v2 = index[m.indexOf(tv[2])];
-				
-				mesh.addTriangle(v0, v1, v2);
+				mesh.addTriangle(index[t[j][0]], index[t[j][1]], index[t[j][2]]);
 			}
 		}
 		
@@ -255,14 +295,15 @@ public class SurfaceGroup<T extends ShadableSurface> extends AbstractSurface imp
 	/**
 	 * Returns an {@link ContinuousField} that represents the ray-surface intersections
 	 * for the AbstractSurface object which is intersected closest to the origin of the ray
-	 * (>= 0). If there is no intersection >= 0 along the ray, null is returned.
+	 * (>= 0). If there is no intersection >= 0 along the ray, the field reports a distance of -1.
+	 * The candidates are the surfaces of {@link #iterator()}.
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		TransformMatrix m = getTransform(true);
 		if (m != null) ray = m.getInverse().transform(ray);
 		List<Intersectable> l = new ArrayList<>();
-		l.addAll(surfaces);
+		forEach(l::add);
 		return new ClosestIntersection(ray, l);
 	}
 

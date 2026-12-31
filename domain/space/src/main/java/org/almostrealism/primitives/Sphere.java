@@ -118,13 +118,25 @@ public class Sphere extends AbstractSurface implements DistanceEstimator, CodeFe
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> point) {
-		Producer<PackedCollection> normal = add(point, v(getLocation()).minus());
-		if (getTransform(true) != null) {
-			Producer<PackedCollection> fnormal = normal;
-			normal = getTransform(true).transform(fnormal, TransformMatrix.TRANSFORM_AS_NORMAL);
-		}
+		TransformMatrix m = getTransform(true);
+		if (m == null) return add(point, v(getLocation()).minus());
 
-		return normal;
+		Producer<PackedCollection> local =
+				m.getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
+		return m.transform(local, TransformMatrix.TRANSFORM_AS_NORMAL);
+	}
+
+	/**
+	 * Returns the distance from a point to this sphere, which is the unit sphere of its local
+	 * space: the magnitude of the difference between one and the distance of the point from the
+	 * local origin, in world space.
+	 *
+	 * @param point  the point in world space
+	 * @return a producer for the distance
+	 */
+	@Override
+	public Producer<PackedCollection> distanceTo(Producer<PackedCollection> point) {
+		return toWorldDistance(length(toLocal(point, true)).subtract(c(1.0)).abs());
 	}
 
 	/**

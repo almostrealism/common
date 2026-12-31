@@ -96,15 +96,13 @@ public class StripeTexture implements Texture {
 				value = point.getX();
 			else if (axis == YAxis)
 				value = point.getY();
-			else if (axis == ZAxis)
-				value = point.getZ();
 			else
-				return null;
+				value = point.getZ();
 
 			if (smooth) {
 				double t = (1 + Math.sin(Math.PI * ((value / stripeWidth) + offset))) / 2.0;
 
-				return (color1.multiply(1.0 - t)).add(color2.multiply(t));
+				return (color1.multiply(t)).add(color2.multiply(1.0 - t));
 			} else {
 				if (Math.sin(Math.PI * ((value / stripeWidth) + offset)) > 0)
 					return color1;
@@ -120,8 +118,19 @@ public class StripeTexture implements Texture {
 	/** Sets whether stripes blend smoothly or have hard edges. */
 	public void setSmooth(boolean s) { this.smooth = s; }
 
-	/** Sets the axis along which stripes are oriented (XAxis, YAxis, or ZAxis). */
-	public void setAxis(int axis) { this.axis = axis; }
+	/**
+	 * Sets the axis along which stripes are oriented.
+	 *
+	 * @param axis  {@link #XAxis}, {@link #YAxis} or {@link #ZAxis}
+	 * @throws IllegalArgumentException  if {@code axis} is none of those
+	 */
+	public void setAxis(int axis) {
+		if (axis != XAxis && axis != YAxis && axis != ZAxis) {
+			throw new IllegalArgumentException("Unknown stripe axis " + axis);
+		}
+
+		this.axis = axis;
+	}
 
 	/** Sets the first color used for the stripes. */
 	public void setFirstColor(RGB color) { this.color1 = color; }

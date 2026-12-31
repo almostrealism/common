@@ -19,6 +19,7 @@ package org.almostrealism.space;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.color.ShadableSurface;
+import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.geometry.ClosestIntersection;
 import org.almostrealism.geometry.ContinuousField;
 import org.almostrealism.geometry.Intersectable;
@@ -169,58 +170,37 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 		 * Adds the surface at the given index to the BSP tree, routing it to the
 		 * appropriate child or storing it at this node if it spans the splitting plane.
 		 *
+		 * <p>The surface is classified by its extent: it goes to a child when its
+		 * whole bounding box lies on one side of the plane, which for an axis-aligned
+		 * plane is decided by the box's minimum and maximum corners. A surface that
+		 * reports no extent stays at this node.</p>
+		 *
 		 * @param s the surface index in the parent {@link SpacePartition}
+		 * @param bounds the extent of the surface, from
+		 *               {@link ShadableSurface#calculateBoundingSolid()}, or {@code null}
 		 */
-		public void add(int s) {
-			ShadableSurface sr = SpacePartition.this.getSurface(s);
-			
-			if (this.depth >= this.maxDepth || !(sr instanceof Triangle)) {
+		public void add(int s, BoundingSolid bounds) {
+			if (bounds == null || this.depth >= this.maxDepth) {
 				this.addSurface(s);
 				return;
 			}
-			
-			Triangle t = (Triangle) sr;
-			Vector[] v = t.getVertices();
-			
+
 			boolean right = false, left = false;
-			
-			int v0 = this.checkSide(v[0]);
-			int v1 = this.checkSide(v[1]);
-			int v2 = this.checkSide(v[2]);
-			
-			if (v0 == Node.RIGHT) {
-				right = true;
-			} else if (v0 == Node.LEFT) {
-				left = true;
-			} else {
-				right = true;
-				left = true;
+
+			for (Vector corner : new Vector[] {
+					new Vector(bounds.minX, bounds.minY, bounds.minZ),
+					new Vector(bounds.maxX, bounds.maxY, bounds.maxZ) }) {
+				int side = this.checkSide(corner);
+				right = right || side != Node.LEFT;
+				left = left || side != Node.RIGHT;
 			}
-			
-			if (v1 == Node.RIGHT) {
-				right = true;
-			} else if (v1 == Node.LEFT) {
-				left = true;
-			} else {
-				right = true;
-				left = true;
-			}
-			
-			if (v2 == Node.RIGHT) {
-				right = true;
-			} else if (v2 == Node.LEFT) {
-				left = true;
-			} else {
-				right = true;
-				left = true;
-			}
-			
+
 			if (right && !left) {
 				if (this.right == null) this.initRight();
-				this.right.add(s);
+				this.right.add(s, bounds);
 			} else if (left && !right) {
 				if (this.left == null) this.initLeft();
-				this.left.add(s);
+				this.left.add(s, bounds);
 			} else {
 				this.addSurface(s);
 			}
@@ -418,7 +398,7 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 * Builds the BSP tree using all surfaces currently in this partition.
 	 * This must be called before intersection queries will use BSP acceleration.
 	 */
-	public void loadTree() { this.loadTree(this.getSurfaces().length); }
+	public void loadTree() { this.loadTree(this.getSurfaceCount()); }
 
 	/**
 	 * Builds the BSP tree using the specified number of surfaces.
@@ -429,7 +409,7 @@ public class SpacePartition<T extends ShadableSurface> extends SurfaceGroup<T> {
 	 */
 	public void loadTree(int s) {
 		this.root = new Node(Plane.YZ);
-		for (int i = 0; i < s; i++) this.root.add(i);
+		for (int i = 0; i < s; i++) this.root.add(i, getSurface(i).calculateBoundingSolid());
 	}
 
 	/**

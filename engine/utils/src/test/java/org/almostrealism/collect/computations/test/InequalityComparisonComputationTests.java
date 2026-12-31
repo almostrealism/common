@@ -27,6 +27,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -472,6 +474,64 @@ public class InequalityComparisonComputationTests extends TestSuiteBase {
 					"Expected an IllegalArgumentException for the broadcast-incompatible operand width",
 					cause);
 			Assert.assertTrue(cause.getMessage().contains("broadcast-compatible"));
+		}
+	}
+
+	/**
+	 * Verifies that valueOfLeast selects the value of the least key wherever that key is in
+	 * the list, and the earliest of several equal least keys.
+	 */
+	@Test(timeout = 30000)
+	public void valueOfLeastSelectsLeastKey() {
+		List<Producer<PackedCollection>> values = List.of(c(10.0), c(20.0), c(30.0));
+
+		try (PackedCollection middle = c(valueOfLeast(List.of(c(3.0), c(1.0), c(2.0)), values)).evaluate();
+			 PackedCollection last = c(valueOfLeast(List.of(c(3.0), c(2.0), c(-1.0)), values)).evaluate();
+			 PackedCollection tie = c(valueOfLeast(List.of(c(4.0), c(1.0), c(1.0)), values)).evaluate();
+			 PackedCollection single = c(valueOfLeast(List.of(c(7.0)), List.of(c(5.0)))).evaluate()) {
+			Assert.assertEquals(20.0, middle.toDouble(0), 1e-6);
+			Assert.assertEquals(30.0, last.toDouble(0), 1e-6);
+			Assert.assertEquals("The earlier of two equal keys wins", 20.0, tie.toDouble(0), 1e-6);
+			Assert.assertEquals(5.0, single.toDouble(0), 1e-6);
+		}
+	}
+
+	/**
+	 * Verifies that valueOfLeast selects element by element: each position takes the value of
+	 * the candidate whose key is least at that position.
+	 */
+	@Test(timeout = 30000)
+	public void valueOfLeastSelectsPerElement() {
+		List<Producer<PackedCollection>> keys = List.of(
+				c(pack(3.0, 1.0, 2.0)), c(pack(1.0, 4.0, 0.0)), c(pack(2.0, 0.5, 5.0)));
+		List<Producer<PackedCollection>> values = List.of(
+				c(pack(10.0, 20.0, 30.0)), c(pack(40.0, 50.0, 60.0)), c(pack(70.0, 80.0, 90.0)));
+
+		try (PackedCollection result = c(valueOfLeast(keys, values)).evaluate()) {
+			Assert.assertEquals(40.0, result.toDouble(0), 1e-6);
+			Assert.assertEquals(80.0, result.toDouble(1), 1e-6);
+			Assert.assertEquals(60.0, result.toDouble(2), 1e-6);
+		}
+	}
+
+	/**
+	 * Verifies that valueOfLeast refuses an empty list of candidates and a number of keys that
+	 * differs from the number of values.
+	 */
+	@Test(timeout = 30000)
+	public void valueOfLeastRefusesMismatchedCandidates() {
+		try {
+			valueOfLeast(Collections.emptyList(), Collections.emptyList());
+			Assert.fail("No candidates should be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals("0 keys for 0 values", expected.getMessage());
+		}
+
+		try {
+			valueOfLeast(List.of(c(1.0), c(2.0)), List.of(c(3.0)));
+			Assert.fail("Two keys for one value should be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals("2 keys for 1 values", expected.getMessage());
 		}
 	}
 }

@@ -37,7 +37,6 @@ import org.almostrealism.graph.mesh.TriangleFeatures;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -127,9 +126,10 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		double getZ(int index);
 
 		/**
-		 * Returns the position vector for the vertex at the specified index.
+		 * Returns the position vector for the vertex at the specified index, as a view of the
+		 * stored position rather than a copy, as {@link #getColor(int)} does for the color.
 		 * @param index the vertex index
-		 * @return the vertex position as a Vector
+		 * @return the vertex position as a Vector view of the vertex data
 		 */
 		Vector getPosition(int index);
 
@@ -353,10 +353,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling).
 	 */
 	public void clearIgnoreCache() {
-		if (this.vertexData == null)
-			this.ignore = new boolean[this.triangles.size()];
-		else
-			this.ignore = new boolean[this.vertexData.getTriangleCount()];
+		this.ignore = new boolean[getSurfaceCount()];
 	}
 
 	/**
@@ -397,7 +394,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	@Override
 	public void loadTree() {
 		this.loadTriangles();
-		super.loadTree(this.tcache.length);
+		super.loadTree();
 	}
 
 	/**
@@ -407,8 +404,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public void loadTriangles() {
 		this.clearTriangleCache();
 
-		for (int i = 0; i < tcache.length; i++)
-			this.tcache[i] = this.getTriangle(i);
+		for (int i = 0; i < getSurfaceCount(); i++) this.getTriangle(i, true);
 	}
 
 	/**
@@ -416,10 +412,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * The cache will be repopulated on demand as triangles are accessed.
 	 */
 	public void clearTriangleCache() {
-		if (this.vertexData == null)
-			this.tcache = new Triangle[this.triangles.size()];
-		else
-			this.tcache = new Triangle[this.vertexData.getTriangleCount()];
+		this.tcache = new Triangle[getSurfaceCount()];
 	}
   	
   	/**
@@ -446,6 +439,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return the array of vertices, or null
 	 */
   	public Vertex[] getVectors(boolean b) {
+		if (b && vertexData != null) {
+			Vertex[] v = new Vertex[vertexData.getVertexCount()];
+			for (int i = 0; i < v.length; i++) v[i] = new Vertex(vertexData.getPosition(i));
+			return v;
+		}
+
 		if (this.points == null) return null;
 
 		if (b)
@@ -463,15 +462,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	/** {@inheritDoc} */
 	@Override
 	public int countNodes() {
-		return points.size();
+		return vertexData == null ? points.size() : vertexData.getVertexCount();
 	}
-
-	/**
-	 * Returns an iterator over the vertices of this mesh.
-	 *
-	 * @return an iterator of vertex objects
-	 */
-	public Iterator iterateVectors() { return this.points.iterator(); }
 
 	/**
 	 * Replaces the triangle connectivity data of this mesh with the specified array.
@@ -497,7 +489,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @throws RuntimeException if vertex data is not available
 	 */
   	public MeshData getMeshData() {
-		MeshData tdata = new MeshData(tcache.length);
+		MeshData tdata = new MeshData(getSurfaceCount());
 		PackedCollection points = getMeshPointData();
 		TriangleFeatures tf = TriangleFeatures.getInstance();
 		tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
@@ -549,6 +541,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return the triangle index array, or null
 	 */
   	public int[][] getTriangleData(boolean b) {
+  		if (b && vertexData != null) {
+  			int[][] t = new int[vertexData.getTriangleCount()][];
+  			for (int i = 0; i < t.length; i++) t[i] = vertexData.getTriangle(i);
+  			return t;
+  		}
+
   		if (b)
   			return (int[][]) this.triangles.toArray(new int[0][0]);
   		else
@@ -556,35 +554,18 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	}
   	
 	/**
-	 * Returns an iterable over all {@link Triangle} objects in this mesh.
-	 * If a {@link VertexData} provider is configured, triangles are constructed on demand
-	 * from the provider; otherwise the internal triangle list is used.
+	 * Returns an iterator over the triangles of this mesh, which are its surfaces: the
+	 * same triangles {@link #getSurface(int)} addresses and {@link #getSurfaceCount()}
+	 * counts, so {@link #children()} and {@link #forEach} traverse them too. Triangles
+	 * of an internally stored mesh come from the triangle cache; triangles provided by a
+	 * {@link VertexData} are constructed on demand and not cached.
 	 *
-	 * @return an iterable of triangles
+	 * @return an iterator over the triangles of this mesh
 	 */
-	public Iterable<Triangle> triangles() {
-		return () -> {
-			if (vertexData == null) {
-				return Arrays.asList(getTriangles()).iterator();
-			} else {
-				return new Iterator<Triangle>() {
-					int i = 0;
-					
-					@Override
-					public boolean hasNext() {
-						return i < vertexData.getTriangleCount();
-					}
-					
-					@Override
-					public Triangle next() {
-						int[] t = vertexData.getTriangle(i);
-						i++;
-						return new Triangle(t[0], t[1], t[2],
-								Mesh.white.clone(), vertexData);
-					}
-				};
-			}
-		};
+	@Override
+	public Iterator<Triangle> iterator() {
+		boolean cache = vertexData == null;
+		return IntStream.range(0, getSurfaceCount()).mapToObj(i -> getTriangle(i, cache)).iterator();
 	}
 	
 	/**
@@ -595,16 +576,12 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public VertexData getVertexData() { return vertexData; }
 	
 	/**
-	 * Returns an array of Triangle objects stored by this {@link Mesh} object.
+	 * Returns an array of the triangles of this {@link Mesh}, the ones its
+	 * {@link #iterator()} traverses.
 	 *
-	 * @return  An array of Triangle objects stored by this {@link Mesh} object.
+	 * @return  An array of the triangles of this {@link Mesh}.
 	 */
-	public Triangle[] getTriangles() {
-		Triangle[] t = new Triangle[this.triangles.size()];
-		for (int i = 0; i < t.length; i++) t[i] = getTriangle(i);
-
-		return t;
-	}
+	public Triangle[] getTriangles() { return children().toArray(Triangle[]::new); }
 
 	/**
 	 * Checks triangle cache for the specified face index, and constructs a {@link Triangle}
@@ -663,9 +640,9 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
   	 *          -1 if the it is not found.
   	 */
   	public int indexOf(Vector v) {
-  		Iterator itr = this.points.iterator();
-  		for (int i = 0; itr.hasNext(); i++) if (itr.next().equals(v)) return i;
-  		
+  		Vertex[] vertices = getVectors(true);
+  		for (int i = 0; i < vertices.length; i++) if (vertices[i].equals(v)) return i;
+
   		return -1;
   	}
   	
@@ -718,14 +695,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 * @return  True if color will be interpolated based on vertex colors, false otherwise.
 	 */
 	public boolean getInterpolateColor() { return this.intcolor; }
-	
-	/**
-	 * Returns the index of the specified vertex in this mesh's point list.
-	 *
-	 * @param v the vertex to search for
-	 * @return the zero-based index, or -1 if not found
-	 */
-	public int getIndex(Vector v) { return this.points.indexOf(v); }
 	
 	/**
 	 * Downsamples this mesh by setting the ignore flag for some triangles.
@@ -837,7 +806,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	public BoundingSolid calculateBoundingSolid() {
 		BoundingSolid bounds = null;
 
-		for (Triangle t : triangles()) {
+		for (Triangle t : this) {
 			BoundingSolid b = t.calculateBoundingSolid();
 			bounds = bounds == null ? b : bounds.combine(b);
 		}
@@ -943,6 +912,18 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 	 */
 	@Override
 	public ShadableSurface getSurface(int index) { return this.getTriangle(index, false); }
+
+	/**
+	 * Returns the number of triangles of this mesh, which are the surfaces
+	 * {@link #getSurface(int)} supplies, whether stored internally or provided by a
+	 * {@link VertexData}.
+	 *
+	 * @return  the number of triangles
+	 */
+	@Override
+	public int getSurfaceCount() {
+		return this.vertexData == null ? this.triangles.size() : this.vertexData.getTriangleCount();
+	}
 	
 	/**
 	 * Returns an object that can be used to encode and serialize this mesh.

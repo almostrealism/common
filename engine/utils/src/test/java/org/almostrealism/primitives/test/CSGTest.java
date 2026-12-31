@@ -77,6 +77,22 @@ public class CSGTest extends TestSuiteBase {
 		assertEquals(0.0, d[1][1], TOLERANCE);
 	}
 
+	/**
+	 * Subtracting an interval that lies wholly before another leaves the other unchanged:
+	 * {@code [5, 6] - [1, 2]} has no piece before {@code [1, 2]} and the piece after it is
+	 * {@code [max(2, 5), 6] = [5, 6]}.
+	 */
+	@Test(timeout = 30000)
+	public void intervalDifferenceOfEarlierIntervalKeepsWhole() {
+		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.DIFFERENCE);
+		double[][] d = csg.intervalDifference(new double[] { 5.0, 6.0 }, new double[] { 1.0, 2.0 });
+
+		assertEquals(0.0, d[0][0], TOLERANCE);
+		assertEquals(0.0, d[0][1], TOLERANCE);
+		assertEquals(5.0, d[1][0], TOLERANCE);
+		assertEquals(6.0, d[1][1], TOLERANCE);
+	}
+
 	/** The intersection of two overlapping intervals is their common span. */
 	@Test(timeout = 30000)
 	public void intervalIntersectionIsCommonSpan() {
@@ -129,5 +145,34 @@ public class CSGTest extends TestSuiteBase {
 	public void intersectionIsNotImplemented() {
 		CSG csg = new CSG(new Sphere(), new Sphere(), CSG.INTERSECTION);
 		csg.intersectAt(ray(0.0, 0.0, 3.0, 0.0, 0.0, -1.0));
+	}
+
+	/** A union nested in a union selects the nearest surface among all three operands. */
+	@Test(timeout = 30000)
+	public void nestedUnionIntersectsNearest() {
+		Sphere far = new Sphere(new Vector(0.0, 0.0, -5.0), 1.0);
+		Sphere mid = new Sphere(new Vector(0.0, 0.0, 0.0), 1.0);
+		Sphere near = new Sphere(new Vector(0.0, 0.0, 3.0), 1.0);
+
+		CSG inner = new CSG(far, mid, CSG.UNION);
+		CSG outer = new CSG(inner, near, CSG.UNION);
+
+		ContinuousField f = outer.intersectAt(ray(0.0, 0.0, 10.0, 0.0, 0.0, -1.0));
+		Vector hit = new Vector(f.get(0).get().evaluate(), 0);
+		assertEquals(4.0, hit.getZ(), TOLERANCE);
+		assertEquals(6.0, f.getDistance().get().evaluate().toDouble(0), 1e-5);
+
+		Vector n = new Vector(f.getNormalAt(f.get(0)).get().evaluate(), 0);
+		assertEquals(1.0, n.getZ(), 1e-5);
+	}
+
+	/** A ray that misses every operand of a nested union reports a negative distance. */
+	@Test(timeout = 30000)
+	public void nestedUnionMissHasNegativeDistance() {
+		CSG inner = new CSG(new Sphere(), new Sphere(new Vector(0.0, 0.0, -5.0), 1.0), CSG.UNION);
+		CSG outer = new CSG(inner, new Sphere(new Vector(0.0, 0.0, 3.0), 1.0), CSG.UNION);
+
+		ContinuousField f = outer.intersectAt(ray(10.0, 10.0, 10.0, 0.0, 0.0, -1.0));
+		assertTrue(f.getDistance().get().evaluate().toDouble(0) < 0.0);
 	}
 }
