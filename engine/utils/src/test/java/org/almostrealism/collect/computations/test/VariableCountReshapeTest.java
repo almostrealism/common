@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -57,5 +58,44 @@ public class VariableCountReshapeTest extends TestSuiteBase {
 		for (int i = 0; i < ITEMS * 3; i++) {
 			assertEquals(i + 1, destination.toDouble(i));
 		}
+	}
+
+	/**
+	 * An item whose own shape is traversed, so that its count is more than one, is repeated once
+	 * for each item of the destination and not once for each element it is traversed by.
+	 */
+	@Test(timeout = 60000)
+	public void traversedItemShapeIsRepeatedPerItem() {
+		Producer<PackedCollection> input = v(new TraversalPolicy(false, false, 2, 3), 0);
+		CollectionProducer reshaped = c(input).reshape(shape(3, 2).traverse(1));
+		assertTrue(reshaped instanceof ReshapeProducer);
+		assertFalse(((ReshapeProducer) reshaped).isFixedCount());
+
+		PackedCollection values = integers(1, ITEMS * 6 + 1).evaluate().reshape(shape(ITEMS, 2, 3));
+
+		PackedCollection destination = new PackedCollection(shape(ITEMS, 2, 3));
+		PackedCollection result = Process.optimized(reshaped).get().into(destination).evaluate(values);
+
+		assertEquals(3, result.getShape().getDimensions());
+		assertEquals(ITEMS, result.getShape().length(0));
+		assertEquals(3, result.getShape().length(1));
+		assertEquals(2, result.getShape().length(2));
+		for (int i = 0; i < ITEMS * 6; i++) {
+			assertEquals(i + 1, result.toDouble(i));
+		}
+	}
+
+	/** A result that is not a whole number of items is rejected rather than truncated to one. */
+	@Test(timeout = 60000)
+	public void partialItemIsRejected() {
+		Producer<PackedCollection> input = v(new TraversalPolicy(false, false, 3), 0);
+		CollectionProducer reshaped = c(input).reshape(shape(3));
+
+		PackedCollection values = integers(1, 5).evaluate();
+		PackedCollection destination = new PackedCollection(shape(4));
+
+		IllegalArgumentException thrown = Assert.assertThrows(IllegalArgumentException.class,
+				() -> Process.optimized(reshaped).get().into(destination).evaluate(values));
+		assertTrue(thrown.getMessage().contains("does not match collection size (4)"));
 	}
 }
