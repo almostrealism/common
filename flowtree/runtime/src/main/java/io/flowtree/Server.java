@@ -280,6 +280,9 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 	/** Default TCP port on which the server listens for incoming peer connections. */
 	public static final int defaultPort = 7766;
 
+	/** Property naming the listening port; zero or negative opens no server socket. */
+	public static final String PORT_PROPERTY = "server.port";
+
 	/** Thread priority constant for high-importance server threads. */
 	public static final int HIGH_PRIORITY = 1;
 
@@ -403,7 +406,7 @@ public class Server implements JobFactory, Runnable, ConsoleFeatures {
 			this.group.nodes().add(new TomcatNode(group, nodes().size()));
 		}
 		
-		int port = Integer.parseInt(p.getProperty("server.port",
+		int port = Integer.parseInt(p.getProperty(PORT_PROPERTY,
 					String.valueOf(Server.defaultPort)));
 
 		if (port > 0) {

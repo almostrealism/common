@@ -244,6 +244,29 @@ class RegisterWorkstreamTriggerTests(unittest.TestCase):
         self.assertNotIn("settledCiTrigger", stub.seen[0][4])
         self.assertEqual(1, len(stub.seen), "nothing to update")
 
+    def test_a_companion_branch_resolves_to_its_owner_unchanged(self):
+        """A branch another repository's workstream carries as a dependent is
+        that workstream's: its id is the output, and none of this repository's
+        settings are applied to it."""
+        stub = _ControllerStub(registration=(200, {
+            "ok": True, "workstreamId": "ws-owner", "existing": True,
+            "matchedAsDependentRepo": True}))
+        code, outputs, log = self._register(stub, _TRIGGER)
+        self.assertEqual(0, code, log)
+        self.assertEqual("ws-owner", outputs.get("workstream_id"))
+        self.assertEqual(1, len(stub.seen), "the owner must not be updated")
+        self.assertIn("ws-owner of another repository", log)
+
+    def test_an_undeterminable_owner_fails_the_registration(self):
+        """The controller refuses a branch whose owner it cannot determine;
+        nothing is registered and the step fails rather than going on."""
+        stub = _ControllerStub(registration=(400, {
+            "ok": False, "error": "owner cannot be determined"}))
+        code, outputs, log = self._register(stub, _TRIGGER)
+        self.assertEqual(1, code, log)
+        self.assertNotIn("workstream_id", outputs)
+        self.assertEqual(1, len(stub.seen))
+
 
 class SubmitAgentJobTriggerTests(unittest.TestCase):
     """submit-agent-job.sh sends the trigger for a workstream it creates."""

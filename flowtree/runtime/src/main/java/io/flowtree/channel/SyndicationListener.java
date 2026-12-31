@@ -18,7 +18,7 @@ package io.flowtree.channel;
 
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.jobs.JobCompletionEvent;
-import io.flowtree.jobs.JobCompletionListener;
+import io.flowtree.controller.JobCompletionListener;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 

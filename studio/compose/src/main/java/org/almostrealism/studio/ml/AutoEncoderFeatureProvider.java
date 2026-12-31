@@ -17,7 +17,9 @@
 package org.almostrealism.studio.ml;
 import org.almostrealism.ml.audio.AutoEncoder;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.collect.PackedCollection;
@@ -52,12 +54,41 @@ public class AutoEncoderFeatureProvider implements WaveDataFeatureProvider, Code
 	@Override
 	public String getModelIdentifier() { return modelIdentifier; }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Audio at another sample rate than the autoencoder's is resampled to it first. The
+	 * autoencoder is given samples and not a rate, so it would otherwise hear such audio
+	 * at the wrong pitch and speed. The conversion is given to the autoencoder as part of its
+	 * input computation, so the converted audio is never held apart from it.</p>
+	 */
 	@Override
 	public PackedCollection computeFeatures(WaveData waveData) {
-		PackedCollection features = autoencoder.encode(cp(waveData.getData())).evaluate();
-		int bins = features.getShape().length(1);
-		int frames = features.getShape().length(2);
-		return cp(features.reshape(bins, frames)).transpose().evaluate();
+		return encodeFeatures(autoencoder, waveData.atRate(getAudioSampleRate(), Integer.MAX_VALUE)).evaluate();
+	}
+
+	/**
+	 * Returns the computation of the features of the given audio under the given autoencoder:
+	 * its encoding, transposed to {@code [frames, bins]}. The audio is given to the autoencoder
+	 * as a computation, so whatever produces it (a rate conversion, a conforming to a fixed
+	 * input shape) is computed as the autoencoder's input. Nothing is computed here: the
+	 * conversion, the encoding and the transposition all happen when the caller evaluates the
+	 * result, or a computation that reads it.
+	 *
+	 * <p>A subclass that encodes through another autoencoder of the same model (for example one
+	 * compiled for a shorter clip) computes its features with this, so every provider turns an
+	 * encoding into features the same way.</p>
+	 *
+	 * @param encoder the autoencoder to encode the audio with
+	 * @param audio   the audio, in the shape {@code encoder} takes
+	 * @return the computation of the features, {@code [frames, bins]}
+	 */
+	protected CollectionProducer encodeFeatures(AutoEncoder encoder, Producer<PackedCollection> audio) {
+		CollectionProducer latent = c(encoder.encode(audio));
+		int axes = latent.getShape().getDimensions();
+		int bins = latent.getShape().length(axes - 2);
+		int frames = latent.getShape().length(axes - 1);
+		return latent.reshape(shape(bins, frames)).transpose();
 	}
 
 	@Override

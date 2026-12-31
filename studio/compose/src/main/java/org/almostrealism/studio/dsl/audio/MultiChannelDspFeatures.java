@@ -66,7 +66,8 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 	 * @param channelBlocks one block per channel, in channel order
 	 * @param channels      number of channels
 	 * @param signalSize    samples per channel
-	 * @return a Block with shape {@code [channels, signalSize] → [channels, signalSize]}
+	 * @return a Block with shape {@code [channels, signalSize] → [channels, signalSize]} that
+	 *         owns the channel blocks and destroys them when it is destroyed
 	 */
 	default Block perChannelBlock(List<Block> channelBlocks, int channels, int signalSize) {
 		TraversalPolicy multiShape = shape(channels, signalSize);
@@ -103,7 +104,15 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 		Cell<PackedCollection> backward = Cell.of(
 				(BiFunction<Producer<PackedCollection>, Receptor<PackedCollection>,
 						Supplier<Runnable>>) (in, next) -> new OperationList("per-channel-backward"));
-		return new DefaultBlock(multiShape, multiShape, forward, backward);
+		List<Block> owned = List.copyOf(channelBlocks);
+		return new DefaultBlock(multiShape, multiShape, forward, backward) {
+			/** Destroys the channel blocks, which only this dispatch block refers to. */
+			@Override
+			public void destroy() {
+				super.destroy();
+				owned.forEach(Block::destroy);
+			}
+		};
 	}
 
 	/**
@@ -130,18 +139,13 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 								 int channels, int signalSize) {
 		TraversalPolicy shape = shape(channels, signalSize);
 		return new ForwardOnlyBlock(layer("ramp_scale", shape, shape, input -> {
-			// gain(i) = prev*(S-1-i)/S + curr*(i+1)/S — the two fractions sum to 1,
-			// so this is the linear ramp from prev (exclusive) to curr (inclusive
-			// at i = S-1).
+			// The weight of curr is (i+1)/S, so this is the linear ramp from prev
+			// (exclusive) to curr (inclusive at i = S-1).
 			CollectionProducer col = integers(0, signalSize).repeat(0, channels);
 			CollectionProducer up = col.add(c(1.0)).multiply(c(1.0 / signalSize));
-			CollectionProducer down = col.multiply(c(-1.0))
-					.add(c((double) (signalSize - 1)))
-					.multiply(c(1.0 / signalSize));
-			CollectionProducer gain = previous.reshape(shape(channels))
-					.repeat(1, signalSize).multiply(down)
-					.add(current.reshape(shape(channels))
-							.repeat(1, signalSize).multiply(up));
+			CollectionProducer gain = lerp(
+					previous.reshape(shape(channels)).repeat(1, signalSize),
+					current.reshape(shape(channels)).repeat(1, signalSize), up);
 			return c(input).reshape(shape).multiply(gain);
 		}));
 	}

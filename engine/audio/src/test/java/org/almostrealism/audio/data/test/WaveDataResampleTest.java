@@ -479,4 +479,86 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		}
 		return 2 * Math.hypot(re, im) / length;
 	}
+
+	/**
+	 * {@link WaveData#atRate(int, int)} converts each channel as {@link WaveData#mono(int, int)}
+	 * converts mono audio and keeps at most the requested frames, whether the computation is
+	 * optimized first ({@code evaluate()}) or run as it is ({@code get().evaluate()}, as an
+	 * autoencoder runs its input).
+	 */
+	@Test(timeout = 60000)
+	public void atRateKeepsChannels() {
+		int frames = 600;
+		PackedCollection samples = new PackedCollection(2, frames).randnFill();
+		WaveData stereo = new WaveData(samples, 48000);
+
+		for (int rate : new int[] { 16000, 96000 }) {
+			PackedCollection converted = stereo.atRate(rate, 150).evaluate();
+			Assert.assertArrayEquals(new int[] { 2, 150 }, converted.getShape().extent());
+
+			PackedCollection unoptimized = stereo.atRate(rate, 150).get().evaluate();
+
+			for (int c = 0; c < 2; c++) {
+				double[] channel = mono(stereo.getChannelData(c), 48000).mono(rate, 150)
+						.getChannelData(0).toArray(0, 150);
+				Assert.assertArrayEquals(channel, converted.toArray(c * 150, 150), 1e-6);
+				Assert.assertArrayEquals(channel, unoptimized.toArray(c * 150, 150), 1e-6);
+			}
+		}
+
+		Assert.assertFalse("the source is left alone", samples.isDestroyed());
+	}
+
+	/**
+	 * A channel is converted exactly as the same audio alone is, however many frames the
+	 * channels before it hold. On a single-precision backend a source frame is exact as an index
+	 * only below 2<sup>24</sup>, which each channel here is well within and the two together
+	 * are not.
+	 */
+	@Test(timeout = 240000)
+	public void atRateReadsEveryChannelOfLongAudioExactly() {
+		int frames = 9_000_000;
+		int tail = 3000;
+		int length = WaveData.resampledFrameCount(frames, 48000, 16000);
+
+		try (PackedCollection samples = new PackedCollection(2, frames)) {
+			PackedCollection second = samples.range(shape(frames), frames);
+			second.randnFill();
+
+			try (PackedCollection alone = mono(second, 48000).atRate(16000, length).evaluate();
+				 PackedCollection converted = new WaveData(samples, 48000).atRate(16000, length).evaluate()) {
+				Assert.assertArrayEquals(alone.toArray(length - tail, tail),
+						converted.toArray(2 * length - tail, tail), 1e-5);
+			}
+		}
+	}
+
+	/** Audio already at the requested rate keeps its samples, up to the requested frames. */
+	@Test(timeout = 60000)
+	public void atRateKeepsAudioAlreadyAtTheRate() {
+		WaveData audio = mono(ramp0to3(), 44100);
+		Assert.assertArrayEquals(new double[] { 0.0, 1.0, 2.0, 3.0 },
+				audio.atRate(44100, 8).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] { 0.0, 1.0 },
+				audio.atRate(44100, 2).evaluate().toArray(), 0.0);
+	}
+
+	/**
+	 * Conforming at another rate gives the converted samples, truncated or padded, with the
+	 * channels filled as {@link WaveData#conform(int, int, int)} fills them.
+	 */
+	@Test(timeout = 60000)
+	public void conformAtAnotherRate() {
+		PackedCollection samples = new PackedCollection(600).randnFill();
+		WaveData audio = mono(samples, 48000);
+
+		double[] expected = audio.mono(16000, 200).getChannelData(0).toArray();
+		PackedCollection conformed = audio.conform(16000, 2, 250).evaluate();
+		Assert.assertArrayEquals(new int[] { 2, 250 }, conformed.getShape().extent());
+
+		for (int c = 0; c < 2; c++) {
+			Assert.assertArrayEquals(expected, conformed.toArray(c * 250, 200), 1e-6);
+			Assert.assertArrayEquals(new double[50], conformed.toArray(c * 250 + 200, 50), 0.0);
+		}
+	}
 }

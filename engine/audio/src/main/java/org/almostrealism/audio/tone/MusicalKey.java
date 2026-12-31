@@ -16,10 +16,16 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 /**
  * A musical key: a tonic pitch class within a {@link PitchSystem}, a scale shape
@@ -54,6 +60,20 @@ import java.util.TreeSet;
  * @param confidence the estimator confidence, or {@code null} for a user correction
  */
 public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scaleShape, Double confidence) {
+
+	/**
+	 * The natural order of keys for listing them: by pitch system (its
+	 * {@link PitchSystem#protoNumber()}), then tonic class, then scale shape by
+	 * interval pattern, with an unknown scale shape first. Confidence is ignored,
+	 * so two estimates of one key compare as equal; this order is therefore not
+	 * consistent with {@link #equals(Object)}, and {@link #withoutConfidence()} is
+	 * the value to collect keys by before sorting them.
+	 */
+	public static final Comparator<MusicalKey> ORDER = Comparator
+			.comparingInt((MusicalKey k) -> k.system().protoNumber())
+			.thenComparingInt(MusicalKey::tonicClass)
+			.thenComparing(MusicalKey::scaleShape, Comparator.nullsFirst(
+					(ScaleShape a, ScaleShape b) -> Arrays.compare(a.intervals(), b.intervals())));
 
 	/**
 	 * Creates a key, rejecting a missing system or an out-of-range tonic class.
@@ -113,6 +133,66 @@ public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scale
 	private static <T extends KeyPosition<T>> Scale<T> scaleFrom(
 			PitchSystem<T> system, ScaleShape shape, int tonicClass, int octave) {
 		return shape.toScale(system.tonic(tonicClass, octave), 1);
+	}
+
+	/**
+	 * Reads a {@link Scale} as a key: the inverse of {@link #scale(int)}. The
+	 * pitch system is the one the scale's first note belongs to and the tonic is
+	 * that note's pitch class; the scale shape is whichever of the system's
+	 * {@linkplain PitchSystem#scaleShapes() offered shapes} spans the same pitch
+	 * classes from that tonic, or unknown when none does. The octave the scale is
+	 * rendered at is discarded, as a key has none. The result is a user-set key
+	 * (no confidence): it is read, not estimated.
+	 *
+	 * @param scale the scale to read, or {@code null}
+	 * @return the key, or empty when there is no scale or it has no notes
+	 */
+	public static Optional<MusicalKey> of(Scale<?> scale) {
+		if (scale == null || scale.length() == 0) return Optional.empty();
+
+		PitchSystem<?> system = scale.valueAt(0).system();
+		int tonic = system.pitchClass(scale.valueAt(0).position());
+
+		Set<Integer> notes = new TreeSet<>();
+		for (int i = 0; i < scale.length(); i++) {
+			notes.add(system.pitchClass(scale.valueAt(i).position()));
+		}
+
+		ScaleShape shape = system.scaleShapes().stream()
+				.filter(s -> userSet(system, tonic, s).pitchClasses().equals(notes))
+				.findFirst().orElse(null);
+		return Optional.of(userSet(system, tonic, shape));
+	}
+
+	/**
+	 * Returns this key moved up by {@code steps} pitch classes of its system,
+	 * wrapping at the period: the same scale shape and confidence on a new tonic.
+	 * A negative {@code steps} moves the key down.
+	 *
+	 * @param steps the number of pitch classes to move the tonic by
+	 * @return the transposed key
+	 */
+	public MusicalKey transposedBy(int steps) {
+		return new MusicalKey(system, Math.floorMod(tonicClass + steps, system.period()), scaleShape, confidence);
+	}
+
+	/**
+	 * Returns the smallest movement, in pitch classes, after which this key
+	 * satisfies {@code condition}: the signed argument of {@link #transposedBy(int)},
+	 * positive for up. Every transposition is considered, nearest first, and of two
+	 * equally near ones the upward one is preferred, so the result is never more
+	 * than half a period in either direction.
+	 *
+	 * @param condition the test a transposed key must pass, for example
+	 *                  {@code other::sharesPitchClasses}
+	 * @return the signed number of pitch classes to move by, or empty when no
+	 *         transposition of this key passes
+	 */
+	public OptionalInt nearestTransposition(Predicate<MusicalKey> condition) {
+		return IntStream.rangeClosed(0, system.period() / 2)
+				.flatMap(steps -> IntStream.of(steps, -steps))
+				.filter(steps -> condition.test(transposedBy(steps)))
+				.findFirst();
 	}
 
 	/**
@@ -207,5 +287,23 @@ public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scale
 
 		Set<Integer> mine = pitchClasses();
 		return !mine.isEmpty() && mine.equals(other.pitchClasses());
+	}
+
+	/**
+	 * Returns whether this key matches the given key when an unknown mode is
+	 * treated as "any mode": the two are the same key (see {@link #sameKey}), or
+	 * they are in the same pitch system with the same tonic class and at least one
+	 * of them has no scale shape. Two keys with different known modes do not match,
+	 * even over the same pitch classes (see {@link #sharesPitchClasses} for that).
+	 *
+	 * @param other the key to compare with, or {@code null}
+	 * @return true if the keys match, allowing for an unknown mode on either side
+	 */
+	public boolean matchesAllowingUnknownMode(MusicalKey other) {
+		if (sameKey(other)) return true;
+		if (other == null || !system.equals(other.system)) return false;
+
+		boolean modeUnknown = scaleShape == null || other.scaleShape == null;
+		return modeUnknown && tonicClass == other.tonicClass;
 	}
 }

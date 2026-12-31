@@ -1,8 +1,8 @@
 # compute/ — Mathematical Domains
 
-## CRITICAL: NEVER Create New Maven Modules
+## CRITICAL: Maven Modules Change Only on a `structure/` Branch
 
-**Agents MUST NEVER create new Maven modules.** The Maven module structure is externally controlled. If a task requires a new module, **STOP and abandon the task**. Do not create new `pom.xml` files, add `<module>` entries to parent POMs, or create directory structures constituting a new module. Document the requirement in completion notes instead — the project owner handles module creation.
+**Agents MUST NEVER create new Maven modules on a branch whose name does not start with `structure/`.** The Maven module structure is externally controlled. If a task on any other branch requires a new module, **STOP and abandon the task**. Do not create new `pom.xml` files, add `<module>` entries to parent POMs, or create directory structures constituting a new module. Document the requirement in completion notes instead — the project owner decides, and handles it or submits the work on a `structure/...` branch (see "The `structure/` Branch Prefix" in the root `CLAUDE.md`).
 
 ---
 
@@ -54,9 +54,12 @@ dispatches to the other. They do not merely "select the same position".
   (routing the special case through the general one would lose an optimised path or its
   gradient), route the other way: the general method dispatches the special case to the
   specialised computation. That satisfies the instruction and the concern together.
-- **Test the structure.** Assert that both requests produce the same computation class and
-  `Signature`, as `IndicesOfMaxTest.singlePositionIsTheIndexOfMaxComputation` does, not only
-  that their outputs agree.
+- **Test the structure.** Assert that both requests compile to the same program with
+  `assertSameProgram` (`ProgramTestFeatures`), which compares the computation class, the
+  `Signature` and the generated kernel source, as
+  `IndicesOfMaxTest.singlePositionIsTheIndexOfMaxComputation` does, not only that their
+  outputs agree. The known pairs that still build two programs are listed in
+  `docs/internals/collection-request-audit.md`.
 
 ## Automatic Differentiation: the Formula Is the Program
 

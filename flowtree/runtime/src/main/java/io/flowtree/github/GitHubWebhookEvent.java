@@ -16,6 +16,8 @@
 
 package io.flowtree.github;
 
+import io.flowtree.slack.SlackText;
+import io.flowtree.jobs.PullRequest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -62,9 +64,9 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
     private static final Map<String, Function<GitHubWebhookEvent, String>> NOTIFICATIONS = Map.of(
             "pull_request.closed", GitHubWebhookEvent::closedMessage,
             "pull_request.converted_to_draft",
-                    e -> e.pullRequest().slackLink() + " converted to draft by " + e.senderLogin(),
+                    e -> SlackText.linkTo(e.pullRequest()) + " converted to draft by " + e.senderLogin(),
             "pull_request.ready_for_review",
-                    e -> e.pullRequest().slackLink() + " marked ready for review by " + e.senderLogin());
+                    e -> SlackText.linkTo(e.pullRequest()) + " marked ready for review by " + e.senderLogin());
 
     /**
      * Parses a delivery body.
@@ -158,9 +160,9 @@ public record GitHubWebhookEvent(String eventType, JsonNode payload) {
         PullRequest pr = pullRequest();
         if (pr.isMerged()) {
             String by = pr.mergedBy() != null ? pr.mergedBy() : senderLogin();
-            return pr.slackLink() + " merged into " + pr.baseBranchCode() + " by " + by;
+            return SlackText.linkTo(pr) + " merged into " + pr.baseBranchCode() + " by " + by;
         }
-        return pr.slackLink() + " closed without merging by " + senderLogin();
+        return SlackText.linkTo(pr) + " closed without merging by " + senderLogin();
     }
 
     /**

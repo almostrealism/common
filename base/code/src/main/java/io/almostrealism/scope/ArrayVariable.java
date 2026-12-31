@@ -23,8 +23,8 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.Mask;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.SizeValue;
-import io.almostrealism.expression.StaticReference;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.uml.Multiple;
@@ -387,15 +387,16 @@ public class ArrayVariable<T> extends Variable<Multiple<T>, ArrayVariable<T>> im
 			return getDelegate().reference(pos.add(getDelegateOffset()));
 		}
 
-		Expression<?> index = pos;
-		Expression<Boolean> condition = index.greaterThanOrEqual(new IntegerConstant(0));
+		Expression<Boolean> condition = pos.greaterThanOrEqual(new IntegerConstant(0));
+		pos = pos.toInt();
 
-		pos = index.toInt();
-		index = pos.imod(length());
-
-		InstanceReference<?, T> ref = new InstanceReference<>(this, pos, index);
+		InstanceReference<?, T> ref = new InstanceReference<>(this, pos, getElementIndex(pos));
 		return ScopeSettings.enableInstanceReferenceMasking ? Mask.of(condition, ref) : ref;
 	}
+
+	/** {@inheritDoc} For an array, it is the position modulo the {@link #length() length}. */
+	@Override
+	public Expression<?> getElementIndex(Expression<?> position) { return position.imod(length()); }
 
 	/**
 	 * {@inheritDoc}
@@ -425,17 +426,17 @@ public class ArrayVariable<T> extends Variable<Multiple<T>, ArrayVariable<T>> im
 	/**
 	 * Returns a static reference expression for the offset value of this array.
 	 *
-	 * <p>This method generates a reference to a variable named "{name}Offset" that
-	 * represents the runtime offset for this array. This is used during code generation
-	 * when variable offsets need to be passed as parameters.</p>
+	 * <p>The result is an {@link OffsetValue} for this array: it renders as the
+	 * "{name}Offset" parameter that code generation passes for each array argument, and a
+	 * backend that interprets the expression resolves it through {@link OffsetValue#getArray()}.</p>
 	 *
-	 * @return an expression representing the offset value reference
+	 * @return an expression representing the offset of this array
 	 * @throws UnsupportedOperationException if this variable has been destroyed
 	 */
-	public Expression getOffsetValue() {
+	public Expression<Integer> getOffsetValue() {
 		if (destroyed) throw new UnsupportedOperationException();
 
-		return new StaticReference<>(Integer.class, getName() + "Offset");
+		return new OffsetValue(this);
 	}
 
 	/**

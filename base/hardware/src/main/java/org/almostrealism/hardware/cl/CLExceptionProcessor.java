@@ -99,10 +99,9 @@ public class CLExceptionProcessor {
 			} else {
 				return new MismatchedContextException(provider.getContext(), null, e);
 			}
-		} else if ("CL_INVALID_VALUE".equals(e.getMessage())) {
-			return new InvalidValueException(e, srcIndex, destIndex, length);
 		} else {
-			return new HardwareException(e, (long) length * provider.getNumberSize());
+			return InvalidValueException.from(e, srcIndex, destIndex, length)
+					.orElseGet(() -> new HardwareException(e, (long) length * provider.getNumberSize()));
 		}
 	}
 }

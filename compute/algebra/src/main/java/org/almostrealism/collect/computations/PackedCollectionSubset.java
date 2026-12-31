@@ -178,35 +178,16 @@ public class PackedCollectionSubset
 	 * @throws IllegalArgumentException if collection doesn't implement Shape interface
 	 */
 	public PackedCollectionSubset(TraversalPolicy shape, Producer<?> collection, Expression... pos) {
-		super("subset", subsetShape(Shape.requireShape("Subset", collection), shape), null, collection);
+		super("subset", Shape.requireShape("Subset", collection).batchOf(shape), null, collection);
 
 		this.pos = itemPosition(shape, pos);
 		init();
 	}
 
 	/**
-	 * Returns the shape of the subset taken from every item of a collection. The leading
-	 * dimensions of {@code collection} that {@code item} does not have enumerate the items:
-	 * the collection is traversed at that depth and its item dimensions are replaced by
-	 * {@code item}. The result carries no ordering, since it describes a new collection
-	 * rather than a view of the source collection.
-	 *
-	 * @param collection the shape of the source collection
-	 * @param item the shape of the subset of a single item
-	 * @return the shape of the subset, or {@code item} when the collection has no more
-	 *         dimensions than it
-	 */
-	private static TraversalPolicy subsetShape(TraversalPolicy collection, TraversalPolicy item) {
-		int depth = collection.getDimensions() - item.getDimensions();
-		if (depth <= 0) return item;
-
-		return collection.traverse(depth).replace(item).withOrder(null);
-	}
-
-	/**
 	 * Returns the position of the subset of every item within the collection: the given
 	 * position within one item, preceded by a zero for each leading dimension that
-	 * {@link #subsetShape(TraversalPolicy, TraversalPolicy)} added to the shape of this subset.
+	 * {@link TraversalPolicy#batchOf(TraversalPolicy)} added to the shape of this subset.
 	 * When the subset has as many dimensions as {@code item}, the position is returned as
 	 * given.
 	 *
@@ -433,13 +414,19 @@ public class PackedCollectionSubset
 		}
 	}
 
+	/**
+	 * Describes the position of this subset: the position expressions when they are fixed,
+	 * or that the position is read from the second input, whose own signature is part of
+	 * the {@link #signature() signature}, when it is dynamic. The projection itself cannot
+	 * be applied for a dynamic position until the kernel arguments exist.
+	 *
+	 * @return a description of the position of this subset
+	 */
 	@Override
-	public String signature() {
-		String signature = super.signature();
-		if (signature == null || pos == null)
-			return signature;
+	protected String projectionSignature() {
+		if (pos == null) return "dynamicPosition";
 
-		return signature + "{" + Stream.of(pos).map(Expression::signature)
-						.collect(Collectors.joining("[%]")) + "}";
+		return Stream.of(pos).map(Expression::signature)
+				.collect(Collectors.joining("[%]"));
 	}
 }

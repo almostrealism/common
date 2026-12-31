@@ -16,6 +16,8 @@
 
 package io.flowtree.workstream;
 
+import io.flowtree.jobs.MailboxMessage;
+import io.flowtree.jobs.MailboxProvenance;
 import io.flowtree.JsonFieldExtractor;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -90,7 +92,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
     private final File file;
 
     /** The retained messages, oldest first. Guarded by {@code this}. */
-    private final List<Message> messages;
+    private final List<MailboxMessage> messages;
 
     /** The {@code seq} the next appended message will receive. Guarded by {@code this}. */
     private long nextSeq;
@@ -151,7 +153,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @param activity enforcement phase the message belongs to, or {@code null}
      * @return the appended message, carrying its assigned {@code seq}
      */
-    public synchronized Message append(String text, String sender, String jobId, String activity) {
+    public synchronized MailboxMessage append(String text, String sender, String jobId, String activity) {
         return append(text, sender, jobId, activity, null);
     }
 
@@ -168,13 +170,13 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @param messageId caller-supplied identity of the message, or {@code null}
      * @return the appended message, carrying its assigned {@code seq}
      */
-    public synchronized Message append(String text, String sender, String jobId,
+    public synchronized MailboxMessage append(String text, String sender, String jobId,
                                        String activity, String messageId) {
         return append(text, sender, jobId, activity, messageId, null);
     }
 
     /**
-     * Appends a message that carries an identity and a {@link Provenance}, and
+     * Appends a message that carries an identity and a {@link MailboxProvenance}, and
      * wakes every reader waiting for one.
      *
      * @param text       the message body; must not be {@code null} or empty
@@ -187,13 +189,13 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      *                   message posted directly to this mailbox
      * @return the appended message, carrying its assigned {@code seq}
      */
-    public synchronized Message append(String text, String sender, String jobId,
-                                       String activity, String messageId, Provenance provenance) {
+    public synchronized MailboxMessage append(String text, String sender, String jobId,
+                                       String activity, String messageId, MailboxProvenance provenance) {
         if (text == null || text.isEmpty()) {
             throw new IllegalArgumentException("text must not be null or empty");
         }
 
-        Message message = new Message(nextSeq++, System.currentTimeMillis(),
+        MailboxMessage message = new MailboxMessage(nextSeq++, System.currentTimeMillis(),
                 sender == null || sender.isEmpty() ? "unknown" : sender,
                 jobId, activity, text, messageId, provenance);
         messages.add(message);
@@ -300,12 +302,12 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @return the delivery, oldest first; empty when nothing is retained
      */
     public synchronized Delivery tail(String excludeSender, int limit) {
-        List<Message> found = new ArrayList<>();
+        List<MailboxMessage> found = new ArrayList<>();
 
         for (int i = messages.size() - 1; i >= 0; i--) {
             if (limit > 0 && found.size() >= limit) break;
 
-            Message message = messages.get(i);
+            MailboxMessage message = messages.get(i);
             if (excludeSender != null && excludeSender.equals(message.sender())) continue;
 
             found.add(message);
@@ -342,7 +344,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
 
     /**
      * Atomically checks {@code messageId} against recent duplicates and
-     * appends a message with the given {@link Provenance} only when none is
+     * appends a message with the given {@link MailboxProvenance} only when none is
      * found.
      *
      * @param text       the message body; must not be {@code null} or empty
@@ -356,8 +358,8 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      */
     public synchronized Dedupe appendIfNew(String text, String sender, String jobId,
                                            String activity, String messageId,
-                                           Provenance provenance) {
-        Message existing = recent(messageId);
+                                           MailboxProvenance provenance) {
+        MailboxMessage existing = recent(messageId);
         if (existing != null) return new Dedupe(existing, false);
         return new Dedupe(append(text, sender, jobId, activity, messageId, provenance), true);
     }
@@ -372,13 +374,13 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      *                  retry
      * @return the recent message with that identity, or {@code null}
      */
-    public synchronized Message recent(String messageId) {
+    public synchronized MailboxMessage recent(String messageId) {
         if (messageId == null || messageId.isEmpty()) return null;
 
         long oldest = System.currentTimeMillis() - DEDUPE_WINDOW_MILLIS;
 
         for (int i = messages.size() - 1; i >= 0; i--) {
-            Message message = messages.get(i);
+            MailboxMessage message = messages.get(i);
             if (message.createdAtMillis() < oldest) return null;
             if (messageId.equals(message.messageId())) return message;
         }
@@ -396,10 +398,10 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @return the delivery; empty when nothing follows {@code cursor}
      */
     private synchronized Delivery since(long cursor, String excludeSender, int limit) {
-        List<Message> found = new ArrayList<>();
+        List<MailboxMessage> found = new ArrayList<>();
         long next = cursor;
 
-        for (Message message : messages) {
+        for (MailboxMessage message : messages) {
             if (limit > 0 && found.size() >= limit) break;
             if (message.seq() <= cursor) continue;
 
@@ -436,7 +438,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
         }
 
         for (String line : lines) {
-            Message message = Message.fromJson(line);
+            MailboxMessage message = MailboxMessage.fromJson(line);
             if (message == null) continue;
 
             messages.add(message);
@@ -453,7 +455,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      *
      * @param message the message to write
      */
-    private void persist(Message message) {
+    private void persist(MailboxMessage message) {
         if (file == null) return;
 
         try {
@@ -482,7 +484,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
             try (BufferedWriter writer = Files.newBufferedWriter(file.toPath(),
                     StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                for (Message message : messages) {
+                for (MailboxMessage message : messages) {
                     writer.write(message.toJson());
                     writer.newLine();
                 }
@@ -509,7 +511,7 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      * @param head      the highest {@code seq} assigned when the read was answered
      * @param nextSince the cursor for the reader's next read
      */
-    public record Delivery(List<Message> messages, long head, long nextSince) {
+    public record Delivery(List<MailboxMessage> messages, long head, long nextSince) {
 
         /**
          * Renders this delivery as the body of a mailbox read response.
@@ -537,155 +539,6 @@ public class WorkstreamMailbox implements ConsoleFeatures {
      *                 appended by this call, or the earlier one it repeats
      * @param appended whether {@code message} was newly appended by this call
      */
-    public record Dedupe(Message message, boolean appended) {
-    }
-
-    /**
-     * Where a message delivered through a FlowTree memory channel came from.
-     *
-     * <p>A message posted to a channel is appended to the channel's own
-     * mailbox and copied into the mailbox of every subscribing workstream;
-     * both carry the channel name and the workstream that posted it, so a
-     * reader can tell a channel message from one addressed to its own
-     * workstream, and the poster's own copy can be recognised.</p>
-     *
-     * @param channel            the channel the message was posted to
-     * @param originWorkstreamId the workstream that posted it, or {@code null}
-     */
-    public record Provenance(String channel, String originWorkstreamId) {
-    }
-
-    /**
-     * One message on a workstream's log.
-     *
-     * @param seq             position in the total order, assigned on append
-     * @param createdAtMillis wall-clock time the message was appended
-     * @param sender          identity of the sender
-     * @param jobId           job the message was sent from, or {@code null}
-     * @param activity        enforcement phase, or {@code null} for primary work
-     * @param text            the message body
-     * @param messageId       caller-supplied identity, by which a retry is
-     *                        recognised; {@code null} for a message that
-     *                        carried none
-     * @param provenance      the channel the message came through, or
-     *                        {@code null} for a message posted directly
-     */
-    public record Message(long seq, long createdAtMillis, String sender,
-                          String jobId, String activity, String text, String messageId,
-                          Provenance provenance) {
-
-        /**
-         * Creates a message posted directly to a mailbox, not through a channel.
-         *
-         * @param seq             position in the total order
-         * @param createdAtMillis wall-clock time the message was appended
-         * @param sender          identity of the sender
-         * @param jobId           job the message was sent from, or {@code null}
-         * @param activity        enforcement phase, or {@code null}
-         * @param text            the message body
-         * @param messageId       caller-supplied identity, or {@code null}
-         */
-        public Message(long seq, long createdAtMillis, String sender,
-                       String jobId, String activity, String text, String messageId) {
-            this(seq, createdAtMillis, sender, jobId, activity, text, messageId, null);
-        }
-
-        /**
-         * Creates a message that carries no caller-supplied identity.
-         *
-         * @param seq             position in the total order
-         * @param createdAtMillis wall-clock time the message was appended
-         * @param sender          identity of the sender
-         * @param jobId           job the message was sent from, or {@code null}
-         * @param activity        enforcement phase, or {@code null}
-         * @param text            the message body
-         */
-        public Message(long seq, long createdAtMillis, String sender,
-                       String jobId, String activity, String text) {
-            this(seq, createdAtMillis, sender, jobId, activity, text, null, null);
-        }
-
-        /**
-         * Renders this message as a JSON object, which is both its wire form
-         * and the line stored in the backing file.
-         *
-         * @return the JSON representation
-         */
-        public String toJson() {
-            StringBuilder out = new StringBuilder("{\"seq\":").append(seq)
-                    .append(",\"createdAt\":\"")
-                    .append(Instant.ofEpochMilli(createdAtMillis))
-                    .append("\",\"sender\":\"").append(JsonFieldExtractor.escapeJson(sender))
-                    .append('"');
-
-            if (jobId != null && !jobId.isEmpty()) {
-                out.append(",\"jobId\":\"").append(JsonFieldExtractor.escapeJson(jobId)).append('"');
-            }
-
-            if (messageId != null && !messageId.isEmpty()) {
-                out.append(",\"messageId\":\"")
-                        .append(JsonFieldExtractor.escapeJson(messageId)).append('"');
-            }
-
-            if (activity != null && !activity.isEmpty()) {
-                out.append(",\"activity\":\"")
-                        .append(JsonFieldExtractor.escapeJson(activity)).append('"');
-            }
-
-            if (provenance != null && provenance.channel() != null) {
-                out.append(",\"channel\":\"")
-                        .append(JsonFieldExtractor.escapeJson(provenance.channel())).append('"');
-                if (provenance.originWorkstreamId() != null) {
-                    out.append(",\"originWorkstreamId\":\"")
-                            .append(JsonFieldExtractor.escapeJson(provenance.originWorkstreamId()))
-                            .append('"');
-                }
-            }
-
-            return out.append(",\"text\":\"").append(JsonFieldExtractor.escapeJson(text))
-                    .append("\"}").toString();
-        }
-
-        /**
-         * Parses a message from one line of a mailbox file.
-         *
-         * <p>A line with no usable {@code sender} is attributed to
-         * {@code "unknown"}, the same default {@link #append} applies, so that
-         * a message's identity does not depend on whether it was read back
-         * from disk or is still the one that was appended.</p>
-         *
-         * @param json the stored JSON object
-         * @return the message, or {@code null} when {@code json} is not a
-         *         usable message
-         */
-        public static Message fromJson(String json) {
-            if (json == null || json.isBlank()) return null;
-
-            long seq = JsonFieldExtractor.extractLong(json, "seq");
-            String text = JsonFieldExtractor.extractString(json, "text");
-            if (seq <= 0 || text == null || text.isEmpty()) return null;
-
-            String createdAt = JsonFieldExtractor.extractString(json, "createdAt");
-            long createdAtMillis;
-
-            try {
-                createdAtMillis = createdAt == null
-                        ? System.currentTimeMillis() : Instant.parse(createdAt).toEpochMilli();
-            } catch (DateTimeParseException e) {
-                createdAtMillis = System.currentTimeMillis();
-            }
-
-            String sender = JsonFieldExtractor.extractString(json, "sender");
-            String channel = JsonFieldExtractor.extractString(json, "channel");
-            Provenance provenance = channel == null || channel.isEmpty() ? null
-                    : new Provenance(channel, JsonFieldExtractor.extractString(json, "originWorkstreamId"));
-            return new Message(seq, createdAtMillis,
-                    sender == null || sender.isEmpty() ? "unknown" : sender,
-                    JsonFieldExtractor.extractString(json, "jobId"),
-                    JsonFieldExtractor.extractString(json, "activity"),
-                    text,
-                    JsonFieldExtractor.extractString(json, "messageId"),
-                    provenance);
-        }
+    public record Dedupe(MailboxMessage message, boolean appended) {
     }
 }

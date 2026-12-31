@@ -325,7 +325,8 @@ class ConfigOutcomeTest(unittest.TestCase):
         self.assertEqual((), labels.Config.from_env({"CAP_STATUS": ""})
                          .remediation_statuses())
         self.assertEqual(
-            (labels.SUBMITTED_STATUS, labels.OUTCOME_STATUS, labels.REJECTED_STATUS),
+            (labels.SUBMITTED_STATUS, labels.OUTCOME_STATUS, labels.REJECTED_STATUS,
+             labels.OWNER_ACTION_STATUS),
             labels.Config.from_env({"CAP_STATUS": "remediation-cap"})
             .remediation_statuses())
 

@@ -809,6 +809,86 @@ public class ModelOptimizerTests extends TestSuiteBase implements LayerFeatures 
 	}
 
 	/**
+	 * A run stopped by the divergence guard is an early stop, but not a converged one: the result
+	 * reports that it diverged, and {@link TrainingResult#converged()} is false, while a run that
+	 * stopped because its loss stopped changing is reported as converged and not diverged.
+	 */
+	@Test(timeout = 60000)
+	public void divergedRunIsNotReportedAsConverged() {
+		PackedCollection weights = pack(0.0).reshape(shape(1, 1));
+		Model model = new Model(shape(1), 0.5);
+		model.add(dense(shape(1), weights, null, false));
+
+		List<ValueTarget<PackedCollection>> samples =
+				Collections.singletonList(ValueTarget.of(pack(2.0), pack(1.0)));
+
+		ModelOptimizer optimizer = new ModelOptimizer(model.compile(), () -> Dataset.of(samples));
+		optimizer.setLossFunction(new MeanSquaredError(shape(1).traverseEach()));
+		optimizer.setLogFrequency(0);
+		optimizer.setDivergenceThreshold(0.5);
+
+		TrainingResult diverged = optimizer.optimize(5);
+		Assert.assertTrue(diverged.isEarlyStopped());
+		Assert.assertTrue("The result must report the divergence", diverged.isDiverged());
+		Assert.assertFalse("A diverged run must not be reported as converged", diverged.converged());
+
+		Model still = new Model(shape(4), ParameterUpdate.disabled());
+		still.add(dense(initialWeights(), pack(0.05, -0.1, 0.02)));
+		List<ValueTarget<PackedCollection>> regression = regressionSamples(3);
+		ModelOptimizer stillOptimizer = new ModelOptimizer(still.compile(), () -> Dataset.of(regression));
+		stillOptimizer.setLogFrequency(0);
+
+		TrainingResult converged = stillOptimizer.optimize(4);
+		Assert.assertTrue(converged.isEarlyStopped());
+		Assert.assertFalse(converged.isDiverged());
+		Assert.assertTrue(converged.converged());
+	}
+
+	/**
+	 * Accuracy over a dataset with no members is undefined; it is reported where it happens rather
+	 * than returned as {@code NaN} for a caller to compare against a threshold.
+	 */
+	@Test(timeout = 60000)
+	public void accuracyOfEmptyDatasetIsRejected() {
+		CompiledModel compiled = denseModel(initialWeights());
+		ModelOptimizer optimizer = new ModelOptimizer(compiled,
+				() -> Dataset.of(new ArrayList<ValueTarget<PackedCollection>>()));
+		optimizer.setLogFrequency(0);
+
+		try {
+			double accuracy = optimizer.accuracy((expected, output) -> true);
+			Assert.fail("Accuracy of an empty dataset was reported as " + accuracy);
+		} catch (IllegalStateException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("no members"));
+		}
+	}
+
+	/**
+	 * A validation dataset with no members yields no validation loss, which training must report
+	 * where it happens, as it does for a training dataset with no members, instead of recording an
+	 * undefined validation loss each epoch and stopping early for want of an improvement.
+	 */
+	@Test(timeout = 60000)
+	public void emptyValidationDatasetIsRejected() {
+		CompiledModel compiled = denseModel(initialWeights());
+		List<ValueTarget<PackedCollection>> train = regressionSamples(3);
+
+		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> Dataset.of(train));
+		optimizer.setValidationDataset(() -> Dataset.of(new ArrayList<ValueTarget<PackedCollection>>()));
+		optimizer.setEarlyStoppingPatience(1);
+		optimizer.setLogFrequency(0);
+
+		try {
+			TrainingResult result = optimizer.optimize(3);
+			Assert.fail("Training with an empty validation dataset completed " +
+					result.getEpochsCompleted() + " epochs with validation losses " +
+					result.getValidationLossHistory());
+		} catch (IllegalStateException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("validation"));
+		}
+	}
+
+	/**
 	 * A run that stops because the epoch-average loss stopped changing records the early stop rather
 	 * than leaving the loop silently. With updates disabled the average loss is identical across
 	 * epochs, so training stops at the second epoch with the result marked as early stopped.

@@ -1,0 +1,81 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.Random;
+
+/**
+ * Measures the device memory held by the greedy sampling step of the generator built by
+ * {@link AutoregressiveModel#of(CompiledModel, PackedCollection, java.util.function.IntFunction, Random)}.
+ * A generator selects one token per step for as long as it runs, so anything that step allocates
+ * and does not release grows with the length of the generated sequence.
+ */
+public class GreedySamplingMemoryTest extends TestSuiteBase implements AllocationTestFeatures {
+
+	/** Rotary embedding base for the tiny model the generator wraps. */
+	private static final double ROPE_BASE = 10000.0;
+
+	/** Number of greedy selections measured. */
+	private static final int STEPS = 200;
+
+	/**
+	 * Selecting a token greedily (temperature zero) many times leaves the allocated device memory
+	 * where one selection left it, and selects the most probable token every time.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void greedySelectionDoesNotAccumulateMemory() {
+		CausalLanguageModel model = new CausalLanguageModel(7, 1, 4, 1, 0, 4, ROPE_BASE, new Random(3));
+		PackedCollection position = new PackedCollection(1);
+		PackedCollection embedBuffer = new PackedCollection(model.getInputShape());
+		PackedCollection logits = pack(0.5, 1.5, -1.0, 3.0, 0.0, -2.0, 1.0);
+
+		CompiledModel inference = null;
+		AutoregressiveModel<Integer> generator = null;
+
+		try {
+			inference = model.compile(false);
+			generator = AutoregressiveModel.of(inference, position, t -> embedBuffer, new Random(1));
+			generator.setTemperature(0.0);
+
+			Assert.assertEquals(3, (int) generator.sample(logits));
+			long before = allocatedMemory();
+
+			for (int i = 0; i < STEPS; i++) {
+				Assert.assertEquals(3, (int) generator.sample(logits));
+			}
+
+			long after = settledAllocatedMemory(before, 2000);
+			log("allocated before=" + before + " after=" + after + " steps=" + STEPS);
+			Assert.assertEquals("Greedy selection retained memory across " + STEPS + " steps",
+					before, after);
+		} finally {
+			if (generator != null) generator.destroy();
+			if (inference != null) inference.destroy();
+			position.destroy();
+			embedBuffer.destroy();
+			logits.destroy();
+			model.getWeights().destroy();
+		}
+	}
+}

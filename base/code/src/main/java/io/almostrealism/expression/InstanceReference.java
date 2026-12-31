@@ -187,16 +187,30 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 		return deltaUnlessTarget(target, constantZero(target.getShape()));
 	}
 
-	/** {@inheritDoc} Recreates the reference using the same variable but new position children. */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The new reference is to the same variable at the new position. A supplementary index is
+	 * derived again from that position by the {@link Variable#getElementIndex(Expression) variable},
+	 * so that the reference equals and matches one created at the position directly.</p>
+	 */
 	@Override
 	public InstanceReference<T, V> recreate(List<Expression<?>> children) {
 		if (children.isEmpty()) {
 			return new InstanceReference<>(var);
 		} else if (children.size() == 1) {
-			return new InstanceReference<>(var, children.get(0), index);
+			Expression<?> position = children.get(0);
+			return new InstanceReference<>(var, position,
+					index == null ? null : var.getElementIndex(position));
 		} else {
 			throw new UnsupportedOperationException();
 		}
+	}
+
+	/** {@inheritDoc} The state of a reference besides its position is the variable it refers to. */
+	@Override
+	protected boolean compareAttributes(Expression<?> other) {
+		return Objects.equals(var, ((InstanceReference<?, ?>) other).var);
 	}
 
 	@Override
@@ -205,7 +219,7 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 		if (!(e instanceof InstanceReference)) return false;
 
 		InstanceReference<?, ?> alt = (InstanceReference<?, ?>) e;
-		return Objects.equals(var, alt.var) && Objects.equals(pos, alt.pos) && Objects.equals(index, alt.index);
+		return compareAttributes(alt) && Objects.equals(pos, alt.pos) && Objects.equals(index, alt.index);
 	}
 
 	/**
@@ -218,6 +232,21 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 	@Override
 	protected int nodeHash() {
 		return InstanceReference.class.getName().hashCode();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>References to different variables are different shapes, so reading {@code a[k + c]}
+	 * against {@code b[k + 5]} keeps one order whatever {@code c} is. The shape is read only
+	 * when operands are ordered, which already renders them under their current names, so the
+	 * name of the variable can be part of it although it is not part of the node hash. Only the
+	 * {@link Variable#nameShapeHash() shape of the name} is used, so the
+	 * numbers the code generator puts into names do not decide the order.</p>
+	 */
+	@Override
+	protected int shapeHash() {
+		return 31 * nodeHash() + (var == null ? 0 : var.nameShapeHash());
 	}
 
 	/**

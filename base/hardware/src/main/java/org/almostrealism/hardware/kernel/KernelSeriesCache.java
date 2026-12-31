@@ -24,6 +24,7 @@ import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexRange;
 import io.almostrealism.sequence.IndexSequence;
 import io.almostrealism.kernel.KernelSeriesProvider;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Countable;
@@ -130,7 +131,12 @@ public class KernelSeriesCache implements KernelSeriesProvider, ExpressionFeatur
 	private int count;
 	/** If true, the count is fixed at compile time and cannot vary at runtime. */
 	private boolean fixed;
-	/** Cache manager backing the serialized sequence data for kernel reuse. */
+	/**
+	 * Cache manager backing the serialized sequence data for kernel reuse. The constructor hands
+	 * this cache sole responsibility for it ({@link #create} makes a fresh one for each cache), so
+	 * it is released by {@link #destroy()}.
+	 */
+	@Owned
 	private MemoryDataCacheManager cacheManager;
 
 	/** Map from series signature to cache entry index for O(1) lookup. */
@@ -307,18 +313,6 @@ public class KernelSeriesCache implements KernelSeriesProvider, ExpressionFeatur
 		if (init != 0.0) result = result.add(new DoubleConstant(init));
 		if (isInt) result = result.toInt();
 		return result;
-	}
-
-	/**
-	 * Destroys the cache and releases all cached sequences.
-	 *
-	 * <p>Deallocates memory used by cached sequence data.</p>
-	 */
-	@Override
-	public void destroy() {
-		if (cacheManager != null) {
-			cacheManager.destroy();
-		}
 	}
 
 	/**

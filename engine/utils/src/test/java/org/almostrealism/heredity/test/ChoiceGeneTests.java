@@ -53,7 +53,7 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 		PackedCollection buffer = PackedCollection.of(10.0, 20.0, 30.0, 999.0);
 		PackedCollection choices = buffer.range(shape(3));
 
-		ChoiceGene gene = new ChoiceGene(g(1.0), choices);
+		ChoiceGene gene = new ChoiceGene(g(1.0), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
@@ -69,7 +69,7 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 	public void minValueSelectsFirstChoice() {
 		PackedCollection choices = PackedCollection.of(10.0, 20.0, 30.0);
 
-		ChoiceGene gene = new ChoiceGene(g(0.0), choices);
+		ChoiceGene gene = new ChoiceGene(g(0.0), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
@@ -86,10 +86,27 @@ public class ChoiceGeneTests extends TestSuiteBase implements HeredityFeatures {
 	public void midValueSelectsMiddleChoice() {
 		PackedCollection choices = PackedCollection.of(10.0, 20.0, 30.0);
 
-		ChoiceGene gene = new ChoiceGene(g(0.5), choices);
+		ChoiceGene gene = new ChoiceGene(g(0.5), p(choices));
 
 		double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
 
 		assertEquals(20.0, selected);
+	}
+
+	/**
+	 * The choices may be computed rather than held in a collection: each gene value must
+	 * select the corresponding element of the computed choices, and the choice count must
+	 * be the number of elements the producer yields.
+	 */
+	@Test(timeout = 120000)
+	public void computedChoicesSelectEachElement() {
+		double[] genes = {0.0, 0.5, 1.0};
+		double[] expected = {10.0, 20.0, 30.0};
+
+		for (int i = 0; i < genes.length; i++) {
+			ChoiceGene gene = new ChoiceGene(g(genes[i]), c(1.0, 2.0, 3.0).multiply(10.0));
+			double selected = gene.valueAt(0).getResultant(c(1.0)).get().evaluate().toDouble(0);
+			assertEquals(expected[i], selected);
+		}
 	}
 }

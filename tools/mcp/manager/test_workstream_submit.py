@@ -583,6 +583,21 @@ class TestWorkstreamSubmitTask(unittest.TestCase):
         self.assertTrue(any("ws-x" in s for s in result["next_steps"]))
 
     @patch.object(server, "_controller_post")
+    def test_submit_reports_a_skipped_submission_as_no_job(self, mock_post):
+        """The controller answers a submission it declined with ok and skipped;
+        the tool must not describe that as a started job."""
+        _grant_all_scopes()
+        mock_post.return_value = {
+            "ok": True, "skipped": True, "matchedAsDependentRepo": True, "workstreamId": "ws-owner",
+            "reason": "Branch feature/x is covered by the open pull request of workstream ws-owner"}
+        result = server.workstream_submit_task(
+            prompt="Task", workstream_id="ws-x")
+        self.assertTrue(result["skipped"])
+        self.assertIn("No job was started", result["next_steps"][0])
+        self.assertIn("ws-owner", result["next_steps"][0])
+        self.assertFalse(any("push commits" in s for s in result["next_steps"]))
+
+    @patch.object(server, "_controller_post")
     def test_submit_controller_timeout(self, mock_post):
         """Simulate controller timeout — returns an error dict."""
         _grant_all_scopes()
@@ -1332,6 +1347,14 @@ class TestCommitLanguageReadContext(unittest.TestCase):
             "Your commit message should mention the ticket",
         ):
             self.assertTrue(self._flagged(text), text)
+
+    def test_all_decimal_hash_is_not_a_commit_number(self):
+        # A hash whose hex digits happen to be all decimal names an existing
+        # commit; git never abbreviates a hash below seven characters.
+        for text in ("See commit 4093218875 for the change",
+                     "The fix is in commit 1234567"):
+            self.assertFalse(self._flagged(text), text)
+        self.assertTrue(self._flagged("Make commit 123456 the parser change"))
 
 
 class TestSubmitTestExecutionLimits(unittest.TestCase):

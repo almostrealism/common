@@ -38,6 +38,16 @@ public class HardwareMemoryProviderLeaseTest {
 
 	/** Minimal concrete provider used only to reach the protected lease methods under test. */
 	private static class TestProvider extends HardwareMemoryProvider<RAM> {
+		/** Creates a provider whose ceiling no test approaches. */
+		TestProvider() {
+			super(Long.MAX_VALUE);
+		}
+
+		@Override
+		protected RAM createMemory(int size, long bytes) {
+			throw new UnsupportedOperationException("No allocation is ever made by these tests");
+		}
+
 		@Override
 		protected void deallocate(NativeRef<RAM> ref) {
 			throw new UnsupportedOperationException("No allocation is ever registered by these tests");

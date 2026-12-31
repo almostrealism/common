@@ -303,6 +303,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	private PreparedArguments prepared;
 
+	/**
+	 * The evaluables of the arguments that are not bound to an invocation, indexed like
+	 * {@link #arguments}, once {@link #prepareEvaluables()} has resolved them; {@code null}
+	 * before that, or after the evaluator changed or this factory was {@link #reset()}.
+	 */
+	private volatile Evaluable[] resolved;
+
 	/** Executor used to dispatch asynchronous kernel execution when {@link Hardware#isAsync()} is true. */
 	private Executor executor;
 
@@ -409,8 +416,59 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param evaluator the evaluator
 	 */
 	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) prepared = null;
+		if (this.evaluator != evaluator) {
+			prepared = null;
+			resolved = null;
+		}
+
 		this.evaluator = evaluator;
+	}
+
+	/**
+	 * Resolves, once, the {@link Evaluable} of every argument that does not refer to an argument
+	 * of an invocation, so that obtaining them, and compiling the kernels of those that are
+	 * computations, is done now rather than by the first invocation. Neither depends on the
+	 * output or the arguments of an invocation (see {@link #prepare}), so every invocation uses
+	 * the evaluables resolved here. An operation calls this when it is loaded, which is when
+	 * {@code get()} compiles it, so its first run costs what later runs do.
+	 */
+	public void prepareEvaluables() {
+		if (resolved == null) resolveEvaluables();
+	}
+
+	/** Resolves the evaluables for {@link #prepareEvaluables()}, unless another thread did. */
+	private synchronized void resolveEvaluables() {
+		if (resolved != null) return;
+
+		Evaluable[] evaluables = new Evaluable[arguments.size()];
+		for (int i = 0; i < arguments.size(); i++) {
+			ArrayVariable<? extends T> argument = arguments.get(i);
+			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+
+			evaluables[i] = getEvaluator().getEvaluable(argument);
+
+			// The kernel of a computation is created on first use otherwise, at every level
+			// of wrapping
+			Evaluable kernel = evaluables[i];
+			while (kernel instanceof HardwareEvaluable<?>) {
+				kernel = ((HardwareEvaluable<?>) kernel).getKernel().getValue();
+			}
+		}
+
+		resolved = evaluables;
+	}
+
+	/**
+	 * Returns the {@link Evaluable} of an argument: the one {@link #prepareEvaluables()}
+	 * resolved, when it has, otherwise a new one from the evaluator.
+	 *
+	 * @param index the index of the argument in {@link #arguments}
+	 * @return the argument's evaluable
+	 */
+	private Evaluable evaluableFor(int index) {
+		Evaluable[] evaluables = resolved;
+		Evaluable evaluable = evaluables == null ? null : evaluables[index];
+		return evaluable != null ? evaluable : getEvaluator().getEvaluable(arguments.get(index));
 	}
 
 	/**
@@ -484,7 +542,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
 			boolean carried = kernelArgEvaluables[i] != null;
 			if (!carried) {
-				kernelArgEvaluables[i] = getEvaluator().getEvaluable(arguments.get(i));
+				kernelArgEvaluables[i] = evaluableFor(i);
 			}
 
 			if (kernelArgEvaluables[i] == null) {
@@ -612,7 +670,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
 		if (arguments.get(outputArgIndex).getProducerArgumentReference() != null) return null;
 
-		Evaluable evaluable = getEvaluator().getEvaluable(arguments.get(outputArgIndex));
+		Evaluable evaluable = evaluableFor(outputArgIndex);
 		if (evaluable == null || evaluable instanceof FixedEvaluable) return null;
 
 		MemoryData output = (MemoryData) evaluable.createDestination(Math.toIntExact(ownKernelSize(args)));
@@ -620,6 +678,40 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 		output.destroy();
 		return null;
+	}
+
+	/**
+	 * Returns whether any argument of this process is computed for each invocation, by
+	 * evaluating a producer before the kernel is dispatched, rather than bound to memory that
+	 * already exists. An argument is bound rather than computed when it refers to an argument
+	 * of the invocation, when its evaluable is a {@link FixedEvaluable} (the provider of a
+	 * collection, or of an argument map's root delegate), when its evaluable is
+	 * {@link Evaluable#isConstant() constant}, or when its evaluable is a
+	 * {@link MemoryDataDestination}: a destination only allocates memory for the kernel to
+	 * write, so it computes no value that work performed by the kernel could make stale.
+	 *
+	 * <p>A computed argument is evaluated once per invocation, so its value is the same for
+	 * all of the work the kernel performs within that invocation, including every iteration
+	 * of a loop compiled into the kernel. Obtaining an argument's evaluable may compile the
+	 * producer of a computed argument.</p>
+	 *
+	 * @return true if at least one argument is computed for each invocation
+	 */
+	public boolean hasComputedArguments() {
+		for (int i = 0; i < arguments.size(); i++) {
+			ArrayVariable<? extends T> argument = arguments.get(i);
+			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+
+			Evaluable evaluable = evaluableFor(i);
+			if (evaluable == null || evaluable instanceof FixedEvaluable
+					|| evaluable instanceof MemoryDataDestination || evaluable.isConstant()) {
+				continue;
+			}
+
+			return true;
+		}
+
+		return false;
 	}
 
 	/**
@@ -655,12 +747,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot so the next {@link #init} call fully re-evaluates all arguments.
+	 * Clears the prepared argument snapshot, and the evaluables {@link #prepareEvaluables()} resolved, so
+	 * the next {@link #init} call obtains every argument's evaluable again and fully re-evaluates it.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */
 	public void reset() {
 		this.prepared = null;
+		this.resolved = null;
 	}
 
 	/**
@@ -866,7 +960,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				dispatchBacked[i] = evaluable instanceof StreamingEvaluable &&
 						((StreamingEvaluable<?>) evaluable).isDispatchBacked();
 
-				asyncEvaluables[i] = selectAsyncEvaluable(evaluable, direct, i);
+				asyncEvaluables[i] = selectAsyncEvaluable(evaluable, direct, i, details);
 			}
 		}
 
@@ -915,7 +1009,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelArgs[i] = fixedArgument(sized, prepared.args);
 			if (kernelArgs[i] != null) continue;
 
-			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i);
+			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i, details);
 			dispatchBacked[i] = true;
 		}
 
@@ -990,9 +1084,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *                  Consumer) request} overload, rather than given a downstream and
 	 *                  requested via the two-argument overload
 	 * @param index     the argument index this selection is for
+	 * @param details   the details the argument is delivered to, which also receive the failure of
+	 *                  a request made on a thread of its own, where nothing else would
 	 * @return the {@link StreamingEvaluable} to request the argument's evaluation through
 	 */
-	private StreamingEvaluable selectAsyncEvaluable(Evaluable evaluable, boolean[] direct, int index) {
+	private StreamingEvaluable selectAsyncEvaluable(Evaluable evaluable, boolean[] direct, int index,
+													AcceleratedProcessDetails details) {
 		boolean streaming = evaluable instanceof StreamingEvaluable;
 
 		if (!Hardware.getLocalHardware().isAsync()) {
@@ -1001,7 +1098,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			direct[index] = true;
 			return (StreamingEvaluable) evaluable;
 		} else {
-			return evaluable.async();
+			return evaluable.async(r ->
+					new Thread(() -> details.request(index, r), "Async Evaluable").start());
 		}
 	}
 

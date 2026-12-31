@@ -123,10 +123,12 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 		// ── Per-note sequential reference path ────────────────────────────────
 		// For each note: resample → lowPass(cutoff) → × volume → accumulate.
 		double[] reference = new double[TARGET_LENGTH];
+		BatchedSignalChainFactory singleNote = new BatchedSignalChainFactory(
+				1, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
 		for (int n = 0; n < N; n++) {
 			// Resample source[n] to [TARGET_LENGTH] using note n's ratio.
 			PackedCollection resampled =
-					renderer.buildResampleProducer(sources[n], ratioValues[n])
+					singleNote.resample(sources[n], c(ratioValues[n]), null, null)
 							.get().evaluate();
 
 			// Row n of filterCutoffs, as a view rather than a copy back through the host.
@@ -482,6 +484,28 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 			Assert.assertEquals(TARGET_LENGTH, perc.getShape().getTotalSize());
 		} finally {
 			renderer.destroy();
+		}
+	}
+
+	/**
+	 * A renderer whose batch size, source length, target length or sample rate is zero or
+	 * negative is refused on construction, since its kernels divide by the lengths and the
+	 * reciprocal of a zero length would be an infinite kernel constant.
+	 */
+	@Test(timeout = 30000)
+	public void nonPositiveDimensionsAreRefused() {
+		int[][] invalid = {
+				{ 0, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE },
+				{ N, 0, TARGET_LENGTH, SAMPLE_RATE },
+				{ N, SOURCE_LENGTH, 0, SAMPLE_RATE },
+				{ N, SOURCE_LENGTH, TARGET_LENGTH, 0 },
+				{ -1, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE },
+				{ N, SOURCE_LENGTH, -TARGET_LENGTH, SAMPLE_RATE }
+		};
+
+		for (int[] p : invalid) {
+			assertRefused(IllegalArgumentException.class,
+					() -> new BatchedPatternRenderer(p[0], p[1], p[2], p[3], FILTER_ORDER));
 		}
 	}
 

@@ -22,6 +22,7 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Fragment;
 import io.almostrealism.scope.ReadPositions;
+import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.scope.VariableReferenceSupport;
 
@@ -52,6 +53,20 @@ import java.util.Set;
  * Statements whose effects are known override them with a precise answer.
  * </p>
  *
+ * <h2>Simplification</h2>
+ * <p>
+ * A statement {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int) simplifies}
+ * into what does the same thing more simply: usually a statement, often of its own kind, but it
+ * may be a {@link io.almostrealism.scope.Scope} when what it does is better done by several
+ * statements, or by a loop, than by one. The type {@code T} says which of these a statement can
+ * become. Whichever it returns is already simplified, contents included, and is not simplified
+ * again. A scope that simplifies its statements places a scope one of them became where the
+ * statement was, among the code that runs before and after it, the same way for every kind of
+ * statement (see {@link io.almostrealism.scope.Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)}).
+ * Every name such a scope introduces into the kernel is unique, as function names are
+ * ({@link OperationAdapter#functionName(Class)}).
+ * </p>
+ *
  * <h2>Implementation Examples</h2>
  * <ul>
  *   <li>{@link io.almostrealism.expression.ArrayDeclaration} - array variable declarations</li>
@@ -59,7 +74,9 @@ import java.util.Set;
  *   <li>Control flow statements (if, for, while)</li>
  * </ul>
  *
- * @param <T> the specific statement type (for self-referential simplification)
+ * @param <T> the type of what this statement simplifies into: its own type, for a statement that
+ *            always simplifies into a statement of its kind, or a type that also admits a
+ *            {@link io.almostrealism.scope.Scope}
  * @see Fragment
  * @see KernelStructure
  * @see Variable
@@ -150,13 +167,70 @@ public interface Statement<T extends KernelStructure> extends Fragment, KernelSt
 	default boolean isAtomicUpdate() { return false; }
 
 	/**
+	 * Returns whether any expression of this statement
+	 * {@link Expression#containsNonFiniteLiteral() contains a non-finite literal}, so that a
+	 * compute context can learn whether a program must be compiled without the assumption of
+	 * finite math by asking its statements rather than by inspecting their kind.
+	 *
+	 * <p>This default answers {@code true}: a statement that does not account for its
+	 * expressions may hold such a literal, and compiling it with finite math would silently
+	 * replace that literal with an arbitrary value.</p>
+	 *
+	 * @return {@code true} if this statement may contain a non-finite literal
+	 * @see io.almostrealism.scope.Scope#containsNonFiniteLiteral()
+	 */
+	default boolean containsNonFiniteLiteral() { return true; }
+
+	/**
+	 * Returns whether this statement calls a function whose body is not part of it, so that a
+	 * {@link io.almostrealism.scope.Scope} can learn whether it runs code besides its own content
+	 * by asking its statements rather than by inspecting their kind.
+	 *
+	 * <p>This default answers {@code false}: a statement that does not say otherwise calls
+	 * nothing.</p>
+	 *
+	 * @return {@code true} if this statement is a call
+	 * @see io.almostrealism.scope.Scope#isCallingOnlyRequiredScopes()
+	 */
+	default boolean isCall() { return false; }
+
+	/**
+	 * Returns whether this statement is a plain call of {@code scope}: one that runs nothing but
+	 * the function generated for {@code scope}, so that what it reads and writes is what
+	 * {@code scope} reads and writes.
+	 *
+	 * <p>This default answers {@code false}: a statement that does not say otherwise is not
+	 * a call of any scope.</p>
+	 *
+	 * @param scope a scope that may be generated as a separate function
+	 * @return {@code true} if this statement is a plain call of {@code scope}
+	 * @see io.almostrealism.scope.Scope#isRequiredCall(Statement)
+	 */
+	default boolean isCallOf(Scope<?> scope) { return false; }
+
+	/**
+	 * Adds to {@code roots} every {@link Expression} this statement is made of, so that an
+	 * analysis of the expressions in a {@link io.almostrealism.scope.Scope} tree can reach them
+	 * by asking each statement rather than by inspecting its kind.
+	 *
+	 * <p>There is no default: an expression a statement left out would be invisible to every such
+	 * analysis, so each statement states its expressions, and one made of none adds nothing.</p>
+	 *
+	 * @param roots the list to add the expressions to
+	 * @see io.almostrealism.scope.Scope#appendExpressionRoots(List)
+	 * @see io.almostrealism.scope.ScopeExpressionCollector
+	 */
+	void appendExpressionRoots(List<Expression<?>> roots);
+
+	/**
 	 * Returns a copy of this statement with every occurrence of {@code target} within its
 	 * expressions replaced by {@code replacement}, mirroring
 	 * {@link Expression#replace(Expression, Expression)} at the statement level.
 	 *
-	 * <p>Like {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int)}, this
-	 * returns the statement's own type; a statement with no expressions returns itself
-	 * unchanged.</p>
+	 * <p>The copy is a statement of the same kind, and a statement with no expressions returns
+	 * itself unchanged. It is declared as {@code T}, the type of what this statement
+	 * {@link #simplify(io.almostrealism.kernel.KernelStructureContext, int) simplifies} into,
+	 * which admits a statement of its own kind.</p>
 	 *
 	 * @param target      the expression to find and replace
 	 * @param replacement the expression to substitute for the target

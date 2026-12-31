@@ -134,33 +134,40 @@ public final class AudioLayerPitch {
 	 * Builds the persisted {@link Audio.KeyPositionData} for a
 	 * {@link KeyPosition} — the write half of the captured-pitch mapping.
 	 *
-	 * <p>Only {@link WesternChromatic} is supported today (the one pitch
-	 * system in practical use); the stored {@code position} is the
-	 * key's {@link KeyPosition#position()}, so reconstruction via
-	 * {@link #fromKeyPositionData(Audio.KeyPositionData)} yields the identical
-	 * key. New pitch systems become new {@link Audio.PitchSystem} values,
-	 * reconstructed through the {@link PitchSystem} registry.</p>
+	 * <p>The stored {@code system} is the {@link PitchSystem#protoNumber()
+	 * persisted number} of the position's own {@link KeyPosition#system()
+	 * system}, and the stored {@code position} is its
+	 * {@link KeyPosition#position()}, so reconstruction via
+	 * {@link #fromKeyPositionData(Audio.KeyPositionData)} resolves the same
+	 * system through the {@link PitchSystem} registry and yields the same key.
+	 * Any registered system is written the same way, so a new pitch system
+	 * needs no change here.</p>
 	 *
 	 * @param position the key position to persist; must not be {@code null}.
 	 * @return the structured pitch data for {@code position}.
-	 * @throws IllegalArgumentException if {@code position} is {@code null} or
-	 *                                  of an unsupported {@link KeyPosition}
-	 *                                  type.
+	 * @throws IllegalArgumentException if {@code position} is {@code null}, is
+	 *                                  the {@link KeyPosition#none() none}
+	 *                                  position, or belongs to a system that is
+	 *                                  not the one registered under its number,
+	 *                                  which the read half could not resolve.
 	 */
 	public static Audio.KeyPositionData toKeyPositionData(KeyPosition<?> position) {
 		if (position == null) {
 			throw new IllegalArgumentException("position must not be null");
+		} else if (position.position() < 0) {
+			throw new IllegalArgumentException("position " + position.position() + " names no pitch");
 		}
 
-		if (position instanceof WesternChromatic) {
-			return Audio.KeyPositionData.newBuilder()
-					.setSystem(Audio.PitchSystem.WESTERN_CHROMATIC)
-					.setPosition(position.position())
-					.build();
+		PitchSystem<?> system = position.system();
+		if (PitchSystem.forNumber(system.protoNumber()) != system) {
+			throw new IllegalArgumentException("The pitch system " + system
+					+ " is not registered under its number " + system.protoNumber());
 		}
 
-		throw new IllegalArgumentException(
-				"Unsupported KeyPosition type: " + position.getClass().getName());
+		return Audio.KeyPositionData.newBuilder()
+				.setSystemValue(system.protoNumber())
+				.setPosition(position.position())
+				.build();
 	}
 
 	/**

@@ -184,6 +184,26 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	}
 
 	/**
+	 * Interpolates linearly, element by element, from one collection towards another:
+	 * {@code (1 - weight) * from + weight * to}. A weight of 0 gives {@code from} and a weight
+	 * of 1 gives {@code to}, both exactly; a collection of weights blends each element by its own
+	 * weight (a crossfade, or a select under a hard 0/1 mask, for example).
+	 *
+	 * <p>The factored form {@code from + weight * (to - from)} is not used, because it does not
+	 * give {@code to} at a weight of 1 when the two differ by orders of magnitude: the smaller
+	 * one is rounded away in the difference.</p>
+	 *
+	 * @param from   the collection at weight 0
+	 * @param to     the collection at weight 1
+	 * @param weight the weight of {@code to}
+	 * @return a producer of the blend
+	 */
+	default CollectionProducer lerp(Producer<PackedCollection> from, Producer<PackedCollection> to,
+									Producer<PackedCollection> weight) {
+		return add(multiply(subtract(c(1.0), weight), from), multiply(weight, to));
+	}
+
+	/**
 	 * Performs element-wise subtraction while ignoring operations that would result in zero.
 	 * This method uses epsilon-based floating-point comparison to determine when the operands
 	 * are effectively equal, avoiding unnecessary computation in those cases.
@@ -601,7 +621,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer floor(Producer<PackedCollection> value) {
 		TraversalPolicy shape = shape(value);
 		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
+				"floor", shape, true,
 				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
 				value);
 	}
@@ -650,6 +670,25 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
 		return CollectionFeatures.getInstance().compute("rectify", shape -> args ->
 						rectify(shape, args[1]), a);
+	}
+
+	/**
+	 * Applies the leaky rectifier element-wise: {@code x} where {@code x >= 0} and
+	 * {@code slope * x} where {@code x < 0}. For a slope in {@code [0, 1]} this equals
+	 * {@code max(x, slope * x)}, which is how it is expressed, so the result is a single
+	 * element-wise expression with no branch.
+	 *
+	 * @param a     the collection producer to rectify
+	 * @param slope the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @return a {@link CollectionProducer} computing the leaky rectifier of each element
+	 * @throws IllegalArgumentException if {@code slope} is outside {@code [0, 1]}
+	 */
+	default CollectionProducer leakyRelu(Producer<PackedCollection> a, double slope) {
+		if (slope < 0.0 || slope > 1.0) {
+			throw new IllegalArgumentException("leakyRelu requires a slope in [0, 1], not " + slope);
+		}
+
+		return max(a, CollectionFeatures.getInstance().c(a).multiply(slope));
 	}
 
 	/**

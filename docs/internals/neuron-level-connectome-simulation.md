@@ -576,10 +576,55 @@ bound of 5. The paper reports 1 of 100; 0 of 100 is consistent with it. `degreeS
 recorded the same outcome for the degree-preserving shuffle. Real run 0 reproduces the earlier
 host's 66.33 Hz exactly.
 
-What this does not show: every shuffled run gives MN9 exactly 0.0 Hz, and the protocol records only
-MN9. It does not say whether activity spreads through a shuffled network at all, so a shuffled
-brain that is silent beyond the driven neurons and one whose activity merely misses MN9 are not
-distinguished here.
+Every shuffled run gives MN9 exactly 0.0 Hz, and the control records only MN9, so on its own it
+cannot tell a shuffled brain that is silent beyond the driven neurons from one whose activity
+merely misses MN9. `ConnectomeNetwork.activity(rates)` answers that: from the trial-averaged rates
+it computes, as reductions over the whole network on the device, the number of neurons with a
+nonzero rate, how many of them lie outside the stimulated sets, the mean rate of the active
+neurons and the mean rate of the stimulated neurons. `ConnectomeShuffleDatasetTest#shuffledActivityReport`
+applies it to the Brian2 reference, real run 0 and the first shuffles of each mode, every run
+with Poisson seed 0, and logs each summary (`activeNeurons=`, `activeUnstimulated=`,
+`meanActiveRate=`, `meanStimulatedRate=`, `mn9Rate=`). It fails unless the stimulated neurons fire
+in every run, the reference, the real run and every shuffle reach neurons beyond the stimulated
+ones, and every shuffle reaches fewer of them than the real run. Those conditions were written after
+the runs below had been observed; unlike the bounds of the control, they were not fixed in advance.
+CI does not run this test, which needs the full datasets; what CI runs is
+`ConnectomeNetworkTest#activitySummarisesRates`, which checks the summary against the rates on the
+synthetic connectome.
+
+**Result: shuffled networks are not silent, but carry far less activity.** On the same Apple M5
+Ultra host (36 cores, FP32, `AR_HARDWARE_DRIVER` unset), about 130 s per run:
+
+| Run | Active neurons | Active beyond the 21 GRNs | Mean active rate | Mean GRN rate | MN9 |
+|---|---|---|---|---|---|
+| Brian2 reference, real connectome | 400 | 379 | 23.91 Hz | 98.58 Hz | 67.03 Hz |
+| Real connectome, Poisson 0 | 415 | 394 | 23.15 Hz | 98.92 Hz | 66.33 Hz |
+| Weight shuffle 0 | 47 | 26 | 47.49 Hz | 99.48 Hz | 0.0 Hz |
+| Weight shuffle 1 | 53 | 32 | 45.17 Hz | 98.97 Hz | 0.0 Hz |
+| Degree shuffle 0 | 121 | 100 | 20.55 Hz | 98.91 Hz | 0.0 Hz |
+| Degree shuffle 1 | 114 | 93 | 21.52 Hz | 98.91 Hz | 0.0 Hz |
+
+The stimulus is delivered alike: the sugar GRNs fire at about 99 Hz in every run, real or
+shuffled. So the MN9 result is not an artefact of how the shuffled networks are stimulated. The
+activity does spread beyond the GRNs in every shuffle, but to 26–32 neurons under a weight shuffle
+and 93–100 under a degree shuffle, against 394 on the real connectome (379 in Brian2). A weight
+shuffle's few active neurons fire faster on average (about 46 Hz) than the real network's. The
+0 of 100 result is therefore specific to MN9 in the sense the question asked: shuffled brains do
+carry activity, but the real wiring is what routes the sugar input to the much larger population
+that includes MN9. This is a sample of two shuffles of each mode; the full 100 of each were not
+summarised, and no run of the test's default of three of each is recorded here. To repeat it with
+more shuffles of each mode (`AR_SHUFFLE_ACTIVITY_SAMPLES`, default 3, and the test fails when it is
+set lower; at about 130 s per run, more than about 8 exceeds the test's 40-minute timeout):
+
+```bash
+mvn test -pl studio/bioscience -Dtest='ConnectomeShuffleDatasetTest#shuffledActivityReport' \
+    -DargLine="-DAR_LONG_TESTS=enabled -DAR_SHUFFLE_ACTIVITY_SAMPLES=5"
+```
+
+with `AR_FLYWIRE_630_CSR`, `AR_FLYWIRE_630_SHUFFLES` and `AR_FLYWIRE_BRIAN2_REFERENCE` naming the
+converted connectome, its shuffles and the Brian2 reference directory when they are not under the
+default `models-derived` directory. These runs are simulated each time; they are not recorded in
+the ledger below.
 
 Each experiment took 128–137 s on average (165 s for the real runs, measured while the shuffles
 were being written on the same CPU), 7.8 hours of simulation for the 210 runs. Writing a weight
@@ -592,7 +637,9 @@ simulations.
 seeds, the SHA-256 of the connectome tensors and of the reference manifest, the trials, steps and
 synapse weight, MN9's rate, the wall-clock seconds, the data contexts, the platform and the time. A
 run is read back from the ledger only when all of its identifying fields match; activation is
-recomputed from the rate. The full control is therefore resumable:
+recomputed from the rate. Those fields do not cover the neuron table, so before any shuffled rate is
+simulated or read back, the test requires every shuffle to list the same body id at every index as
+the real connectome. The full control is therefore resumable:
 
 1. Write the shuffles from `studio/bioscience/scripts`, in the environment of `requirements.txt`
    (Brian2 needs a NumPy that still has `ndarray.ptp`), with `<mode>` `weights` and `degree` and
@@ -617,6 +664,80 @@ recomputed from the rate. The full control is therefore resumable:
 
 A ledger written for other data or another reference is not reused: those runs are simulated again
 and appended.
+
+### Descending-neuron to motor-neuron recruitment on MaleCNS
+
+MaleCNS includes the ventral nerve cord and its motor neurons, which FlyWire does not. This
+experiment stimulates descending neurons and reads out leg and neck motor-neuron pools, compared
+with weight-shuffled MaleCNS connectomes. `DescendingMotorRecruitmentTest` runs it.
+
+**Parameterisation.** The published Shiu et al. model, unchanged: every edge of at least one
+synapse (`connectome_csr.py --min-count 1`) and 0.275 mV per synapse. The calibration sweep in
+section 7 found no synapse threshold or weight that makes MaleCNS sparse while sugar still drives
+both MN9s, and its paper-rule point (F) is this one. The results therefore describe the published
+model on MaleCNS, where much of the network becomes active under moderate input. They do not
+describe a calibrated MaleCNS model.
+
+**Protocol and criteria.** These were fixed before any MaleCNS run:
+
+- **Stimulated.** One descending type per experiment: `DNp01` (the giant fibre), `DNa01`, `DNa02`
+  (steering) and `DNp09` (forward walking). Every neuron of the type is stimulated, both sides,
+  with Poisson input at 100 Hz. Each experiment runs 30 trials of 1 s as replicas of one pass,
+  with Poisson seed 0.
+- **Pools.** A pool is the set of neurons whose superclass ends in `_motor` and whose type begins
+  with `MNfl`, `MNml`, `MNhl` or `MNnm` (the nerve cord's motor-neuron naming for the front,
+  middle and hind leg and the neck), both sides together. The readout is the pool's mean rate,
+  averaged on the device by `matmul(connectome.groupAverages(pools), rates)`. The fraction of the
+  pool above 10 Hz and the network-wide count of neurons above 10 Hz are reported beside it. A type
+  or pool with no neuron fails the test, and the failure message lists the superclasses present.
+- **Control.** 19 weight shuffles of the same conversion (seeds 0–18), each with the same
+  stimulated neurons and Poisson seed.
+- **Significance.** For each pair of type and pool, the one-sided empirical p-value is
+  `(1 + #shuffles with pool rate >= real) / 20`. Ties count against the real connectome, and the
+  smallest possible value is 0.05.
+- **Recruited.** A pool is recruited when `p <= 0.05`, which means the real rate exceeds every
+  shuffle's, and the real pool rate is at least 1 Hz.
+- **Family.** Of the 16 cells, about 0.8 would pass by chance. The claim that descending
+  stimulation recruits motor pools beyond the shuffled control holds when at least 4 cells are
+  recruited. If the 16 cells were independent nulls, this would happen with probability about
+  0.7%. They share the shuffles, so that figure is approximate. A failure is a result to record,
+  not a bound to raise.
+- **Validity.** In every run, the stimulated neurons must fire at a mean of at least 50 Hz.
+
+**Status: not yet run on MaleCNS.** The dataset is not on the hosts where the experiment was
+written, so no recruitment figure exists yet. The table below is filled in from the
+`recruitment=` log lines of the full run. Two checks did run there, on the committed 40-neuron
+synthetic connectome on a Linux aarch64 container with the native CPU backend (FP64):
+`poolReadoutIsTheMeanOfNeuronRates` (type `T0` stimulated at 100 Hz, 5 trials of 0.2 s, Poisson
+seed 0, at the synthetic reference's 4.0 mV, with `T1`–`T4` as pools) and `empiricalSignificance`.
+They check that the readout and the statistics work as specified. They are not results.
+
+| Descending type | Front leg | Middle leg | Hind leg | Neck |
+|---|---|---|---|---|
+| `DNp01` | — | — | — | — |
+| `DNa01` | — | — | — | — |
+| `DNa02` | — | — | — | — |
+| `DNp09` | — | — | — | — |
+
+The full run needs:
+
+1. Writing the 19 shuffles from `studio/bioscience/scripts`, in the environment of
+   `requirements.txt`, for each seed `<s>` from 0 to 18:
+
+   ```bash
+   python connectome_csr.py --dataset male-cns --source /Users/Shared/models/male-cns-v1.0 \
+       --shuffle weights --seed <s> --output /Users/Shared/models-derived/male-cns/csr-shuffles/weights-<s>
+   ```
+
+   To use a different parent directory, set `AR_MALE_CNS_SHUFFLES`. The real connectome is
+   `AR_MALE_CNS_CSR`, which defaults to `male-cns/csr`.
+2. Running `DescendingMotorRecruitmentTest#recruitmentSample` first, with `-DAR_LONG_TESTS=enabled`
+   as for the shuffle control above. It runs `DNp01` on the real connectome and two shuffles in
+   about 27 minutes, at about 9 minutes per MaleCNS experiment on Metal. It confirms that the type
+   and pool names match the annotations and that the stimulated neurons fire. Then run
+   `#recruitmentTable`: 80 experiments, about 12 hours on the Mac Studio, with a 24-hour timeout.
+   Record the host, backend, wall time per run (`wallSeconds=`) and the `recruitment=` and
+   `recruitedCells=` lines here.
 
 ### Simulated-activity dataset throughput
 
@@ -872,7 +993,7 @@ already establish that the platform reproduces it on MaleCNS.
 
 | Path | What it holds |
 |---|---|
-| `studio/bioscience/src/main/java/org/almostrealism/bioscience/connectome/NeuronConnectome.java` | The CSR connectome loader: tensors, neuron table, `getWeights`, `mask` |
+| `studio/bioscience/src/main/java/org/almostrealism/bioscience/connectome/NeuronConnectome.java` | The CSR connectome loader: tensors, neuron table, `getWeights`, `mask`, `groupAverages` |
 | `studio/bioscience/src/main/java/org/almostrealism/bioscience/connectome/ConnectomeNetwork.java` | The spiking network, the model constants, replicas, `meanRates`, `getRunner` |
 | `studio/bioscience/src/main/resources/pdsl/connectome.pdsl` | The `connectome_step` layer |
 | `domain/biology/src/main/java/org/almostrealism/biology/neuron/ExponentialSynapseNeurons.java` | The exact-exponential LIF neuron `Block` |
@@ -885,6 +1006,7 @@ already establish that the platform reproduces it on MaleCNS.
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeShuffleDatasetTest.java` | The shuffled-connectome control on FlyWire 630 |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ShuffleRunLedger.java` | The ledger of recorded control runs, which makes the control resumable |
 | `studio/bioscience/src/test/resources/connectome/shuffle-control/flywire-630-sugar-100Hz.tsv` | The recorded runs of the full control |
+| `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/DescendingMotorRecruitmentTest.java` | Descending-neuron to motor-neuron recruitment on MaleCNS against weight shuffles |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronLevelConnectomeSimulationExamplesTest.java` | The worked example of this page and its assertions |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/ConnectomeNetworkTest.java` | The Brian2 spike-for-spike correctness test |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronConnectomeTest.java` | The connectome loader against the committed fixtures |

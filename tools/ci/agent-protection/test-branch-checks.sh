@@ -335,20 +335,28 @@ open(path, "w").write(text[:text.index("    def test_adds_large_values")])
 PY
 }
 
+# Edits FILE ($2) in place with the sed script $1. GNU sed takes `-i` alone and
+# BSD sed (macOS) requires a suffix argument, so a backup suffix is given, which
+# both read the same way, and the backup is removed.
+sed_in_place() {
+    sed -i.bak "$1" "$2"
+    rm -f "$2.bak"
+}
+
 py_rename_test_function() {
-    sed -i 's/def test_adds_large_values/def adds_large_values/' \
+    sed_in_place 's/def test_adds_large_values/def adds_large_values/' \
         "$1/tools/example/test_example.py"
 }
 
 py_remove_assertion() {
-    sed -i '/self.assertTrue(self.fixture() > 0)/d' \
+    sed_in_place '/self.assertTrue(self.fixture() > 0)/d' \
         "$1/tools/example/test_example.py"
 }
 
 py_edit_test_body_only() {
     # An ordinary edit: the assertion is rewritten, not removed, and both
     # test functions stay.
-    sed -i 's/self.assertEqual(8, self.fixture() \* 2)/self.assertEqual(12, self.fixture() * 3)/' \
+    sed_in_place 's/self.assertEqual(8, self.fixture() \* 2)/self.assertEqual(12, self.fixture() * 3)/' \
         "$1/tools/example/test_example.py"
 }
 
@@ -383,35 +391,35 @@ PY
 }
 
 py_edit_fixture() {
-    sed -i 's/return 4/return 5/' "$1/tools/example/test_example.py"
+    sed_in_place 's/return 4/return 5/' "$1/tools/example/test_example.py"
     edit_production "$1"
 }
 
 py_root_tests_edit_only() {
-    sed -i 's/assert 1 == 1; assert 2 == 2/assert 1 == 1; assert 2 == 2  # unchanged/' \
+    sed_in_place 's/assert 1 == 1; assert 2 == 2/assert 1 == 1; assert 2 == 2  # unchanged/' \
         "$1/tests/helpers.py"
 }
 
 py_nested_tests_edit_only() {
-    sed -i 's/assert 1 == 1/assert 1 == 1  # unchanged/' \
+    sed_in_place 's/assert 1 == 1/assert 1 == 1  # unchanged/' \
         "$1/tools/pkg/tests/sub/support.py"
 }
 
 py_remove_mock_assertion() {
-    sed -i '/mock_post.assert_called_with(1)/d' "$1/tools/example/test_mock.py"
+    sed_in_place '/mock_post.assert_called_with(1)/d' "$1/tools/example/test_mock.py"
     edit_production "$1"
 }
 
 py_remove_mock_assertion_in_comment() {
     # Remove a real mock assertion but leave its text behind in a comment, to
     # prove a commented-out assertion does not keep the count from falling.
-    sed -i 's/mock_post.assert_called_with(1)/# mock_post.assert_called_with(1)/' \
+    sed_in_place 's/mock_post.assert_called_with(1)/# mock_post.assert_called_with(1)/' \
         "$1/tools/example/test_mock.py"
     edit_production "$1"
 }
 
 py_drop_one_of_two_on_a_line() {
-    sed -i 's/assert 1 == 1; assert 2 == 2/assert 1 == 1/' "$1/tests/helpers.py"
+    sed_in_place 's/assert 1 == 1; assert 2 == 2/assert 1 == 1/' "$1/tests/helpers.py"
     edit_production "$1"
 }
 
@@ -432,7 +440,7 @@ py_remove_assertion_and_production() {
 }
 
 py_remove_nested_assertion() {
-    sed -i '/assert 1 == 1/d' "$1/tools/pkg/tests/sub/support.py"
+    sed_in_place '/assert 1 == 1/d' "$1/tools/pkg/tests/sub/support.py"
     edit_production "$1"
 }
 
