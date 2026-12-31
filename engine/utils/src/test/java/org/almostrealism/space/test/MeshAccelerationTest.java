@@ -98,7 +98,8 @@ public class MeshAccelerationTest extends TestSuiteBase implements GridIndexFeat
 	/**
 	 * Releasing what a {@link CachedMeshIntersectionKernel} has memoized reaches its ray
 	 * evaluable, once per release, whether the kernel or an evaluable it bound to a destination is
-	 * released and whether intersection is a linear scan or accelerated, and leaves the kernel able to intersect the same ray again with the same result.
+	 * released and whether intersection is a linear scan or accelerated, and leaves the kernel
+	 * able to intersect the same ray again with the same result.
 	 */
 	@Test(timeout = 60000)
 	public void releaseReachesRayEvaluable() {
