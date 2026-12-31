@@ -19,6 +19,7 @@ package org.almostrealism.bioscience.connectome;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.CollectionFeatures;
@@ -154,15 +155,14 @@ public class ActivityDataset implements Dataset<PackedCollection>, Destroyable, 
 		}
 
 		long start = System.currentTimeMillis();
-		ActivityDataset dataset = new ActivityDataset();
-		try (Generation generation = new Generation(dataset, network, protocol, recorded, binSteps, bins, trials)) {
-			for (int pass = 0; pass < passes; pass++) {
-				generation.run(pass, seed + pass);
+		ActivityDataset dataset = Try.initialize(new ActivityDataset(), result -> {
+			try (Generation generation =
+						 new Generation(result, network, protocol, recorded, binSteps, bins, trials)) {
+				for (int pass = 0; pass < passes; pass++) {
+					generation.run(pass, seed + pass);
+				}
 			}
-		} catch (RuntimeException | Error e) {
-			dataset.destroy();
-			throw e;
-		}
+		});
 
 		dataset.wallMillis = System.currentTimeMillis() - start;
 		Map<String, Object> manifest = dataset.manifest;
@@ -324,12 +324,8 @@ public class ActivityDataset implements Dataset<PackedCollection>, Destroyable, 
 			this.outputs = new ArrayList<>();
 			this.targets = new ArrayList<>();
 
-			try {
-				build(dataset, protocol, recorded, binSteps, bins, trials);
-			} catch (RuntimeException | Error e) {
-				destroy();
-				throw e;
-			}
+			Try.initialize(this, generation ->
+					generation.build(dataset, protocol, recorded, binSteps, bins, trials));
 		}
 
 		/**

@@ -18,7 +18,8 @@
  *
  * rope holds the rotation angle of every position, shared by the rotary embeddings of all
  * layers. Each layer gets its own memory of the keys and values of every earlier token (its
- * KV cache) from the two zeros(...) arguments, and extends it by one row per token. The output
+ * KV cache): the range(...) views of key_caches and value_caches at the layer's position i in the
+ * stack, which it extends by one row per token. The output
  * projection reuses the embedding table: the score of each vocabulary entry is how closely its
  * embedding matches the final residual stream.
  *
@@ -30,14 +31,18 @@
  *   settings  dim, layers, heads, kv_heads, seq_len and rope_theta of the checkpoint
  *   weights   the checkpoint
  *   position  the index of the current token in the sequence
+ *   key_caches, value_caches
+ *             the zero-filled attention caches of every layer, [layers, seq_len, dim],
+ *             which the caller allocates, owns and releases
  */
 
 import "/pdsl/transformer.pdsl"
 
-model qwen2(settings: model_settings, weights: checkpoint, position: scalar) {
+model qwen2(settings: model_settings, weights: checkpoint, position: scalar,
+            key_caches: weight, value_caches: weight) {
     let rope = rope_freqs(settings.rope_theta, settings.dim / settings.heads, settings.seq_len)
 
-    stack weights.model.layers as block {
+    stack weights.model.layers as block, i {
         transformer(settings.heads, settings.kv_heads, settings.dim / settings.heads,
                     block.input_layernorm.weight,
                     block.self_attn.q_proj.weight,
@@ -53,7 +58,8 @@ model qwen2(settings: model_settings, weights: checkpoint, position: scalar) {
                     block.mlp.down_proj.weight,
                     block.mlp.up_proj.weight,
                     1e-6,
-                    zeros([settings.seq_len, settings.dim]), zeros([settings.seq_len, settings.dim]))
+                    range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
+                    range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
     }
 
     rmsnorm(weights.model.norm.weight, 1e-6)

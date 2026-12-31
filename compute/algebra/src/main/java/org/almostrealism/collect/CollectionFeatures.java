@@ -333,10 +333,16 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
 	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
-	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
-	 * row is the number of positions of the same row holding a larger value, or an equal value at an
-	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
-	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
+	 * it, found by the same {@link IndexOfMaxComputation} with one group per row. The last position
+	 * the search chooses holds the smallest marked value, so a position is marked when it holds a
+	 * larger value, or an equal value no later in the row. Ties therefore go to the earlier position,
+	 * exactly {@code k} positions of every row are marked, and the work grows with
+	 * {@code size * k}.</p>
+	 *
+	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
+	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
+	 * isolates it when {@code k} is more than one. For all but the smallest rows, evaluate the mask
+	 * through an entry point that optimizes, as {@code evaluate()} does.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -351,20 +357,20 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy grid = shape(rows, size, size);
-		CollectionProducer values = c(input).reshape(shape(rows, size));
-		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
-		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
+		TraversalPolicy grid = shape(rows, size);
+		TraversalPolicy perRow = shape(rows, 1);
+		CollectionProducer values = c(input).reshape(grid);
+		CollectionProducer last = new IndexOfMaxComputation(values.traverse(1), k)
+				.reshape(shape(rows, k)).subset(perRow, 0, k - 1);
+		CollectionProducer smallest = c(perRow, values,
+				integers(0, rows).multiply(c(size)).reshape(perRow).add(last));
 
-		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
-		CollectionProducer earlier = repeat(rows,
-				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
-				.reshape(grid);
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		CollectionProducer lastPosition = repeat(size, last.traverse(1)).reshape(grid);
+		CollectionProducer threshold = repeat(size, smallest.traverse(1)).reshape(grid);
+		CollectionProducer position = repeat(rows, integers(0, size).traverse(0)).reshape(grid);
+		CollectionProducer tied = greaterThan(position, lastPosition, c(0.0), c(1.0));
+		return greaterThan(values, threshold, c(1.0),
+				equals(values, threshold, tied, c(0.0))).reshape(inputShape);
 	}
 
 	/**

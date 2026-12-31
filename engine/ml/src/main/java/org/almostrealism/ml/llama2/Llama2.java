@@ -19,6 +19,7 @@ package org.almostrealism.ml.llama2;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -38,7 +39,6 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -49,6 +49,11 @@ import java.util.function.Consumer;
  * an {@link AutoregressiveModel} backed by the {@link AttentionFeatures}
  * building blocks. Supports greedy and temperature-based sampling with
  * BPE tokenization.</p>
+ *
+ * <p>An instance owns what it builds to generate with: {@link #destroy()} releases the generator,
+ * then the compiled transformer, the transformer it was compiled from, and the caches and position
+ * they read. The checkpoint weights, which the transformer's layers borrow, are not released. An
+ * instance cannot generate after it is destroyed; destroying it again is harmless.</p>
  *
  * @author Michael Murray
  * @see Llama2Config
@@ -78,12 +83,33 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	private float[] vocabScores;
 
 	/** The sequence position the transformer reads, created by {@link #model}. */
+	@Owned(order = 3)
 	private PackedCollection position;
 
+	/**
+	 * The key caches of every layer, {@link Llama2Config#keyValueCacheShape() stacked} along a
+	 * leading layer axis, created by {@link #model} for the transformer to write and read.
+	 */
+	@Owned(order = 3)
+	private PackedCollection keyCaches;
+
+	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
+	@Owned(order = 3)
+	private PackedCollection valueCaches;
+
+	/**
+	 * The transformer {@link #compiled} was compiled from, created by {@link #model}. Its layers
+	 * hold the buffers the build allocated, and borrow the checkpoint weights.
+	 */
+	@Owned(order = 2)
+	private Model transformer;
+
 	/** The compiled transformer the generator decodes with, created by {@link #model}. */
+	@Owned(order = 1)
 	private CompiledModel compiled;
 
 	/** The compiled autoregressive model used for inference. */
+	@Owned
 	private AutoregressiveModel<Integer> model;
 
 	/** Performance profile for tracking kernel execution times. */
@@ -125,7 +151,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Loads a Llama2 model from a binary checkpoint and tokenizer.
+	 * Loads a Llama2 model from a binary checkpoint and tokenizer. If the generator cannot be
+	 * built, what was created for it is released before the failure propagates.
 	 *
 	 * @param checkpoint path to the checkpoint file
 	 * @param tokenizer  path to the tokenizer binary file
@@ -162,7 +189,7 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		}
 
 		profile = new OperationProfile();
-		model = model(profile);
+		Try.initialize(this, llama -> llama.model = llama.model(profile));
 	}
 
 	/**
@@ -194,8 +221,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * asset; this method binds the flat checkpoint tensors and the position, builds the model and
 	 * compiles it, then looks up each token's embedding row as the model's input.</p>
 	 *
-	 * <p>The position and compiled transformer created here belong to this instance, which
-	 * releases them in {@link #destroy()}.</p>
+	 * <p>The position, the key and value caches, the transformer and its compiled form created here
+	 * belong to this instance, which releases them in {@link #destroy()}.</p>
 	 *
 	 * @param profile      the operation profile to record timing data
 	 * @param requirements optional compute requirements (e.g., GPU)
@@ -203,32 +230,23 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
 		position = new PackedCollection(1);
+		keyCaches = keyValueCache(config.keyValueCacheShape());
+		valueCaches = keyValueCache(config.keyValueCacheShape());
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.putAll(weights.toPdslArguments());
 		args.put("position", p(position));
+		args.put("key_caches", keyCaches);
+		args.put("value_caches", valueCaches);
 
 		PdslLoader loader = new PdslLoader();
-		Model transformer = loader.buildModel(loader.parseResource(LLAMA2_ASSET), "llama2",
+		transformer = loader.buildModel(loader.parseResource(LLAMA2_ASSET), "llama2",
 				shape(1, config.dim), args, requirements);
 
 		compiled = transformer.compile(false, profile);
 		return AutoregressiveModel.of(compiled, position,
 				t -> weights.tokenEmbeddings.range(shape(config.dim), t * config.dim));
-	}
-
-	/**
-	 * Releases the generator, together with the compiled transformer and position it was built
-	 * with; every release is attempted even when an earlier one fails. The checkpoint weights
-	 * are not released. This instance cannot generate afterwards; a repeated call is harmless.
-	 */
-	@Override
-	public void destroy() {
-		Try.runAll(List.<Runnable>of(
-				() -> Destroyable.destroy(model),
-				() -> Destroyable.destroy(compiled),
-				() -> Destroyable.destroy(position)));
 	}
 
 	/**
