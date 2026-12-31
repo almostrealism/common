@@ -611,7 +611,8 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * When set to a positive value, training stops, and {@link TrainingResult#isEarlyStopped()} is
 	 * {@code true}, if the average loss of an epoch exceeds the previous epoch's average by more
 	 * than this threshold. Set to 0 to disable (default). Unlike a per-sample check, this guard
-	 * acts on the epoch average, which already reflects divergence, and never throws.
+	 * acts on the epoch average, which already reflects divergence, and never throws. An epoch
+	 * whose average loss is not finite always stops training as divergent, whatever the threshold.
 	 * </p>
 	 *
 	 * @param threshold the maximum tolerated increase in epoch-average loss
@@ -679,6 +680,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 *   <li>Training loss doesn't improve for {@link #getTrainingPatience()} epochs</li>
 	 *   <li>The epoch-average loss rises by more than {@link #getDivergenceThreshold()}, when that
 	 *       opt-in guard is enabled; the result also reports {@link TrainingResult#isDiverged()}</li>
+	 *   <li>The epoch-average loss is not finite, always; the result also reports
+	 *       {@link TrainingResult#isDiverged()}, so an infinite loss repeated over two epochs is never
+	 *       taken for a loss that stopped changing</li>
 	 * </ul>
 	 * <p>
 	 * It also stops, without marking an early stop, when the average loss falls below
@@ -813,6 +817,15 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 				progressCallback.accept(new TrainingProgress(
 						i, totalSteps, averageLoss, avgValidationLoss
 				));
+			}
+
+			// An epoch whose average loss is not finite has diverged, whatever the guard below is set to;
+			// training on would compare infinite averages, which never rise and may look like a plateau
+			if (!Double.isFinite(averageLoss)) {
+				log("Training stopped at epoch " + (i + 1) + " after the average loss became " + averageLoss);
+				earlyStopped = true;
+				diverged = true;
+				break;
 			}
 
 			if (validationStalled) {
