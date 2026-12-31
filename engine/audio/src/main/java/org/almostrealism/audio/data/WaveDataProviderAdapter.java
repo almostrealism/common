@@ -16,18 +16,14 @@
 
 package org.almostrealism.audio.data;
 
-import io.almostrealism.code.ExpressionFeatures;
-import io.almostrealism.expression.Product;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
-import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.PassThroughProducer;
 import org.almostrealism.hardware.ctx.ContextSpecific;
 import org.almostrealism.hardware.ctx.DefaultContextSpecific;
-import org.almostrealism.time.computations.Interpolate;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,18 +49,21 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 	/** Cache of loaded WaveData instances keyed by provider key, scoped to the current context. */
 	private static final Map<String, ContextSpecific<WaveData>> loaded;
 
-	/** Compiled interpolation evaluable for resampling audio at non-native playback rates. */
+	/**
+	 * Compiled interpolation evaluable for resampling audio at non-native playback rates. Its
+	 * arguments are the source audio and the playback rate; the time of each output frame is
+	 * computed from the frame's index, so no timeline has to be held in memory.
+	 */
 	private static final ContextSpecific<Evaluable<PackedCollection>> interpolate;
 
 	static {
 		loaded = new ConcurrentHashMap<>();
 		interpolate = new DefaultContextSpecific<>(() ->
-				new Interpolate(
+				Ops.o().interpolate(
 						new PassThroughProducer<>(Ops.o().shape(1), 0),
-						new PassThroughProducer<>(Ops.o().shape(-1), 1),
-						new PassThroughProducer<>(Ops.o().shape(1), 2),
-						v -> Product.of(v, ExpressionFeatures.getInstance().e(1.0 / OutputLine.sampleRate)),
-						v -> Product.of(v, ExpressionFeatures.getInstance().e(OutputLine.sampleRate))).get());
+						Ops.o().integers().multiply(1.0 / OutputLine.sampleRate),
+						new PassThroughProducer<>(Ops.o().shape(1), 1),
+						OutputLine.sampleRate).get());
 	}
 
 	/**
@@ -123,20 +122,16 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 
 		if (playbackRate == 1.0) return original.getChannelData(channel);
 
-		PackedCollection rate = PackedCollection.factory().apply(1);
-		rate.fill(playbackRate);
-
 		PackedCollection audio = original.getChannelData(channel);
 		int len = (int) (audio.getMemLength() / playbackRate);
 		PackedCollection dest = new PackedCollection(len);
 
-		// TODO  This can use CollectionFeatures::integers instead of taking a timeline argument
-		PackedCollection timeline = WaveOutput.timeline.getValue();
+		try (PackedCollection rate = PackedCollection.factory().apply(1)) {
+			rate.fill(playbackRate);
+			interpolate.getValue().into(dest.traverse(1))
+					.evaluate(audio.traverse(0), rate.traverse(0));
+		}
 
-		interpolate.getValue().into(dest.traverse(1))
-				.evaluate(audio.traverse(0),
-						timeline.range(shape(dest.getMemLength())).traverseEach(),
-						rate.traverse(0));
 		return dest.traverse(1);
 	}
 
