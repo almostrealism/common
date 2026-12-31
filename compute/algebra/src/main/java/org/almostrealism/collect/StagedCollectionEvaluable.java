@@ -20,6 +20,7 @@ import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.streams.StreamingEvaluable;
@@ -113,6 +114,7 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	/**
 	 * Returns the evaluation of the stages followed by a copy of the output buffer into
 	 * {@code destination}. Its streaming form submits that work without waiting for it.
+	 * Releasing it {@link #releaseMemoized() releases} this evaluable, whose stages and copy it runs.
 	 *
 	 * @param destination the {@link PackedCollection} to copy the output buffer into
 	 * @return the destination-bound evaluable
@@ -121,14 +123,11 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	public Evaluable<PackedCollection> into(Object destination) {
 		PackedCollection target = (PackedCollection) destination;
 
-		return new Evaluable<>() {
-			@Override
-			public PackedCollection evaluate(Object... args) {
-				Semaphore written = submit(target, null);
-				if (written != null) written.waitFor();
-				return target;
-			}
-
+		return new CompositeEvaluable<>(args -> {
+			Semaphore written = submit(target, null);
+			if (written != null) written.waitFor();
+			return target;
+		}, this) {
 			@Override
 			public StreamingEvaluable<PackedCollection> async(Executor executor) {
 				return new StreamingEvaluableBase<>() {

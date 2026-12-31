@@ -416,7 +416,8 @@ public class ProducerEvaluateReleaseTest extends TestSuiteBase implements Alloca
 				Submittable.of(operation),
 				new RepeatedRunnable(operation, 2),
 				new Periodic.HostPeriod(operation, 2, new Bytes(1)),
-				new StagedCollectionEvaluable(operation, new PackedCollection(1)));
+				new StagedCollectionEvaluable(operation, new PackedCollection(1)),
+				new StagedCollectionEvaluable(operation, new PackedCollection(1)).into(new PackedCollection(1)));
 
 		for (Object wrapper : wrappers) {
 			operation.releases().set(0);

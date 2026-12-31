@@ -18,6 +18,7 @@ package org.almostrealism.space;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -147,13 +148,14 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 	/**
 	 * Creates an evaluable that computes intersections for all rays and stores results
 	 * in the provided destination, while also populating the internal cache.
+	 * Releasing it {@link #releaseMemoized() releases} this kernel, whose ray evaluable it uses.
 	 *
 	 * @param destination the memory bank to store intersection distances
 	 * @return an evaluable that performs batch intersection computation
 	 */
 	@Override
 	public Evaluable into(Object destination) {
-		return args -> {
+		return new CompositeEvaluable<>(args -> {
 			cache = Pair.bank(((MemoryBank) destination).getCount());
 			MemoryData[] memArgs = Stream.of(args).map(MemoryData.class::cast).toArray(MemoryData[]::new);
 			if (accelerated) {
@@ -172,7 +174,7 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 			}
 
 			return destination;
-		};
+		}, this);
 	}
 
 	/**

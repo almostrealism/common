@@ -47,6 +47,7 @@ public interface MemoryProvider<T extends Memory> extends Named {
 
 	/**
 	 * Allocates a new memory region capable of holding the specified number of elements.
+	 * Every element of the new region reads as zero, whatever the block it occupies held before.
 	 *
 	 * <p>The default implementation rejects allocation: a provider that only wraps
 	 * existing external data (a serialized message, a mapped file) creates its
