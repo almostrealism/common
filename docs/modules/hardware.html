@@ -226,9 +226,8 @@ public class MyProcessor implements CodeFeatures {
                     <pre><code class="language-java">// Evaluate producer directly into existing collection (optimizes, like evaluate())
 producer.into(destination).evaluate();
 
-// Example: normalize into a separate destination. Every element of the result reads the
-// whole input, so the destination must not be the memory of the input
-normalize(cp(vector)).into(normalized).evaluate();</code></pre>
+// Example: normalize and store in-place
+normalize(cp(vector)).into(vector).evaluate();</code></pre>
                 </div>
 
                 <div class="success">

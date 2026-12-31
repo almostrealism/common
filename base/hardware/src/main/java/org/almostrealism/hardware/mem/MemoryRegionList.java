@@ -127,9 +127,8 @@ public class MemoryRegionList {
 	}
 
 	/**
-	 * Returns whether any region of this list overlaps any region of the given
-	 * list — the same {@link io.almostrealism.code.Memory} with intersecting
-	 * absolute offset ranges.
+	 * Returns whether any region of this list {@link MemoryData#overlaps(MemoryData) overlaps}
+	 * any region of the given list.
 	 *
 	 * @param other the region list to compare against
 	 * @return true when an overlapping pair of regions exists
@@ -137,11 +136,7 @@ public class MemoryRegionList {
 	public boolean overlaps(MemoryRegionList other) {
 		for (MemoryData a : regions) {
 			for (MemoryData b : other.regions) {
-				if (a.getMem() == b.getMem() &&
-						a.getOffset() < b.getOffset() + b.getMemLength() &&
-						b.getOffset() < a.getOffset() + a.getMemLength()) {
-					return true;
-				}
+				if (a.overlaps(b)) return true;
 			}
 		}
 

@@ -172,6 +172,21 @@ public interface ComputableInstructionSetManager<K extends ExecutionKey> extends
 	}
 
 	/**
+	 * Returns whether the compiled kernel {@link
+	 * io.almostrealism.scope.Scope#isReadApart(io.almostrealism.scope.ArrayVariable,
+	 * io.almostrealism.scope.ArrayVariable) may read} the argument at the given position of its
+	 * argument list apart from its output, so that the two cannot share memory. Like
+	 * {@link #isArgumentWritten(int)}, this is a property of the compiled kernel, and the answer
+	 * is {@code true} unless the scope has been analyzed.
+	 *
+	 * @param index the position of the argument
+	 * @return true if the compiled kernel may read the argument apart from its output
+	 */
+	default boolean isArgumentReadApart(int index) {
+		return true;
+	}
+
+	/**
 	 * Returns the {@link CompiledKernelStructureContext} of this manager's compiled
 	 * instructions, creating it on first request.
 	 *

@@ -672,14 +672,34 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * Creates a {@link MemoryReplacementManager} for managing memory aggregation and replacement
 	 * during kernel execution. The manager handles input/output buffer allocation and consolidation,
 	 * and copies a staged argument back after the kernel only when the kernel
-	 * {@link #isArgumentWritten(int) may write} it.
+	 * {@link #isArgumentWritten(int) may write} it. An argument that overlaps the output is staged
+	 * when the kernel {@link #isArgumentReadApart(int) may read} it apart from the output.
 	 *
+	 * @param outputArgIndex the {@link #getOutputArgumentIndex() position} of the output among the
+	 *                       arguments; negative if there is none
 	 * @return A new {@link MemoryReplacementManager} configured for this operation
 	 */
-	protected MemoryReplacementManager createMemoryReplacementManager() {
+	protected MemoryReplacementManager createMemoryReplacementManager(int outputArgIndex) {
 		return new MemoryReplacementManager(getComputeContext(),
 				getComputeContext().getDataContext().getKernelMemoryProvider(),
-				this::createAggregatedInput, this::isArgumentWritten);
+				this::createAggregatedInput, this::isArgumentWritten,
+				outputArgIndex, this::isArgumentReadApart);
+	}
+
+	/**
+	 * Returns whether the kernel this operation dispatches may read the argument at the given
+	 * position of its argument list at an element other than one of its output it is still to write
+	 * (see {@link io.almostrealism.scope.Scope#isReadApart}). If the memory of such an argument
+	 * overlaps the output, the kernel is given a copy of it (see {@link MemoryReplacementManager}).
+	 *
+	 * <p>As for {@link #isArgumentWritten(int)}, only the compiled code can answer, so this
+	 * operation answers that any argument may be.</p>
+	 *
+	 * @param index the position of the argument
+	 * @return true if the kernel may read the argument apart from its output
+	 */
+	protected boolean isArgumentReadApart(int index) {
+		return true;
 	}
 
 	/**
@@ -708,10 +728,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	protected synchronized void createDetailsFactory() {
 		if (detailsFactory != null) return;
 
+		int outputArgIndex = getOutputArgumentIndex();
+
 		detailsFactory = new ProcessDetailsFactory<>(
 				isFixedCount(), getCount(),
-				getArgumentVariables(), getOutputArgumentIndex(), getOutputOffset(),
-				this::createMemoryReplacementManager,
+				getArgumentVariables(), outputArgIndex, getOutputOffset(),
+				() -> createMemoryReplacementManager(outputArgIndex),
 				getComputeContext()::runLater,
 				AbstractComputeContext::isAnyExecutorThread);
 
@@ -820,7 +842,8 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * <ul>
 	 *   <li><strong>Cross-provider replacement</strong> (active when {@code !process.isEmpty()};
 	 *   managed by {@link org.almostrealism.hardware.mem.MemoryReplacementManager}). Arguments not
-	 *   already on the kernel's provider are reserved into a provider-owned temp:
+	 *   already on the kernel's provider, and arguments that overlap {@code output} but are read
+	 *   {@link #isArgumentReadApart(int) apart} from it, are reserved into a provider-owned temp:
 	 *   {@code process.getPrepareOperations()} copies them in before the kernel (chained ahead of
 	 *   it), {@code process.getPostprocessOperations()} copies the results back chained on the
 	 *   kernel's completion. A context with no asynchronous copy mechanism waits for the kernel

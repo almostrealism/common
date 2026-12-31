@@ -1315,6 +1315,50 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * Returns the positions in {@link #getArgumentVariables()} of the arguments this scope
+	 * {@link #isReadApart(ArrayVariable, ArrayVariable) may read apart} from {@code output}, for the
+	 * code that binds memory to each argument and needs to know which of it {@code output} may share.
+	 *
+	 * @param output the array this scope writes its result to
+	 * @return a new set of the positions of the arguments that may be read apart from {@code output}
+	 */
+	public BitSet getArgumentsReadApart(ArrayVariable<?> output) {
+		List<? extends ArrayVariable<?>> arguments = getArgumentVariables();
+		return IntStream.range(0, arguments.size())
+				.filter(i -> isReadApart(arguments.get(i), output))
+				.collect(BitSet::new, BitSet::set, BitSet::or);
+	}
+
+	/**
+	 * Returns whether this scope may read an element of {@code array} other than one it writes in
+	 * {@code output} later. If the arrays were the same memory, such an element could
+	 * already have been replaced, by an earlier assignment or another work item. An array that is not
+	 * read apart can share its memory with {@code output}, as in an in-place {@code x = x + y}.
+	 *
+	 * <p>Only a plain {@link #collectAssignments() sequence of assignments} says in which order
+	 * elements are read and written. With any other code (a loop, a branch or a call), any read of
+	 * {@code array} counts.</p>
+	 *
+	 * @param array  the array whose reads are in question
+	 * @param output the array this scope writes its result to
+	 * @return true unless every read of {@code array} is certain to be of an element still to be written
+	 */
+	public boolean isReadApart(ArrayVariable<?> array, ArrayVariable<?> output) {
+		List<ExpressionAssignment<?>> assignments = getRequiredScopes().isEmpty() ? collectAssignments() : null;
+		if (assignments == null) return containsRead(array, Long.MIN_VALUE, Long.MAX_VALUE);
+
+		List<Expression<?>> unwritten = new ArrayList<>();
+		assignments.forEach(assignment -> unwritten.addAll(assignment.getAssignedPositions(output)));
+
+		for (ExpressionAssignment<?> assignment : assignments) {
+			if (!assignment.getReadPositions(array).isWithin(unwritten)) return true;
+			unwritten.removeAll(assignment.getAssignedPositions(output));
+		}
+
+		return false;
+	}
+
+	/**
 	 * Adds to {@code arrays} every array {@link Statement#appendDeclaredArrays(List) declared} by
 	 * the statements of this scope and its descendants, in traversal order.
 	 *

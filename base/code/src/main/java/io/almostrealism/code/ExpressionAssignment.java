@@ -21,6 +21,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ReadPositions;
 import io.almostrealism.scope.Variable;
 
@@ -151,6 +152,19 @@ public class ExpressionAssignment<T> extends WriteStatement<T, ExpressionAssignm
 	public String getDeclaredName() {
 		if (!declaration || getDestination() == null) return null;
 		return getDestination().getDeclaredName();
+	}
+
+	/**
+	 * Returns the position of the element of {@code array} this assignment writes: the position its
+	 * {@link #getDestination() destination} names, when that is an element of {@code array}. A
+	 * destination that names no element of it has no position, even if it refers to the array.
+	 *
+	 * @param array the array in question
+	 * @return a list of the one position written, or an empty list
+	 */
+	public List<Expression<?>> getAssignedPositions(ArrayVariable<?> array) {
+		return getDestination() instanceof InstanceReference<?, ?> element && element.getReferent().hasSameRoot(array) ?
+				element.getChildren() : List.of();
 	}
 
 	/**

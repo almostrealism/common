@@ -349,7 +349,9 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 *
 	 * <p>The output variable is determined by analyzing the computation's variable bindings.
 	 * The root delegate of the output variable is located in the argument list, and its
-	 * index and offset are stored for later result extraction.</p>
+	 * index and offset are stored for later result extraction. The arguments the kernel reads
+	 * apart from that output are recorded with them, for evaluations into memory the kernel also
+	 * reads (see {@link ComputableInstructionSetManager#isArgumentReadApart(int)}).</p>
 	 *
 	 * @throws IllegalArgumentException if no output variable is found or if the output
 	 *         variable is not one of the kernel arguments
@@ -379,6 +381,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		if (manager instanceof ScopeInstructionsManager mgr) {
 			mgr.setOutputArgumentIndex(getExecutionKey(), outputArgIndex);
 			mgr.setOutputOffset(getExecutionKey(), offset);
+			mgr.setArgumentsReadApart(getScope().getArgumentsReadApart(outputVariable));
 		} else {
 			warn("Compilation post processing on " + getName() +
 					" with unexpected InstructionSetManager (" +

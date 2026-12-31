@@ -210,7 +210,9 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 
 		// Convert to mono if requested
 		if (config.isConvertToMono() && audio.getChannelCount() > 1) {
-			audio = convertToMono(audio);
+			WaveData mono = convertToMono(audio);
+			if (mono != audio) audio.destroy();
+			audio = mono;
 		}
 
 		// Split into segments
@@ -238,21 +240,15 @@ public class AudioTrainingDataCollector implements CollectionFeatures, ConsoleFe
 	 * same {@link WaveData} instance so its underlying buffer is reused and the
 	 * caller does not need to destroy a separate intermediate allocation. Any audio
 	 * that is not silent is scaled to a peak of 1 with
-	 * {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}, whose
-	 * result is evaluated into memory of its own and then copied over the buffer. Every
-	 * scaled sample depends on every sample of the buffer, so it cannot be evaluated
-	 * into the memory it reads.
+	 * {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}, evaluated
+	 * into the buffer it reads.
 	 *
 	 * @param audio the audio to normalize
 	 * @return the same {@code audio} instance, with its buffer rewritten in place
 	 */
 	protected WaveData normalizeAmplitude(WaveData audio) {
 		PackedCollection data = audio.getData();
-
-		try (PackedCollection scaled = scaleToPeak(cp(data), 0.0, 1.0).evaluate()) {
-			data.setFrom(0, scaled);
-		}
-
+		scaleToPeak(cp(data), 0.0, 1.0).into(data).evaluate();
 		return audio;
 	}
 

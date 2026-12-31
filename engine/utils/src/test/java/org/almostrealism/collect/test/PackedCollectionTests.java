@@ -56,6 +56,26 @@ public class PackedCollectionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The transpose exchanges the rows and columns whatever axis the collection is traversed
+	 * along, including for a view that starts partway through its memory.
+	 */
+	@Test(timeout = 10000)
+	public void transposeOfTraversedView() {
+		PackedCollection data = new PackedCollection(shape(2, 5, 3)).randFill();
+
+		for (int axis = 0; axis <= 2; axis++) {
+			PackedCollection view = data.range(shape(5, 3), 15).traverse(axis);
+			PackedCollection transposed = view.transpose();
+
+			for (int i = 0; i < 3; i++) {
+				for (int j = 0; j < 5; j++) {
+					assertEquals(data.valueAt(1, j, i), transposed.valueAt(i, j));
+				}
+			}
+		}
+	}
+
+	/**
 	 * Verifies that {@link PackedCollection#of(int...)} (via {@code pack(int...)}) packs integer
 	 * values into a collection of matching length, each stored exactly as a double.
 	 */

@@ -169,7 +169,7 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 			if (pos == null) {
 				reads.addEverything();
 			} else {
-				reads.add(pos.lowerBound(null), pos.upperBound(null));
+				reads.add(pos);
 			}
 		}
 

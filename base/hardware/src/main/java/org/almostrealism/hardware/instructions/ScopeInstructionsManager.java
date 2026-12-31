@@ -253,6 +253,13 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	private BitSet writtenArguments;
 
 	/**
+	 * The positions of the {@link #arguments} that the compiled scope may read apart from its output
+	 * (see {@link Scope#getArgumentsReadApart(io.almostrealism.scope.ArrayVariable)}), recorded by
+	 * the operation that compiles the scope, or null when none has been recorded.
+	 */
+	private BitSet argumentsReadApart;
+
+	/**
 	 * The structure context of this manager's compiled instructions, owning the kernel
 	 * structure resources the compiled code references. Created on first request and
 	 * destroyed with the instructions.
@@ -332,6 +339,23 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	public boolean isArgumentWritten(int index) {
 		BitSet written = writtenArguments;
 		return written == null || written.get(index);
+	}
+
+	/** {@inheritDoc} */
+	@Override
+	public boolean isArgumentReadApart(int index) {
+		BitSet apart = argumentsReadApart;
+		return apart == null || apart.get(index);
+	}
+
+	/**
+	 * Records which arguments the compiled scope may read apart from its output (see
+	 * {@link #isArgumentReadApart(int)}).
+	 *
+	 * @param argumentsReadApart the positions of those arguments
+	 */
+	public void setArgumentsReadApart(BitSet argumentsReadApart) {
+		this.argumentsReadApart = argumentsReadApart;
 	}
 
 	/** {@inheritDoc} */
