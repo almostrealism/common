@@ -881,18 +881,7 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 	}
 
 	/**
-	 * Applies a factor to each frame of the specified channel.
-	 *
-	 * @param channel   channel index to process
-	 * @param processor factor that maps each frame to a transformed value
-	 * @return a producer of the processed samples, one for each frame of the channel
-	 */
-	public CollectionProducer sample(int channel, Factor<PackedCollection> processor) {
-		return sample(channel, () -> processor);
-	}
-
-	/**
-	 * Applies a factor (from a supplier) to each frame of the specified channel. The factor is
+	 * Applies a factor to each frame of the specified channel. The factor is
 	 * obtained and applied while this audio's sample rate and its frame positions are the
 	 * {@link SamplingFeatures sampling context}, so it may depend on {@link #time()}.
 	 *

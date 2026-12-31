@@ -25,7 +25,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.io.ConsoleFeatures;
 
-
 /**
  * A {@link Producer} that renders a 2D array of {@link RGB} pixels by evaluating a color
  * source over a grid of pixel coordinates.

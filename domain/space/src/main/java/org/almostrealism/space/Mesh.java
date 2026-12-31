@@ -274,7 +274,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
 	private static Vector[] rows(PackedCollection points) {
 		return IntStream.range(0, points.getShape().length(0))
-				.mapToObj(i -> new Vector(points, i * 3)).toArray(Vector[]::new);
+				.mapToObj(i -> Vector.view(points, i)).toArray(Vector[]::new);
 	}
 
 	/**
@@ -340,7 +340,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		Triangle t = new Triangle(v1, v2, v3);
 
 		// The triangle already holds its face normal, so there is nothing to evaluate
-		Vector tn = new Vector(t.getData().get(3), 0);
+		Vector tn = Vector.view(t.getData(), 3);
 
 		if (this.triangles.add(new int[] {p1, p2, p3})) {
 			v1.addNormal(tn);

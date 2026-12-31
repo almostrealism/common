@@ -119,11 +119,9 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 		int totalWidth = w * ssw;
 		int totalHeight = h * ssh;
 
-		PackedCollection pixelLocations = Pair.bank(totalWidth * totalHeight);
-		a(cp(pixelLocations), pixelLocations(totalWidth, totalHeight)
-				.reshape(pixelLocations.getShape())).get().run();
-
-		setKernelInput(pixelLocations);
+		PackedCollection locations = Pair.bank(totalWidth * totalHeight);
+		pixelLocations(totalWidth, totalHeight).into(locations).evaluate();
+		setKernelInput(locations);
 
 		stream().filter(p -> p instanceof DimensionAware)
 				.forEach(p -> ((DimensionAware) p).setDimensions(width, height, ssw, ssh));
@@ -137,11 +135,11 @@ public class LightingEngineAggregator extends RankedChoiceEvaluableForRGB implem
 	 *
 	 * @param totalWidth  the supersampled width, the image width times {@code ssw}
 	 * @param totalHeight the supersampled height, the image height times {@code ssh}
-	 * @return the {@code (totalWidth * totalHeight, 2)} pixel locations
+	 * @return the {@code (totalWidth * totalHeight, 2)} pixel locations, traversed to the pairs
 	 */
 	protected CollectionProducer pixelLocations(int totalWidth, int totalHeight) {
 		TraversalPolicy grid = shape(totalHeight, totalWidth);
-		TraversalPolicy pixels = shape(totalWidth * totalHeight, 1);
+		TraversalPolicy pixels = shape(totalWidth * totalHeight, 1).traverse(1);
 		CollectionProducer x = gridIndex(grid, 1).divide(c((double) ssw));
 		CollectionProducer y = gridIndex(grid, 0).divide(c((double) ssh));
 		return pair(x.reshape(pixels), y.reshape(pixels));

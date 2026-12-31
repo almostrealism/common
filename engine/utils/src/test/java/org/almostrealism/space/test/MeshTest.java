@@ -73,6 +73,29 @@ public class MeshTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Each vertex accumulates the unit normals of the triangles that share it, whatever their size,
+	 * and a triangle that is rejected contributes nothing.
+	 */
+	@Test(timeout = 30000)
+	public void addTriangleAccumulatesVertexNormals() {
+		Mesh m = new Mesh();
+		m.addVector(new Vector(0.0, 0.0, 0.0));
+		m.addVector(new Vector(2.0, 0.0, 0.0));
+		m.addVector(new Vector(0.0, 2.0, 0.0));
+		m.addVector(new Vector(0.0, 0.0, 3.0));
+
+		m.addTriangle(0, 1, 2);
+		m.addTriangle(0, 2, 3);
+		Assert.assertEquals(-1, m.addTriangle(1, 1, 3));
+
+		Vertex[] v = m.getVectors();
+		assertEquals(new Vector(1.0, 0.0, 1.0), v[0].getNormal());
+		assertEquals(new Vector(0.0, 0.0, 1.0), v[1].getNormal());
+		assertEquals(new Vector(1.0, 0.0, 1.0), v[2].getNormal());
+		assertEquals(new Vector(1.0, 0.0, 0.0), v[3].getNormal());
+	}
+
+	/**
 	 * A mesh built from a position tensor takes one vertex per row and copies the positions,
 	 * so changing or releasing the tensor afterwards does not move the mesh.
 	 */
