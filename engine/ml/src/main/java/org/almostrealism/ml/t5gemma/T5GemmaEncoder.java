@@ -72,6 +72,9 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/** The weights, keyed as the extraction script writes them. */
 	private final StateDictionary weights;
 
+	/** The shape of every weight the encoder reads, from {@link T5GemmaConfig#getWeightShapes()}. */
+	private final Map<String, TraversalPolicy> weightShapes;
+
 	/** Token ids of the current prompt, shape {@code [batch, maxLength]}; a leaf of the graph. */
 	private final PackedCollection tokenIds;
 
@@ -105,6 +108,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public T5GemmaEncoder(T5GemmaConfig config, StateDictionary weights) {
 		this.config = config;
 		this.weights = weights;
+		this.weightShapes = config.getWeightShapes();
 		this.tokenIds = new PackedCollection(shape(BATCH, config.getMaxLength()));
 		this.tokenIds.clear();
 		this.attentionMask = new PackedCollection(shape(BATCH, config.getMaxLength()));
@@ -247,7 +251,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @throws IllegalStateException    if the dictionary holds more layers than the configuration
 	 */
 	private void validateWeights() {
-		weights.requireShapes(config.getWeightShapes());
+		weights.requireShapes(weightShapes);
 
 		int layers = weights.group("encoder.layers").members().size();
 		if (layers != config.getLayers()) {
@@ -393,10 +397,16 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 *
 	 * @param key the weight key, one the configuration declares
 	 * @return the weight
-	 * @throws IllegalArgumentException if the weight is missing or has another shape
+	 * @throws IllegalArgumentException if the configuration declares no such weight, or the weight
+	 *                                  is missing or has another shape
 	 */
 	PackedCollection weight(String key) {
-		weights.requireShapes(Map.of(key, config.getWeightShapes().get(key)));
+		TraversalPolicy expected = weightShapes.get(key);
+		if (expected == null) {
+			throw new IllegalArgumentException("The configuration declares no weight " + key);
+		}
+
+		weights.requireShapes(Map.of(key, expected));
 		return weights.require(key);
 	}
 

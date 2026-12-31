@@ -198,6 +198,29 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * {@link T5GemmaEncoder#weight(String)} returns a declared weight, and rejects a key the
+	 * configuration does not declare, even one the dictionary holds, with a message naming it.
+	 */
+	@Test(timeout = 120000)
+	public void weightLookupRequiresADeclaredKey() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		PackedCollection norm = weights.get("encoder.norm.weight");
+		String undeclared = "encoder.layers.0.self_attn.q_proj.weight";
+		weights.put(undeclared, new PackedCollection(shape(HIDDEN, HIDDEN)));
+		T5GemmaEncoder encoder = new T5GemmaEncoder(config, new StateDictionary(weights));
+
+		try {
+			Assert.assertSame(norm, encoder.weight("encoder.norm.weight"));
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> encoder.weight(undeclared));
+			assertTrue(e.getMessage().contains(undeclared));
+		} finally {
+			encoder.destroy();
+		}
+	}
+
 	/** {@link T5GemmaEncoder#destroy()} releases the weight dictionary, not just the compiled graph. */
 	@Test(timeout = 120000)
 	public void destroyReleasesWeightDictionary() {
