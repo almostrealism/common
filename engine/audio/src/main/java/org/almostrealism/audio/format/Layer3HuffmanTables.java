@@ -17,9 +17,9 @@
 package org.almostrealism.audio.format;
 
 /**
- * The Huffman code tables of MPEG audio layer III, in the compact form of the
- * public-domain (CC0) minimp3 decoder by Lieff, from which they are taken
- * unchanged.
+ * The Huffman code tables of MPEG audio layer III, which decode the codes of a
+ * granule's main data. They are in the compact form of the public-domain (CC0)
+ * minimp3 decoder by Lieff, from which they are taken unchanged.
  *
  * <p>{@link #TABLES} holds every big-values code table back to back; a table
  * starts at {@link #TABLE_OFFSETS}{@code [n]}. An entry read with the first 5
@@ -31,7 +31,7 @@ package org.almostrealism.audio.format;
  */
 final class Layer3HuffmanTables {
 	/** Every big-values code table, back to back. */
-	static final short[] TABLES = {
+	private static final short[] TABLES = {
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 785, 785, 785, 785, 784, 784, 784, 784,
 			513, 513, 513, 513, 513, 513, 513, 513, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
@@ -144,28 +144,75 @@ final class Layer3HuffmanTables {
 	};
 
 	/** Count1 table A, read 4 bits at a time. */
-	static final int[] COUNT1_A = {
+	private static final int[] COUNT1_A = {
 			130, 162, 193, 209, 44, 28, 76, 140, 9, 9, 9, 9, 9, 9, 9, 9, 190, 254, 222, 238,
 			126, 94, 157, 157, 109, 61, 173, 205,
 	};
 
 	/** Count1 table B, read 4 bits at a time. */
-	static final int[] COUNT1_B = {
+	private static final int[] COUNT1_B = {
 			252, 236, 220, 204, 188, 172, 156, 140, 124, 108, 92, 76, 60, 44, 28, 12,
 	};
 
 	/** Offset in {@link #TABLES} of each of the 32 big-values tables. */
-	static final int[] TABLE_OFFSETS = {
+	private static final int[] TABLE_OFFSETS = {
 			0, 32, 64, 98, 0, 132, 180, 218, 292, 364, 426, 538, 648, 746, 0, 1126, 1460, 1460, 1460, 1460,
 			1460, 1460, 1460, 1460, 1842, 1842, 1842, 1842, 1842, 1842, 1842, 1842,
 	};
 
 	/** Number of extra (linbits) bits of each of the 32 big-values tables. */
-	static final int[] LINBITS = {
+	private static final int[] LINBITS = {
 			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4,
 			6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13,
 	};
 
-	/** Not instantiable. */
-	private Layer3HuffmanTables() { }
+	/**
+	 * Decodes a pair of big-values magnitudes, without their linbits and signs.
+	 *
+	 * @param table the big-values table, 0 to 31
+	 * @param bits  the main data, left just past the code
+	 * @return the first magnitude in the low 4 bits, the second in the next 4
+	 */
+	int decodePair(int table, MpegBitReader bits) {
+		int codebook = TABLE_OFFSETS[table];
+		int width = 5;
+		int leaf = TABLES[codebook + bits.peek(width)];
+
+		while (leaf < 0) {
+			bits.skip(width);
+			width = leaf & 7;
+			leaf = TABLES[codebook + bits.peek(width) - (leaf >> 3)];
+		}
+
+		bits.skip(leaf >> 8);
+		return leaf & 0xFF;
+	}
+
+	/**
+	 * Returns the number of linbits that extend a big-values magnitude of 15.
+	 *
+	 * @param table the big-values table, 0 to 31
+	 * @return the number of bits, 0 if the table has none
+	 */
+	int linbits(int table) { return LINBITS[table]; }
+
+	/**
+	 * Decodes which values of a count1 quadruple are not zero, without their signs.
+	 *
+	 * @param table the count1 table: 0 for table A, 1 for table B
+	 * @param bits  the main data, left just past the code
+	 * @return a flag per value, from the first value's in bit 3 to the last's in bit 0
+	 */
+	int decodeQuadruple(int table, MpegBitReader bits) {
+		int[] count1 = table != 0 ? COUNT1_B : COUNT1_A;
+		int leaf = count1[bits.peek(4)];
+
+		if ((leaf & 8) == 0) {
+			int width = leaf & 3;
+			leaf = count1[(leaf >> 3) + (bits.peek(4 + width) & ((1 << width) - 1))];
+		}
+
+		bits.skip(leaf & 7);
+		return leaf >> 4;
+	}
 }

@@ -24,6 +24,10 @@ package org.almostrealism.audio.format;
  * still advances, so the caller can tell that the data ran out by comparing
  * {@link #position()} with {@link #limit()}), which is how a damaged frame's
  * oversized length fields are contained.</p>
+ *
+ * <p>This is separate from {@link FlacBitReader}, which consumes a stream of
+ * unknown length once and fails at its end: layer III data is addressed by bit
+ * position, looked at before it is consumed, and read on past its end.</p>
  */
 final class MpegBitReader {
 	/** The bytes read. */
@@ -76,14 +80,40 @@ final class MpegBitReader {
 	}
 
 	/**
-	 * Returns one byte of the region.
+	 * Reads a sign bit, set for a negative value.
 	 *
-	 * @param index the byte's index from the start of the region
-	 * @return the byte as an unsigned value
+	 * @param magnitude the magnitude of the value the sign belongs to
+	 * @return the value
 	 */
-	int byteAt(int index) {
-		return buffer[offset + index] & 0xFF;
+	float signed(float magnitude) { return bits(1) != 0 ? -magnitude : magnitude; }
+
+	/**
+	 * Returns the next bits without consuming them. Unlike {@link #bits(int)},
+	 * a field that runs past the limit keeps its bits before the limit, followed
+	 * by zeros, because a variable-length code may be shorter than the field
+	 * looked at.
+	 *
+	 * @param n the number of bits, 1 to 24
+	 * @return the bits
+	 */
+	int peek(int n) {
+		int end = offset + (limit >> 3);
+		int p = offset + (position >> 3);
+		int next = 0;
+
+		for (int i = 0; i < 4; i++, p++) {
+			next = (next << 8) | (p < end ? buffer[p] & 0xFF : 0);
+		}
+
+		return (next << (position & 7)) >>> (32 - n);
 	}
+
+	/**
+	 * Consumes bits without reading them.
+	 *
+	 * @param n the number of bits
+	 */
+	void skip(int n) { position += n; }
 
 	/**
 	 * Returns the position of the next bit to read.
@@ -105,18 +135,4 @@ final class MpegBitReader {
 	 * @return the region's length in bits
 	 */
 	int limit() { return limit; }
-
-	/**
-	 * Returns the bytes the reader reads.
-	 *
-	 * @return the backing array, shared, not copied
-	 */
-	byte[] buffer() { return buffer; }
-
-	/**
-	 * Returns where the region starts in {@link #buffer()}.
-	 *
-	 * @return the offset of the region's first byte
-	 */
-	int offset() { return offset; }
 }

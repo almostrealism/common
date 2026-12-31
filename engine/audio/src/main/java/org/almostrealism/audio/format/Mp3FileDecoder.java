@@ -29,10 +29,10 @@ import java.io.InputStream;
  *
  * <p>{@link MpegFrameScanner} finds the audio frames by walking frame headers,
  * which answers the header without decoding and isolates the frames from tags
- * and junk. Only those frames are passed to a decoder: MPEG-1 streams to a
- * small pure-Java MPEG audio decoder used through its direct API (no
- * service-provider discovery), which reads only MPEG-1, and MPEG-2 and MPEG-2.5
- * streams to {@link Mpeg2Layer3Stream}. Both produce 16-bit samples; they are
+ * and junk. Only those frames are passed to a decoder: layer III streams to
+ * {@link Layer3InputStream}, and the MPEG-1 layer I and II streams that
+ * {@code .mp3} files occasionally hold to a small pure-Java MPEG audio decoder used
+ * through its direct API (no service-provider discovery). Both produce 16-bit samples; they are
  * normalised by {@code 2^15}, the scaling {@link org.almostrealism.audio.WavFile}
  * applies to 16-bit WAV.</p>
  *
@@ -140,7 +140,7 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 	 *                     properties other than the scan's
 	 */
 	private static InputStream open(InputStream frames, MpegFrameScanner.Scan scan, File file) throws IOException {
-		if (!scan.isMpeg1()) return new Mpeg2Layer3Stream(frames);
+		if (scan.isLayer3()) return new Layer3InputStream(frames);
 
 		Sound sound = new Sound(frames);
 		if (sound.getSamplingFrequency() != scan.getSampleRate()

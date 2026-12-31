@@ -49,9 +49,10 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.write;
  * (8, 11.025, 12 kHz) extensions read like MPEG-1 MP3s: the header reports the
  * native rate and channel count and a frame count of whole 576-sample frames,
  * the decode produces exactly that many frames, and the decoded audio is the
- * encoded tone. Streams with short blocks match an independent decoder sample
- * for sample, and missing reservoir bytes, invalid side information and a
- * mode extension outside joint stereo are handled as the format requires.
+ * encoded tone. Streams with short blocks match a direct synthesis of the
+ * spectra they were encoded from ({@link Layer3Stream#reference()}) to within
+ * rounding, and missing reservoir bytes, invalid side information and a mode
+ * extension outside joint stereo are handled as the format requires.
  */
 public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 	/** Samples per channel in an MPEG-2 or MPEG-2.5 layer III frame. */
@@ -62,9 +63,6 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 
 	/** Frames in the 11.025 kHz mono master. */
 	private static final int MONO_MASTER_FRAMES = 1200;
-
-	/** Samples per channel the reference decoder drops from the start of its decode. */
-	private static final int REFERENCE_DELAY = 529;
 
 	/** Largest difference allowed from a reference decode: two 16-bit steps, for rounding. */
 	private static final double ROUNDING = 2.0 / 32768;
@@ -144,45 +142,37 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 
 	/**
 	 * Short blocks, mid/side switching and the 8 kHz band layout of MPEG-2.5
-	 * decode like an independent decoder: after its decoder delay, every sample
-	 * of the reference decode is matched to within rounding.
+	 * decode to the samples that the test encoder's own filterbank synthesises
+	 * from the encoded spectra, to within rounding. No other decoder is involved
+	 * here; {@link Layer3EncoderTest} checks that filterbank against one.
 	 *
 	 * @throws IOException if a fixture cannot be decoded
 	 */
 	@Test(timeout = 60000)
-	public void shortBlocksMatchReferenceDecoder() throws IOException {
+	public void shortBlocksMatchEncodedSpectra() throws IOException {
 		assertMatchesReference(BURSTS_8K_MP3, BURSTS_8K_REFERENCE, 8000, 1);
 		assertMatchesReference(BURSTS_24K_MP3, BURSTS_24K_REFERENCE, 24000, 2);
 	}
 
 	/**
 	 * A stream cut after its first frame has lost the bytes the next frame's
-	 * main data starts in: that frame decodes as silence rather than garbage or
-	 * a failure, the length still matches the header, and the decoder recovers,
-	 * producing exactly the samples of the whole stream from the third frame on:
-	 * the second frame overlaps the silent one, and the filterbank history the
-	 * third frame starts from still holds that overlap.
+	 * main data starts in: its header still reads, but validating or loading it
+	 * fails, as it does for MPEG-1, instead of giving silence for the lost audio.
 	 *
 	 * @throws IOException if a fixture cannot be written or read
 	 */
 	@Test(timeout = 60000)
-	public void missingReservoirDecodesAsSilence() throws IOException {
+	public void missingReservoirFails() throws IOException {
 		Path dir = Files.createTempDirectory("mpeg2-reservoir");
 		byte[] mp3 = Files.readAllBytes(file(BURSTS_8K_MP3).toPath());
 		Assert.assertEquals((byte) 0xFF, mp3[BURSTS_8K_FRAME_BYTES]);
 
 		File cut = write(dir, "cut.mp3", Arrays.copyOfRange(mp3, BURSTS_8K_FRAME_BYTES, mp3.length));
-		double[] whole = channel(WaveData.load(file(BURSTS_8K_MP3)), 0);
-		double[] samples = channel(WaveData.load(cut), 0);
+		long whole = AudioFileType.readHeader(file(BURSTS_8K_MP3)).getFrameCount();
 
-		Assert.assertEquals(whole.length - FRAME, samples.length);
-		Assert.assertEquals(samples.length, AudioFileType.MP3.validateAs(cut).getFrameCount());
-		Assert.assertEquals(0.0, peak(Arrays.copyOfRange(samples, 0, FRAME)), 0.0);
-		Assert.assertTrue("second frame should be audible", peak(Arrays.copyOfRange(samples, FRAME, 2 * FRAME)) > 0.01);
-
-		for (int i = 3 * FRAME; i < samples.length; i++) {
-			Assert.assertEquals("sample " + i, whole[i + FRAME], samples[i], 0.0);
-		}
+		Assert.assertEquals(whole - FRAME, AudioFileType.readHeader(cut).getFrameCount());
+		assertFails("validation", IOException.class, () -> AudioFileType.MP3.validateAs(cut));
+		assertFails("decode", IOException.class, () -> WaveData.load(cut));
 	}
 
 	/**
@@ -257,8 +247,7 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Asserts that an MP3 decodes like its reference decode, which starts after
-	 * the reference decoder's delay.
+	 * Asserts that an MP3 decodes like its reference decode.
 	 *
 	 * @param name      the MP3 fixture
 	 * @param reference the WAV fixture holding the reference decode
@@ -273,7 +262,7 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 		Assert.assertEquals(name, rate, data.getSampleRate());
 		Assert.assertEquals(name, channels, data.getChannelCount());
 		Assert.assertEquals(name, 0, data.getFrameCount() % FRAME);
-		Assert.assertEquals(name, data.getFrameCount() - REFERENCE_DELAY, expected.getFrameCount());
+		Assert.assertEquals(name, data.getFrameCount(), expected.getFrameCount());
 
 		for (int c = 0; c < channels; c++) {
 			double[] actual = channel(data, c);
@@ -282,7 +271,7 @@ public class Mpeg2Mp3DecodeTest extends TestSuiteBase {
 
 			for (int i = 0; i < wanted.length; i++) {
 				Assert.assertEquals(name + " channel " + c + " sample " + i,
-						wanted[i], actual[i + REFERENCE_DELAY], ROUNDING);
+						wanted[i], actual[i], ROUNDING);
 			}
 		}
 	}

@@ -25,7 +25,11 @@ import java.util.Arrays;
  * state from one granule to the next, so one instance decodes one stream.
  *
  * <p>Ported from the public-domain (CC0) minimp3 decoder by Lieff (its scalar
- * code path), producing 16-bit samples rounded as minimp3 rounds them.</p>
+ * code path), producing 16-bit samples rounded as minimp3 rounds them. Unlike
+ * minimp3, the overlap a granule leaves is kept with the granule's own window
+ * applied: minimp3 applies the window of the next granule to it, which is the
+ * same only where the shapes of the two match. They do not where a mixed block
+ * follows a start block that is not mixed.</p>
  */
 final class Layer3Synthesis {
 	/** Number of spectral values per channel in a granule. */
@@ -46,7 +50,12 @@ final class Layer3Synthesis {
 	private static final float[] TWIDDLE_3 = {
 			0.79335334f, 0.92387953f, 0.99144486f, 0.60876143f, 0.38268343f, 0.13052619f };
 
-	/** Long-block windows: normal (and start), then stop. */
+	/**
+	 * Halves of the long-block windows: that of a normal block, then the steeper
+	 * one next to short blocks, which ends a start block and, reversed, begins a
+	 * stop block. Each has the first 9 values of the falling half, then the last 9
+	 * from the end.
+	 */
 	private static final float[][] MDCT_WINDOW = {
 			{ 0.99904822f, 0.99144486f, 0.97629601f, 0.95371695f, 0.92387953f, 0.88701083f, 0.84339145f,
 					0.79335334f, 0.73727734f, 0.04361938f, 0.13052619f, 0.21643961f, 0.30070580f, 0.38268343f,
@@ -79,8 +88,8 @@ final class Layer3Synthesis {
 			-4, 7, -91, 117, 177, -106, -1428, 1698, 402, 545, -9416, 9916, -7154, 12980, -61289, 66494,
 			-5, 6, -97, 111, 163, -127, -1498, 1634, 185, 288, -9585, 9838, -8540, 11455, -62684, 65290 };
 
-	/** Overlap of the inverse MDCT of each channel, 9 values per subband. */
-	private final float[][] overlap = new float[2][9 * 32];
+	/** Windowed overlap of the inverse MDCT of each channel, 18 values per subband. */
+	private final float[][] overlap = new float[2][GRANULE];
 
 	/** Filterbank history shared by both channels, interleaved. */
 	private final float[] qmfState = new float[15 * 64];
@@ -94,25 +103,22 @@ final class Layer3Synthesis {
 	 * @param spectrum the decoded spectrum of both channels, the second at 576;
 	 *                 overwritten
 	 * @param info     the side information of each channel
-	 * @param header   the frame header
+	 * @param channels the channel count
 	 * @param pcm      receives 576 interleaved 16-bit samples per channel
 	 */
-	void synthesize(float[] spectrum, Layer3GranuleInfo[] info, int header, short[] pcm) {
-		int channels = MpegHeader.channels(header);
-
+	void synthesize(float[] spectrum, Layer3GranuleInfo[] info, int channels, short[] pcm) {
 		for (int ch = 0; ch < channels; ch++) {
 			Layer3GranuleInfo gr = info[ch];
 			int start = ch * GRANULE;
 			int aliasBands = 31;
-			int longBands = (gr.mixedBlock ? 2 : 0) << (MpegHeader.rateIndex(header) == 2 ? 1 : 0);
 
-			if (gr.shortBands != 0) {
-				aliasBands = longBands - 1;
-				reorder(spectrum, start + longBands * 18, gr.sfbWidths, gr.longBands);
+			if (gr.hasShortBands()) {
+				aliasBands = gr.getMixedSubbands() - 1;
+				reorder(spectrum, start + gr.getMixedSubbands() * 18, gr);
 			}
 
 			antialias(spectrum, start, aliasBands);
-			imdct(spectrum, start, overlap[ch], gr.blockType, longBands);
+			imdct(spectrum, start, overlap[ch], gr);
 			changeSign(spectrum, start);
 		}
 
@@ -125,20 +131,21 @@ final class Layer3Synthesis {
 	 *
 	 * @param buf   the spectrum
 	 * @param start the index of the first short-block value
-	 * @param sfb   the band widths
-	 * @param first the index in {@code sfb} of the first short band
+	 * @param gr    the channel's side information
 	 */
-	private void reorder(float[] buf, int start, int[] sfb, int first) {
+	private void reorder(float[] buf, int start, Layer3GranuleInfo gr) {
 		int src = start;
 		int dst = 0;
 
-		for (int b = first; sfb[b] != 0; b += 3, src += 2 * sfb[b - 3]) {
-			int len = sfb[b];
+		for (int b = gr.getFirstShortBand(); gr.getBandWidth(b) != 0; b += 3) {
+			int len = gr.getBandWidth(b);
 			for (int i = 0; i < len; i++, src++) {
 				lins[dst++] = buf[src];
 				lins[dst++] = buf[src + len];
 				lins[dst++] = buf[src + 2 * len];
 			}
+
+			src += 2 * len;
 		}
 
 		System.arraycopy(lins, 0, buf, start, dst);
@@ -163,27 +170,26 @@ final class Layer3Synthesis {
 	}
 
 	/**
-	 * Applies the inverse MDCT to every subband of a channel, long blocks below
-	 * {@code longBands} and above it according to the block type.
+	 * Applies the inverse MDCT to every subband of a channel, as normal long
+	 * blocks in a mixed block's lowest subbands and otherwise according to the
+	 * block type.
 	 *
-	 * @param buf       the spectrum
-	 * @param start     the index of the channel's first value
-	 * @param overlap   the channel's overlap
-	 * @param blockType the granule's block type
-	 * @param longBands the number of long subbands of a mixed block, otherwise 0
+	 * @param buf     the spectrum
+	 * @param start   the index of the channel's first value
+	 * @param overlap the channel's overlap
+	 * @param gr      the channel's side information
 	 */
-	private static void imdct(float[] buf, int start, float[] overlap, int blockType, int longBands) {
-		if (longBands != 0) {
-			imdct36(buf, start, overlap, 0, MDCT_WINDOW[0], longBands);
-		}
+	private static void imdct(float[] buf, int start, float[] overlap, Layer3GranuleInfo gr) {
+		int longBands = gr.getMixedSubbands();
+		int split = 18 * longBands;
+		imdct36(buf, start, overlap, 0, MDCT_WINDOW[0], MDCT_WINDOW[0], longBands);
 
-		int g = start + 18 * longBands;
-		int o = 9 * longBands;
-		if (blockType == Layer3GranuleInfo.SHORT_BLOCK_TYPE) {
-			imdctShort(buf, g, overlap, o, 32 - longBands);
+		if (gr.hasShortBands()) {
+			imdctShort(buf, start + split, overlap, split, 32 - longBands);
 		} else {
-			float[] window = MDCT_WINDOW[blockType == Layer3GranuleInfo.STOP_BLOCK_TYPE ? 1 : 0];
-			imdct36(buf, g, overlap, o, window, 32 - longBands);
+			float[] rise = MDCT_WINDOW[gr.isStopBlock() ? 1 : 0];
+			float[] fall = MDCT_WINDOW[gr.isStartBlock() ? 1 : 0];
+			imdct36(buf, start + split, overlap, split, rise, fall, 32 - longBands);
 		}
 	}
 
@@ -244,14 +250,16 @@ final class Layer3Synthesis {
 	 * @param g       the index of the first subband's first value
 	 * @param overlap the overlap
 	 * @param o       the index in {@code overlap} of the first subband's overlap
-	 * @param window  the window
+	 * @param rise    the window half, reversed, that the block begins with
+	 * @param fall    the window half that the block ends with
 	 * @param bands   the number of subbands
 	 */
-	private static void imdct36(float[] buf, int g, float[] overlap, int o, float[] window, int bands) {
+	private static void imdct36(float[] buf, int g, float[] overlap, int o,
+								float[] rise, float[] fall, int bands) {
 		float[] co = new float[9];
 		float[] si = new float[9];
 
-		for (int j = 0; j < bands; j++, g += 18, o += 9) {
+		for (int j = 0; j < bands; j++, g += 18, o += 18) {
 			co[0] = -buf[g];
 			si[0] = buf[g + 17];
 			for (int i = 0; i < 4; i++) {
@@ -270,11 +278,12 @@ final class Layer3Synthesis {
 			si[7] = -si[7];
 
 			for (int i = 0; i < 9; i++) {
-				float ovl = overlap[o + i];
-				float sum = co[i] * TWIDDLE_9[9 + i] + si[i] * TWIDDLE_9[i];
-				overlap[o + i] = co[i] * TWIDDLE_9[i] - si[i] * TWIDDLE_9[9 + i];
-				buf[g + i] = ovl * window[i] - sum * window[9 + i];
-				buf[g + 17 - i] = ovl * window[9 + i] + sum * window[i];
+				float first = co[i] * TWIDDLE_9[9 + i] + si[i] * TWIDDLE_9[i];
+				float second = co[i] * TWIDDLE_9[i] - si[i] * TWIDDLE_9[9 + i];
+				buf[g + i] = overlap[o + i] - first * rise[9 + i];
+				buf[g + 17 - i] = overlap[o + 17 - i] + first * rise[i];
+				overlap[o + i] = second * fall[i];
+				overlap[o + 17 - i] = second * fall[9 + i];
 			}
 		}
 	}
@@ -296,16 +305,14 @@ final class Layer3Synthesis {
 	}
 
 	/**
-	 * The 12-point inverse MDCT of one short window, with overlap-add.
+	 * The 12-point inverse MDCT of one short window, windowed and added to a block.
 	 *
-	 * @param x       the source values (every third value is the window's)
-	 * @param xo      the index of the window's first value in {@code x}
-	 * @param dst     receives six outputs
-	 * @param d       the index of the first output in {@code dst}
-	 * @param overlap the overlap
-	 * @param o       the index of the three overlap values in {@code overlap}
+	 * @param x   the source values (every third value is the window's)
+	 * @param xo  the index of the window's first value in {@code x}
+	 * @param dst the block, to which twelve outputs are added
+	 * @param d   the index in {@code dst} of the first output
 	 */
-	private static void imdct12(float[] x, int xo, float[] dst, int d, float[] overlap, int o) {
+	private static void imdct12(float[] x, int xo, float[] dst, int d) {
 		float[] co = new float[3];
 		float[] si = new float[3];
 		idct3(-x[xo], x[xo + 6] + x[xo + 3], x[xo + 12] + x[xo + 9], co);
@@ -313,17 +320,18 @@ final class Layer3Synthesis {
 		si[1] = -si[1];
 
 		for (int i = 0; i < 3; i++) {
-			float ovl = overlap[o + i];
-			float sum = co[i] * TWIDDLE_3[3 + i] + si[i] * TWIDDLE_3[i];
-			overlap[o + i] = co[i] * TWIDDLE_3[i] - si[i] * TWIDDLE_3[3 + i];
-			dst[d + i] = ovl * TWIDDLE_3[2 - i] - sum * TWIDDLE_3[5 - i];
-			dst[d + 5 - i] = ovl * TWIDDLE_3[5 - i] + sum * TWIDDLE_3[2 - i];
+			float first = co[i] * TWIDDLE_3[3 + i] + si[i] * TWIDDLE_3[i];
+			float second = co[i] * TWIDDLE_3[i] - si[i] * TWIDDLE_3[3 + i];
+			dst[d + i] -= first * TWIDDLE_3[5 - i];
+			dst[d + 5 - i] += first * TWIDDLE_3[2 - i];
+			dst[d + 6 + i] += second * TWIDDLE_3[2 - i];
+			dst[d + 11 - i] += second * TWIDDLE_3[5 - i];
 		}
 	}
 
 	/**
 	 * The inverse MDCT of short-block subbands: three overlapping 12-point
-	 * transforms per subband.
+	 * transforms per subband, in the middle of the 36 samples a long one covers.
 	 *
 	 * @param buf     the spectrum
 	 * @param g       the index of the first subband's first value
@@ -332,14 +340,16 @@ final class Layer3Synthesis {
 	 * @param bands   the number of subbands
 	 */
 	private static void imdctShort(float[] buf, int g, float[] overlap, int o, int bands) {
-		float[] tmp = new float[18];
+		float[] values = new float[18];
+		float[] block = new float[36];
 
-		for (; bands > 0; bands--, o += 9, g += 18) {
-			System.arraycopy(buf, g, tmp, 0, 18);
-			System.arraycopy(overlap, o, buf, g, 6);
-			imdct12(tmp, 0, buf, g + 6, overlap, o + 6);
-			imdct12(tmp, 1, buf, g + 12, overlap, o + 6);
-			imdct12(tmp, 2, overlap, o, overlap, o + 6);
+		for (; bands > 0; bands--, o += 18, g += 18) {
+			System.arraycopy(buf, g, values, 0, 18);
+			System.arraycopy(overlap, o, block, 0, 18);
+			Arrays.fill(block, 18, 36, 0);
+			for (int w = 0; w < 3; w++) imdct12(values, w, block, 6 + 6 * w);
+			System.arraycopy(block, 0, buf, g, 18);
+			System.arraycopy(block, 18, overlap, o, 18);
 		}
 	}
 
