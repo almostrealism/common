@@ -70,12 +70,6 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** When {@code true}, logs a warning when a block with no backward cell is added. */
 	public static boolean enableWarnings = false;
 
-	/**
-	 * When {@code true} (default), uses composite {@link BranchBlock}-based implementations
-	 * for {@link #accum} and {@link #product}; when {@code false} uses simpler cell-level paths.
-	 */
-	public static boolean enableComposites = true;
-
 	/** The input shape of the first block in the chain (or the block itself if empty). */
 	private final TraversalPolicy inputShape;
 
@@ -442,18 +436,14 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (branch && value.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Create a branch to direct the current output
-			// to the other block
-			if (branch)
-				value = branch(value);
+		// Create a branch to direct the current output
+		// to the other block
+		if (branch)
+			value = branch(value);
 
-			// Creat a Block which combines the residual and
-			// the output of the other block
-			add(accum(value.getOutputShape(), value, requirements));
-		} else {
-			add(accum(getOutputShape(), value.getForward(), requirements));
-		}
+		// Create a Block which combines the residual and
+		// the output of the other block
+		add(accum(value.getOutputShape(), value, requirements));
 	}
 
 	/**
@@ -496,19 +486,15 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (b.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Branch b off the current output so it receives the same input as a
-			b = branch(b);
+		// Branch b off the current output so it receives the same input as a
+		b = branch(b);
 
-			// Build a sub-block: apply a, then element-wise add b's output
-			SequentialBlock sum = new SequentialBlock(getOutputShape());
-			sum.add(a);
-			sum.add(accum(a.getOutputShape(), b, requirements));
+		// Build a sub-block: apply a, then element-wise add b's output
+		SequentialBlock sum = new SequentialBlock(getOutputShape());
+		sum.add(a);
+		sum.add(accum(a.getOutputShape(), b, requirements));
 
-			add(sum);
-		} else {
-			add(accum(getOutputShape(), b.getForward(), requirements));
-		}
+		add(sum);
 	}
 
 	/**
@@ -580,22 +566,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (b.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Create a branch to direct the current output
-			// to Block 'b' along with the next block
-			b = branch(b);
+		// Create a branch to direct the current output
+		// to Block 'b' along with the next block
+		b = branch(b);
 
-			// Create a block to apply Block 'a' and then
-			// multiply its output with the output of Block 'b'
-			SequentialBlock product = new SequentialBlock(getOutputShape());
-			product.add(a);
-			product.add(product(a.getOutputShape(), b, requirements));
+		// Create a block to apply Block 'a' and then
+		// multiply its output with the output of Block 'b'
+		SequentialBlock product = new SequentialBlock(getOutputShape());
+		product.add(a);
+		product.add(product(a.getOutputShape(), b, requirements));
 
-			// Make the product Block the next block
-			add(product);
-		} else {
-			add(product(a.getInputShape(), a.getOutputShape(), a.getForward(), b.getForward(), requirements));
-		}
+		// Make the product Block the next block
+		add(product);
 	}
 
 	/** {@inheritDoc} */

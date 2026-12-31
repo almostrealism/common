@@ -99,6 +99,26 @@ public class PreparedArgumentsTest {
 	}
 
 	/**
+	 * A snapshot whose constant has been released, as by the exit of a heap stage, is not reused
+	 * for the invocation it was prepared for, and does not offer the constant to the snapshot
+	 * prepared in its place. What it resolved the slot with is still carried over.
+	 */
+	@Test(timeout = 30000)
+	public void releasedConstantIsNotReused() {
+		try (Bytes output = new Bytes(4); Bytes positional = new Bytes(4)) {
+			Bytes constant = new Bytes(4);
+			PreparedArguments prepared = snapshot(output, positional, constant);
+			Assert.assertTrue(prepared.matches(output, new Object[] { positional }));
+
+			constant.destroy();
+
+			Assert.assertFalse(prepared.matches(output, new Object[] { positional }));
+			Assert.assertNull(prepared.getConstant(2));
+			Assert.assertSame(EVALUABLE, prepared.getEvaluable(2));
+		}
+	}
+
+	/**
 	 * Destroying a snapshot releases its constants, and leaves the output and the positional
 	 * argument the caller supplied alive. Destroying it again has no further effect.
 	 */

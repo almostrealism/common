@@ -500,7 +500,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * the output or the arguments of an invocation, so a snapshot rebuilt because they changed
 	 * carries both over from the previous snapshot rather than compiling and evaluating them
 	 * again. An operation evaluated into a different destination on every invocation would
-	 * otherwise allocate a new copy of each constant argument every time.</p>
+	 * otherwise allocate a new copy of each constant argument every time. A constant released since
+	 * it was evaluated is the exception: it is evaluated again, whether or not the output and the
+	 * arguments changed.</p>
 	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time

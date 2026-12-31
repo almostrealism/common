@@ -163,15 +163,6 @@ import java.util.function.Supplier;
 public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLayerFeatures,
 		ResidualConvolutionFeatures, CouplingFlowFeatures, SinusoidalEncodingFeatures {
 
-	/**
-	 * When {@code false} (default), composite operations (e.g., accumulation, product) are always
-	 * used. When {@code true}, simpler non-composite paths may be taken when available.
-	 */
-	boolean allowNonComposites = false;
-
-	/** When {@code true} (default), weighted-sum accumulation blocks are generated for residual paths. */
-	boolean enableWeightedSum = true;
-
 	/** Child console used for layer-level diagnostic output. */
 	Console console = CollectionFeatures.console.child();
 

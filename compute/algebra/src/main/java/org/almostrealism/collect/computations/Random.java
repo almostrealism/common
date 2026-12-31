@@ -50,7 +50,9 @@ import java.util.stream.IntStream;
  * <p>The cache holds device memory once the generator has been evaluated. Destroying the
  * generator, or a computation built over it (a computation destroys its inputs), releases that
  * memory, including the collection an earlier {@code evaluate()} returned. A refresh does not
- * release it, because a caller may still be reading the previous series.</p>
+ * release it, because a caller may still be reading the previous series. The released series is
+ * not kept anywhere else, so evaluating the generator again draws a fresh one, as after a refresh:
+ * a generator read by several computations must outlive all of them.</p>
  *
  * <p><strong>Distribution Types:</strong></p>
  * <ul>

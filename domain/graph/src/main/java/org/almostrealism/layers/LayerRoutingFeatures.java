@@ -70,33 +70,6 @@ import java.util.function.Supplier;
 public interface LayerRoutingFeatures extends LayerFeatures {
 
 	/**
-	 * Creates an accumulation layer that adds the output of the given cell to the layer's input.
-	 *
-	 * @deprecated Does not support backpropagation. Use {@link #accum(TraversalPolicy, CellularPropagation, ComputeRequirement...)} instead.
-	 * @param shape        the input and output shape
-	 * @param value        the cell whose output is accumulated with the input
-	 * @param requirements optional compute requirements
-	 * @return the constructed accumulation {@link CellularLayer}
-	 */
-	@Deprecated
-	default CellularLayer accum(TraversalPolicy shape, Cell<PackedCollection> value, ComputeRequirement... requirements) {
-		if (!allowNonComposites) {
-			throw new UnsupportedOperationException("accum will not support backpropagation");
-		}
-
-		warn("accum will not support backpropagation");
-		return layer("accum", shape, shape, Cell.of((input, next) -> {
-			Cell.CaptureReceptor<PackedCollection> r = new Cell.CaptureReceptor<>();
-			value.setReceptor(r);
-
-			OperationList ops = new OperationList();
-			ops.add(value.push(input));
-			if (next != null) ops.add(next.push(add(traverseEach(input), traverseEach(r.getReceipt()))));
-			return ops;
-		}), null, requirements);
-	}
-
-	/**
 	 * Creates an accumulation layer that element-wise adds the output of an auxiliary
 	 * propagation path to the main input.
 	 *
@@ -168,38 +141,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		return layer("product", shape, shape,
 				input -> multiply(traverseEach(input), traverseEach(value)),
 				requirements);
-	}
-
-	/**
-	 * Creates a product layer that computes the element-wise product of the outputs of two cells.
-	 *
-	 * @deprecated Does not support backpropagation.
-	 * @param inputShape   the input shape fed to both cells
-	 * @param outputShape  the shape of the resulting product
-	 * @param a            the first cell
-	 * @param b            the second cell
-	 * @param requirements optional compute requirements
-	 * @return the constructed product {@link CellularLayer}
-	 */
-	@Deprecated
-	default CellularLayer product(TraversalPolicy inputShape, TraversalPolicy outputShape,
-								  Cell<PackedCollection> a, Cell<PackedCollection> b,
-								  ComputeRequirement... requirements) {
-		warn("product will not support backpropagation");
-		return layer("product", inputShape, outputShape, Cell.of((input, next) -> {
-			Cell.CaptureReceptor<PackedCollection> ar = new Cell.CaptureReceptor<>();
-			a.setReceptor(ar);
-
-			Cell.CaptureReceptor<PackedCollection> br = new Cell.CaptureReceptor<>();
-			b.setReceptor(br);
-
-			OperationList ops = new OperationList();
-			ops.add(a.push(input));
-			ops.add(b.push(input));
-			if (next != null)
-				ops.add(next.push(multiply(traverseEach(ar.getReceipt()), traverseEach(br.getReceipt()))));
-			return ops;
-		}), null, requirements);
 	}
 
 	/**
@@ -675,25 +616,21 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		int batchSize = v.getOutputShape().length(0);
 
-		if (enableWeightedSum) {
-			return null;
-		} else {
-			return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
-					(a, b) -> {
-						CollectionProducer pa = c(a)
-								.traverse(4)
-								.repeat(dimHead);
-						CollectionProducer pb = c(b)
-								.traverse(2)
-								.enumerate(3, 1)
-								.traverse(2)
-								.repeat(size);
-						return multiply(pa, pb)
-								.reshape(batchSize, heads, size, size, dimHead)
-								.traverse(3)
-								.enumerate(4, 1)
-								.sum(4);
-					});
-		}
+		return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
+				(a, b) -> {
+					CollectionProducer pa = c(a)
+							.traverse(4)
+							.repeat(dimHead);
+					CollectionProducer pb = c(b)
+							.traverse(2)
+							.enumerate(3, 1)
+							.traverse(2)
+							.repeat(size);
+					return multiply(pa, pb)
+							.reshape(batchSize, heads, size, size, dimHead)
+							.traverse(3)
+							.enumerate(4, 1)
+							.sum(4);
+				});
 	}
 }

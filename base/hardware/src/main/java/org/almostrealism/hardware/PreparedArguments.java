@@ -23,6 +23,7 @@ import io.almostrealism.relation.Evaluable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /**
  * Immutable snapshot of the argument state a {@link ProcessDetailsFactory} prepared for one
@@ -94,7 +95,10 @@ public class PreparedArguments implements Destroyable {
 
 	/**
 	 * Returns true if this snapshot was prepared for exactly the given output
-	 * and argument identities.
+	 * and argument identities, and every constant it evaluated can still be read. A
+	 * snapshot whose constant was released since, as by the exit of the
+	 * {@link org.almostrealism.hardware.mem.Heap} stage it was evaluated in, has to be
+	 * prepared again.
 	 *
 	 * @param output Output {@link MemoryBank} for the invocation being prepared
 	 * @param args Positional arguments for the invocation being prepared
@@ -102,7 +106,9 @@ public class PreparedArguments implements Destroyable {
 	 */
 	boolean matches(MemoryBank output, Object args[]) {
 		return output == this.output &&
-				Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
+				Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1) &&
+				IntStream.range(0, kernelArgs.length)
+						.allMatch(i -> evaluatedConstant(i) == null || getConstant(i) != null);
 	}
 
 	/**
@@ -123,15 +129,27 @@ public class PreparedArguments implements Destroyable {
 	 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
 	 * it on every invocation whose output changes.
 	 *
-	 * <p>Known limitation: a constant destroyed since it was evaluated (for example by the exit
-	 * of a {@link org.almostrealism.hardware.mem.Heap} stage) is carried over rather than
-	 * evaluated again.</p>
+	 * <p>A constant evaluated while a {@link org.almostrealism.hardware.mem.Heap} stage is active
+	 * is released when that stage exits. It can no longer be read, so it is not reported, and the
+	 * snapshot being prepared evaluates it again.</p>
 	 *
 	 * @param index the argument slot
 	 * @return the constant value, or null if this snapshot resolved the slot without
-	 *         evaluating its evaluable
+	 *         evaluating its evaluable, or the value has been released since
 	 */
 	MemoryData getConstant(int index) {
+		MemoryData constant = evaluatedConstant(index);
+		return constant == null || !constant.isAvailable() ? null : constant;
+	}
+
+	/**
+	 * Returns the value this snapshot evaluated for a constant argument slot, whether or not it
+	 * has been released since.
+	 *
+	 * @param index the argument slot
+	 * @return the value, or null if this snapshot resolved the slot without evaluating its evaluable
+	 */
+	private MemoryData evaluatedConstant(int index) {
 		return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
 	}
 
@@ -145,7 +163,7 @@ public class PreparedArguments implements Destroyable {
 		List<Runnable> releases = new ArrayList<>();
 
 		for (int i = 0; i < kernelArgs.length; i++) {
-			MemoryData constant = getConstant(i);
+			MemoryData constant = evaluatedConstant(i);
 			if (constant != null) releases.add(constant::destroy);
 		}
 
