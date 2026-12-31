@@ -26,7 +26,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * {@link HardwareMemoryProvider#getPeakAllocatedMemory()} is the high-water mark of a
@@ -35,57 +34,56 @@ import java.util.concurrent.atomic.AtomicLong;
  * is allocated at the time.
  *
  * <p>Like {@link HardwareMemoryProviderAllocationLoggingTest}, this needs no real hardware and
- * does not extend {@code TestSuiteBase}. The provider reserves bytes through
- * {@link HardwareMemoryProvider#allocateReserved}, the path the accelerator providers use, with a
- * backend call that allocates nothing, and frees them by returning the bytes to its counter as
- * a release does.</p>
+ * does not extend {@code TestSuiteBase}. The provider allocates and releases blocks with no
+ * memory behind them through {@link HardwareMemoryProvider#allocate(int)} and
+ * {@link HardwareMemoryProvider#deallocate(int, RAM)}, the path every provider uses.</p>
  */
 public class HardwareMemoryProviderPeakTest {
 
 	/** The ceiling of the test provider, far above anything the tests allocate. */
 	private static final long MAX = 1L << 40;
 
-	/** A provider that only counts the bytes it is asked to allocate and free. */
-	private static class CountingProvider extends HardwareMemoryProvider<RAM> {
-		/** The bytes currently allocated. */
-		private final AtomicLong used = new AtomicLong();
+	/** A provider that allocates and releases by a number of bytes rather than by block. */
+	private static class CountingProvider extends SimulatedMemoryProvider {
+		/** The blocks currently allocated. */
+		private final List<RAM> held = new ArrayList<>();
+
+		/** Creates a provider with a ceiling of {@link #MAX}. */
+		CountingProvider() {
+			super(MAX);
+		}
 
 		/**
-		 * Allocates {@code bytes}, as a backend allocation would after its reservation.
+		 * Allocates one block of {@code bytes}.
 		 *
 		 * @param bytes the bytes to allocate
 		 */
 		void allocateBytes(long bytes) {
-			allocateReserved(used, MAX, bytes, () -> Boolean.TRUE);
+			RAM block = allocate((int) bytes);
+
+			synchronized (held) {
+				held.add(block);
+			}
 		}
 
 		/**
-		 * Frees {@code bytes}, as a release does.
+		 * Releases one held block of {@code bytes}, or every held block when none is that size
+		 * and together they are.
 		 *
 		 * @param bytes the bytes to free
 		 */
 		void freeBytes(long bytes) {
-			used.addAndGet(-bytes);
+			List<RAM> released;
+
+			synchronized (held) {
+				released = held.stream().filter(block -> block.getSize() == bytes).findFirst()
+						.map(List::of).orElseGet(() -> List.copyOf(held));
+				Assert.assertEquals(bytes, released.stream().mapToLong(RAM::getSize).sum());
+				released.forEach(block -> held.removeIf(other -> other == block));
+			}
+
+			released.forEach(block -> deallocate((int) block.getSize(), block));
 		}
-
-		@Override
-		public long getAllocatedMemory() { return used.get(); }
-
-		@Override
-		protected void deallocate(NativeRef<RAM> ref) {
-			throw new UnsupportedOperationException("No allocation is ever registered by these tests");
-		}
-
-		@Override
-		public void getMem(RAM mem, int sOffset, double[] out, int oOffset, int length) {
-			throw new UnsupportedOperationException("No allocation is ever registered by these tests");
-		}
-
-		@Override
-		public int getNumberSize() { return 1; }
-
-		@Override
-		public String getName() { return "peak-test-provider"; }
 	}
 
 	/**

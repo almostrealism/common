@@ -309,6 +309,27 @@ public class WideSumLoopTest extends TestSuiteBase implements CompilationMeasure
 	}
 
 	/**
+	 * Positions that add or multiply two index operands of the same depth and size, one of which
+	 * advances from term to term, repeat: the canonical order of the operands does not depend on
+	 * the constant that advances, so every term lists them the same way.
+	 */
+	@Test(timeout = 60000)
+	public void twoOperandPositionsRepeat() {
+		DefaultIndex row = new DefaultIndex("j", 100);
+		List<IntFunction<Expression<?>>> positions = List.of(
+				i -> position.add(i).multiply(3).add(row.imod(7).multiply(5)),
+				i -> position.add(i).imod(700).add(row.add(3).imod(300)),
+				i -> position.add(i).multiply(row.add(3)));
+
+		for (IntFunction<Expression<?>> at : positions) {
+			List<Expression<?>> terms = terms(500, i -> array.reference(at.apply(i)));
+			RepeatingTerms repeating = RepeatingTerms.of(terms, MAX_OTHER).orElseThrow();
+			assertTrue(repeating.getCount() > 10);
+			assertReproduces(terms, repeating);
+		}
+	}
+
+	/**
 	 * Fewer than three occurrences of a group are not a repetition, however many terms may be left
 	 * out of it. Fifty terms hold at most two occurrences of any group a period of at most 16 is
 	 * extended to (the smallest such group has 22 terms), and no longer period fits three times.

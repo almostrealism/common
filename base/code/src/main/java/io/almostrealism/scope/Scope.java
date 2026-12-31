@@ -753,6 +753,14 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *   <li>Cache the resulting arguments list for future calls</li>
 	 * </ol>
 	 *
+	 * <p>The dependencies of child scopes are included in those of their parent, so the conversion
+	 * is depth first: the scope where a dependency originated converts it, which preserves the
+	 * order in which the requirements must execute. Converting everything at the top level would
+	 * preserve that order only when the dependency list happened to be in it.</p>
+	 *
+	 * <p>Only a variable with a {@link Variable#getGeneratingComputation() generating computation}
+	 * is converted; any other dependency, such as an argument reference, stays an argument.</p>
+	 *
 	 * <p>A scope that is not a {@link #isSequence() sequence} cannot run a call ahead of its
 	 * content, so it leaves such a dependency as an argument: the parent scope, which runs before
 	 * it, converts it in turn, and at the top of the tree the computation remains a kernel of its
@@ -1173,6 +1181,19 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		return getStatements().stream().anyMatch(Statement::isAtomicUpdate)
 				|| getChildren().stream().anyMatch(Scope::containsAtomicUpdate)
 				|| getRequiredScopes().stream().anyMatch(Scope::containsAtomicUpdate);
+	}
+
+	/**
+	 * Returns whether a {@link Expression#containsNonFiniteLiteral() non-finite literal} is in
+	 * this scope's program (its statements, children and required scopes): whether the code
+	 * generated from it must be compiled without assuming finite math.
+	 *
+	 * @return {@code true} if an expression anywhere in this scope's program is non-finite
+	 */
+	public boolean containsNonFiniteLiteral() {
+		return getStatements().stream().anyMatch(Statement::containsNonFiniteLiteral)
+				|| getChildren().stream().anyMatch(Scope::containsNonFiniteLiteral)
+				|| getRequiredScopes().stream().anyMatch(Scope::containsNonFiniteLiteral);
 	}
 
 	/**
