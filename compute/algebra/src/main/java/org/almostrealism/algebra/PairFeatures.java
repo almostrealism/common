@@ -105,6 +105,25 @@ public interface PairFeatures extends CollectionFeatures {
 	}
 
 	/**
+	 * Returns the coordinates of every pixel of a viewport, computed on the device. Pair
+	 * {@code j * width + i}, for column {@code i} and row {@code j} of the viewport, holds
+	 * {@code (x + i, height - 1 - j - y)}: the rows are flipped, so that the first row of the
+	 * result is the bottom row of the viewport.
+	 *
+	 * @param x      the left offset of the viewport
+	 * @param y      the top offset of the viewport
+	 * @param width  the number of columns
+	 * @param height the number of rows
+	 * @return the {@code (width * height, 2)} pixel coordinates
+	 */
+	default CollectionProducer pixelCoordinates(int x, int y, int width, int height) {
+		TraversalPolicy grid = shape(height, width, 2);
+		CollectionProducer column = gridIndex(grid, 1).add(c((double) x));
+		CollectionProducer row = c((double) (height - 1 - y)).subtract(gridIndex(grid, 0));
+		return greaterThan(gridIndex(grid, 2), c(0.5), row, column).reshape(shape(width * height, 2));
+	}
+
+	/**
 	 * Short form of {@link #value(Pair)}.
 	 *
 	 * @param value  the pair value

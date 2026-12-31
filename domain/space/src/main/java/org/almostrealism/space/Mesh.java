@@ -16,6 +16,7 @@
 
 package org.almostrealism.space;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Graph;
 import io.almostrealism.relation.Producer;
@@ -189,8 +190,11 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
   /** Cache of preconstructed {@link Triangle} objects indexed by triangle number. */
   private Triangle[] tcache;
 
-  /** Flags indicating which triangles should be skipped during intersection tests. */
-  private boolean[] ignore;
+  /**
+   * One flag per triangle, 1 for a triangle to skip during intersection tests and 0 otherwise,
+   * or {@code null} until {@link #downsample(double, double)} first flags any.
+   */
+  private PackedCollection ignore;
 
   /** When true, vertex normals are averaged across shared vertices for smooth shading. */
   private boolean smooth;
@@ -367,10 +371,8 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * should be skipped during intersection tests (e.g., for downsampling or back-face culling).
 	 */
 	public void clearIgnoreCache() {
-		if (this.vertexData == null)
-			this.ignore = new boolean[this.triangles.size()];
-		else
-			this.ignore = new boolean[this.vertexData.getTriangleCount()];
+		if (this.ignore != null) this.ignore.destroy();
+		this.ignore = null;
 	}
 
 	/**
@@ -753,20 +755,20 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 * @return  The number of ignored triangles.
 	 */
 	public int downsample(double l, double p) {
-		if (this.ignore.length == 0) return 0;
+		int count = this.vertexData == null ? this.triangles.size() : this.vertexData.getTriangleCount();
+		if (count == 0) return 0;
+		if (this.ignore == null) this.ignore = new PackedCollection(count);
 
-		double[] perimeters = perimeter(cp(getMeshPointData())).evaluate().toArray();
+		TraversalPolicy flags = shape(count).traverseEach();
+		CollectionProducer small = lessThan(perimeter(cp(getMeshPointData())).reshape(flags),
+				c(l), c(1.0), c(0.0));
+		CollectionProducer drawn = lessThan(rand(flags), c(p), c(1.0), c(0.0));
 
-		int total = 0;
-
-		for (int i = 0; i < perimeters.length; i++) {
-			if (perimeters[i] < l && Math.random() < p) {
-				this.ignore[i] = true;
-				total++;
-			}
+		try (PackedCollection eliminated = small.multiply(drawn).evaluate()) {
+			greaterThan(cp(this.ignore).add(cp(eliminated)), c(0.0), c(1.0), c(0.0))
+					.into(this.ignore).evaluate();
+			return (int) Math.round(cp(eliminated).reshape(shape(count)).sum().evaluate().toDouble(0));
 		}
-
-		return total;
 	}
 	
 	/**

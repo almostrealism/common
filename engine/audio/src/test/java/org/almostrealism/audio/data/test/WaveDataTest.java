@@ -883,4 +883,29 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		scaled.destroy();
 		source.destroy();
 	}
+
+	/**
+	 * Tests that the factor given to {@link WaveData#sample(int, java.util.function.Supplier)}
+	 * is applied with the audio's own sample rate and frame positions as the sampling context,
+	 * so a factor that reads {@link WaveData#time()} sees the time of each frame at that rate,
+	 * not at the default output rate.
+	 */
+	@Test(timeout = 30000)
+	public void sampleFactorSeesTimeOfEachFrameAtTheAudioSampleRate() {
+		int frames = 64;
+		int sampleRate = 8000;
+		Assert.assertNotEquals(OutputLine.sampleRate, sampleRate);
+
+		WaveData source = new WaveData(integers(0, frames).reshape(1, frames).evaluate(), sampleRate);
+		PackedCollection timed = source.sample(0, () -> in -> add(in, source.time())).evaluate();
+		Assert.assertEquals(frames, timed.getShape().getTotalSize());
+
+		double[] values = timed.toArray();
+		for (int i = 0; i < frames; i++) {
+			Assert.assertEquals("frame " + i, i + (double) i / sampleRate, values[i], 1e-4);
+		}
+
+		timed.destroy();
+		source.destroy();
+	}
 }

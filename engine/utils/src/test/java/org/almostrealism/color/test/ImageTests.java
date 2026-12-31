@@ -180,6 +180,30 @@ public class ImageTests extends TestSuiteBase implements RGBFeatures, Compilatio
 	}
 
 	/**
+	 * Tests that the pixel coordinates a {@link RealizableImage} evaluates its source over hold,
+	 * for column {@code i} and row {@code j} of a viewport offset by {@code (x, y)}, the pair
+	 * {@code (x + i, height - 1 - j - y)} at position {@code j * width + i}.
+	 */
+	@Test(timeout = 60000)
+	public void pixelCoordinatesFlipTheRows() {
+		int x = 2;
+		int y = 1;
+		int width = 5;
+		int height = 3;
+
+		PackedCollection coordinates = pixelCoordinates(x, y, width, height).evaluate();
+		Assert.assertEquals(width * height * 2, coordinates.getMemLength());
+
+		for (int j = 0; j < height; j++) {
+			for (int i = 0; i < width; i++) {
+				int p = j * width + i;
+				Assert.assertEquals("column of pixel " + p, x + i, coordinates.toDouble(2 * p), 1e-9);
+				Assert.assertEquals("row of pixel " + p, height - 1 - j - y, coordinates.toDouble(2 * p + 1), 1e-9);
+			}
+		}
+	}
+
+	/**
 	 * Builds an image of the given dimensions whose components count up from zero and are divided
 	 * by their own maximum, so that the values span zero to one and every pixel reads the peak.
 	 *
