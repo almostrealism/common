@@ -222,6 +222,17 @@ public class Cases<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The {@link #getConditions() branch conditions} are part of the program as well.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return super.containsNonFiniteLiteral()
+				|| getConditions().stream().anyMatch(Expression::containsNonFiniteLiteral);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Always {@code false}: the children of this scope are its branches, of which at most one
 	 * runs.</p>
 	 */

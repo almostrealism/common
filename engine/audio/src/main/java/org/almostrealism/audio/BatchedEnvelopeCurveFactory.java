@@ -59,8 +59,15 @@ public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 	 * @param n            notes per batch
 	 * @param targetLength target samples per note
 	 * @param sampleRate   audio sample rate in Hz
+	 * @throws IllegalArgumentException if the batch size, the target length or the sample rate is
+	 *         not positive, since the curves divide by the sample rate and index by the lengths
 	 */
 	public BatchedEnvelopeCurveFactory(int n, int targetLength, int sampleRate) {
+		if (n <= 0 || targetLength <= 0 || sampleRate <= 0) {
+			throw new IllegalArgumentException("Batch size, target length and sample rate must be positive, were "
+					+ n + ", " + targetLength + ", " + sampleRate);
+		}
+
 		this.n = n;
 		this.targetLength = targetLength;
 		this.sampleRate = sampleRate;
