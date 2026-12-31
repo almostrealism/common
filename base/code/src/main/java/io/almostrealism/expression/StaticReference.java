@@ -21,6 +21,8 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.scope.ReadPositions;
 import io.almostrealism.scope.Variable;
 
+import io.almostrealism.uml.Named;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -35,7 +37,7 @@ import java.util.Set;
  *
  * @param <T> the type of the referenced value
  */
-public class StaticReference<T> extends Expression<T> {
+public class StaticReference<T> extends Expression<T> implements Named {
 	/** The raw code string emitted for this reference. */
 	private String expression;
 
@@ -72,6 +74,7 @@ public class StaticReference<T> extends Expression<T> {
 		init();
 	}
 
+	@Override
 	public String getName() { return expression; }
 
 	protected Variable getReferent() { return referent; }
@@ -189,6 +192,21 @@ public class StaticReference<T> extends Expression<T> {
 		}
 
 		return Objects.equals(((StaticReference) expression).expression, this.expression);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>References to different names, such as two indices, are different shapes, so the order
+	 * of {@code (k + c) * 3} against {@code (j + 5) * 3} does not depend on {@code c}. The name
+	 * cannot be part of the {@link #nodeHash() node hash}, which runs before a subclass has
+	 * assigned it, but it is in place whenever the shape is compared. Only the
+	 * {@link #nameShapeHash() shape of the name} is used, so the
+	 * numbers the code generator puts into names do not decide the order.</p>
+	 */
+	@Override
+	protected int shapeHash() {
+		return 31 * nodeHash() + nameShapeHash();
 	}
 
 	@Override

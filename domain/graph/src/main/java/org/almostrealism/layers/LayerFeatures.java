@@ -696,10 +696,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
-		CollectionProducer index = integers(0, inputSize * n);
-		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
+		TraversalPolicy copies = shape(inputSize / size, n, size);
+		CollectionProducer source = gridIndex(copies, 0).multiply(size).add(gridIndex(copies, 2));
 		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+				source.reshape(shape(inputSize * n)), requirements);
 	}
 
 	/**
@@ -1094,12 +1094,12 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		int half = channels / 2;
 		int width = 2 * half;
 		int count = shape(positions).getTotalSize();
-		CollectionProducer channel = integers(0, count * width).mod((double) width);
-		CollectionProducer frequency = sinusoidalFrequencies(channel.mod((double) half), channels,
-				frequencyShift, maxPeriod);
+		TraversalPolicy halves = shape(count, 2, half);
+		CollectionProducer frequency = sinusoidalFrequencies(
+				gridIndex(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
 		CollectionProducer position = broadcast(shape(count, 1, width), 1,
 				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
-		CollectionProducer secondHalf = floor(channel.divide(c((double) half)));
+		CollectionProducer secondHalf = gridIndex(halves, 1).reshape(shape(count * width));
 		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
 		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))
 				.add(quarterTurns.multiply(c(Math.PI / 2)))).reshape(shape(count, width));

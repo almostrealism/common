@@ -17,10 +17,7 @@
 package io.almostrealism.scope;
 
 import io.almostrealism.code.Computation;
-import io.almostrealism.code.ProducerArgumentReference;
 import io.almostrealism.kernel.KernelStructureContext;
-import io.almostrealism.relation.Delegated;
-import io.almostrealism.relation.DynamicProducer;
 import io.almostrealism.scope.Argument.Expectation;
 
 import java.util.ArrayList;
@@ -155,15 +152,9 @@ class ScopeArguments {
 	 *
 	 * <p>Each dependency is then considered in turn:</p>
 	 * <ul>
-	 *   <li>Argument references may be Computations, but they cannot
-	 *       be converted to required scopes because they refer directly
-	 *       to data passed into evaluation of the compiled Scope.</li>
-	 *   <li>If the argument variable is produced by a computation, or is
-	 *       produced by something that delegates to a computation, it
-	 *       should be converted to a required scope.
-	 *       DynamicProducers are excluded, however, because it is not
-	 *       generally possible to generate a Scope from a producer
-	 *       that is powered by a Function, as most are.</li>
+	 *   <li>Only a variable with a {@link Variable#getGeneratingComputation()
+	 *       generating computation} is converted; any other dependency, such as
+	 *       an argument reference, stays an argument.</li>
 	 *   <li>If the computation has already been converted,
 	 *       skip over it.</li>
 	 *   <li>If the variable in fact refers to this Scope, it should not be
@@ -203,26 +194,7 @@ class ScopeArguments {
 		scope.getDependencies()
 				.stream()
 				.map(arg -> {
-					Variable<?, ?> var = arg.getVariable();
-
-					if (var.getProducer() instanceof ProducerArgumentReference) {
-						return Collections.singletonList(arg);
-					}
-
-					Computation computation = null;
-
-					if (var.getProducer() instanceof Computation &&
-							!(var.getProducer() instanceof DynamicProducer)) {
-						computation = (Computation) var.getProducer();
-					} else if (var.getProducer() instanceof Delegated) {
-						Delegated delegated = (Delegated) var.getProducer();
-						if (delegated.getDelegate() instanceof Computation &&
-								!(delegated.getDelegate() instanceof DynamicProducer) &&
-								!(delegated.getDelegate() instanceof ProducerArgumentReference)) {
-							computation = (Computation) delegated.getDelegate();
-						}
-					}
-
+					Computation<?> computation = arg.getVariable().getGeneratingComputation();
 					if (computation == null) {
 						return Collections.singletonList(arg);
 					}
