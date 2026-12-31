@@ -32,7 +32,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Tests the device-memory high-water mark that every accounting memory provider keeps
@@ -91,15 +90,14 @@ public class PeakAllocatedMemoryTest extends TestSuiteBase implements Allocation
 	}
 
 	/**
-	 * Concurrent reservations, all held at the same moment, raise the mark to exactly their
-	 * total, however the compare-and-set loops of the reservations and of the mark interleave.
+	 * Concurrent allocations, all held at the same moment, raise the mark to exactly their
+	 * total, however the reservations made for them and the updates of the mark interleave.
 	 */
 	@Test(timeout = 60000)
 	public void concurrentReservationsAreAllCounted() throws Exception {
 		int threads = 8;
 		int blocksPerThread = 50;
-		ReservingProvider provider = new ReservingProvider();
-		AtomicLong used = new AtomicLong();
+		NativeMemoryProvider provider = new NativeMemoryProvider(Precision.FP32, CEILING, false, null, true);
 		CyclicBarrier held = new CyclicBarrier(threads);
 		ExecutorService executor = Executors.newFixedThreadPool(threads);
 
@@ -107,19 +105,22 @@ public class PeakAllocatedMemoryTest extends TestSuiteBase implements Allocation
 			List<Future<?>> tasks = new ArrayList<>();
 			for (int t = 0; t < threads; t++) {
 				tasks.add(executor.submit(() -> {
+					List<RAM> blocks = new ArrayList<>();
 					for (int i = 0; i < blocksPerThread; i++) {
-						assertTrue(provider.reserveBlock(used));
+						RAM block = provider.allocate(BLOCK_ELEMENTS);
+						assertTrue(block != null);
+						blocks.add(block);
 					}
 
 					held.await(30, TimeUnit.SECONDS);
-					used.addAndGet(-blocksPerThread * BLOCK_BYTES);
+					for (RAM block : blocks) provider.deallocate(BLOCK_ELEMENTS, block);
 					return null;
 				}));
 			}
 
 			for (Future<?> task : tasks) task.get(30, TimeUnit.SECONDS);
 
-			assertEquals(0, used.get());
+			assertEquals(0, provider.getAllocatedMemory());
 			assertEquals((long) threads * blocksPerThread * BLOCK_BYTES, provider.getPeakAllocatedMemory());
 
 			provider.resetPeakAllocatedMemory();
@@ -194,24 +195,6 @@ public class PeakAllocatedMemoryTest extends TestSuiteBase implements Allocation
 					current + thirdBytes, peakAllocatedMemory());
 		} finally {
 			fourth.destroy();
-		}
-	}
-
-	/** A provider that exposes {@link #reserve} so that reservations can race each other. */
-	private static class ReservingProvider extends NativeMemoryProvider {
-		/** Creates a direct-buffer provider with the test ceiling. */
-		ReservingProvider() {
-			super(Precision.FP32, CEILING, false, null, true);
-		}
-
-		/**
-		 * Reserves one block against {@code used}.
-		 *
-		 * @param used the usage counter
-		 * @return whether the block was reserved
-		 */
-		boolean reserveBlock(AtomicLong used) {
-			return reserve(used, CEILING, BLOCK_BYTES);
 		}
 	}
 }
