@@ -267,4 +267,30 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 			// pow takes exactly two operands
 		}
 	}
+
+	/**
+	 * {@link io.almostrealism.expression.ExpressionProperties#powerOfTwoExponent()} gives
+	 * {@code m} exactly when the constant is the normal double {@code 2^m}, including
+	 * {@code 1 == 2^0}, fractions and the extremes of the normal range, and is empty for
+	 * any other value, a non-finite or subnormal constant, or a value that is not constant.
+	 */
+	@Test(timeout = 30000)
+	public void powerOfTwoExponentRecognizesExactNormalPowers() {
+		Assert.assertEquals(1, e(2.0).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(2, e(4.0).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(0, e(1.0).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(-1, e(0.5).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(1023, e(Math.scalb(1.0, 1023)).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(-1022, e(Double.MIN_NORMAL).powerOfTwoExponent().getAsInt());
+		Assert.assertEquals(3, e(8).powerOfTwoExponent().getAsInt());
+
+		Assert.assertTrue(e(3.0).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(6.0).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(-2.0).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(0.0).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(Double.MIN_VALUE).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(Double.POSITIVE_INFINITY).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(e(Double.NaN).powerOfTwoExponent().isEmpty());
+		Assert.assertTrue(operand().powerOfTwoExponent().isEmpty());
+	}
 }
