@@ -496,6 +496,14 @@ public class HardwareMemoryProviderDoubleFreeTest {
 		/** Awaited by the native release before it returns, if set. */
 		private volatile CountDownLatch releaseGate;
 
+		/** The address of the next block created. */
+		private long createAt;
+
+		/** Creates a provider whose ceiling no test approaches. */
+		TestProvider() {
+			super(Long.MAX_VALUE);
+		}
+
 		/**
 		 * Allocates and registers a fake block at a fresh address.
 		 *
@@ -512,10 +520,12 @@ public class HardwareMemoryProviderDoubleFreeTest {
 		 * @return the block
 		 */
 		FakeRam register(long address) {
-			FakeRam ram = new FakeRam(this, address);
-			allocated(ram);
-			return ram;
+			createAt = address;
+			return (FakeRam) allocate(SIZE / getNumberSize());
 		}
+
+		@Override
+		protected RAM createMemory(int size, long bytes) { return new FakeRam(this, createAt); }
 
 		/**
 		 * Returns the reference tracking the given block.

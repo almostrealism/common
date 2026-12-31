@@ -731,10 +731,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					+ " does not hold " + n + " copies of " + inputShape);
 		}
 
-		CollectionProducer index = integers(0, inputSize * n);
-		CollectionProducer sourceRun = floor(floor(index.divide(size)).divide(n));
+		TraversalPolicy copies = shape(inputSize / size, n, size);
+		CollectionProducer source = gridIndex(copies, 0).multiply(size).add(gridIndex(copies, 2));
 		return gather("repeatEach", inputShape, outputShape,
-				sourceRun.multiply(size).add(index.mod(size)), requirements);
+				source.reshape(shape(inputSize * n)), requirements);
 	}
 
 	/**

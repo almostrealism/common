@@ -22,6 +22,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.junit.Assert;
 
@@ -99,8 +100,9 @@ public interface AllocationTestFeatures {
 	}
 
 	/**
-	 * The bytes of {@link #allocatedMemory()} that hold the given data: the backing memory of
-	 * each distinct root among them that currently lives on an accounting memory provider. Data
+	 * The bytes of {@link #allocatedMemory()} that hold the given data: the {@linkplain RAM#getSize()
+	 * size} each accounting memory provider counts for the backing block of each distinct root
+	 * among them that currently lives on one. Data
 	 * held elsewhere, such as a file mapping a kernel has not yet moved to a device, counts for
 	 * nothing, and memory shared by several of them is counted once.
 	 *
@@ -116,9 +118,8 @@ public interface AllocationTestFeatures {
 			MemoryData root = value.getRootDelegate();
 			if (root.getMem() == null || !roots.add(root)) continue;
 
-			MemoryProvider<?> provider = root.getMem().getProvider();
-			if (providers.contains(provider)) {
-				bytes += (long) root.getDelegatedLength() * provider.getNumberSize();
+			if (root.getMem() instanceof RAM block && providers.contains(block.getProvider())) {
+				bytes += block.getSize();
 			}
 		}
 

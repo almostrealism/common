@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -81,12 +82,12 @@ public interface SinusoidalEncodingFeatures extends GeometryFeatures {
 		int half = channels / 2;
 		int width = 2 * half;
 		int count = shape(positions).getTotalSize();
-		CollectionProducer channel = integers(0, count * width).mod((double) width);
-		CollectionProducer frequency = sinusoidalFrequencies(channel.mod((double) half), channels,
-				frequencyShift, maxPeriod);
+		TraversalPolicy halves = shape(count, 2, half);
+		CollectionProducer frequency = sinusoidalFrequencies(
+				gridIndex(halves, 2).reshape(shape(count * width)), channels, frequencyShift, maxPeriod);
 		CollectionProducer position = broadcast(shape(count, 1, width), 1,
 				c(positions).reshape(shape(count, 1))).reshape(shape(count * width));
-		CollectionProducer secondHalf = floor(channel.divide(c((double) half)));
+		CollectionProducer secondHalf = gridIndex(halves, 1).reshape(shape(count * width));
 		CollectionProducer quarterTurns = cosineFirst ? c(1.0).subtract(secondHalf) : secondHalf;
 		CollectionProducer table = sin(position.multiply(frequency).multiply(c(scale))
 				.add(quarterTurns.multiply(c(Math.PI / 2)))).reshape(shape(count, width));
