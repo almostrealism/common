@@ -17,6 +17,8 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
@@ -44,7 +46,11 @@ public class WeightedBlock extends SequentialBlock {
 	@Owned
 	private List<PackedCollection> created = new ArrayList<>();
 
-	/** The operations that compute the values of the {@link #created} weights, in the same order. */
+	/**
+	 * The operations that compute the values of the {@link #created} weights, in the same order.
+	 * They belong to this block, as does any state they were built over, such as the values a
+	 * random generator has drawn.
+	 */
 	private final List<Supplier<Runnable>> initialization = new ArrayList<>();
 
 	/**
@@ -97,11 +103,13 @@ public class WeightedBlock extends SequentialBlock {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also releases the weights this block created, and forgets how to initialize them.</p>
+	 * <p>Also releases the weights this block created and the operations that initialize them, so
+	 * that random values drawn for a weight do not outlive it.</p>
 	 */
 	@Override
 	public void destroy() {
-		initialization.clear();
-		super.destroy();
+		Try.runAll(initialization.stream()
+						.map(operation -> (Runnable) () -> Destroyable.destroy(operation)).toList(),
+				initialization::clear, super::destroy);
 	}
 }

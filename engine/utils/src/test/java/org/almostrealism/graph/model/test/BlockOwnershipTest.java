@@ -21,6 +21,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
@@ -40,6 +41,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Which collections {@link SequentialBlock#destroy()} and {@link Model#destroy()} release:
@@ -193,6 +195,49 @@ public class BlockOwnershipTest extends TestSuiteBase implements AllocationTestF
 		block.destroy();
 		Assert.assertTrue(weight.isDestroyed());
 		Assert.assertTrue(derived.isDestroyed());
+	}
+
+	/**
+	 * The random values that a {@link WeightedBlock} initializes a weight from are released with the
+	 * block, as those a dense layer initializes its own weight from are released with the layer.
+	 */
+	@Test(timeout = 60000)
+	public void randomInitialValuesAreReleasedWithTheirOwner() {
+		int rows = 7;
+		int columns = 5;
+
+		assertInitialValuesReleased(rows * columns, () -> {
+			WeightedBlock block = new WeightedBlock(shape(SIZE));
+			block.weight(shape(rows, columns), w -> randnInit(w, 0.5));
+			return block;
+		});
+		assertInitialValuesReleased(rows * columns, () -> dense(columns, rows).apply(shape(columns)));
+	}
+
+	/**
+	 * Asserts that setting up a block allocates memory of the size of its weight, and that
+	 * destroying it leaves none, neither the weight nor the values it was initialized from. The
+	 * weight must be the only collection of its size that the block creates.
+	 *
+	 * @param values the number of values of the weight
+	 * @param create creates the block
+	 */
+	private void assertInitialValuesReleased(int values, Supplier<Block> create) {
+		long bytes = (long) values * Hardware.getLocalHardware().getPrecision().bytes();
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		Block block = create.get();
+		Runnable setup = Process.optimized(block.setup()).get();
+		setup.run();
+		int held = blocksSince(baseline, size -> size == bytes).size();
+		log("held=" + held);
+		Assert.assertTrue("no weight was allocated", held > 0);
+
+		block.destroy();
+		Assert.assertEquals("initial values were not released", 0,
+				settledBlocksSince(baseline, size -> size == bytes, 0, 2000));
+		Reference.reachabilityFence(block);
+		Reference.reachabilityFence(setup);
 	}
 
 	/**

@@ -164,8 +164,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	/**
 	 * The nucleus (top-p) sampling threshold, in {@code (0, 1]}; {@code 1.0} (the default) disables
 	 * filtering and samples from the full tempered distribution. Unlike {@link #temperature}, this
-	 * value never enters a computation graph: it is read only on the host inside
-	 * {@link #sampleToken(PackedCollection, int, double, double, Random)}, so it is a plain field
+	 * value never enters a computation graph: it is read only on the host by the
+	 * {@link #draw(PackedCollection, double, Random) draw} of a token, so it is a plain field
 	 * rather than a device-resident collection.
 	 */
 	private double topP = 1.0;
@@ -188,7 +188,17 @@ public class AutoregressiveModel<T> implements Destroyable {
 	/** The single-element collection {@link #indexOfMax} writes the selected token into. */
 	private PackedCollection selected;
 
-	/** The number of logits {@link #indexOfMax} was compiled to consider. */
+	/**
+	 * Computes the probability of every token from the logits and the {@link #temperature}; compiled
+	 * by the first {@link #sampleToken(PackedCollection, int, Random)} that is not greedy and reused
+	 * for every later one.
+	 */
+	private Evaluable<PackedCollection> distribution;
+
+	/** The collection {@link #distribution} writes the probabilities into. */
+	private PackedCollection probabilities;
+
+	/** The number of logits {@link #indexOfMax} and {@link #distribution} are compiled to consider. */
 	private int selectionSize;
 
 	/**
@@ -275,7 +285,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Releases the compiled position and greedy selection operations this class creates; every
+	 * Releases the compiled position and selection operations this class creates; every
 	 * release is attempted even when one fails. The position, temperature and generation steps
 	 * passed to the constructor are not released. A subclass that allocates resources of its own overrides
 	 * this method to release them, releasing its compiled operations before the memory they
@@ -288,7 +298,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 				() -> Destroyable.destroy(resetPosition),
 				() -> Destroyable.destroy(advancePosition),
 				() -> Destroyable.destroy(indexOfMax),
-				() -> Destroyable.destroy(selected)));
+				() -> Destroyable.destroy(selected),
+				() -> Destroyable.destroy(distribution),
+				() -> Destroyable.destroy(probabilities)));
 	}
 
 	/**
@@ -524,35 +536,58 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * {@link #getTopP() top-p} threshold.
 	 *
 	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
-	 * the largest logit on the device and reads back only its position. The operation is compiled
-	 * by the first greedy selection and, with the collection it writes into, reused for every later
-	 * one until {@link #destroy()}. Any other selection, and one with no entries to consider, is made
-	 * by {@link #sampleToken(PackedCollection, int, double, double, Random)}.</p>
+	 * the largest logit on the device and reads back only its position. Any other selection computes
+	 * the probability of every token on the device, reads the probabilities back and
+	 * {@link #draw(PackedCollection, double, Random) draws} the token. Each operation is compiled by
+	 * the first selection that needs it and, with the collection it writes into, reused for every
+	 * later one until {@link #destroy()}.</p>
 	 *
 	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
 	 * @param vocabSize number of entries to consider, the same for every call on this generator
 	 * @param random    random number generator (null = greedy)
-	 * @return selected token index
-	 * @throws IllegalArgumentException if a greedy selection considers a different number of
-	 *                                  entries than the first one, for which the operation was compiled
+	 * @return selected token index, or {@code -1} when there are no entries to consider
+	 * @throws IllegalArgumentException if a different number of entries is considered than by the
+	 *                                  first selection, for which the operations are compiled
+	 * @throws IllegalStateException if sampling finds no entry with a positive probability
 	 */
 	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
-		double temperature = getTemperature();
-		if (vocabSize == 0 || (temperature > 0.0 && random != null)) {
-			return sampleToken(logits, vocabSize, temperature, getTopP(), random);
-		}
+		if (vocabSize == 0) return -1;
 
-		if (indexOfMax == null) {
-			selected = new PackedCollection(1);
-			indexOfMax = greedySelection(vocabSize);
+		if (selectionSize == 0) {
 			selectionSize = vocabSize;
 		} else if (vocabSize != selectionSize) {
-			throw new IllegalArgumentException("Greedy selection was compiled for " + selectionSize
+			throw new IllegalArgumentException("Token selection was compiled for " + selectionSize
 					+ " entries, not " + vocabSize);
 		}
 
 		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
-		return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
+
+		if (isGreedy(getTemperature(), random)) {
+			if (indexOfMax == null) {
+				selected = new PackedCollection(1);
+				indexOfMax = greedySelection(vocabSize);
+			}
+
+			return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
+		}
+
+		if (distribution == null) {
+			probabilities = new PackedCollection(vocabSize);
+			distribution = distribution(vocabSize);
+		}
+
+		return draw(distribution.into(probabilities.each()).evaluate(considered, temperature), getTopP(), random);
+	}
+
+	/**
+	 * Returns whether a token is selected greedily rather than sampled.
+	 *
+	 * @param temperature the sampling temperature
+	 * @param random      the source of randomness, or null
+	 * @return whether the most probable token is selected
+	 */
+	private static boolean isGreedy(double temperature, Random random) {
+		return temperature <= 0.0 || random == null;
 	}
 
 	/**
@@ -568,95 +603,104 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering.
+	 * Compiles the distribution both forms of {@code sampleToken} draw from: the softmax of
+	 * {@code vocabSize} logits divided by the temperature. The temperature is an argument, so one
+	 * kernel serves every temperature.
 	 *
-	 * <p>When temperature is 0 or random is null, selects greedily with the same device operation as
-	 * {@link #sampleToken(PackedCollection, int, Random)}, or returns {@code -1} when there are no
-	 * entries to consider. Each greedy call builds that operation anew and releases it before
-	 * returning, but the shared instruction cache matches it by signature to the kernel the first
-	 * call compiled, and releasing an operation leaves shared instructions in place, so a caller
-	 * choosing one token per step (such as a GRU decode loop) compiles the selection only once. Otherwise
-	 * applies temperature scaling, optional nucleus filtering, and categorical sampling; only an entry
-	 * with a positive probability is ever returned.</p>
+	 * @param vocabSize number of entries the operation considers
+	 * @return the compiled operation, taking the logits and the temperature as its arguments
+	 */
+	static Evaluable<PackedCollection> distribution(int vocabSize) {
+		Ops ops = Ops.o();
+		return (Evaluable<PackedCollection>) Process.optimized(
+				ops.logSoftmax(ops.x(1, vocabSize).divide(ops.y(1))).exp()).get();
+	}
+
+	/**
+	 * Draws a token from a distribution, restricted to its nucleus: the smallest set of most probable
+	 * tokens whose cumulative probability reaches {@code topP}. The draw is scaled to the total
+	 * probability of the nucleus, so the probabilities are used as the device computed them. The
+	 * source of randomness, and with it the choice, is the host's.
+	 *
+	 * @param probabilities the probability of every token
+	 * @param topP          nucleus sampling threshold (1.0 = no filtering)
+	 * @param random        random number generator
+	 * @return the drawn token, which has a positive probability
+	 * @throws IllegalStateException if no token has a positive probability, as when a logit is not a
+	 *                               number
+	 */
+	static int draw(PackedCollection probabilities, double topP, Random random) {
+		double[] probs = probabilities.toArray();
+		double total = 1.0;
+
+		if (topP < 1.0) {
+			Integer[] ranked = new Integer[probs.length];
+			Arrays.setAll(ranked, i -> i);
+			Arrays.sort(ranked, (a, b) -> Double.compare(probs[b], probs[a]));
+
+			int size = 0;
+			total = 0.0;
+			while (size < ranked.length && !(total >= topP)) {
+				total += probs[ranked[size++]];
+			}
+
+			for (int i = size; i < ranked.length; i++) {
+				probs[ranked[i]] = 0.0;
+			}
+		}
+
+		double r = random.nextDouble() * total;
+		double cumulative = 0.0;
+		int last = -1;
+		for (int i = 0; i < probs.length; i++) {
+			if (probs[i] > 0.0) last = i;
+			cumulative += probs[i];
+			if (r < cumulative) return i;
+		}
+
+		if (last < 0) {
+			throw new IllegalStateException("The logits do not define a distribution to sample from");
+		}
+
+		return last;
+	}
+
+	/**
+	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering, for a
+	 * caller that has no generator.
+	 *
+	 * <p>The token is selected by the same device operations as
+	 * {@link #sampleToken(PackedCollection, int, Random)}: greedily when temperature is 0 or random is
+	 * null, and otherwise by a draw from the distribution at the temperature. Each call builds its
+	 * operation anew and releases it before returning, but the shared instruction cache matches it by
+	 * signature to the kernel the first call compiled, and releasing an operation leaves shared
+	 * instructions in place, so a caller choosing one token per step (such as a GRU decode loop)
+	 * compiles the selection only once.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
 	 * @param temperature scaling factor (0 = greedy argmax)
 	 * @param topP        nucleus sampling threshold (1.0 = no filtering)
 	 * @param random      random number generator (null = greedy)
-	 * @return selected token index
+	 * @return selected token index, or {@code -1} when there are no entries to consider
 	 * @throws IllegalStateException if sampling finds no entry with a positive probability, as when
 	 *                               a logit is not a number
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
-		if (temperature <= 0.0 || random == null) {
-			if (vocabSize == 0) return -1;
+		if (vocabSize == 0) return -1;
 
-			Evaluable<PackedCollection> selection = greedySelection(vocabSize);
+		boolean greedy = isGreedy(temperature, random);
+		Evaluable<PackedCollection> selection = greedy ? greedySelection(vocabSize) : distribution(vocabSize);
 
-			try (PackedCollection selected = new PackedCollection(1)) {
-				PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
-				return (int) selection.into(selected).evaluate(considered).toDouble(0);
-			} finally {
-				Destroyable.destroy(selection);
-			}
+		try (PackedCollection result = new PackedCollection(greedy ? 1 : vocabSize);
+			 PackedCollection scale = PackedCollection.of(temperature)) {
+			PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
+			if (greedy) return (int) selection.into(result).evaluate(considered).toDouble(0);
+			return draw(selection.into(result.each()).evaluate(considered, scale), topP, random);
+		} finally {
+			Destroyable.destroy(selection);
 		}
-
-		double[] values = logits.toArray(0, vocabSize);
-		double[] probs = new double[vocabSize];
-		double maxLogit = Double.NEGATIVE_INFINITY;
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] = values[i] / temperature;
-			if (probs[i] > maxLogit) maxLogit = probs[i];
-		}
-
-		double sum = 0.0;
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] = Math.exp(probs[i] - maxLogit);
-			sum += probs[i];
-		}
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] /= sum;
-		}
-
-		if (topP < 1.0) {
-			Integer[] indices = new Integer[vocabSize];
-			for (int i = 0; i < vocabSize; i++) indices[i] = i;
-			Arrays.sort(indices, (a, b) -> Double.compare(probs[b], probs[a]));
-
-			double cumProb = 0.0;
-			double topSum = 0.0;
-			int cutoff = vocabSize;
-			for (int i = 0; i < vocabSize; i++) {
-				cumProb += probs[indices[i]];
-				topSum += probs[indices[i]];
-				if (cumProb >= topP) {
-					cutoff = i + 1;
-					break;
-				}
-			}
-			for (int i = cutoff; i < vocabSize; i++) {
-				probs[indices[i]] = 0.0;
-			}
-			for (int i = 0; i < vocabSize; i++) {
-				probs[i] /= topSum;
-			}
-		}
-
-		double r = random.nextDouble();
-		double cumulative = 0.0;
-		int last = -1;
-		for (int i = 0; i < vocabSize; i++) {
-			if (probs[i] > 0.0) last = i;
-			cumulative += probs[i];
-			if (r < cumulative) return i;
-		}
-		if (last < 0 && vocabSize > 0) {
-			throw new IllegalStateException("The logits do not define a distribution to sample from");
-		}
-
-		return last;
 	}
 
 	/**

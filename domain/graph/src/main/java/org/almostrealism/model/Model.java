@@ -22,7 +22,6 @@ import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
@@ -151,7 +150,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param learningRate the learning rate for gradient-based optimization
 	 */
 	public Model(TraversalPolicy shape, double learningRate) {
-		this(shape, scaledUpdate(learningRate));
+		this(shape, ParameterUpdate.scaled(learningRate));
 	}
 
 	/**
@@ -173,7 +172,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @throws IllegalArgumentException if the chain already holds blocks
 	 */
 	public Model(SequentialBlock blocks) {
-		this(blocks, scaledUpdate(DEFAULT_LEARNING_RATE));
+		this(blocks, ParameterUpdate.scaled(DEFAULT_LEARNING_RATE));
 	}
 
 	/**
@@ -194,16 +193,6 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 		this.blocks = blocks;
 		this.inputs = new ArrayList<>();
 		setParameterUpdate(parameterUpdate);
-	}
-
-	/**
-	 * Returns the update that scales every gradient by a constant learning rate.
-	 *
-	 * @param learningRate the learning rate
-	 * @return the update
-	 */
-	private static ParameterUpdate<PackedCollection> scaledUpdate(double learningRate) {
-		return ParameterUpdate.scaled(CollectionFeatures.getInstance().c(learningRate));
 	}
 
 	/**

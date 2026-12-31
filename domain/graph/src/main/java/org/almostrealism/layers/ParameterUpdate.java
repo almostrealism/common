@@ -19,7 +19,6 @@ package org.almostrealism.layers;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
@@ -121,13 +120,14 @@ public interface ParameterUpdate<T extends PackedCollection> {
 	}
 
 	/**
-	 * Creates a plain gradient descent update with a fixed learning rate.
+	 * Creates a plain gradient descent update with a fixed learning rate, which is a constant of
+	 * the update's computation, so the update holds no memory.
 	 *
 	 * @param learningRate the scalar learning rate applied to each gradient element
 	 * @return a new parameter update equivalent to {@code weights -= learningRate * gradient}
 	 */
 	static ParameterUpdate<PackedCollection> scaled(double learningRate) {
-		return scaled(CollectionFeatures.getInstance().cp(PackedCollection.of(learningRate)));
+		return scaled(Ops.o().c(learningRate));
 	}
 
 	/**

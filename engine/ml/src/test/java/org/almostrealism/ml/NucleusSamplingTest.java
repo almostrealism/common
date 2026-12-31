@@ -16,6 +16,8 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.util.TestSuiteBase;
@@ -27,9 +29,9 @@ import java.util.TreeSet;
 
 /**
  * Pins the nucleus (top-p) sampling behavior exposed through the autoregressive generators, the
- * way {@link ArgmaxConsistencyTest} pins their greedy branch. Three host-side tests characterize
- * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, Random)} directly
- * over a crafted distribution; one test validates {@link AutoregressiveModel#setTopP(double)};
+ * way {@link ArgmaxConsistencyTest} pins their greedy branch. Several tests characterize
+ * {@link AutoregressiveModel#sampleToken(PackedCollection, int, Random)} and its static form
+ * directly over a crafted distribution; one test validates {@link AutoregressiveModel#setTopP(double)};
  * and one compiles both generators and proves they now sample identically from the same logits.
  *
  * <p>The crafted logits are the natural logs of {@link #PROBS}, so a temperature of {@code 1.0}
@@ -52,6 +54,9 @@ public class NucleusSamplingTest extends TestSuiteBase {
 	/** Number of draws per run; large enough that every in-nucleus token appears. */
 	private static final int DRAWS = 40000;
 
+	/** Number of the draws of a run that are compared with those of a generator. */
+	private static final int COMPARED = 1000;
+
 	/** Rotary embedding base for the tiny models built by {@link #generatorsSampleIdentically()}. */
 	private static final double ROPE_BASE = 10000.0;
 
@@ -71,26 +76,82 @@ public class NucleusSamplingTest extends TestSuiteBase {
 
 	/**
 	 * Draws {@link #DRAWS} tokens from the crafted distribution at the given temperature and top-p
-	 * with a fixed seed, and returns the per-token selection counts.
+	 * with a fixed seed, and returns the per-token selection counts. The logits are the same for
+	 * every draw, so their distribution is computed once and drawn from as
+	 * {@link AutoregressiveModel#sampleToken(PackedCollection, int, Random)} does; that method has to
+	 * select the same tokens from the same seed for the first {@link #COMPARED} draws.
 	 *
 	 * @param temperature the sampling temperature
 	 * @param topP        the nucleus threshold
 	 * @return a {@code (VOCAB)} array of selection counts
 	 */
 	private int[] counts(double temperature, double topP) {
-		PackedCollection logits = logits();
-		Random random = new Random(SEED);
 		int[] counts = new int[VOCAB];
+		Evaluable<PackedCollection> distribution = AutoregressiveModel.distribution(VOCAB);
 
-		try {
+		try (PackedCollection logits = logits();
+			 PackedCollection probabilities = new PackedCollection(VOCAB);
+			 PackedCollection position = new PackedCollection(1);
+			 PackedCollection scale = new PackedCollection(1);
+			 AutoregressiveModel<Integer> model =
+					 new AutoregressiveModel<>(position, null, null, null, scale)) {
+			Random random = new Random(SEED);
+			Random reference = new Random(SEED);
+			model.setTemperature(temperature);
+			model.setTopP(topP);
+			distribution.into(probabilities.each()).evaluate(logits, scale);
+
 			for (int i = 0; i < DRAWS; i++) {
-				counts[AutoregressiveModel.sampleToken(logits, VOCAB, temperature, topP, random)]++;
+				int token = AutoregressiveModel.draw(probabilities, topP, random);
+				if (i < COMPARED) Assert.assertEquals(token, model.sampleToken(logits, VOCAB, reference));
+				counts[token]++;
 			}
 		} finally {
-			logits.destroy();
+			Destroyable.destroy(distribution);
 		}
 
 		return counts;
+	}
+
+	/**
+	 * One generator samples at whatever temperature it has when a token is drawn, since the compiled
+	 * distribution reads the temperature as an argument, and draws the tokens that the static form
+	 * draws from the same seed. At a temperature of one quarter the share of a token is its
+	 * probability to the fourth power, normalized.
+	 */
+	@Test(timeout = 60000)
+	public void temperatureIsReadAtEveryDraw() {
+		int draws = 5000;
+		double total = 0.0;
+		for (double p : PROBS) total += Math.pow(p, 4.0);
+
+		try (PackedCollection logits = logits();
+			 PackedCollection position = new PackedCollection(1);
+			 PackedCollection scale = new PackedCollection(1);
+			 AutoregressiveModel<Integer> model =
+					 new AutoregressiveModel<>(position, null, null, null, scale)) {
+			for (double temperature : new double[] { 1.0, 0.25 }) {
+				Random random = new Random(SEED);
+				Random reference = new Random(SEED);
+				model.setTemperature(temperature);
+				model.setTopP(0.95);
+
+				for (int i = 0; i < 50; i++) {
+					Assert.assertEquals(
+							AutoregressiveModel.sampleToken(logits, VOCAB, temperature, 0.95, reference),
+							model.sampleToken(logits, VOCAB, random));
+				}
+			}
+
+			int[] counts = new int[VOCAB];
+			Random random = new Random(SEED);
+			model.setTopP(1.0);
+			for (int i = 0; i < draws; i++) counts[model.sampleToken(logits, VOCAB, random)]++;
+			for (int i = 0; i < VOCAB; i++) {
+				Assert.assertEquals("token " + i, Math.pow(PROBS[i], 4.0) / total,
+						counts[i] / (double) draws, 0.03);
+			}
+		}
 	}
 
 	/**

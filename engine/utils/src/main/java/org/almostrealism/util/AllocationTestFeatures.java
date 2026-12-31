@@ -83,10 +83,22 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	private long sumOverAccountingProviders(ToLongFunction<HardwareMemoryProvider<?>> reading) {
+		return requireAccountingMemoryProviders().stream().mapToLong(reading).sum();
+	}
+
+	/**
+	 * The {@link #accountingMemoryProviders() accounting memory providers}, for a reading that is
+	 * asserted on. A backend with none of them would make every such reading zero, so a test for a
+	 * leak would pass with nothing measured; it fails instead.
+	 *
+	 * @return the providers, at least one
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	private List<HardwareMemoryProvider<?>> requireAccountingMemoryProviders() {
 		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
 				providers.isEmpty());
-		return providers.stream().mapToLong(reading).sum();
+		return providers;
 	}
 
 	/**
@@ -108,9 +120,10 @@ public interface AllocationTestFeatures {
 	 *
 	 * @param data the data whose memory is measured, such as the weights of a model
 	 * @return the allocated bytes holding {@code data}
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemoryOf(Collection<? extends MemoryData> data) {
-		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
+		List<HardwareMemoryProvider<?>> providers = requireAccountingMemoryProviders();
 		Set<MemoryData> roots = Collections.newSetFromMap(new IdentityHashMap<>());
 		long bytes = 0;
 
@@ -146,10 +159,11 @@ public interface AllocationTestFeatures {
 	 * it is not disturbed by memory that earlier work releases while the measured work runs.
 	 *
 	 * @return the blocks allocated now
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default Set<NativeRef<?>> allocatedBlocks() {
 		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
-		accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+		requireAccountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
 		return blocks;
 	}
 

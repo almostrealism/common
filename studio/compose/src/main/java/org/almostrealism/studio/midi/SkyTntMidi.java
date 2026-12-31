@@ -112,8 +112,8 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * and the filter of the logits, which is built for one top-k limit and one set of event and track
  * filters, when a generation starts. The validity mask, those filters and the top-k limit are
  * applied on the device. A greedy token is selected there too, and only its ID is read back; at a
- * positive temperature the logits are read back once per token, which is then drawn on the
- * host.</p>
+ * positive temperature the probabilities of the tokens are computed there and read back once per
+ * token, which is then drawn on the host.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
