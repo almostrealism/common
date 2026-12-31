@@ -16,11 +16,19 @@
 
 package org.almostrealism.hardware.mem;
 
+import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Repeated;
+import io.almostrealism.scope.Scope;
+import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.instructions.ComputableInstructionSetManager;
@@ -28,6 +36,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
@@ -166,6 +175,105 @@ public class OverlappingOutputTest extends TestSuiteBase {
 					countStaged(argument -> true, first, last));
 		} finally {
 			root.destroy();
+		}
+	}
+
+	/**
+	 * A sequence of assignments reads its input apart from the output only when a read is of an
+	 * element no later assignment writes: reading the element an assignment writes, or one a later
+	 * assignment writes, is safe, while reading one an earlier assignment already wrote, or one
+	 * never written, is not.
+	 */
+	@Test(timeout = 60000)
+	public void sequenceIsReadApartOnlyWhenAReadPrecedesNoWrite() {
+		withArguments((input, output) -> {
+			Scope<Void> elementwise = new Scope<>("elementwise");
+			elementwise.assign(output.reference(new KernelIndex()), input.reference(new KernelIndex()));
+			Assert.assertFalse("each element is read where it is written", elementwise.isReadApart(input, output));
+
+			Scope<Void> readFirst = new Scope<>("readFirst");
+			readFirst.assign(output.reference(new IntegerConstant(1)),
+					input.reference(new IntegerConstant(0)).add(input.reference(new IntegerConstant(1))));
+			readFirst.assign(output.reference(new IntegerConstant(0)), input.reference(new IntegerConstant(0)));
+			Assert.assertFalse("every element read is still to be written", readFirst.isReadApart(input, output));
+
+			Scope<Void> writeFirst = new Scope<>("writeFirst");
+			writeFirst.assign(output.reference(new IntegerConstant(0)), input.reference(new IntegerConstant(0)));
+			writeFirst.assign(output.reference(new IntegerConstant(1)),
+					input.reference(new IntegerConstant(0)).add(input.reference(new IntegerConstant(1))));
+			Assert.assertTrue("element 0 is read after it is written", writeFirst.isReadApart(input, output));
+
+			Scope<Void> neverWritten = new Scope<>("neverWritten");
+			neverWritten.assign(output.reference(new IntegerConstant(0)), input.reference(new IntegerConstant(1)));
+			Assert.assertTrue("element 1 is never written", neverWritten.isReadApart(input, output));
+
+			Scope<Void> unread = new Scope<>("unread");
+			unread.assign(output.reference(new IntegerConstant(0)), new IntegerConstant(1));
+			Assert.assertFalse("an array that is not read", unread.isReadApart(input, output));
+		});
+	}
+
+	/**
+	 * The order of reads and writes is known only for a plain sequence of assignments: inside a
+	 * loop any read of the input counts, even one at the position written, while an input the loop
+	 * does not read is still not read apart.
+	 */
+	@Test(timeout = 60000)
+	public void loopIsReadApartWheneverItReads() {
+		withArguments((input, output) -> {
+			Repeated<Void> loop = new Repeated<>(Variable.integer("i"), new DefaultIndex("i", 2).lessThan(new IntegerConstant(2)));
+			Scope<Void> body = new Scope<>("body");
+			body.assign(output.reference(new KernelIndex()), input.reference(new KernelIndex()));
+			loop.getChildren().add(body);
+			Assert.assertTrue(loop.isReadApart(input, output));
+
+			Repeated<Void> constant = new Repeated<>(Variable.integer("j"), new DefaultIndex("j", 2).lessThan(new IntegerConstant(2)));
+			Scope<Void> constantBody = new Scope<>("constantBody");
+			constantBody.assign(output.reference(new KernelIndex()), new IntegerConstant(1));
+			constant.getChildren().add(constantBody);
+			Assert.assertFalse(constant.isReadApart(input, output));
+		});
+	}
+
+	/**
+	 * Memory data overlap only when they share a {@link io.almostrealism.code.Memory} and their
+	 * ranges intersect: ranges that merely touch, or separate memory, do not overlap.
+	 */
+	@Test(timeout = 30000)
+	public void overlapRequiresSharedElements() {
+		try (PackedCollection root = new PackedCollection(6);
+			 PackedCollection other = new PackedCollection(6)) {
+			PackedCollection first = root.range(shape(3), 0);
+			PackedCollection middle = root.range(shape(3), 2);
+			PackedCollection last = root.range(shape(3), 3);
+
+			Assert.assertTrue(first.overlaps(middle));
+			Assert.assertTrue(middle.overlaps(first));
+			Assert.assertTrue(middle.overlaps(last));
+			Assert.assertFalse("adjacent ranges", first.overlaps(last));
+			Assert.assertFalse("adjacent ranges", last.overlaps(first));
+			Assert.assertTrue(root.overlaps(last));
+			Assert.assertFalse("separate memory", root.overlaps(other));
+		}
+	}
+
+	/**
+	 * Runs {@code test} with array variables for two collections long enough that each is an
+	 * argument of its own rather than a slice of an aggregate.
+	 *
+	 * @param test receives the input and the output variables
+	 */
+	private void withArguments(BiConsumer<ArrayVariable<?>, ArrayVariable<?>> test) {
+		try (PackedCollection input = new PackedCollection(shape(LENGTH));
+			 PackedCollection output = new PackedCollection(shape(LENGTH))) {
+			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
+					Hardware.getLocalHardware().getComputeContext(), PackedCollection::new);
+
+			try {
+				test.accept(map.get(p(input)), map.get(p(output)));
+			} finally {
+				map.destroy();
+			}
 		}
 	}
 

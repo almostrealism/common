@@ -43,7 +43,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.stream.IntStream;
 
 // TODO  Add bounding solid to make intersection calc faster.
 
@@ -241,7 +240,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 *                  of {@code points}
 	 */
 	public Mesh(PackedCollection points, int[][] triangles) {
-		this(rows(points), triangles);
+		this(Vector.views(points), triangles);
 	}
 
 	/**
@@ -266,17 +265,6 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 	 */
   	public void setMeshSource(MeshSource f) { this.source = f; }
   	
-	/**
-	 * Returns the rows of a position tensor as vectors that share its memory.
-	 *
-	 * @param points the positions, shaped {@code (N, 3)}
-	 * @return one vector for each row
-	 */
-	private static Vector[] rows(PackedCollection points) {
-		return IntStream.range(0, points.getShape().length(0))
-				.mapToObj(i -> Vector.view(points, i)).toArray(Vector[]::new);
-	}
-
 	/**
 	 * Adds points to this mesh, which must have none yet, and triangles between them.
 	 *
@@ -791,7 +779,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		int c = a + 2;
 
 		try (PackedCollection offset = corners.add(points(shift, shift, shift)).evaluate()) {
-			for (Vector point : rows(offset.reshape(shape(3, 3)))) this.addVector(point);
+			for (Vector point : Vector.views(offset.reshape(shape(3, 3)))) this.addVector(point);
 		}
 
 		this.addTriangle(p1, p2, a);
@@ -860,7 +848,7 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Tri
 		Mesh mesh = new Mesh();
 		try (PackedCollection nodes = mesh.regularGridSurfaceNodes(mesh.cp(heights), nx, ny,
 				origin.getX(), origin.getY(), origin.getZ(), spacingX, spacingZ).evaluate()) {
-			mesh.addTriangles(rows(nodes), mesh.regularGridSurfaceTriangles(nx, ny));
+			mesh.addTriangles(Vector.views(nodes), mesh.regularGridSurfaceTriangles(nx, ny));
 		}
 
 		return mesh;
