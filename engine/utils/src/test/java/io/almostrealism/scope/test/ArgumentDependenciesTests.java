@@ -24,7 +24,6 @@ import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
-import io.almostrealism.uml.Named;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -213,15 +212,27 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 				Arrays.asList("", "a", "a10", "b", "b2", "output"));
 	}
 
-	/** An object that is null or has no name is before every object with a name. */
+	/**
+	 * Among arguments with the sort hint of a null, the last one, an argument that is null or
+	 * has no name is sorted before every argument with a name, and the two are equal to each
+	 * other, so the order they are supplied in is kept.
+	 */
 	@Test(timeout = 30000)
-	public void nullAndUnnamedCompareFirst() {
-		Named named = () -> "a";
-		Named unnamed = () -> null;
+	public void nullAndUnnamedSortFirst() {
+		Argument<Double> named = new Argument<>(
+				new Variable<>("a", Double.class), Expectation.WILL_EVALUATE);
+		Argument<Double> unnamed = new Argument<>(
+				new Variable<>(null, Double.class), Expectation.WILL_EVALUATE);
+		named.getVariable().setSortHint(Integer.MAX_VALUE);
+		unnamed.getVariable().setSortHint(Integer.MAX_VALUE);
 
-		Assert.assertTrue(Named.compareNames(null, named) < 0);
-		Assert.assertTrue(Named.compareNames(named, unnamed) > 0);
-		Assert.assertEquals(0, Named.compareNames(null, unnamed));
+		List<Argument<Double>> args = Arrays.asList(named, null, unnamed);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(null, unnamed, named), args);
+
+		args = Arrays.asList(unnamed, named, null);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(unnamed, null, named), args);
 	}
 
 	/**

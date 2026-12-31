@@ -458,12 +458,18 @@ public class TrajectoryModel implements TrainableModel, Learning, CodeFeatures {
 	 * @param input     the drive sequence, {@code (T, n_in)}
 	 * @param args      optionally the initial state, in the state's shape, as argument 0
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
-	 * @throws IllegalArgumentException if a collection has the wrong shape
+	 * @throws IllegalArgumentException if a collection has the wrong shape, or more than one
+	 *                                  additional argument is given
 	 */
 	@Override
 	public Semaphore submitForward(Semaphore dependsOn, PackedCollection input, PackedCollection... args) {
 		requireLive();
 		Shape.requireShape("drive sequence", input, driveSequence.getShape());
+		if (args.length > 1) {
+			throw new IllegalArgumentException("The only additional argument is the initial state, but "
+					+ args.length + " were given");
+		}
+
 		PackedCollection initial = args.length > 0 ? args[0] : null;
 		if (initial != null) Shape.requireShape("initial state", initial, initialState.getShape());
 

@@ -48,11 +48,10 @@ import java.util.stream.Collectors;
  * </ul>
  *
  * <h2>Utility Methods</h2>
- * <p>This interface provides these static utility methods:</p>
+ * <p>This interface provides two key static utility methods:</p>
  * <ul>
  *   <li>{@link #nameOf(Object)} - Safe name extraction from any object</li>
  *   <li>{@link #removeDuplicates(List)} - Deduplication based on names</li>
- *   <li>{@link #compareNames(Named, Named)} - Null-safe ordering by name that reads numbers as numbers</li>
  * </ul>
  *
  * <h2>Usage Examples</h2>
@@ -335,22 +334,6 @@ public interface Named {
 		});
 
 		return names.stream().map(chosen::get).collect(Collectors.toList());
-	}
-
-	/**
-	 * Compares two {@link Named} objects, either of which may be null, in the order of
-	 * {@link #compareName(Named)}, so {@code item9} is before {@code item10}. An object that is
-	 * null or has no name orders as the empty name, before every object with a non-empty name.
-	 * This is the form to use as a {@link java.util.Comparator} over a list that may hold nulls.
-	 *
-	 * @param a The first object, may be null
-	 * @param b The second object, may be null
-	 * @return A negative value, zero or a positive value as the name of the first object is
-	 *         before, equal to or after the name of the second
-	 */
-	static int compareNames(Named a, Named b) {
-		if (a != null) return a.compareName(b);
-		return b == null ? 0 : -b.compareName(null);
 	}
 }
 

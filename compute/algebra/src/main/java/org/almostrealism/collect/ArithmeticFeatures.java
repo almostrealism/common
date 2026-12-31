@@ -672,7 +672,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	private CollectionProducer extremum(boolean maximum, Producer<PackedCollection> a,
 										Producer<PackedCollection> b) {
-		boolean exchange = constantValue(a).isPresent() && constantValue(b).isEmpty();
+		boolean exchange = Algebraic.getConstant(a).isPresent() && Algebraic.getConstant(b).isEmpty();
 		Producer<PackedCollection> first = exchange ? b : a;
 		Producer<PackedCollection> second = exchange ? a : b;
 
@@ -702,20 +702,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	private Producer<PackedCollection> extremumOperand(TraversalPolicy shape,
 													   Producer<PackedCollection> operand) {
-		OptionalDouble value = constantValue(operand);
+		OptionalDouble value = Algebraic.getConstant(operand);
 		if (value.isEmpty() || !shape.isFixedCount()) return operand;
 		return value.getAsDouble() == 0.0 ? zeros(shape) : constant(shape, value.getAsDouble());
-	}
-
-	/**
-	 * Returns the value a producer is known to have at every position: zero for a producer that is
-	 * {@link Algebraic#isZero() zero}, and otherwise its {@link Algebraic#getConstant() constant}.
-	 *
-	 * @param value the producer to examine
-	 * @return the constant value, or empty if the producer is not known to be constant
-	 */
-	private OptionalDouble constantValue(Producer<PackedCollection> value) {
-		return Algebraic.isZero(value) ? OptionalDouble.of(0.0) : Algebraic.getConstant(value);
 	}
 
 	/**

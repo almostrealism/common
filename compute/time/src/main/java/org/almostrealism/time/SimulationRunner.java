@@ -489,7 +489,9 @@ public class SimulationRunner extends TemporalRunner {
 	 * for the work ahead of it, runs, and leaves nothing in flight: that is the one place in a
 	 * step where the host waits, and only at steps where a listener is due.
 	 * If a submission fails, the work already submitted is waited for before the failure
-	 * propagates.</p>
+	 * propagates. The setup and the steps a failed run issued are counted as issued, so
+	 * {@link #reset()} must return the simulation to its initial condition before it is run
+	 * again.</p>
 	 *
 	 * @param steps     the number of steps to run; must not be negative
 	 * @param dependsOn the completion the first operation must be ordered after, or {@code null}

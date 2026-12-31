@@ -580,6 +580,36 @@ public class TrajectoryModelTest extends TrajectoryTestBase {
 	}
 
 	/**
+	 * The initial state is the only additional input: one of the wrong shape, and any argument
+	 * after it, is rejected when the call is made rather than ignored, and the model still
+	 * produces the same loss afterwards.
+	 */
+	@Test(timeout = 120000)
+	public void rejectsInvalidAdditionalArguments() {
+		Population p = new Population(65, true);
+		Harness h = new Harness(p.population, 10, 5, identityReadout(p.population), 1);
+		PackedCollection wrongState = new PackedCollection(shape(N + 1));
+		double loss = h.loss();
+
+		try {
+			complete(h.model.submitForward(null, h.drive, wrongState));
+			Assert.fail("An initial state of the wrong shape must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("initial state"));
+		}
+
+		try {
+			complete(h.model.submitForward(null, h.drive, h.initial, h.initial));
+			Assert.fail("An argument after the initial state must be rejected");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("2 were given"));
+		}
+
+		assertEquals(loss, h.loss(), 0.0);
+		Try.runAll(List.of(h::destroy, p::destroy, wrongState::destroy));
+	}
+
+	/**
 	 * The adjoint reads only the model's own recordings and copies: overwriting the drive and initial-state
 	 * collections passed to the forward, after it returns and before the backward, does not change
 	 * the gradients.

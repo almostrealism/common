@@ -279,8 +279,8 @@ public class TemporalAdjoint implements Temporal, Setup, Destroyable {
 
 	/**
 	 * Prepares a sweep: writes the recorded final state {@code r_T} into the system's state, which
-	 * the first readout injection reads, and zeroes {@code λ}, every accumulator and the drive
-	 * gradient.
+	 * the first readout injection reads, sets the readout row counter to the last row of the loss
+	 * gradient, and zeroes {@code λ}, every accumulator and the drive gradient.
 	 *
 	 * @return the setup operations
 	 */
