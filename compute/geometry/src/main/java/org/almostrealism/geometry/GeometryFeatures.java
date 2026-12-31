@@ -230,9 +230,15 @@ public interface GeometryFeatures extends ScalarFeatures, PairFeatures, RayFeatu
 	 * @param index  the index of refraction of the medium the normal points out of
 	 * @return a producer for the unit direction of travel of the refracted (or totally
 	 *         internally reflected) ray
+	 * @throws IllegalArgumentException if {@code index} is not positive or its reciprocal is not
+	 *         finite, since the relative index {@code 1 / index} would be an infinite constant
 	 */
 	default CollectionProducer refract(Producer<PackedCollection> vector, Producer<PackedCollection> normal,
 									   double index) {
+		if (!(index > 0) || !Double.isFinite(index) || !Double.isFinite(1.0 / index)) {
+			throw new IllegalArgumentException("Index of refraction must be positive and finite, was " + index);
+		}
+
 		CollectionProducer v = normalize(vector);
 		CollectionProducer n = normalize(normal);
 		CollectionProducer cos = dotProduct(v, n);
