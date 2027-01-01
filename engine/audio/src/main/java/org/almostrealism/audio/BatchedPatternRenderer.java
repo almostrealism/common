@@ -88,6 +88,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * @param targetLength target samples per note after resampling
 	 * @param sampleRate   audio sample rate in Hz
 	 * @param filterOrder  FIR filter order for the per-row lowpass kernel
+	 * @throws IllegalArgumentException if a count, a length or the sample rate is not positive,
+	 *         since the renderer's kernels divide by the lengths
 	 */
 	public BatchedPatternRenderer(int n, int sourceLength, int targetLength,
 								  int sampleRate, int filterOrder) {

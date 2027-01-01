@@ -50,6 +50,20 @@ import java.util.function.UnaryOperator;
 public interface SequenceAttentionFeatures extends RotationFeatures, FeedForwardFeatures {
 
 	/**
+	 * Allocates the key cache, or the value cache, of an attention that decodes one token at a
+	 * time, for one layer or for every layer of a decoder stacked along a leading axis. Every
+	 * entry is zero until a forward pass writes its row.
+	 *
+	 * @param shape the shape of the cache, {@code [seqLen, width]} for one layer
+	 * @return the cache, which belongs to the caller
+	 */
+	default PackedCollection keyValueCache(TraversalPolicy shape) {
+		PackedCollection cache = new PackedCollection(shape);
+		cache.clear();
+		return cache;
+	}
+
+	/**
 	 * Magnitude of the negative bias added to the attention logit of a masked key, large enough
 	 * that the key's softmax weight underflows to zero in single precision.
 	 */
@@ -304,10 +318,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("seq_len", seqLen);
 		args.put("heads", heads);
 		args.put("head_dim", dim / heads);
-		args.put("qkv_projection", projectionFactory.create(inputShape, toQkvWeight,
-				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
-		args.put("out_projection", projectionFactory.create(inputShape, toOutWeight,
-				AdapterConfig.TargetLayer.SELF_ATTENTION_OUT));
+		args.put("qkv_projection", PdslLoader.owned(projectionFactory.create(inputShape, toQkvWeight,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
+		args.put("out_projection", PdslLoader.owned(projectionFactory.create(inputShape, toOutWeight,
+				AdapterConfig.TargetLayer.SELF_ATTENTION_OUT)));
 		args.put("q_norm_weight", qNormWeight);
 		args.put("q_norm_bias", qNormBias);
 		args.put("k_norm_weight", kNormWeight);

@@ -118,6 +118,11 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		Assert.assertTrue(constant.isPresent());
 		Assert.assertEquals(2.5, constant.getAsDouble(), 0.0);
 
+		OptionalDouble zero = Algebraic.getConstant(zeros);
+		Assert.assertTrue(zero.isPresent());
+		Assert.assertEquals(0.0, zero.getAsDouble(), 0.0);
+		Assert.assertFalse(Algebraic.getConstant(cp(pack(1.0, 2.0, 3.0))).isPresent());
+
 		PackedCollection x = pack(1.0, 2.0, 3.0, 4.0);
 		Assert.assertTrue(CollectionProducer.isReduction(new CollectionSumComputation(cp(x))));
 		Assert.assertFalse(CollectionProducer.isReduction(cp(x)));
@@ -233,6 +238,7 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		Assert.assertNotSame(operand, matmul(ordered, operand));
 
 		Assert.assertTrue(Algebraic.isZero(new ReshapeProducer(exchanged, zeros(shape(2, 2)))));
+		assertConstant(0.0, new ReshapeProducer(exchanged, zeros(shape(2, 2))));
 	}
 
 	/**

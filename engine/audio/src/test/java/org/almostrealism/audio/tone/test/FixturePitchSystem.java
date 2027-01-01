@@ -143,4 +143,9 @@ public final class FixturePitchSystem implements PitchSystem<FixturePitchSystem.
 	public StubPosition tonic(int pitchClass, int octave) {
 		return new StubPosition(this, octave * period() + pitchClass);
 	}
+
+	@Override
+	public int pitchClass(int absolutePosition) {
+		return Math.floorMod(absolutePosition, period());
+	}
 }

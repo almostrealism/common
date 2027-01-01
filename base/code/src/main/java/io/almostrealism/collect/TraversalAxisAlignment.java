@@ -201,7 +201,9 @@ public abstract class TraversalAxisAlignment<V> {
 	 * construction repeats; a shape that broadcasts along non-adjacent axes cannot be reconciled
 	 * this way and must be given an explicit {@code repeat}. An axis that is length 1 in
 	 * {@code target} holds no repetition and does not separate the axes on either side of it, so
-	 * a single-element value broadcasts into every shape.
+	 * a single-element value broadcasts into every shape. When the repeated block begins past the
+	 * last axis of {@code shape}, each element of {@code shape} is the unit repeated, so the
+	 * returned axis never exceeds the number of dimensions of {@code shape}.
 	 *
 	 * @param shape  the shape being broadcast into {@code target}
 	 * @param target the broadcast result shape
@@ -230,6 +232,6 @@ public abstract class TraversalAxisAlignment<V> {
 			}
 		}
 
-		return Math.max(0, first - off);
+		return Math.min(shape.getDimensions(), Math.max(0, first - off));
 	}
 }

@@ -409,6 +409,19 @@ public class ReshapeProducer
 		return producer.isConstant();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A reshape computes nothing, so the answer is that of the producer it reshapes. As for that
+	 * producer, {@code false} does not mean the reshape is not {@link #isConstant() constant}.</p>
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		return CollectionProducerParallelProcess.super.isMaterializableConstant() &&
+				(!(producer instanceof CollectionProducer) ||
+						((CollectionProducer) producer).isMaterializableConstant());
+	}
+
 	@Override
 	public boolean isProvider() { return producer.isProvider(); }
 
@@ -476,14 +489,16 @@ public class ReshapeProducer
 
 	/**
 	 * Returns the constant the underlying producer holds everywhere, which no change of shape
-	 * alters. A reshape with an {@link #getOwnOrder() ordering of its own} reports none, since
-	 * positions that ordering does not contain are not values of the producer.
+	 * alters. A reshape with an {@link #getOwnOrder() ordering of its own} reports only what
+	 * {@link #isZero()} reports, since positions that ordering does not contain are not values of
+	 * the producer, but zeros read in any order are zeros.
 	 *
 	 * @return the constant value of every element, or empty if none is known
 	 */
 	@Override
 	public OptionalDouble getConstant() {
-		return getOwnOrder() == null ? Algebraic.getConstant(producer) : OptionalDouble.empty();
+		return getOwnOrder() == null ? Algebraic.getConstant(producer)
+				: TraversableExpression.super.getConstant();
 	}
 
 	@Override

@@ -18,9 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
-import io.almostrealism.profile.OperationMetadata;
-import io.almostrealism.profile.OperationWithInfo;
-import io.almostrealism.relation.Evaluable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
@@ -59,8 +57,12 @@ import java.util.stream.Stream;
  * forms its full Jacobian. Computations without a reduced delta contract their full
  * Jacobian instead.</p>
  *
- * <p>Diagnostic flags ({@link #enableDiagnosticGrad}, {@link #enableDiagnosticWeight})
- * can be enabled to wrap operations in {@code OperationWithInfo} for profiling.</p>
+ * <p>The collections allocated to hold gradients belong to this propagation and are released
+ * when it is destroyed. Each backward pass that is built has its own, so passes compiled from
+ * the same layer never share them.</p>
+ *
+ * <p>{@link #enableDiagnosticGrad} adds the full input Jacobian to each backward pass, as further
+ * assignments of the same operation, so that a profile of the pass shows it.</p>
  *
  * @see BackPropagation
  * @see BackPropagationCell
@@ -72,19 +74,11 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	public static boolean verbose = false;
 
 	/**
-	 * When true, uses {@link io.almostrealism.compute.Process#optimized(Producer)} for the
-	 * input-gradient evaluable in diagnostic mode.
-	 */
-	public static boolean enableOptimizedDiagnostics = false;
-
-	/**
-	 * When true (or when the environment variable {@code AR_DIAGNOSTIC_GRADIENT} is set),
-	 * wraps the input-gradient computation in {@code OperationWithInfo} for profiling.
+	 * When true (or when the environment variable {@code AR_DIAGNOSTIC_GRADIENT} is enabled), each
+	 * backward pass also stores the full Jacobian of the layer with respect to its input and a copy
+	 * of the upstream gradient. The input gradient itself is computed the same way either way.
 	 */
 	public static boolean enableDiagnosticGrad = SystemUtils.isEnabled("AR_DIAGNOSTIC_GRADIENT").orElse(false);
-
-	/** When true, wraps each weight-gradient computation in {@code OperationWithInfo} for profiling. */
-	public static boolean enableDiagnosticWeight = false;
 
 	/** The differentiable forward operator whose gradients are computed during back-propagation. */
 	private final Factor<PackedCollection> operator;
@@ -94,6 +88,9 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 	/** The learnable weight producers whose values are updated after each backward pass. */
 	private final Producer<PackedCollection>[] weights;
+
+	/** The collections allocated by the backward passes built so far to hold gradients. */
+	@Owned private List<PackedCollection> gradients = new ArrayList<>();
 
 	/** The human-readable name used for logging and operation metadata. */
 	private String name;
@@ -172,6 +169,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 *
 	 * @throws IllegalArgumentException if any entry in the updates array for a weight that is not
 	 *                                  frozen is {@code null}
+	 * @throws IllegalStateException if this propagation has been destroyed
 	 */
 	@Override
 	public Supplier<Runnable> propagate(Producer<PackedCollection> gradient,
@@ -193,8 +191,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		TraversalPolicy shape = shape(input);
 
 		Supplier<CollectionProducer> function = () -> (CollectionProducer) operator.getResultant(input);
-		PackedCollection gradIn = new PackedCollection(shape(gradient));
-		PackedCollection gradOut = next == null ? null : new PackedCollection(shape);
+		PackedCollection gradOut = next == null ? null : allocateGradient(shape);
 
 		int inSize = shape.getTotalSize();
 		int outSize = shape(gradient).getTotalSize();
@@ -206,25 +203,15 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 					function.get().delta(input, ReduceAxis.OUT, gradient).reshape(inSize).each();
 
 			if (enableDiagnosticGrad) {
-				PackedCollection deltaOut = new PackedCollection(shape(outSize, inSize)).traverse(1);
+				PackedCollection gradIn = allocateGradient(shape(gradient));
+				PackedCollection deltaOut = allocateGradient(shape(outSize, inSize)).traverse(1);
 				Producer<PackedCollection> delta = function.get().delta(input).reshape(outSize, inSize).traverse(1);
 
-				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " delta", getName() + " (\u03B4Out/\u03B4In)"), () -> {
-					Evaluable<PackedCollection> d = delta.get();
-					Evaluable<PackedCollection> grad = enableOptimizedDiagnostics ?
-							(Evaluable) Process.optimized(deltaOutDeltaIn).get() : deltaOutDeltaIn.get();
-					Evaluable<PackedCollection> inputGrad = gradient.get();
-
-					return () -> {
-						d.into(deltaOut).evaluate();
-						inputGrad.into(gradIn).evaluate();
-						grad.into(gradOut).evaluate();
-						// deltaOut.print(r -> log(name + " delta:\n" + r));
-					};
-				}));
-			} else {
-				op.add(a(getName() + " (\u03B4Out/\u03B4In)", traverseEach(p(gradOut)), deltaOutDeltaIn));
+				op.add(a(getName() + " delta", p(deltaOut), delta));
+				op.add(a(getName() + " upstream gradient", traverseEach(p(gradIn)), traverseEach(gradient)));
 			}
+
+			op.add(a(getName() + " (\u03B4Out/\u03B4In)", traverseEach(p(gradOut)), deltaOutDeltaIn));
 		}
 
 		List<Supplier<Runnable>> weightUpdates = new ArrayList<>();
@@ -238,7 +225,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			Producer<PackedCollection> deltaOutDeltaWeight = weightGradient(gradient, input, i);
 
 			if (readsEarlierWeight(deltaOutDeltaWeight, i)) {
-				PackedCollection weightGradient = new PackedCollection(shape(weightSize));
+				PackedCollection weightGradient = allocateGradient(shape(weightSize));
 				op.add(a(getName() + " (\u03b4Out/\u03b4Weights " + i + ")",
 						traverseEach(p(weightGradient)), deltaOutDeltaWeight));
 				deltaOutDeltaWeight = traverseEach(p(weightGradient));
@@ -247,24 +234,27 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 			weightUpdates.add(updates[i].apply(getName(), weightFlat, deltaOutDeltaWeight));
 		}
 
-		for (int i = 0; i < weightUpdates.size(); i++) {
-			Supplier<Runnable> weightUpdateAssignment = weightUpdates.get(i);
-
-			if (enableDiagnosticWeight) {
-				op.add(OperationWithInfo.of(new OperationMetadata(getName() + " weights " + i, getName() + " (\u0394 weights)"),() -> {
-					Runnable wua = weightUpdateAssignment.get();
-
-					return () -> {
-						wua.run();
-					};
-				}));
-			} else {
-				op.add(weightUpdateAssignment);
-			}
-		}
+		weightUpdates.forEach(op::add);
 
 		if (next != null) op.add(next.push(p(gradOut)));
 		return op;
+	}
+
+	/**
+	 * Allocates a collection to hold a gradient, released when this propagation is destroyed.
+	 *
+	 * @param shape the shape of the gradient
+	 * @return a new collection owned by this propagation
+	 * @throws IllegalStateException if this propagation has been destroyed
+	 */
+	private PackedCollection allocateGradient(TraversalPolicy shape) {
+		if (gradients == null) {
+			throw new IllegalStateException(getName() + " has been destroyed");
+		}
+
+		PackedCollection allocated = new PackedCollection(shape);
+		gradients.add(allocated);
+		return allocated;
 	}
 
 	/**
@@ -325,9 +315,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 
 		for (int j = 0; j < index; j++) {
 			if (isFrozen(j)) continue;
-
-			MemoryRegionList weight = MemoryRegionList.providers(Process.asProcess(weights[j]));
-			if (!weight.isComplete() || weight.isEmpty() || reads.overlaps(weight)) return true;
+			if (reads.mayTouch(MemoryRegionList.providers(Process.asProcess(weights[j])))) return true;
 		}
 
 		return false;
@@ -338,9 +326,10 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * producer provides is either {@link MemoryData#isReadOnly() read-only}, as a weight mapped
 	 * from a checkpoint is, and so can never be updated, or memory its {@link ParameterUpdate}
 	 * is not {@link ParameterUpdate#isAppliedTo(MemoryData) applied to}, as the weights a
-	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} are. A
-	 * weight whose memory cannot be found by walking its producer with
-	 * {@link MemoryRegionList#providers(Process)} is trainable.
+	 * {@link org.almostrealism.model.Model#freeze(java.util.Collection) model freezes} and every
+	 * weight of a {@link ParameterUpdate#disabled() disabled} update are. A weight whose memory
+	 * cannot be found by walking its producer with {@link MemoryRegionList#providers(Process)}
+	 * is trainable.
 	 *
 	 * @param index the position of the weight in {@link #weights}
 	 * @return whether no gradient is formed for the weight and it is never updated
@@ -349,8 +338,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 		MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights[index]));
 		ParameterUpdate<PackedCollection> update = updates[index];
 		return regions.isComplete() && !regions.isEmpty() &&
-				regions.getRegions().stream().allMatch(region ->
-						region.isReadOnly() || (update != null && !update.isAppliedTo(region)));
+				regions.getRegions().stream().allMatch(region -> ParameterUpdate.isFrozen(update, region));
 	}
 
 	/**

@@ -27,7 +27,6 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.benchmark.KernelBindingRecorder;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.jvm.JVMMemoryProvider;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -41,16 +40,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /**
- * Compares where the memory of a copy made by {@link MemoryDataFeatures#copy} lives, and how
- * often it returns to the host, with a {@link MemoryDataCopy} of the same memory.
+ * Verifies where the memory of a copy made by {@link MemoryDataFeatures#copy} lives, and how
+ * often it returns to the host.
  *
- * <p>The copies are made through {@code copy}, which must select an {@link Assignment}: a test whose
- * copy is anything else fails, rather than comparing {@link MemoryDataCopy} with itself. Each test
- * runs the same work as an explicit {@link MemoryDataCopy} as the reference. Repeated runs
- * accumulate no memory, and the memory left overall is no more than the reference leaves. A copy
- * submitted behind pending work does not wait for that work on the submitting thread, on any
- * backend, and on Metal it forces no command-buffer commit. Memory is read without requesting a
- * garbage collection, as in {@link TransientAllocationReleaseTest}.</p>
+ * <p>The copies are made through {@code copy}, which must create an {@link Assignment}: a test whose
+ * copy is anything else fails. Repeated runs accumulate no memory, and the memory left overall is
+ * less than one more buffer of the size copied. A copy submitted behind pending work does not wait
+ * for that work on the submitting thread, on any backend, and on Metal it forces no command-buffer
+ * commit; a copy run on the host after waiting for that work is the reference that shows both
+ * measures see a round trip. Memory is read without requesting a garbage collection, as in
+ * {@link TransientAllocationReleaseTest}.</p>
  *
  * <p>{@link #jvmHeapCopies()} covers each combination of JVM heap and device memory as source and
  * destination: it asserts that each copy is correct and dispatches exactly the kernels its form
@@ -74,9 +73,9 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 	private static final int TIMED_RUNS = 200;
 
 	/**
-	 * A copy between suppliers created anew for every run, as a section of an arrangement creates
-	 * its copies, keeps no more memory after many runs than after the first, and no more than a
-	 * {@link MemoryDataCopy} created the same way.
+	 * A copy created anew for every run, as a section of an arrangement creates its copies, keeps no
+	 * more memory after many runs than after the first, and leaves less than one more buffer
+	 * allocated overall, whether it is a copy between suppliers or between collections.
 	 */
 	@Test(timeout = 120000)
 	public void supplierCopiesRetainNoMemory() {
@@ -87,23 +86,25 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 			Assert.assertEquals(2.0, dst.toDouble(SIZE - 1), 0.0);
 
 			dst.clear();
-			long[] reference = retainedByRepeating(() -> new MemoryDataCopy("reference copy", () -> src, () -> dst, SIZE));
+			long[] collections = retainedByRepeating(
+					() -> assignmentCopy(copy("collection copy", p(src), p(dst), SIZE)));
 			Assert.assertEquals(2.0, dst.toDouble(SIZE - 1), 0.0);
 
 			log("supplierCopy retainedAfterFirst=" + assignment[0] + " retainedSinceBefore=" + assignment[1]
-					+ " memoryDataCopyRetainedAfterFirst=" + reference[0]
-					+ " memoryDataCopyRetainedSinceBefore=" + reference[1]);
+					+ " collectionCopyRetainedAfterFirst=" + collections[0]
+					+ " collectionCopyRetainedSinceBefore=" + collections[1]);
 			assertAccumulatesNothing(assignment[0], dst);
-			assertAccumulatesNothing(reference[0], dst);
-			assertRetainsNoMoreThan(assignment[1], reference[1], src);
+			assertAccumulatesNothing(collections[0], dst);
+			assertRetainsLessThanABuffer(assignment[1], src);
+			assertRetainsLessThanABuffer(collections[1], src);
 		}
 	}
 
 	/**
 	 * A copy of a computed value into a collection, compiled once and run repeatedly, keeps no more
-	 * memory after many runs than after the first, and destroying it leaves no more memory allocated
-	 * than before it was created; the same holds for the {@link MemoryDataCopy} reference, which owns
-	 * the buffer it evaluates the computation into.
+	 * memory after many runs than after the first, and destroying it leaves less than one more buffer
+	 * allocated than before it was created; the same holds for such a copy created, compiled, run
+	 * and destroyed anew for every run.
 	 */
 	@Test(timeout = 120000)
 	public void computedCopyRetainsNoMemory() {
@@ -114,16 +115,17 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 			Assert.assertEquals(2.0, dst.toDouble(SIZE - 1), 0.0);
 
 			dst.clear();
-			long[] reference = retainedByCompiledCopy(
-					new MemoryDataCopy("reference computed copy", cp(src).add(1.0), p(dst), SIZE));
+			long[] repeated = retainedByRepeating(
+					() -> assignmentCopy(copy("repeated computed copy", cp(src).add(1.0), p(dst), SIZE)));
 			Assert.assertEquals(2.0, dst.toDouble(SIZE - 1), 0.0);
 
 			log("computedCopy retainedAfterRuns=" + assignment[0] + " retainedAfterDestroy=" + assignment[1]
-					+ " memoryDataCopyRetainedAfterRuns=" + reference[0]
-					+ " memoryDataCopyRetainedAfterDestroy=" + reference[1]);
+					+ " repeatedRetainedAfterFirst=" + repeated[0]
+					+ " repeatedRetainedSinceBefore=" + repeated[1]);
 			assertAccumulatesNothing(assignment[0], dst);
-			assertAccumulatesNothing(reference[0], dst);
-			assertRetainsNoMoreThan(assignment[1], reference[1], src);
+			assertAccumulatesNothing(repeated[0], dst);
+			assertRetainsLessThanABuffer(assignment[1], src);
+			assertRetainsLessThanABuffer(repeated[1], src);
 		}
 	}
 
@@ -135,9 +137,8 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 	 * Metal is configured, the copy is also submitted between a kernel that writes its source and a
 	 * kernel that reads its destination, and must commit nothing before the single wait at the end.
 	 * {@link QuietCommitPin} holds off the runner's own commit of an idle buffer, so any commit
-	 * counted is one the chain forced. A {@link MemoryDataCopy} between suppliers has to wait for the
-	 * pending work before it resolves them, so it is the reference that shows that both measures see
-	 * a round-trip.</p>
+	 * counted is one the chain forced. A copy that waits for the pending work on the host and then
+	 * runs ({@link #hostCopy}) is the reference that shows that both measures see a round-trip.</p>
 	 */
 	@Test(timeout = 60000)
 	public void chainedCopyStaysOnDevice() {
@@ -149,8 +150,8 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 			 PackedCollection out = new PackedCollection(n)) {
 			integers(1, n + 1).into(input.traverseEach()).evaluate();
 
-			assertRoundTrip("MemoryDataCopy", true, input, src, mid, out,
-					new MemoryDataCopy("reference chained copy", () -> src, () -> mid, n));
+			assertRoundTrip("host", true, input, src, mid, out,
+					hostCopy(copy("reference chained copy", p(src), p(mid), n)));
 			assertRoundTrip("suppliers", false, input, src, mid, out,
 					assignmentCopy(copy("chained supplier copy", () -> src, () -> mid, n)));
 			assertRoundTrip("collections", false, input, src, mid, out,
@@ -233,8 +234,20 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
+	 * Returns a copy that, submitted behind pending work, waits for that work on the submitting
+	 * thread and then runs the given copy there, which is the round trip to the host that the
+	 * copies under test must not make.
+	 *
+	 * @param copy a copy made by {@link MemoryDataFeatures#copy}
+	 * @return the copy that waits on the host before it runs
+	 */
+	private Supplier<Runnable> hostCopy(Supplier<Runnable> copy) {
+		return () -> new HostCopy(assignmentCopy(copy).get());
+	}
+
+	/**
 	 * Returns the given copy, having asserted that it is an {@link Assignment}, so that no test
-	 * passes by comparing a {@link MemoryDataCopy} with itself.
+	 * passes by measuring some other operation.
 	 *
 	 * @param copy a copy made by {@link MemoryDataFeatures#copy}
 	 * @return the same copy
@@ -246,18 +259,19 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 
 	/**
 	 * Measures copies whose source, destination or both are on the JVM heap rather than the device,
-	 * for a copy between suppliers, a copy between collections and a {@link MemoryDataCopy}, and
+	 * for a copy between suppliers, a copy between collections and a copy of a computed value, and
 	 * logs for each the kernels it compiled and dispatched, the aggregate slices it copied, the
 	 * command-buffer commits that waited on the host and the mean time per run. Asserts that each
-	 * copy writes its source, that a copy between suppliers dispatches one kernel per run, and that
-	 * the other forms, which the compute context copies, compile and dispatch none.
+	 * copy writes its value, that a copy between suppliers and a copy of a computed value each
+	 * dispatch one kernel per run, and that a copy between collections, which the compute context
+	 * copies, compiles and dispatches none.
 	 */
 	@Test(timeout = 300000)
 	public void jvmHeapCopies() {
 		int n = 4096;
 		MetalComputeContext metal = SemaphoreChainBatchingTest.metalContext();
 		MetalCommandRunner runner = metal == null ? null : metal.getCommandRunner();
-		log("jvmHeapCopies enableAssignmentCopy=" + enableAssignmentCopy + " metal=" + (metal != null));
+		log("jvmHeapCopies metal=" + (metal != null));
 
 		for (boolean sourceOnHeap : new boolean[] { false, true }) {
 			for (boolean destinationOnHeap : new boolean[] { false, true }) {
@@ -273,8 +287,11 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 							assignmentCopy(copy("heap supplier copy", () -> src, () -> dst, n)));
 					assertCopiesAndMeasure(placement + " form=collections", 0, runner, src, dst,
 							assignmentCopy(copy("heap collection copy", p(src), p(dst), n)));
-					assertCopiesAndMeasure(placement + " form=MemoryDataCopy", 0, runner, src, dst,
-							new MemoryDataCopy("heap reference copy", () -> src, () -> dst, n));
+
+					try (PackedCollection computed = cp(src).add(1.0).evaluate()) {
+						assertCopiesAndMeasure(placement + " form=computed", 1, runner, computed, dst,
+								assignmentCopy(copy("heap computed copy", cp(src).add(1.0), p(dst), n)));
+					}
 				}
 			}
 		}
@@ -286,12 +303,13 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 	 * @param label      the description of the copy for the log
 	 * @param dispatches the kernels each run must dispatch, which is also the most it may compile
 	 * @param runner     the Metal command runner whose host waits are counted, or null off Metal
-	 * @param src        the source of the copy
+	 * @param expected   the values the copy must write
 	 * @param dst        the destination of the copy
 	 * @param copy       the copy
 	 */
 	private void assertCopiesAndMeasure(String label, int dispatches, MetalCommandRunner runner,
-										PackedCollection src, PackedCollection dst, Supplier<Runnable> copy) {
+										PackedCollection expected, PackedCollection dst,
+										Supplier<Runnable> copy) {
 		dst.clear();
 
 		KernelBindingRecorder recorder = new KernelBindingRecorder();
@@ -303,7 +321,7 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 			String route = run.getClass().getSimpleName();
 			run.run();
 			KernelBindingRecorder.Events first = recorder.drain();
-			Assert.assertArrayEquals(label, src.toArray(), dst.toArray(), 0.0);
+			Assert.assertArrayEquals(label, expected.toArray(), dst.toArray(), 0.0);
 
 			long hostWaits = runner == null ? -1 : runner.getHostCompleteCommitCount();
 			long start = System.nanoTime();
@@ -435,24 +453,55 @@ public class AssignmentCopyResidencyTest extends TestSuiteBase implements Alloca
 	}
 
 	/**
-	 * Asserts that a copy left no more memory allocated than its {@link MemoryDataCopy}
-	 * reference, allowing less than half of the bytes {@code buffer} occupies on its memory
-	 * provider, whatever the size of a number there, so that one more buffer of that size kept by
-	 * the copy fails. This covers what the first run keeps once; {@link #assertAccumulatesNothing}
-	 * covers what every run keeps. A reference that released memory is compared as having retained none: the
-	 * copy must then retain nothing, not release what the reference released.
+	 * Asserts that a copy left less memory allocated than half of the bytes {@code buffer} occupies
+	 * on its memory provider, whatever the size of a number there, so that one more buffer of that
+	 * size kept by the copy fails. This covers what the first run keeps once;
+	 * {@link #assertAccumulatesNothing} covers what every run keeps.
 	 *
-	 * @param retained  the bytes the copy left allocated
-	 * @param reference the bytes the reference left allocated
-	 * @param buffer    a collection of the size a kept buffer would have
+	 * @param retained the bytes the copy left allocated
+	 * @param buffer   a collection of the size a kept buffer would have
 	 */
-	private void assertRetainsNoMoreThan(long retained, long reference, PackedCollection buffer) {
+	private void assertRetainsLessThanABuffer(long retained, PackedCollection buffer) {
 		long bufferBytes = allocatedMemoryOf(List.of(buffer));
 		Assert.assertTrue("The measured buffer occupies no accounted memory", bufferBytes > 0);
 
 		long margin = bufferBytes / 2;
-		Assert.assertTrue("The copy left " + retained + " bytes allocated where a MemoryDataCopy left "
-						+ reference + ": " + describeAllocatedMemory(5),
-				retained < Math.max(reference, 0) + margin);
+		Assert.assertTrue("The copy left " + retained + " bytes allocated: " + describeAllocatedMemory(5),
+				retained < margin);
+	}
+
+	/**
+	 * A copy that, submitted behind pending work, waits for that work on the submitting thread and
+	 * then runs the copy it wraps there: the host round trip a chained copy avoids.
+	 */
+	private static final class HostCopy implements Runnable, Submittable, Destroyable {
+		/** The compiled copy run once the pending work has finished. */
+		private final Runnable copy;
+
+		/**
+		 * Creates a host copy of the given compiled copy.
+		 *
+		 * @param copy the compiled copy
+		 */
+		private HostCopy(Runnable copy) {
+			this.copy = copy;
+		}
+
+		@Override
+		public void run() {
+			copy.run();
+		}
+
+		@Override
+		public Semaphore submit(Semaphore dependsOn) {
+			if (dependsOn != null) dependsOn.waitFor();
+			copy.run();
+			return null;
+		}
+
+		@Override
+		public void destroy() {
+			Destroyable.destroy(copy);
+		}
 	}
 }

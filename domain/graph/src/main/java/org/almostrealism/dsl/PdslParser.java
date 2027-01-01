@@ -417,7 +417,8 @@ public class PdslParser {
 	}
 
 	/**
-	 * Parses a {@code stack group as name { body }} statement.
+	 * Parses a {@code stack group as name { body }} statement, or
+	 * {@code stack group as name, index { body }}, which also names the position of each member.
 	 *
 	 * @return The parsed stack statement node
 	 */
@@ -426,10 +427,15 @@ public class PdslParser {
 		PdslNode.Expression group = parseExpression();
 		consume(PdslToken.Type.AS);
 		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
+		String index = null;
+		if (check(PdslToken.Type.COMMA)) {
+			consume(PdslToken.Type.COMMA);
+			index = consume(PdslToken.Type.IDENTIFIER).getValue();
+		}
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return span(new PdslNode.StackStatement(group, name, body, kw.getLine(), kw.getColumn()));
+		return span(new PdslNode.StackStatement(group, name, index, body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**

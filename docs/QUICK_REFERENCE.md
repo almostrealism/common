@@ -470,21 +470,24 @@ data.getMem(0, floatArray, 0, length);                  // To float[] (sOffset, 
 > / `setMem(int, float)`); the canonical whole-content literal write for a
 > `PackedCollection` is `PackedCollection.set(int, double...)`.
 
-### MemoryDataCopy (Low-level)
+### Assignment: Copies and Evaluating Into a Destination
 
-For explicit control over memory copy operations:
+`Assignment` is the one way to evaluate a computation into a destination or to copy memory from
+one place to another:
 
 ```java
-import org.almostrealism.hardware.mem.MemoryDataCopy;
+// Evaluate a computation into an existing collection
+a(p(destination), cp(source).multiply(2.0)).get().run();
 
-// Create and execute a copy operation
-MemoryDataCopy copy = new MemoryDataCopy("my copy", source, target);
-copy.get().run();
+// Copy memory: an Assignment of the source to the target (MemoryDataFeatures)
+copy("my copy", p(source), p(target), length).get().run();
 
-// With length limit
-MemoryDataCopy copy = new MemoryDataCopy("partial",
-    () -> source, () -> target, length);
+// Copy into part of a longer target: copy into a range of it
+copy("partial", p(source), p(target.range(shape(length), offset)), length).get().run();
 ```
+
+A copy between two existing collections compiles nothing: the compute context that manages the
+target performs it as a plain memory copy.
 
 ---
 
@@ -634,7 +637,7 @@ import org.almostrealism.geometry.GeometryFeatures;
 // Hardware
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;          // Base interface for memory
-import org.almostrealism.hardware.mem.MemoryDataCopy;  // Explicit copy operations
+import org.almostrealism.hardware.computations.Assignment;  // Copies and writes into a destination
 import static org.almostrealism.hardware.ComputeRequirement.*;
 
 // Graph

@@ -31,6 +31,7 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.io.Console;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.TrainableModel;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -120,8 +121,8 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class ModelOptimizer implements Destroyable, CodeFeatures {
-	/** The compiled neural network model being trained. */
-	private final CompiledModel model;
+	/** The model being trained: a compiled layer graph or any other {@link TrainableModel}. */
+	private final TrainableModel model;
 
 	/** Supplier for the training dataset; called at the start of each training run. */
 	private Supplier<Dataset<?>> dataset;
@@ -247,25 +248,24 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Creates a model optimizer for a pre-compiled model.
+	 * Creates a model optimizer for any {@link TrainableModel}: a {@link CompiledModel}, or a
+	 * recurrent system trained by backpropagation through time
+	 * ({@link org.almostrealism.model.TrajectoryModel}).
 	 *
-	 * @param model the compiled model to train
+	 * @param model the model to train
 	 */
-	public ModelOptimizer(CompiledModel model) {
+	public ModelOptimizer(TrainableModel model) {
 		this(model, null);
 	}
 
 	/**
-	 * Creates a model optimizer with a compiled model and dataset.
-	 * <p>
-	 * The default loss function is Mean Squared Error. Use {@link #setLossFunction(LossProvider)}
-	 * to change it.
-	 * </p>
+	 * Creates a model optimizer for any {@link TrainableModel} with a dataset. The default loss
+	 * function is Mean Squared Error. Use {@link #setLossFunction(LossProvider)} to change it.
 	 *
-	 * @param model   the compiled model to train
+	 * @param model   the model to train
 	 * @param dataset supplier for the training dataset
 	 */
-	public ModelOptimizer(CompiledModel model, Supplier<Dataset<?>> dataset) {
+	public ModelOptimizer(TrainableModel model, Supplier<Dataset<?>> dataset) {
 		this.model = model;
 		this.averageLoss = -1;
 

@@ -381,12 +381,12 @@ public final class MixdownRoutingResolver {
 			return "layers " + unknown + " are not layers of the bundled routing";
 		}
 
-		PdslNode.LayerDef actual = layer(program, layerName);
+		PdslNode.LayerDef actual = program.getLayer(layerName);
 		if (actual == null) {
 			return "the document does not declare layer " + layerName;
 		}
 
-		PdslNode.LayerDef expected = layer(bundled, layerName);
+		PdslNode.LayerDef expected = bundled.getLayer(layerName);
 		String actualSignature = signature(actual);
 		String expectedSignature = expected == null ? "" : signature(expected);
 		if (!actualSignature.equals(expectedSignature)) {
@@ -408,20 +408,6 @@ public final class MixdownRoutingResolver {
 				.filter(d -> d instanceof PdslNode.LayerDef)
 				.map(PdslNode.Definition::getName)
 				.collect(Collectors.toSet());
-	}
-
-	/**
-	 * Returns the layer of the given name a program declares.
-	 *
-	 * @param program the program
-	 * @param name    the layer name
-	 * @return the layer, or {@code null}
-	 */
-	private static PdslNode.LayerDef layer(PdslNode.Program program, String name) {
-		return program.getDefinitions().stream()
-				.filter(d -> d instanceof PdslNode.LayerDef && name.equals(d.getName()))
-				.map(d -> (PdslNode.LayerDef) d)
-				.findFirst().orElse(null);
 	}
 
 	/**

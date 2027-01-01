@@ -77,7 +77,7 @@ public class StableAudio3MediumParityTest extends SAMEResamplingTestBase {
 	private static final int COND_SEQ_LEN = 257;
 
 	/** Latent channels of the medium model and of SAME-L. */
-	private static final int LATENT_DIM = 256;
+	private static final int LATENT_DIM = SAMEAutoEncoder.LATENT_DIM;
 
 	/** Latent length of the transformer reference dump (the dump script's default). */
 	private static final int DIT_LATENT_LEN = 64;

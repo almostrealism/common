@@ -8,7 +8,7 @@ import java.util.stream.Stream;
  * An event that represents a Java exception, capturing the exception type,
  * message, and full stack trace.
  * <p>
- * Use the static factory method {@link #forException(Exception)} to create
+ * Use the static factory method {@link #forException(Throwable)} to create
  * an instance from a live exception.
  * </p>
  */
@@ -124,13 +124,13 @@ public class DefaultErrorEvent extends DefaultEvent {
 	}
 
 	/**
-	 * Creates a {@code DefaultErrorEvent} from a live exception, capturing
-	 * the exception's class name, message, and stack trace.
+	 * Creates a {@code DefaultErrorEvent} from a live exception or error,
+	 * capturing its class name, message, and stack trace.
 	 *
-	 * @param e  the exception to capture
+	 * @param e  the exception or error to capture
 	 * @return   a new event populated from the exception
 	 */
-	public static DefaultErrorEvent forException(Exception e) {
+	public static DefaultErrorEvent forException(Throwable e) {
 		DefaultErrorEvent event = new DefaultErrorEvent(e.getClass().getName());
 		event.exceptionType = e.getClass().getName();
 		event.exceptionMessage = e.getMessage();

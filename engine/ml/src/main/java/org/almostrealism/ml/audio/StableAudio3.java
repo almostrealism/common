@@ -386,7 +386,8 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 	}
 
 	/**
-	 * The structure every released transformer shares, at the given size: 256 latent channels, no
+	 * The structure every released transformer shares, at the given size: the
+	 * {@link SAMEAutoEncoder#LATENT_DIM latent channels} of the released autoencoders, no
 	 * patching, adaptive layer-norm conditioning, 64 memory tokens, a 257-channel local additive
 	 * conditioning input, deterministic timestep features, RMS normalization and a padding mask.
 	 *
@@ -399,7 +400,7 @@ public class StableAudio3 implements AudioDiffusionPipeline, CodeFeatures, Conso
 	 */
 	private static DiffusionTransformerConfig releasedTransformer(int embedDim, int depth, int heads,
 																  int condDim, int condSeqLen) {
-		return new DiffusionTransformerConfig(256, embedDim, depth, heads, 1, condDim, condDim,
+		return new DiffusionTransformerConfig(SAMEAutoEncoder.LATENT_DIM, embedDim, depth, heads, 1, condDim, condDim,
 				"rf_denoiser", 1, condSeqLen)
 				.withConditioningMode(ConditioningMode.ADALN)
 				.withMemoryTokens(64)
