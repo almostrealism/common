@@ -53,7 +53,7 @@ The Version column gives the version the audit found; the Status column gives wh
 | 22 | `com.google.protobuf:protobuf-java` | 4.37.1 | root `dependencyManagement` | 9 modules | No advisory | Current; no action | |
 | 23 | `com.google.protobuf:protobuf-java-util` | 4.37.1 | root `dependencyManagement` (excludes its Gson dependency) | 9 modules | No advisory | Current | |
 | 24 | `commons-codec:commons-codec` | 1.16.1 (root) and 1.11 (literal in flowtree/runtime) | root and flowtree/runtime | 7 modules | No advisory for either | The literal 1.11 is redundant and overrides the root pin; removing it is part of the cleanup task | unused-dependency cleanup |
-| 25 | `fr.delthas:javamp3` | 1.0.1 | root `dependencyManagement` | 5 modules | No advisory | Used by `Mp3FileDecoder` | |
+| 25 | `fr.delthas:javamp3` | 1.0.1 | root `dependencyManagement` | 5 modules | No advisory | Used by `Mp3FileDecoder` for MPEG-1 layers I and II | |
 | 26 | `org.netbeans.modules:org-netbeans-lib-profiler` | RELEASE220 | root `dependencyManagement` | tools | No advisory | A moving-name version label; review pinning separately | |
 | 27 | `org.glassfish.tyrus.bundles:tyrus-standalone-client` | 1.21 | root `dependencyManagement` | flowtree/runtime | No advisory for tyrus 1.21 or its shaded grizzly 2.4.4 and jakarta.websocket 1.1.1 | Old but clean at scan time; re-check at each audit | |
 | 28 | `com.microsoft.onnxruntime:onnxruntime` | 1.22.0 | root `dependencyManagement` | extern/ml-onnx, studio/experiments | No advisory, including for the embedded native libonnxruntime | Current enough | |

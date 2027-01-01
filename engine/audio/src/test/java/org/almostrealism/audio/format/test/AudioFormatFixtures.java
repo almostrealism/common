@@ -21,19 +21,28 @@ import org.junit.Assert;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.URISyntaxException;
-import java.net.URL;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Access to the committed decode fixtures in {@code src/test/resources/audio-formats}
- * (see the {@code README.md} and {@code manifest.csv} there) and the small signal
- * measurements the format tests share.
+ * The clips the format tests decode, and the small signal measurements those
+ * tests share.
+ *
+ * <p>No clip is stored: each is synthesised and encoded by test code when it is
+ * first asked for, into a temporary directory that is deleted when the process
+ * ends. {@link PcmAudio} writes the uncompressed containers, {@link FlacEncoder}
+ * the FLAC and {@link Layer3Encoder} the MP3, so no external tool is needed. The
+ * clips are the same on every run. {@code audio-formats/manifest.csv} in the test
+ * resources lists them (see the {@code README.md} there).</p>
  */
 public final class AudioFormatFixtures {
 	/** Stereo, 44.1 kHz, 16-bit master: 440 Hz left, a 660 Hz-dominated mix right. */
@@ -60,36 +69,209 @@ public final class AudioFormatFixtures {
 	/** {@link #MONO_WAV} encoded as MP3. */
 	public static final String MONO_MP3 = "mono-48k.mp3";
 
+	/**
+	 * A stereo master like {@link #STEREO_WAV}, made at 22.05 kHz and encoded as
+	 * MPEG-2 layer III (576 samples per frame).
+	 */
+	public static final String STEREO_22K_MP3 = "stereo-22k.mp3";
+
+	/**
+	 * A mono 1 kHz master like {@link #MONO_WAV}, made at 11.025 kHz and encoded as
+	 * MPEG-2.5 layer III (576 samples per frame).
+	 */
+	public static final String MONO_11K_MP3 = "mono-11k.mp3";
+
+	/**
+	 * A mono 300 Hz tone with sharp noise bursts at 8 kHz, encoded as MPEG-2.5
+	 * layer III at a constant 32 kbit/s (288-byte frames, no informational
+	 * frame); most frames use short blocks.
+	 */
+	public static final String BURSTS_8K_MP3 = "bursts-8k.mp3";
+
+	/** What {@link #BURSTS_8K_MP3} decodes to by {@link Layer3Stream#reference()}, as 16-bit WAV. */
+	public static final String BURSTS_8K_REFERENCE = "bursts-8k-reference.wav";
+
+	/**
+	 * A stereo tone with sharp noise bursts at 24 kHz, encoded as joint-stereo
+	 * MPEG-2 layer III at a constant 48 kbit/s (no informational frame), with
+	 * short blocks around each burst and mid/side coding switched on and off.
+	 */
+	public static final String BURSTS_24K_MP3 = "bursts-24k.mp3";
+
+	/** What {@link #BURSTS_24K_MP3} decodes to by {@link Layer3Stream#reference()}, as 16-bit WAV. */
+	public static final String BURSTS_24K_REFERENCE = "bursts-24k-reference.wav";
+
 	/** Frames in every stereo master. */
 	public static final int STEREO_FRAMES = 4410;
 
 	/** Frames in every mono master. */
 	public static final int MONO_FRAMES = 2400;
 
+	/** The clips generated so far, by name. */
+	private static final Map<String, File> GENERATED = new ConcurrentHashMap<>();
+
 	/** Not instantiable. */
 	private AudioFormatFixtures() { }
 
 	/**
-	 * Returns a committed fixture.
+	 * Returns a clip, generating it if it does not exist yet, or the manifest that
+	 * lists the clips. The file is shared by every test, so it must not be modified.
 	 *
-	 * @param name the fixture's file name
-	 * @return the fixture file
+	 * @param name the clip's file name, or {@code manifest.csv}
+	 * @return the file
 	 */
 	public static File file(String name) {
-		URL url = AudioFormatFixtures.class.getResource("/audio-formats/" + name);
-		Assert.assertNotNull("Missing fixture " + name, url);
+		return GENERATED.computeIfAbsent(name, key -> {
+			try {
+				Path dir = Files.createTempDirectory("audio-formats");
+				dir.toFile().deleteOnExit();
+				File file = write(dir, key, content(key));
+				file.deleteOnExit();
+				return file;
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		});
+	}
 
-		try {
-			return new File(url.toURI());
-		} catch (URISyntaxException e) {
-			throw new IllegalStateException(e);
+	/**
+	 * Generates the content of a clip, or reads that of the manifest.
+	 *
+	 * @param name the file name
+	 * @return the file's bytes
+	 * @throws IOException if the manifest cannot be read
+	 */
+	private static byte[] content(String name) throws IOException {
+		PcmAudio stereo = stereoMaster(44100, 16, STEREO_FRAMES);
+		PcmAudio mono = monoMaster(48000, 24, MONO_FRAMES);
+
+		switch (name) {
+			case STEREO_WAV: return stereo.toWav();
+			case STEREO_AIFF: return stereo.toAiff();
+			case STEREO_FLAC: return new FlacEncoder(stereo).encode();
+			case STEREO_MP3:
+				return new Layer3Encoder(stereo).encodeVariable(128, 256, 256, 192, 128, 128).toByteArray();
+			case MONO_WAV: return mono.toWav();
+			case MONO_AIFF: return mono.toAiff();
+			case MONO_FLAC: return new FlacEncoder(mono).encode();
+			case MONO_MP3: return new Layer3Encoder(mono).encode(128, true).toByteArray();
+			case STEREO_22K_MP3:
+				return new Layer3Encoder(stereoMaster(22050, 16, 2205)).encode(64, true).toByteArray();
+			case MONO_11K_MP3:
+				return new Layer3Encoder(monoMaster(11025, 16, 1200)).encode(40, true).toByteArray();
+			case BURSTS_8K_MP3: return bursts8k().toByteArray();
+			case BURSTS_8K_REFERENCE: return bursts8k().reference().toWav();
+			case BURSTS_24K_MP3: return bursts24k().toByteArray();
+			case BURSTS_24K_REFERENCE: return bursts24k().reference().toWav();
+			case "manifest.csv":
+				try (InputStream in = AudioFormatFixtures.class.getResourceAsStream("/audio-formats/" + name)) {
+					Assert.assertNotNull("Missing " + name, in);
+					return in.readAllBytes();
+				}
+			default: throw new IllegalArgumentException("No such clip: " + name);
 		}
 	}
 
 	/**
-	 * Copies a fixture into a directory under a new name.
+	 * Synthesises a stereo master: 440 Hz on the left, a mix dominated by 660 Hz
+	 * on the right, low noise and a silent tail.
 	 *
-	 * @param name   the fixture's file name
+	 * @param rate   the sample rate in Hz
+	 * @param bits   the sample size in bits
+	 * @param frames the length in frames
+	 * @return the audio
+	 */
+	static PcmAudio stereoMaster(int rate, int bits, int frames) {
+		Random random = new Random(7);
+		double[] left = new double[frames];
+		double[] right = new double[frames];
+		for (int i = 0; i < frames - frames / 8; i++) {
+			left[i] = 0.5 * tone(rate, 440, i) + 0.002 * random.nextGaussian();
+			right[i] = 0.25 * left[i] + 0.4 * tone(rate, 660, i);
+		}
+		return PcmAudio.quantize(rate, bits, left, right);
+	}
+
+	/**
+	 * Synthesises a mono master: 1 kHz with low noise.
+	 *
+	 * @param rate   the sample rate in Hz
+	 * @param bits   the sample size in bits
+	 * @param frames the length in frames
+	 * @return the audio
+	 */
+	static PcmAudio monoMaster(int rate, int bits, int frames) {
+		Random random = new Random(11);
+		double[] samples = new double[frames];
+		for (int i = 0; i < frames; i++) samples[i] = 0.6 * tone(rate, 1000, i) + 0.001 * random.nextGaussian();
+		return PcmAudio.quantize(rate, bits, samples);
+	}
+
+	/**
+	 * Synthesises a 16-bit master of a tone with sharp noise bursts, each a
+	 * hundredth of a second long and decaying, which make an encoder use short
+	 * blocks. In stereo, the right channel is a quieter copy with a second tone.
+	 *
+	 * @param rate      the sample rate in Hz
+	 * @param channels  the channel count, 1 or 2
+	 * @param frames    the length in frames
+	 * @param frequency the frequency of the tone in Hz
+	 * @param level     its amplitude
+	 * @param period    the time from one burst to the next in seconds
+	 * @return the audio
+	 */
+	static PcmAudio burstMaster(int rate, int channels, int frames, double frequency, double level, double period) {
+		Random random = new Random(5);
+		int step = (int) (period * rate);
+		double[] left = new double[frames];
+		double[] right = new double[frames];
+
+		for (int i = 0; i < frames; i++) {
+			left[i] = level * tone(rate, frequency, i);
+			int sinceBurst = i - step / 3;
+			if (sinceBurst >= 0 && sinceBurst % step < rate / 100) {
+				left[i] += 0.8 * Math.exp(-200.0 * (sinceBurst % step) / rate) * (2 * random.nextDouble() - 1);
+			}
+			right[i] = 0.8 * left[i] + 0.1 * tone(rate, 660, i);
+		}
+
+		return channels == 1 ? PcmAudio.quantize(rate, 16, left) : PcmAudio.quantize(rate, 16, left, right);
+	}
+
+	/**
+	 * Returns a sample of a sine tone.
+	 *
+	 * @param rate      the sample rate in Hz
+	 * @param frequency the frequency in Hz
+	 * @param index     the sample's index
+	 * @return the sample
+	 */
+	private static double tone(int rate, double frequency, int index) {
+		return Math.sin(2 * Math.PI * frequency * index / rate);
+	}
+
+	/**
+	 * Encodes the clip {@link #BURSTS_8K_MP3}.
+	 *
+	 * @return the stream
+	 */
+	private static Layer3Stream bursts8k() {
+		return new Layer3Encoder(burstMaster(8000, 1, 4000, 300, 0.2, 0.125)).encode(32, false);
+	}
+
+	/**
+	 * Encodes the clip {@link #BURSTS_24K_MP3}.
+	 *
+	 * @return the stream
+	 */
+	private static Layer3Stream bursts24k() {
+		return new Layer3Encoder(burstMaster(24000, 2, 7200, 440, 0.3, 0.1)).encode(48, false);
+	}
+
+	/**
+	 * Copies a clip into a directory under a new name.
+	 *
+	 * @param name   the clip's file name
 	 * @param dir    the destination directory
 	 * @param target the new file name
 	 * @return the copy

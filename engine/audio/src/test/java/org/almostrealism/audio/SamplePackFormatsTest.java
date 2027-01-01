@@ -43,7 +43,7 @@ import static org.almostrealism.audio.SamplePackArchiveTest.newRoot;
  * reads, not only WAV: AIFF, FLAC and MP3 members are imported rather than
  * skipped as unsupported, and a member named with one of those extensions but
  * holding other bytes is rejected as invalid content. Archives are built with the
- * helpers of {@link SamplePackArchiveTest} from the committed format fixtures.
+ * helpers of {@link SamplePackArchiveTest} from the clips of {@link AudioFormatFixtures}.
  */
 public class SamplePackFormatsTest extends TestSuiteBase {
 
@@ -161,7 +161,7 @@ public class SamplePackFormatsTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Returns the bytes of a committed audio-format fixture.
+	 * Returns the bytes of a generated audio-format fixture.
 	 *
 	 * @param name the fixture's file name
 	 * @return its bytes
