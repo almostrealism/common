@@ -49,6 +49,30 @@ public class CentralDifferencesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The function is evaluated only for the selected elements, once in each direction per step; the
+	 * others are reported as {@code NaN}, and the collection holds its original values afterwards.
+	 */
+	@Test(timeout = 60000)
+	public void selectedElements() {
+		PackedCollection values = PackedCollection.of(1.0, -2.0, 3.0, 5.0);
+		Evaluable<PackedCollection> sumOfSquares = cp(values).multiply(cp(values)).sum().get();
+		int[] calls = {0};
+
+		double[][] numeric = centralDifferences(values, i -> i % 2 == 1, () -> {
+			calls[0]++;
+			return sumOfSquares.evaluate().toDouble(0);
+		}, 0.5, 0.25);
+
+		Assert.assertEquals(8, calls[0]);
+		Assert.assertEquals(2, numeric.length);
+		for (double[] derivative : numeric) {
+			Assert.assertArrayEquals(new double[] {Double.NaN, -4.0, Double.NaN, 10.0}, derivative, 1e-6);
+		}
+		Assert.assertArrayEquals(new double[] {1.0, -2.0, 3.0, 5.0}, values.toArray(), 0.0);
+		values.destroy();
+	}
+
+	/**
 	 * For the sum of fourth powers, whose derivative is {@code 4 x^3}, a central difference with
 	 * step {@code h} is off by {@code h^2 f'''/6 = h^2 (24 x)/6}, which is {@code x} for
 	 * {@code h = 0.5}; the extrapolated difference cancels that term and, the fifth derivative being

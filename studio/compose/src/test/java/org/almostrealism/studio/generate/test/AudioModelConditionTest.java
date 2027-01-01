@@ -69,4 +69,16 @@ public class AudioModelConditionTest extends TestSuiteBase {
 		Assert.assertTrue(model.hasAudioCondition());
 		Assert.assertTrue(model.hasAnyCondition());
 	}
+
+	/** Adding a value that identifies no file is refused, and nothing is listed. */
+	@Test(timeout = 10000)
+	public void addingAnUnidentifiedConditionIsRefused() {
+		AudioModel model = new AudioModel("unidentified");
+		for (String condition : Arrays.asList(null, "", "  ")) {
+			Assert.assertThrows(IllegalArgumentException.class, () -> model.addAudioCondition(condition));
+		}
+
+		Assert.assertFalse(model.hasAudioCondition());
+		Assert.assertTrue(model.getAudioConditions() == null || model.getAudioConditions().isEmpty());
+	}
 }
