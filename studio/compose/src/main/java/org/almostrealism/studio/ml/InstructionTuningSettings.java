@@ -63,26 +63,59 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 	/**
 	 * Creates settings.
 	 *
-	 * @throws IllegalArgumentException if a count, the scale, the learning rate or the seconds is
-	 *                                  not positive
+	 * @throws IllegalArgumentException if a count is not positive, or the scale, the learning rate or
+	 *                                  the seconds is not a positive finite number (NaN and infinity
+	 *                                  among them); the message names the first such setting
 	 */
 	public InstructionTuningSettings {
-		if (layers < 1 || rank < 1 || epochs < 1 || seqLen < 1 || alpha <= 0 || seconds <= 0 || learningRate <= 0) {
-			throw new IllegalArgumentException("Invalid tuning settings: " + layers + " layers, rank " + rank
-					+ ", alpha " + alpha + ", " + epochs + " epochs, learning rate " + learningRate + ", "
-					+ seconds + " seconds, " + seqLen + " positions");
+		requireCount("layers", layers);
+		requireCount("rank", rank);
+		requirePositive("alpha", alpha);
+		requireCount("epochs", epochs);
+		requirePositive("learning rate", learningRate);
+		requirePositive("seconds", seconds);
+		requireCount("sequence length", seqLen);
+	}
+
+	/**
+	 * Refuses a count that is not positive.
+	 *
+	 * @param name  the setting, for the message
+	 * @param value its value
+	 * @throws IllegalArgumentException if it is less than one
+	 */
+	private static void requireCount(String name, int value) {
+		if (value < 1) {
+			throw new IllegalArgumentException("Invalid tuning settings: " + name + " must be at least 1, not " + value);
+		}
+	}
+
+	/**
+	 * Refuses a value that is not a positive finite number.
+	 *
+	 * @param name  the setting, for the message
+	 * @param value its value
+	 * @throws IllegalArgumentException if it is zero, negative, infinite or NaN
+	 */
+	private static void requirePositive(String name, double value) {
+		if (!(value > 0) || Double.isInfinite(value)) {
+			throw new IllegalArgumentException("Invalid tuning settings: " + name
+					+ " must be a positive finite number, not " + value);
 		}
 	}
 
 	/**
 	 * Reads the command line's options, from {@code args[from]} on, as pairs of an option and its
 	 * value; an option that is not given keeps its {@link #DEFAULT}, and the scale numerator, when
-	 * not given, is twice the rank.
+	 * not given, is twice the rank. A value that is given is always the one used, and refused when
+	 * it is out of range.
 	 *
 	 * @param args the arguments
 	 * @param from the index of the first option
 	 * @return the settings
-	 * @throws IllegalArgumentException if an option is unknown or has no value
+	 * @throws IllegalArgumentException if an option is unknown or has no value, or its value is out
+	 *                                  of range as the {@link InstructionTuningSettings constructor}
+	 *                                  finds
 	 * @throws NumberFormatException    if a value is not a number
 	 */
 	public static InstructionTuningSettings parse(String[] args, int from) {
@@ -92,7 +125,7 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 
 		int layers = DEFAULT.layers();
 		int rank = DEFAULT.rank();
-		double alpha = -1;
+		Double alpha = null;
 		int epochs = DEFAULT.epochs();
 		double learningRate = DEFAULT.learningRate();
 		double seconds = DEFAULT.seconds();
@@ -110,7 +143,7 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 			}
 		}
 
-		return new InstructionTuningSettings(layers, rank, alpha > 0 ? alpha : 2.0 * rank, epochs,
+		return new InstructionTuningSettings(layers, rank, alpha == null ? 2.0 * rank : alpha, epochs,
 				learningRate, seconds, seqLen);
 	}
 

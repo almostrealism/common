@@ -413,9 +413,12 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * is called, which takes as long as reading the checkpoint once; the result is kept. Only that
 	 * reading can be cancelled: once the hash is known it is returned without asking.
 	 *
-	 * <p>The hash is always that of the files this captioner was loaded from. When they have been
-	 * replaced since, as their {@link #checkpointFingerprint fingerprint} tells, their identity can no
-	 * longer be worked out, and the identity of the files that replaced them is never given instead.</p>
+	 * <p>The hash is that of the files this captioner was loaded from as far as their
+	 * {@link #checkpointFingerprint fingerprint} can tell: when it tells they have been replaced
+	 * since, their identity can no longer be worked out, and the identity of the files that replaced
+	 * them is never given instead. The fingerprint reads no contents, so a file rewritten in place to
+	 * the same size and then given back its old modification time is not told apart; see
+	 * {@link #checkpointFingerprint} for why that is accepted.</p>
 	 *
 	 * @param cancellation asked, as the shards are read, whether to stop
 	 * @return the checkpoint's hash
@@ -436,7 +439,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/**
 	 * Returns the fingerprint of the files this captioner was loaded from, taken before they were
 	 * read: while {@link #checkpointFingerprint} still returns it for their directory, the directory
-	 * holds the checkpoint this captioner answers with.
+	 * holds the checkpoint this captioner answers with, as far as a fingerprint, which reads no
+	 * contents, can tell.
 	 *
 	 * @return the fingerprint, or null for a checkpoint held in memory
 	 */
@@ -449,6 +453,18 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * {@link #getCheckpointHash identity}: the hexadecimal SHA-256 of the name, size and modification
 	 * time of each, in the order they are hashed. No file's contents are read, so a program can tell
 	 * cheaply whether the checkpoint was replaced.
+	 *
+	 * <p>Reading no contents is a deliberate trade. The fingerprint exists so that a checkpoint's
+	 * {@link #getCheckpointHash identity}, which takes reading every shard in full to work out (tens
+	 * of gigabytes for a published checkpoint), is worked out once and can be relied on afterwards
+	 * without reading the shards again; a fingerprint that detected every change of content would
+	 * have to read them all each time, and so cost what it is there to save. It detects what
+	 * replacing a checkpoint does: a shard added, removed, renamed, resized or written again, each
+	 * of which changes a name, a size or a modification time. It does not detect a file whose bytes
+	 * were rewritten in place to the same size and whose modification time was then set back to the
+	 * old one, which only a deliberate change of the time does; a program that must rule that out
+	 * compares {@link #getCheckpointHash identities} instead, at the cost of reading the
+	 * checkpoint.</p>
 	 *
 	 * @param directory the checkpoint directory
 	 * @return the fingerprint

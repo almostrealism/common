@@ -610,12 +610,18 @@ public class InstructionDataset implements ConsoleFeatures {
 		 * examples are kept: they are the output of the frozen lower layers, which no adapter
 		 * changes, so they are exactly what the new tuning would cache.
 		 *
-		 * @param fresh a tuning of the same captioner, over the same number of positions and the same
-		 *              adapted layers; owned by this from now on
-		 * @throws IllegalArgumentException if it is not, in which case nothing changes and the caller
-		 *                                  still owns it
+		 * @param fresh a new tuning of the same captioner, over the same number of positions and the
+		 *              same adapted layers; owned by this from now on
+		 * @throws IllegalArgumentException if it is not, or is the tuning already in place (which
+		 *                                  would be released as the one replaced), in which case
+		 *                                  nothing changes and the caller still owns it
 		 */
 		public void restart(InstructionTuning fresh) {
+			if (fresh == tuning) {
+				throw new IllegalArgumentException("A restart needs a new tuning; the one given is the tuning "
+						+ "already in place, which the restart would release");
+			}
+
 			if (fresh.getCaptioner() != tuning.getCaptioner() || fresh.getSeqLen() != tuning.getSeqLen()
 					|| fresh.getLowerModel().getLastLayer() != tuning.getLowerModel().getLastLayer()) {
 				throw new IllegalArgumentException("The examples were cached for another captioner, "

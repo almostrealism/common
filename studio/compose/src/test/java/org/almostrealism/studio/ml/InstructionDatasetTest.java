@@ -137,6 +137,8 @@ public class InstructionDatasetTest extends TestSuiteBase {
 				TRAIN.replace("clips/a.wav", "/tmp/a.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:1: audio: clips/../../a.wav is not a path inside the dataset folder",
 				MANIFEST, TRAIN.replace("clips/a.wav", "clips/../../a.wav") + "\n" + HELD_OUT);
+		// The doubled backslash leaves the JSON escape of NUL in the examples file, whose JSON
+		// reader gives the path a NUL character, which no path may hold
 		assertRefused("examples.jsonl:1: audio: not a path", MANIFEST,
 				TRAIN.replace("clips/a.wav", "clips/\\u0000.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:2: the audio file clips/c.wav does not exist", MANIFEST,
@@ -177,14 +179,18 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The settings refuse a count, learning rate or length that is not positive, and a value
-	 * that is not a number, whether read from the command line or made directly.
+	 * The settings refuse a count, scale, learning rate or length that is not positive, a
+	 * scale, learning rate or length that is not finite, and a value that is not a number,
+	 * whether read from the command line or made directly. A scale given on the command line is
+	 * refused like any other value, never replaced by the one used when it is not given.
 	 */
 	@Test(timeout = 60000)
 	public void settingsRefuseValuesThatAreNotPositive() {
 		String[][] refused = {
 				{"--rank", "0"}, {"--epochs", "-1"}, {"--layers", "0"}, {"--lr", "0"},
-				{"--seconds", "0"}, {"--seq-len", "0"}, {"--layers", "four"}
+				{"--seconds", "0"}, {"--seq-len", "0"}, {"--layers", "four"},
+				{"--alpha", "0"}, {"--alpha", "-2"}, {"--alpha", "NaN"}, {"--alpha", "Infinity"},
+				{"--lr", "NaN"}, {"--lr", "Infinity"}, {"--seconds", "NaN"}, {"--seconds", "Infinity"}
 		};
 		for (String[] option : refused) {
 			String[] args = {"dataset", "checkpoint", "adapter.pb", option[0], option[1]};
@@ -192,8 +198,17 @@ public class InstructionDatasetTest extends TestSuiteBase {
 					() -> InstructionTuningSettings.parse(args, 3));
 		}
 
+		IllegalArgumentException alpha = Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionTuningSettings.parse(new String[] {"dataset", "checkpoint", "adapter.pb",
+						"--alpha", "0"}, 3));
+		Assert.assertEquals("Invalid tuning settings: alpha must be a positive finite number, not 0.0",
+				alpha.getMessage());
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> new InstructionTuningSettings(1, 1, -1.0, 1, 1e-4, 1.0, 1));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, 2.0, 1, Double.NaN, 1.0, 1));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, 2.0, 1, 1e-4, Double.POSITIVE_INFINITY, 1));
 		Assert.assertEquals(new InstructionTuningSettings(1, 1, 0.5, 1, 1e-3, 1.0, 64),
 				InstructionTuningSettings.parse(new String[] {"dataset", "checkpoint", "adapter.pb",
 						"--layers", "1", "--rank", "1", "--alpha", "0.5", "--epochs", "1", "--lr", "1e-3",
