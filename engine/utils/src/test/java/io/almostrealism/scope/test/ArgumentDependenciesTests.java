@@ -41,7 +41,8 @@ import java.util.stream.Collectors;
  * statements: each of the variables is {@link Expectation#WILL_EVALUATE evaluated} by the code,
  * and every variable it depends on, through any length of delegate chain, is
  * {@link Expectation#EVALUATE_AHEAD evaluated ahead} of it, in the order the chain is followed
- * and without an argument being repeated.
+ * and without an argument being repeated. Also verifies the order that
+ * {@link Argument#sort(List)} gives arguments by name.
  */
 public class ArgumentDependenciesTests extends TestSuiteBase {
 
@@ -189,6 +190,65 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		Assert.assertTrue(plainArguments.contains("written"));
 		Assert.assertFalse(plainArguments.contains("bound"));
 		Assert.assertFalse(plainArguments.contains("step"));
+	}
+
+	/**
+	 * Generated names are sorted in the order of their numbers, including where the number
+	 * gains a digit, so the order does not depend on how many names were generated before.
+	 */
+	@Test(timeout = 30000)
+	public void generatedNamesSortInCreationOrder() {
+		assertSortedNames(Arrays.asList("_v100", "_v10", "_v99", "_v101", "_v9"),
+				Arrays.asList("_v9", "_v10", "_v99", "_v100", "_v101"));
+	}
+
+	/**
+	 * Names with different text before their number are sorted by that text, and an empty name
+	 * is before every other.
+	 */
+	@Test(timeout = 30000)
+	public void otherNamesSortByText() {
+		assertSortedNames(Arrays.asList("b2", "output", "a10", "", "b", "a"),
+				Arrays.asList("", "a", "a10", "b", "b2", "output"));
+	}
+
+	/**
+	 * Among arguments with the sort hint of a null, the last one, an argument that is null or
+	 * has no name is sorted before every argument with a name, and the two are equal to each
+	 * other, so the order they are supplied in is kept.
+	 */
+	@Test(timeout = 30000)
+	public void nullAndUnnamedSortFirst() {
+		Argument<Double> named = new Argument<>(
+				new Variable<>("a", Double.class), Expectation.WILL_EVALUATE);
+		Argument<Double> unnamed = new Argument<>(
+				new Variable<>(null, Double.class), Expectation.WILL_EVALUATE);
+		named.getVariable().setSortHint(Integer.MAX_VALUE);
+		unnamed.getVariable().setSortHint(Integer.MAX_VALUE);
+
+		List<Argument<Double>> args = Arrays.asList(named, null, unnamed);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(null, unnamed, named), args);
+
+		args = Arrays.asList(unnamed, named, null);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(unnamed, null, named), args);
+	}
+
+	/**
+	 * Asserts the order in which arguments with equal sort hints are sorted.
+	 *
+	 * @param names    the names of the arguments, in the order they are supplied
+	 * @param expected the names in the order they should be sorted
+	 */
+	private static void assertSortedNames(List<String> names, List<String> expected) {
+		List<Argument<?>> args = new ArrayList<>();
+		names.forEach(name -> args.add(new Argument<>(
+				new Variable<>(name, Double.class), Expectation.WILL_EVALUATE)));
+
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(expected,
+				args.stream().map(Argument::getName).collect(Collectors.toList()));
 	}
 
 	/**

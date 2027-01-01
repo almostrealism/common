@@ -16,11 +16,13 @@
 
 package org.almostrealism.graph.test;
 
+import io.almostrealism.code.Precision;
 import io.almostrealism.error.Try;
 
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.RatePopulation;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.time.SimulationRunner;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -77,16 +79,16 @@ public class RatePopulationTest extends TestSuiteBase {
 				-0.1, 0.0, 0.3, -0.3,
 				0.4, 0.2, 0.0, -0.2);
 		RatePopulation population = new LinearRatePopulation(weights, gain);
-		population.getRates().fill(0.1, 0.7, -0.3, 0.0);
-		population.getInput().fill(1.0, -0.5, 0.25, 2.0);
+		population.getState().fill(0.1, 0.7, -0.3, 0.0);
+		population.getDrive().fill(1.0, -0.5, 0.25, 2.0);
 		double[] w = weights.toArray();
-		double[] b = population.getInput().toArray();
-		double[] r0 = population.getRates().toArray();
+		double[] b = population.getDrive().toArray();
+		double[] r0 = population.getState().toArray();
 
 		SimulationRunner runner = new SimulationRunner(population, DT);
 		runner.run(steps);
 
-		double decay = population.getDecay();
+		double decay = Math.exp(-DT / TAU);
 		double[] expected = r0.clone();
 		for (int k = 0; k < steps; k++) {
 			double[] next = new double[n];
@@ -98,7 +100,7 @@ public class RatePopulationTest extends TestSuiteBase {
 			expected = next;
 		}
 
-		double[] actual = population.getRates().toArray();
+		double[] actual = population.getState().toArray();
 		for (int i = 0; i < n; i++) {
 			assertEquals(expected[i], actual[i], 1e-4);
 		}
@@ -124,11 +126,11 @@ public class RatePopulationTest extends TestSuiteBase {
 
 		PackedCollection weights = rand(shape(n, n), random).multiply(2.0).subtract(1.0).evaluate();
 		RatePopulation population = new RatePopulation(weights, null, 50.0, DT, TAU, rMax);
-		a(cp(population.getRates()), rand(shape(n), random).multiply(rMax)).get().run();
-		a(cp(population.getInput()), rand(shape(n), random).multiply(10.0).subtract(5.0)).get().run();
+		a(cp(population.getState()), rand(shape(n), random).multiply(rMax)).get().run();
+		a(cp(population.getDrive()), rand(shape(n), random).multiply(10.0).subtract(5.0)).get().run();
 
 		SimulationRunner runner = new SimulationRunner(population, DT);
-		SimulationRunner.Recording recording = runner.record(cp(population.getRates()), interval, steps / interval);
+		SimulationRunner.Recording recording = runner.record(cp(population.getState()), interval, steps / interval);
 		runner.run(steps);
 
 		double[] samples = recording.getBuffer().toArray();
@@ -161,11 +163,11 @@ public class RatePopulationTest extends TestSuiteBase {
 		PackedCollection weights = rand(shape(n, n), random).subtract(0.5).evaluate();
 		PackedCollection scale = c(1.0).divide(integers(1, n + 1)).evaluate();
 		RatePopulation population = new RatePopulation(weights, cp(scale), 1.0, DT, TAU, 10.0);
-		a(cp(population.getRates()), rand(shape(n), random)).get().run();
+		a(cp(population.getState()), rand(shape(n), random)).get().run();
 
 		double[] w = weights.toArray();
 		double[] s = scale.toArray();
-		double[] r = population.getRates().toArray();
+		double[] r = population.getState().toArray();
 
 		double[] actual = population.couplingInput().evaluate().toArray();
 		for (int i = 0; i < n; i++) {
@@ -196,12 +198,12 @@ public class RatePopulationTest extends TestSuiteBase {
 		weights.setMem(driven * n + 2, 1.0);
 
 		RatePopulation population = new RatePopulation(weights, null, 1.0, DT, TAU, 10.0);
-		population.getInput().setMem(driven, 5.0);
+		population.getDrive().setMem(driven, 5.0);
 
 		SimulationRunner runner = new SimulationRunner(population, DT);
 		runner.run(10);
 
-		double[] rates = population.getRates().toArray();
+		double[] rates = population.getState().toArray();
 		assertTrue(rates[driven] > 0.0);
 		assertTrue(rates[1] > 0.0);
 		assertTrue(rates[4] > rates[1]);
@@ -230,11 +232,16 @@ public class RatePopulationTest extends TestSuiteBase {
 				-1.0, 0.5, 0.0,
 				0.0, 0.0, 4.0);
 		RatePopulation population = new RatePopulation(weights, null, 2.0, DT, TAU, rMax);
-		population.getRates().clear();
-		population.getInput().fill(-3.0, 0.5, 1000.0);
-		assertEquals(Math.exp(-DT / TAU), population.getDecay(), 1e-12);
+		population.getState().clear();
+		population.getDrive().fill(-3.0, 0.5, 1000.0);
+		double decay = Math.exp(-DT / TAU);
+		boolean fp64 = Hardware.getLocalHardware().getPrecision() == Precision.FP64;
+		for (double d : population.decay().evaluate().toArray()) {
+			assertEquals(decay, d, fp64 ? 1e-12 : 1e-6);
+		}
+
 		assertEquals(rMax, population.getMaxRate(), 0.0);
-		assertEquals(2.0, population.getGain(), 0.0);
+		assertEquals(2.0, population.getGain().toDouble(0), 0.0);
 		assertEquals(n, population.getCount());
 		Assert.assertSame(weights, population.getWeights());
 
@@ -242,15 +249,15 @@ public class RatePopulationTest extends TestSuiteBase {
 		runner.run(1);
 
 		double[] b = { -3.0, 0.5, 1000.0 };
-		double[] rates = population.getRates().toArray();
+		double[] rates = population.getState().toArray();
 		for (int i = 0; i < n; i++) {
-			double expected = (1.0 - population.getDecay()) * rMax * Math.tanh(Math.max(b[i], 0.0) / rMax);
+			double expected = (1.0 - decay) * rMax * Math.tanh(Math.max(b[i], 0.0) / rMax);
 			assertEquals(expected, rates[i], 1e-5);
 		}
 
 		assertEquals(0.0, rates[0], 0.0);
-		assertTrue(rates[2] > 0.999 * (1.0 - population.getDecay()) * rMax);
-		assertTrue(rates[2] <= (1.0 - population.getDecay()) * rMax * (1.0 + 1e-6));
+		assertTrue(rates[2] > 0.999 * (1.0 - decay) * rMax);
+		assertTrue(rates[2] <= (1.0 - decay) * rMax * (1.0 + 1e-6));
 
 		runner.destroy();
 		population.destroy();
@@ -283,8 +290,8 @@ public class RatePopulationTest extends TestSuiteBase {
 
 		RatePopulation valid = new RatePopulation(square, null, 1.0, DT, TAU, 1.0);
 		assertEquals(3, valid.getCount());
-		assertEquals(3, valid.getRates().getMemLength());
-		assertEquals(3, valid.getInput().getMemLength());
+		assertEquals(3, valid.getState().getMemLength());
+		assertEquals(3, valid.getDrive().getMemLength());
 		valid.destroy();
 
 		Try.runAll(List.of(square::destroy, rectangular::destroy, vector::destroy, shortScale::destroy));
@@ -300,8 +307,8 @@ public class RatePopulationTest extends TestSuiteBase {
 		PackedCollection weights = new PackedCollection(shape(n, n));
 		PackedCollection scale = new PackedCollection(shape(n));
 		RatePopulation population = new RatePopulation(weights, cp(scale), 1.0, DT, TAU, 1.0);
-		PackedCollection rates = population.getRates();
-		PackedCollection input = population.getInput();
+		PackedCollection rates = population.getState();
+		PackedCollection input = population.getDrive();
 		assertFalse(rates.isDestroyed());
 		assertFalse(input.isDestroyed());
 
