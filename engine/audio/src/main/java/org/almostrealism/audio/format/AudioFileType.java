@@ -54,7 +54,7 @@ public enum AudioFileType {
 	/** FLAC, lossless. */
 	FLAC(new FlacFileDecoder(), ".flac"),
 
-	/** MPEG-1 audio layer III (and layers I/II). */
+	/** MPEG audio: MPEG-1 layers I to III, and MPEG-2 and MPEG-2.5 layer III. */
 	MP3(new Mp3FileDecoder(), ".mp3");
 
 	/** Every supported extension, lowercase with a leading dot, in declaration order. */
