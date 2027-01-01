@@ -108,6 +108,37 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	}
 
 	/**
+	 * An extremum with zero is one program however it is asked for: {@code rectify(x)},
+	 * {@code max(c(0), x)}, {@code max(x, zeros)} and {@code max(zeros, x)} compile to the program
+	 * of {@code max(x, c(0))}, and {@code min(c(0), x)}, {@code min(x, zeros)} and
+	 * {@code min(zeros, x)} to that of {@code min(x, c(0))}.
+	 */
+	@Test(timeout = 60000)
+	public void extremumWithZeroIsOneProgram() {
+		PackedCollection x = values();
+		CollectionProducer zeros = zeros(x.getShape());
+		assertSameProgram(max(cp(x), c(0.0)), rectify(cp(x)));
+		assertSameProgram(max(cp(x), c(0.0)), max(c(0.0), cp(x)));
+		assertSameProgram(max(cp(x), c(0.0)), max(cp(x), zeros));
+		assertSameProgram(max(cp(x), c(0.0)), max(zeros, cp(x)));
+		assertSameProgram(min(cp(x), c(0.0)), min(c(0.0), cp(x)));
+		assertSameProgram(min(cp(x), c(0.0)), min(cp(x), zeros));
+		assertSameProgram(min(cp(x), c(0.0)), min(zeros, cp(x)));
+	}
+
+	/**
+	 * An extremum with any other constant is one program too: {@code max(c(v), x)} compiles to the
+	 * program of {@code max(x, c(v))}, and {@code min(c(v), x)} to that of {@code min(x, c(v))}.
+	 */
+	@Test(timeout = 60000)
+	public void extremumWithConstantIsOneProgram() {
+		PackedCollection x = values();
+		assertSameProgram(max(cp(x), c(0.25)), max(c(0.25), cp(x)));
+		assertSameProgram(max(cp(x), c(0.25)), max(constant(x.getShape(), 0.25), cp(x)));
+		assertSameProgram(min(cp(x), c(0.25)), min(c(0.25), cp(x)));
+	}
+
+	/**
 	 * Finding: the square of {@code x} is a product through {@code sq(x)} and a power through
 	 * {@code pow(x, 2)} (and {@code x.pow(2)}). The two are simplified to the same kernel source,
 	 * but they are different computations.
