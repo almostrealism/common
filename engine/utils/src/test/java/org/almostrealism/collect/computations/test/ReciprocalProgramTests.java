@@ -77,6 +77,23 @@ public class ReciprocalProgramTests extends TestSuiteBase implements Compilation
 				reciprocal(cp(pack(0.0, 2.0))).getClass());
 	}
 
+	/**
+	 * A constant base raised to a constant {@code -1} is the reciprocal too, not a power folded
+	 * when the graph is built: a known-zero base is rejected as a divisor instead of folding to an
+	 * infinity, and any other base builds the quotient and gives {@code 1 / x}.
+	 */
+	@Test(timeout = 60000)
+	public void constantBaseWithExponentMinusOneIsTheReciprocal() {
+		Assert.assertThrows(UnsupportedOperationException.class, () -> pow(c(0.0), c(-1.0)));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> c(0.0).pow(-1.0));
+
+		CollectionProducer reciprocal = pow(c(2.0), c(-1.0));
+		Assert.assertEquals(Signature.of(divide(c(1.0), c(2.0))), Signature.of(reciprocal));
+		Assert.assertEquals(0.5, reciprocal.evaluate().toDouble(0), 1e-6);
+		Assert.assertEquals(-0.25, c(-4.0).pow(-1.0).evaluate().toDouble(0), 1e-6);
+		Assert.assertEquals(8.0, pow(c(2.0), c(3.0)).evaluate().toDouble(0), 1e-6);
+	}
+
 	/** An exponent of {@code -1} held in a collection is not known when the graph is built, so it remains a power. */
 	@Test(timeout = 60000)
 	public void exponentHeldInACollectionRemainsAPower() {

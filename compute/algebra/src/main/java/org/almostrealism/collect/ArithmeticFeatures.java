@@ -553,16 +553,14 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			} else {
 				return repeat(shape.getTotalSize(), base).reshape(shape);
 			}
+		} else if (shape(exp).getTotalSizeLong() == 1 && Algebraic.getConstant(exp).orElse(0.0) == -1.0) {
+			return reciprocal(base);
 		} else if (base.isConstant() && exp.isConstant()) {
 			if (shape(base).getTotalSizeLong() == 1 && shape(exp).getTotalSizeLong() == 1) {
 				return c(Math.pow(base.get().evaluate().toDouble(), exp.get().evaluate().toDouble()));
 			}
 
 			console.warn("Computing power of constants");
-		}
-
-		if (shape(exp).getTotalSizeLong() == 1 && Algebraic.getConstant(exp).orElse(0.0) == -1.0) {
-			return reciprocal(base);
 		}
 
 		return compute((shape, args) ->
