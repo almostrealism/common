@@ -38,6 +38,7 @@ import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.time.SignalTooShortException;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Iterator;
 import java.util.List;
@@ -111,6 +112,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/** The compiled upper layers, with their backward pass, or null until first needed. */
 	private CompiledModel upperCompiled;
+
+	/**
+	 * The Adam update installed on the upper layers, or null until they are first compiled. It owns
+	 * the state it keeps for every adapter matrix, and is released after {@link #upperCompiled}.
+	 */
+	private AdamOptimizer adapterUpdate;
 
 	/** The training loop over the compiled upper layers, or null until first needed. */
 	private ModelOptimizer optimizer;
@@ -227,8 +234,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Sets what tells {@link #cache}, {@link #train} and {@link #score} to stop. It is asked
-	 * before each example (each sample, for training), and while {@link #save} or {@link #loadAdapter}
-	 * reads a checkpoint not hashed yet; once it answers {@code true}, the work
+	 * before each example (each sample, for training), and while {@link #cache}, {@link #save} or
+	 * {@link #loadAdapter} reads a checkpoint not hashed yet; once it answers {@code true}, the work
 	 * stops with a {@link CancellationException}. A cache being built is released; training
 	 * leaves the adapters with the updates of the examples trained so far, part way through an
 	 * epoch.
@@ -284,6 +291,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * {@link InstructionExample#destroy() released} once it is cached, so an iterable that loads
 	 * the examples as it is iterated holds one example's clips at a time.
 	 *
+	 * <p>The checkpoint's {@link Qwen3OmniCaptioner#getCheckpointHash identity}, which
+	 * {@link #save} records and {@link #loadAdapter} requires, is worked out before the first example
+	 * unless it is known already. A checkpoint loaded from a directory is read once for it, so files
+	 * replaced since they were loaded are refused here, rather than when adapters trained for hours
+	 * are to be saved.</p>
+	 *
 	 * <p>Any failure, a {@link #setCancellation cancellation} or an exception thrown by the
 	 * iterable itself among them, releases the cache built so far before it is passed on.</p>
 	 *
@@ -293,10 +306,13 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                                     positions, or one of its clips is too short for the
 	 *                                     captioner's features
 	 * @throws CancellationException       if the cancellation asked for caching to stop
+	 * @throws UncheckedIOException        if the checkpoint cannot be read for its identity
+	 * @throws IllegalStateException       if the checkpoint's identity is not known yet and its files
+	 *                                     are no longer the ones the captioner was loaded from
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
-		InstructionCache cache = new InstructionCache();
-		try {
+		captioner.getCheckpointHash(cancellation);
+		return Try.initialize(new InstructionCache(), cache -> {
 			for (InstructionExample example : examples) {
 				try {
 					checkCancelled();
@@ -305,12 +321,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					example.destroy();
 				}
 			}
-
-			return cache;
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, cache::destroy);
-			throw e;
-		}
+		});
 	}
 
 	/**
@@ -336,10 +347,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 					+ " has a clip that is too short: " + e.getMessage(), e);
 		}
 
-		PackedCollection embedded = null;
-		PackedCollection hidden = new PackedCollection(lower.getInputShape());
-		PackedCollection targets = new PackedCollection(labelTargets.getShape());
-		PackedCollection verdict = new PackedCollection(labelVerdicts.getShape());
+		List<TraversalPolicy> shapes = List.of(
+				lower.getInputShape(), labelTargets.getShape(), labelVerdicts.getShape());
 		try {
 			nextTokens.clear();
 			// Each next token is copied on the device from its offset in tokenIds, one copy per position.
@@ -353,19 +362,20 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			lengths.fill(prompt, length, verdictToken);
 			labelling().run();
 
-			embedded = captioner.embed(tokens, encodings, seqLen);
-			hidden.setFrom(0, lowerCompiled().forward(embedded));
-			targets.setFrom(0, labelTargets);
-			verdict.setFrom(0, labelVerdicts);
-		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, () -> Destroyable.destroy(List.of(hidden, targets, verdict)));
-			throw e;
+			try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
+				Try.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
+					PackedCollection hidden = cached.get(0);
+					PackedCollection targets = cached.get(1);
+					PackedCollection verdict = cached.get(2);
+					hidden.setFrom(0, lowerCompiled().forward(embedded));
+					targets.setFrom(0, labelTargets);
+					verdict.setFrom(0, labelVerdicts);
+					cache.add(hidden, targets, verdict, tokens[promptLength]);
+				});
+			}
 		} finally {
 			Destroyable.destroy(encodings);
-			Destroyable.destroy(embedded);
 		}
-
-		cache.add(hidden, targets, verdict, tokens[promptLength]);
 	}
 
 	/**
@@ -510,7 +520,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 */
 	private CompiledModel upperCompiled() {
 		if (upperCompiled == null) {
-			upper.setParameterUpdate(new AdamOptimizer(learningRate, 0.9, 0.999));
+			if (adapterUpdate == null) adapterUpdate = new AdamOptimizer(learningRate, 0.9, 0.999);
+			upper.setParameterUpdate(adapterUpdate);
 			upperCompiled = upper.compile(true);
 		}
 
@@ -604,17 +615,21 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Releases what this tuning compiled and allocated: the compiled layers, the scoring operation
-	 * and its totals, and the adapters' matrices. The captioner and its checkpoint are left alone.
+	 * Releases what this tuning compiled and allocated: the training loop, the compiled layers, the
+	 * state of the adapters' Adam updates, the scoring operation and its totals, and the two
+	 * models, with the adapters' matrices. The captioner and its checkpoint are left alone.
 	 */
 	@Override
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
+				() -> Destroyable.destroy(optimizer),
 				() -> Destroyable.destroy(lowerCompiled),
 				() -> Destroyable.destroy(upperCompiled),
+				() -> Destroyable.destroy(adapterUpdate),
 				() -> Destroyable.destroy(scoring),
 				() -> Destroyable.destroy(labelling),
 				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
-				upper::destroyAdapters));
+				lower::destroy,
+				upper::destroy));
 	}
 }

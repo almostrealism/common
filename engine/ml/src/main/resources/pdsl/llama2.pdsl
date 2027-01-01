@@ -20,7 +20,8 @@
  *
  * The token embedding lookup is not part of this model: the caller maps each token id to its
  * embedding row and feeds that [1, dim] vector in, exactly as in qwen3.pdsl. Each layer's key and
- * value caches are allocated fresh by zeros(...) and persist across forward passes.
+ * value caches are its range(...) views of key_caches and value_caches, which the caller allocates,
+ * owns and releases; they persist across forward passes.
  *
  * Arguments:
  *   settings   dim, hidden_dim, layers, heads and seq_len of the checkpoint
@@ -33,6 +34,7 @@
  *   freq_cis   rotary frequency table                            [seq_len, head_size / 2, 2]
  *   wcls       classifier / vocabulary projection                [vocab_size, dim]
  *   position   the index of the current token in the sequence
+ *   key_caches value_caches  per-layer attention caches, zero-filled  [layers, seq_len, dim]
  *
  * Data flow of one forward pass over one token's embedding [1, dim]:
  *
@@ -49,7 +51,7 @@ model llama2(settings: model_settings,
              rms_att: weight, wq: weight, wk: weight, wv: weight, wo: weight,
              rms_ffn: weight, w1: weight, w2: weight, w3: weight,
              rms_final: weight, freq_cis: weight, wcls: weight,
-             position: scalar) {
+             position: scalar, key_caches: weight, value_caches: weight) {
     // One pre-norm transformer layer per checkpoint layer, over its range(...) view of each tensor.
     for i in 0..settings.layers {
         transformer(settings.heads, settings.heads, settings.dim / settings.heads,
@@ -65,7 +67,8 @@ model llama2(settings: model_settings,
                     range(w2, [settings.dim, settings.hidden_dim], i * settings.dim * settings.hidden_dim),
                     range(w3, [settings.hidden_dim, settings.dim], i * settings.hidden_dim * settings.dim),
                     1e-5,
-                    zeros([settings.seq_len, settings.dim]), zeros([settings.seq_len, settings.dim]))
+                    range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
+                    range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
     }
 
     // Final normalization, then projection to one logit per vocabulary entry.

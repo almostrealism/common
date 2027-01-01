@@ -320,8 +320,8 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 		CollectionProducer row = gridIndex(grid, 0);
 		CollectionProducer column = gridIndex(grid, 1);
 		CollectionProducer coordinate = greaterThan(gridIndex(grid, 2), c(0.5), column, row);
-		CollectionProducer band = exp(gridIndex(grid, 3)
-				.multiply(c(-Math.log(Clap2Config.ROPE_THETA) / quarter)));
+		CollectionProducer band = sinusoidalFrequencies(gridIndex(grid, 3), pairs,
+				0.0, Clap2Config.ROPE_THETA);
 		CollectionProducer angles = coordinate.multiply(band).reshape(shape(patches, pairs));
 		return concat(0, zeros(shape(1, pairs)), angles);
 	}

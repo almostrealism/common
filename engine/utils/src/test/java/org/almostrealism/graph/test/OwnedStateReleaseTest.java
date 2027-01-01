@@ -21,7 +21,9 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.AdjustableDelayCell;
 import org.almostrealism.graph.LeakyIntegrateAndFirePopulation;
 import org.almostrealism.graph.TimeCell;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.layers.LoRALinear;
 import org.almostrealism.layers.SequenceTopKRoutingBlock;
 import org.almostrealism.layers.TopKRoutingBlock;
@@ -30,6 +32,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * Destroys graph state holders whose own memory is declared {@link Owned} and checks that the
@@ -128,6 +131,28 @@ public class OwnedStateReleaseTest extends TestSuiteBase implements AllocationTe
 		assertEquals(lastBias, baseBias.toDouble(1), 0.0);
 		baseWeights.destroy();
 		baseBias.destroy();
+	}
+
+	/**
+	 * The random values a LoRA layer initializes its first matrix from are released once the matrix
+	 * holds them. No other collection of the layer has the size of that matrix, so the matrix is the
+	 * only block of its size that remains, until the layer is destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void loraReleasesInitialDraw() {
+		int inputs = 7;
+		int rank = 5;
+		long matrixBytes = (long) inputs * rank * Hardware.getLocalHardware().getPrecision().bytes();
+		PackedCollection baseWeights = new PackedCollection(shape(2, inputs));
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		LoRALinear lora = new LoRALinear(shape(inputs), baseWeights, null, rank, 4.0);
+		assertEquals(1, settledBlocksSince(baseline, size -> size == matrixBytes, 1, 2000));
+		assertFalse(lora.getLoraA().isDestroyed());
+
+		lora.destroy();
+		assertEquals(0, settledBlocksSince(baseline, size -> size == matrixBytes, 0, 2000));
+		baseWeights.destroy();
 	}
 
 	/**

@@ -179,6 +179,34 @@ public class CollectionComparisonComputation extends TransitiveDeltaExpressionCo
 	}
 
 	/**
+	 * Returns whether a large instance of this comparison is worth storing in a buffer, which is a
+	 * narrower question than whether it is {@link #isConstant() constant} (see
+	 * {@link CollectionProducer#isMaterializableConstant()}).
+	 *
+	 * <p>A comparison is constant when all of its inputs are. It only chooses between two of them
+	 * by comparing two others, so evaluating it costs little more than evaluating the inputs, and
+	 * the inputs decide the answer:</p>
+	 * <ul>
+	 *   <li>When some input is itself worth storing, such as a table of sines, so is the
+	 *       comparison, and the two methods agree.</li>
+	 *   <li>When every input is constant but none is worth storing (each is an arithmetic
+	 *       sequence, a uniform fill, or a projection of either), this returns {@code false} while
+	 *       {@link #isConstant()} returns {@code true}. The result still never changes, but it is
+	 *       cheap to recompute: a {@code [n, n]} grid comparing the positions of a sequence with
+	 *       each other stays an expression of the index instead of becoming a buffer of
+	 *       {@code n * n} values.</li>
+	 * </ul>
+	 *
+	 * @return {@code true} if this comparison is constant and reads an input worth storing
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		return super.isMaterializableConstant() && getInputs().stream().skip(1)
+				.anyMatch(in -> !(in instanceof CollectionProducer)
+						|| ((CollectionProducer) in).isMaterializableConstant());
+	}
+
+	/**
 	 * Repeats each element of a compared operand that has one element for each output element
 	 * over the target, so that every element of the {@link #deltaMatrix Jacobian} is chosen by
 	 * the comparison of its own output element. Without this, the operands of the regenerated

@@ -67,10 +67,7 @@ import java.util.stream.IntStream;
  * @see Temporal
  * @see TimeCellReset
  */
-public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, CodeFeatures {
-	/** The downstream receptor that receives the current time value on each tick. */
-	private Receptor r;
-
+public class TimeCell extends CellAdapter<PackedCollection> implements Temporal, Destroyable, CodeFeatures {
 	/** A {@link Pair} holding the current frame counter and step size, created and released by this cell. */
 	@Owned
 	private Pair time;
@@ -185,14 +182,15 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Pushes the current frame value to the connected receptor, if any.</p>
+	 * <p>Pushes the current frame value, rather than the input, to the connected
+	 * receptor and meter, if any.</p>
 	 *
 	 * @param protein the input value (unused)
 	 * @return a supplier that provides the push operation
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> protein) {
-		return r == null ? new OperationList("TimeCell Push") : r.push(frame());
+		return super.push(frame());
 	}
 
 	/**
@@ -242,19 +240,6 @@ public class TimeCell implements Cell<PackedCollection>, Temporal, Destroyable, 
 
 		tick.add(new TimeCellReset(p(time), resets));
 		return tick;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Sets the receptor that will receive frame values when {@link #push} is called.</p>
-	 *
-	 * @param r the receptor to connect, or null to disconnect
-	 */
-	@Override
-	public void setReceptor(Receptor<PackedCollection> r) {
-		Cell.warnReceptorReplacement(this, this.r);
-		this.r = r;
 	}
 
 	/**

@@ -243,14 +243,16 @@ layer transformer(heads: int, kv_heads: int, head_size: int,
 
                 <pre><code class="language-pdsl-asset" data-asset="/pdsl/qwen3.pdsl">import "/pdsl/transformer.pdsl"
 
-model qwen3(settings: model_settings, weights: checkpoint, position: scalar) {
+model qwen3(settings: model_settings, weights: checkpoint, position: scalar,
+            key_caches: weight, value_caches: weight) {
     let rope = rope_freqs(settings.rope_theta, settings.dim / settings.heads, settings.seq_len)
 
-    stack weights.model.layers as block {
+    stack weights.model.layers as block, i {
         transformer_qk_norm(settings.heads, settings.kv_heads, settings.dim / settings.heads,
                             block.input_layernorm.weight,
                             ...
-                            zeros([settings.seq_len, settings.dim]), zeros([settings.seq_len, settings.dim]))
+                            range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
+                            range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
     }
 
     rmsnorm(weights.model.norm.weight, 1e-6)
@@ -262,13 +264,17 @@ model qwen3(settings: model_settings, weights: checkpoint, position: scalar) {
                     <li><strong><code>weights: checkpoint</code></strong> receives the checkpoint. A dotted path such as
                     <code>weights.model.norm.weight</code> names one tensor by its checkpoint key, and
                     <code>weights.model.layers</code> names the group of everything under that prefix.</li>
-                    <li><strong><code>stack weights.model.layers as block { }</code></strong> repeats its body once per
+                    <li><strong><code>stack weights.model.layers as block, i { }</code></strong> repeats its body once per
                     member of the group (<code>model.layers.0</code>, <code>model.layers.1</code>, ...), with
-                    <code>block</code> bound to that member. There is no index to compute keys from; each layer's
-                    weights are read as <code>block.self_attn.q_proj.weight</code> and so on.</li>
+                    <code>block</code> bound to that member and <code>i</code> to its position. Each layer's weights
+                    are read as <code>block.self_attn.q_proj.weight</code> and so on, never by computing keys from
+                    <code>i</code>.</li>
                     <li><strong><code>let rope = ...</code></strong> binds a value for the rest of the body, here the
-                    rotary frequency table every layer shares. <code>zeros([...])</code> allocates a fresh cache for
-                    each layer.</li>
+                    rotary frequency table every layer shares.</li>
+                    <li><strong><code>key_caches</code></strong> and <code>value_caches</code> are the attention
+                    caches of every layer, <code>[layers, seq_len, dim]</code>, which the caller allocates, owns and
+                    releases. <code>range(key_caches, [...], i * ...)</code> hands layer <code>i</code> its own slice
+                    of them.</li>
                     <li>After the stack, a final <code>rmsnorm</code> and a <code>dense</code> onto the vocabulary give
                     one score per token of the vocabulary.</li>
                 </ul>
@@ -381,9 +387,9 @@ layer decoder_layer(heads: int, head_size: int, position: scalar,
 
                 <h3>5d. The model</h3>
                 <p>Finally, the model. It stacks <code>decoder_layer</code> over the checkpoint's
-                <code>layers</code> group, gives each layer its own caches with <code>zeros</code>, and ends in a norm
-                and the vocabulary projection. Here is the complete program, with the three layers you wrote
-                above:</p>
+                <code>layers</code> group, gives each layer its own slice of the caches with <code>range</code>, as
+                <code>qwen3</code> does, and ends in a norm and the vocabulary projection. Here is the complete
+                program, with the three layers you wrote above:</p>
 
                 <pre><code class="language-pdsl">/** Pre-norm gated MLP: down(silu(gate(n)) * up(n)), where n = rmsnorm(x). */
 layer gated_mlp(norm: weight, gate: weight, up: weight, down: weight) {
@@ -436,16 +442,17 @@ layer decoder_layer(heads: int, head_size: int, position: scalar,
 }
 
 /** A toy decoder: one decoder_layer per checkpoint layer, then one score per vocabulary entry. */
-model toy_decoder(settings: model_settings, weights: checkpoint, position: scalar) {
-    stack weights.layers as block {
+model toy_decoder(settings: model_settings, weights: checkpoint, position: scalar,
+                  key_caches: weight, value_caches: weight) {
+    stack weights.layers as block, i {
         decoder_layer(settings.heads, settings.dim / settings.heads, position,
                       block.attn_norm.weight,
                       block.attn.q.weight, block.attn.k.weight,
                       block.attn.v.weight, block.attn.o.weight,
                       block.mlp_norm.weight,
                       block.mlp.gate.weight, block.mlp.up.weight, block.mlp.down.weight,
-                      zeros([settings.seq_len, settings.dim]),
-                      zeros([settings.seq_len, settings.dim]))
+                      range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
+                      range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
     }
 
     rmsnorm(weights.norm.weight, 1e-6)
@@ -492,6 +499,12 @@ PdslNode.Program program = loader.parse(Path.of("toy_decoder.pdsl"));
 StateDictionary weights = new StateDictionary(weightsDirectory);   // the checkpoint
 PackedCollection position = new PackedCollection(1);               // updated every step
 
+// One [seq_len, dim] cache per layer of the checkpoint, here two layers
+PackedCollection keyCaches = new PackedCollection(new TraversalPolicy(2, 8, 4));
+PackedCollection valueCaches = new PackedCollection(new TraversalPolicy(2, 8, 4));
+keyCaches.clear();
+valueCaches.clear();
+
 Map&lt;String, Object&gt; settings = new HashMap&lt;&gt;();
 settings.put("dim", 4);
 settings.put("heads", 2);
@@ -500,6 +513,8 @@ settings.put("seq_len", 8);
 Map&lt;String, Object&gt; args = new HashMap&lt;&gt;();
 args.put("settings", settings);
 args.put("position", position);
+args.put("key_caches", keyCaches);
+args.put("value_caches", valueCaches);
 
 Model model = loader.buildModel(program, "toy_decoder", new TraversalPolicy(1, 4), weights, args);
 CompiledModel compiled = model.compile(false);</code></pre>
@@ -508,6 +523,9 @@ CompiledModel compiled = model.compile(false);</code></pre>
                     <li><code>buildModel(program, name, inputShape, stateDict, extraArgs)</code> binds the
                     <code>StateDictionary</code> to every parameter typed <code>checkpoint</code>; every other parameter
                     is taken from <code>extraArgs</code> by name.</li>
+                    <li>The model reads the collections you pass but does not own them. When you are done, destroy
+                    <code>compiled</code>, then <code>model</code>, and then the caches, <code>position</code> and
+                    <code>weights</code>. Clear both caches before starting a new sequence.</li>
                     <li><code>parse(Path)</code> and <code>parse(String)</code> read one source and do not resolve
                     <code>import</code>. For a classpath asset that imports others, use
                     <code>loader.parseResource("/pdsl/transformer.pdsl")</code>, which merges every imported

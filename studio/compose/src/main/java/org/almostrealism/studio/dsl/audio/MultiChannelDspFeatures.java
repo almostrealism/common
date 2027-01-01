@@ -17,6 +17,7 @@
 package org.almostrealism.studio.dsl.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -63,6 +64,9 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 	 * a {@code [1, signalSize]} slice of the input; all channel outputs are concatenated
 	 * back to {@code [channels, signalSize]}.</p>
 	 *
+	 * <p>The returned block owns the channel blocks: its setup runs theirs, and they are
+	 * destroyed when it is destroyed.</p>
+	 *
 	 * @param channelBlocks one block per channel, in channel order
 	 * @param channels      number of channels
 	 * @param signalSize    samples per channel
@@ -106,11 +110,17 @@ public interface MultiChannelDspFeatures extends LayerFeatures {
 						Supplier<Runnable>>) (in, next) -> new OperationList("per-channel-backward"));
 		List<Block> owned = List.copyOf(channelBlocks);
 		return new DefaultBlock(multiShape, multiShape, forward, backward) {
+			/** Runs the setup of the channel blocks, which only this dispatch block refers to. */
+			@Override
+			public Supplier<Runnable> setup() {
+				return owned.stream().map(Block::setup).collect(OperationList.collector());
+			}
+
 			/** Destroys the channel blocks, which only this dispatch block refers to. */
 			@Override
 			public void destroy() {
 				super.destroy();
-				owned.forEach(Block::destroy);
+				Destroyable.destroy(owned);
 			}
 		};
 	}

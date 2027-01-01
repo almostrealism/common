@@ -18,6 +18,7 @@ package org.almostrealism.ml.clap;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
@@ -265,19 +266,17 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		}
 
 		int width = config.getEmbedDim();
-		PackedCollection embeddings = new PackedCollection(shape(tags, width));
-		try (MeanDirection mean = new MeanDirection(width)) {
-			for (int t = 0; t < tags; t++) {
-				mean.clear();
-				for (int[] ids : captionIds[t]) {
-					mean.add(text.encode(ids));
+		PackedCollection embeddings = Try.initialize(new PackedCollection(shape(tags, width)), rows -> {
+			try (MeanDirection mean = new MeanDirection(width)) {
+				for (int t = 0; t < tags; t++) {
+					mean.clear();
+					for (int[] ids : captionIds[t]) {
+						mean.add(text.encode(ids));
+					}
+					rows.setFrom(t * width, mean.direction(), 0, width);
 				}
-				embeddings.setFrom(t * width, mean.direction(), 0, width);
 			}
-		} catch (RuntimeException e) {
-			embeddings.destroy();
-			throw e;
-		}
+		});
 
 		EmbeddedVocabulary entry = new EmbeddedVocabulary(embeddings);
 		cacheTagEmbeddings(vocabulary, entry);
@@ -450,15 +449,9 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		 */
 		private void compile(PackedCollection clipEmbedding) {
 			int tags = embeddings.getShape().getTotalSize() / config.getEmbedDim();
-			PackedCollection destination = new PackedCollection(shape(tags));
-			try {
-				comparison = Process.optimized(a("clap2TagComparison", p(destination),
-						similarity(cp(clipEmbedding), cp(embeddings)))).get();
-			} catch (RuntimeException e) {
-				destination.destroy();
-				throw e;
-			}
-			scores = destination;
+			scores = Try.initialize(new PackedCollection(shape(tags)), destination ->
+					comparison = Process.optimized(a("clap2TagComparison", p(destination),
+							similarity(cp(clipEmbedding), cp(embeddings)))).get());
 			compared = clipEmbedding;
 		}
 

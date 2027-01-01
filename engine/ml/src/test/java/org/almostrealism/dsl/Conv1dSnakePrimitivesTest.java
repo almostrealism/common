@@ -27,7 +27,6 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -188,18 +187,36 @@ public class Conv1dSnakePrimitivesTest extends TestSuiteBase implements LayerRou
 		double[] actual = run("snake_channels", inputShape,
 				args("alpha", alpha, "beta", beta), input);
 
-		double[] a = alpha.toArray();
-		double[] b = beta.toArray();
-		double[] x = input.toArray();
-		double[] expected = new double[x.length];
-		for (int c = 0; c < channels; c++) {
-			for (int t = 0; t < length; t++) {
-				int i = c * length + t;
-				double s = Math.sin(a[c] * x[i]);
-				expected[i] = x[i] + s * s / b[c];
-			}
-		}
-		assertClose("snake hand reference", expected, actual, REFERENCE_TOLERANCE);
+		assertClose("snake hand reference", snakeReference(length, input.toArray(), alpha.toArray(), beta.toArray()),
+				actual, REFERENCE_TOLERANCE);
+	}
+
+	/**
+	 * The {@code snake} activation reads alpha and beta each time it runs: after both are
+	 * overwritten, the next forward pass of the same compiled model uses the new values, for every
+	 * channel of every batch entry.
+	 */
+	@Test(timeout = 120000)
+	public void snakeReadsItsParametersOnEveryPass() {
+		int batch = 2;
+		int channels = 2;
+		int length = 3;
+
+		TraversalPolicy inputShape = shape(batch, channels, length);
+		PackedCollection alpha = pack(0.5, 2.0);
+		PackedCollection beta = pack(1.0, 4.0);
+		PackedCollection input = wave(inputShape, 0.9);
+
+		Model model = new Model(inputShape);
+		model.add(snake(inputShape, alpha, beta));
+		CompiledModel compiled = model.compile();
+		assertClose("snake", snakeReference(length, input.toArray(), alpha.toArray(), beta.toArray()),
+				compiled.forward(input).toArray(), REFERENCE_TOLERANCE);
+
+		alpha.fill(1.5, 0.25);
+		beta.fill(2.0, 0.5);
+		assertClose("snake after update", snakeReference(length, input.toArray(), alpha.toArray(), beta.toArray()),
+				compiled.forward(input).toArray(), REFERENCE_TOLERANCE);
 	}
 
 	/** {@code conv1d} rejects an argument count that is neither three nor four. */
@@ -207,7 +224,7 @@ public class Conv1dSnakePrimitivesTest extends TestSuiteBase implements LayerRou
 	public void conv1dRejectsWrongArgumentCount() {
 		PackedCollection weight = new PackedCollection(shape(2, 2, 3));
 		try {
-			new PdslBuiltins().call("conv1d", List.of(weight, 1), new HashSet<>());
+			new PdslBuiltins().call("conv1d", List.of(weight, 1), new PdslProgramScope());
 			Assert.fail("conv1d should reject a two-argument call");
 		} catch (PdslParseException expected) {
 			// expected
@@ -219,7 +236,7 @@ public class Conv1dSnakePrimitivesTest extends TestSuiteBase implements LayerRou
 	public void snakeRejectsWrongArgumentCount() {
 		PackedCollection alpha = new PackedCollection(shape(3));
 		try {
-			new PdslBuiltins().call("snake", List.of(alpha), new HashSet<>());
+			new PdslBuiltins().call("snake", List.of(alpha), new PdslProgramScope());
 			Assert.fail("snake should reject a one-argument call");
 		} catch (PdslParseException expected) {
 			// expected
@@ -324,7 +341,7 @@ public class Conv1dSnakePrimitivesTest extends TestSuiteBase implements LayerRou
 	public void convTranspose1dRejectsWrongArgumentCount() {
 		PackedCollection weight = new PackedCollection(shape(2, 2, 3));
 		try {
-			new PdslBuiltins().call("conv_transpose1d", List.of(weight, 2, 1), new HashSet<>());
+			new PdslBuiltins().call("conv_transpose1d", List.of(weight, 2, 1), new PdslProgramScope());
 			Assert.fail("conv_transpose1d should reject a three-argument call");
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("output_padding"));
@@ -382,6 +399,26 @@ public class Conv1dSnakePrimitivesTest extends TestSuiteBase implements LayerRou
 				}
 				out[o * outLength + t] = acc;
 			}
+		}
+		return out;
+	}
+
+	/**
+	 * {@code x + (1 / beta) * sin^2(alpha * x)} on the host, with one alpha and beta per channel.
+	 *
+	 * @param length number of positions in each channel
+	 * @param x     flattened {@code [batch, channels, length]} input
+	 * @param alpha frequency of each channel
+	 * @param beta  scale of each channel
+	 * @return the flattened activation, in the layout of the input
+	 */
+	private static double[] snakeReference(int length, double[] x, double[] alpha, double[] beta) {
+		int channels = alpha.length;
+		double[] out = new double[x.length];
+		for (int i = 0; i < x.length; i++) {
+			int c = (i / length) % channels;
+			double s = Math.sin(alpha[c] * x[i]);
+			out[i] = x[i] + s * s / beta[c];
 		}
 		return out;
 	}
