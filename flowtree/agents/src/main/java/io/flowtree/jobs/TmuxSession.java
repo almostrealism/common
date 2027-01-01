@@ -444,13 +444,21 @@ public final class TmuxSession implements AutoCloseable {
      * {@link #close()}, {@link #isAlive()} returns false and
      * {@link #captureOutput()} readers will drain remaining bytes and then report
      * EOF.</p>
+     *
+     * <p>The session is marked closed only once it has been ended (or ending it
+     * failed), because {@link #waitFor(long)} on another thread returns as soon as
+     * it sees the session closed and must not do so while the tree is still being
+     * ended.</p>
      */
     @Override
     public synchronized void close() {
         if (closed) return;
-        closed = true;
-        if (started) {
-            endSession("tmux session " + sessionName + " closed");
+        try {
+            if (started) {
+                endSession("tmux session " + sessionName + " closed");
+            }
+        } finally {
+            closed = true;
         }
     }
 

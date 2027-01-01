@@ -18,10 +18,14 @@ package org.almostrealism.io;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -124,6 +128,15 @@ public final class OsProcessTree implements ConsoleFeatures {
     /** Whether the last observation could not read the process table. */
     private volatile boolean unreadable;
 
+    /**
+     * Held by {@link #end(String)} for the whole of an ending, so that two threads
+     * ending the tree at once do not suspend and destroy the same processes together:
+     * the second waits, and then finds only what the first left running. It is not
+     * the tree's own lock, which a scan holds, so the shared observer thread is never
+     * kept waiting while an ending waits for processes to exit.
+     */
+    private final Object ending = new Object();
+
     /** The scheduled observation; cancelled once the root exits or the tree is ended. */
     private volatile ScheduledFuture<?> observation;
 
@@ -224,16 +237,32 @@ public final class OsProcessTree implements ConsoleFeatures {
      * that is still alive, and forgets the processes that have exited. The
      * observed processes are read as well as the root because one that was
      * re-parented no longer leads the root to what it goes on to start.
+     *
+     * <p>{@link ProcessHandle#descendants()} reads the whole process table on
+     * each call, so it is called for the root alone. The observed processes it
+     * does not reach, those that were re-parented, are followed through one
+     * further snapshot of the table, taken only when there are any: calling it
+     * for each of them would make a scan of a tree that has started thousands
+     * of processes read the table thousands of times.</p>
      */
     private synchronized void scan() {
         observed.removeIf(handle -> !handle.isAlive());
         Set<ProcessHandle> found = new LinkedHashSet<>();
-        List<ProcessHandle> origins = new ArrayList<>(observed);
-        if (root.isAlive()) origins.add(0, root);
-        for (ProcessHandle origin : origins) {
-            if (found.add(origin)) origin.descendants().forEach(found::add);
+        if (root.isAlive()) root.descendants().forEach(found::add);
+
+        Deque<ProcessHandle> pending = new ArrayDeque<>();
+        for (ProcessHandle handle : observed) {
+            if (!found.contains(handle)) pending.add(handle);
         }
-        found.remove(root);
+        if (!pending.isEmpty()) {
+            Map<Long, List<ProcessHandle>> children = new HashMap<>();
+            ProcessHandle.allProcesses().forEach(handle -> handle.parent().ifPresent(parent ->
+                    children.computeIfAbsent(parent.pid(), pid -> new ArrayList<>()).add(handle)));
+            while (!pending.isEmpty()) {
+                ProcessHandle origin = pending.removeFirst();
+                if (found.add(origin)) pending.addAll(children.getOrDefault(origin.pid(), List.of()));
+            }
+        }
         observed.addAll(found);
     }
 
@@ -264,7 +293,8 @@ public final class OsProcessTree implements ConsoleFeatures {
      * rather than return as though the tree had ended.
      *
      * <p>Safe to call on a tree that already ended, and from several threads:
-     * a process that exited is skipped. The calling thread's interrupt status
+     * endings are made one at a time, and a process that exited is skipped, so a
+     * later call returns only once the tree has ended. The calling thread's interrupt status
      * is preserved but does not cut the wait short, because returning while
      * the tree still runs is the defect this method exists to prevent.</p>
      *
@@ -277,14 +307,16 @@ public final class OsProcessTree implements ConsoleFeatures {
      *         tree could not be killed and is still running
      */
     public List<Long> end(String reason) {
-        observation.cancel(false);
-        List<Long> destroyed;
-        try {
-            suspend();
-        } finally {
-            destroyed = destroy(reason);
+        synchronized (ending) {
+            observation.cancel(false);
+            List<Long> destroyed;
+            try {
+                suspend();
+            } finally {
+                destroyed = destroy(reason);
+            }
+            return destroyed;
         }
-        return destroyed;
     }
 
     /**
