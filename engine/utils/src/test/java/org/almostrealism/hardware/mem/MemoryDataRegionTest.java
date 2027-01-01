@@ -18,6 +18,7 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.util.TestSuiteBase;
@@ -127,6 +128,35 @@ public class MemoryDataRegionTest extends TestSuiteBase {
 		Assert.assertTrue(root.contains(repeated));
 		Assert.assertTrue(repeated.overlaps(stored));
 		Assert.assertTrue(stored.overlaps(repeated));
+	}
+
+	/**
+	 * A view that repeats two stored values four times occupies only those two values, although it has
+	 * eight elements: it overlaps them, and not the values stored after them. A {@link MemoryRegionList}
+	 * of the regions a computation reading the view touches gives the same answers, and asking whether
+	 * it may touch some memory gives the same answer for that memory as for a list holding only it.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedViewOccupiesOnlyStoredValues() {
+		PackedCollection root = new PackedCollection(shape(SIZE));
+		PackedCollection stored = root.range(new TraversalPolicy(2), 0);
+		PackedCollection after = root.range(new TraversalPolicy(4), 2);
+		PackedCollection repeated = new PackedCollection(shape(8), 0, stored, 0, new RepeatTraversalOrdering(2));
+
+		Assert.assertTrue(repeated.overlaps(stored));
+		Assert.assertFalse(repeated.overlaps(after));
+		Assert.assertFalse(after.overlaps(repeated));
+
+		MemoryRegionList reads = MemoryRegionList.providers(Process.asProcess(cp(repeated).multiply(2.0)));
+		Assert.assertTrue(reads.isComplete());
+		Assert.assertTrue(reads.overlaps(stored));
+		Assert.assertFalse(reads.overlaps(after));
+
+		for (PackedCollection memory : new PackedCollection[] { stored, after, repeated }) {
+			Assert.assertEquals(reads.mayTouch(MemoryRegionList.providers(Process.asProcess(cp(memory)))), reads.mayTouch(memory));
+		}
+
+		Assert.assertFalse(reads.mayTouch(after));
 	}
 
 	/**

@@ -436,6 +436,11 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * so is pushing a gradient into the layer, which would have no record of its operands to
 	 * differentiate the operator at.</p>
 	 *
+	 * <p>A gradient pushed into the layer is refused when the auxiliary branch does not
+	 * {@link CellularPropagation#isGradientPropagated() propagate} one, such as a branch with no backward
+	 * cell or a chain that ends in one, since the gradient of the branch's output would be lost while
+	 * the layer still trained. Such a layer can still be compiled for inference.</p>
+	 *
 	 * <p>The auxiliary record is a kernel assignment that may be compiled into the same kernel as the
 	 * operator, so a reached branch hands the operator the branch's output itself rather than the
 	 * record, which the operator could otherwise read while another thread is still writing it. The
@@ -505,8 +510,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		DefaultGradientPropagation propagation =
 				DefaultGradientPropagation.create(name, in -> operator.compose(in, p(auxInput)));
-		if (auxInput != null && aux.getBackward() != null) {
-			propagation.addOperand(p(auxInput), aux.getBackward());
+		if (auxInput != null) {
+			propagation.addOperand(p(auxInput), gradient -> aux.getBackward().push(gradient));
 		}
 
 		BackPropagationCell backward = new BackPropagationCell(name, propagation);
@@ -525,6 +530,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 				if (auxInput == null) {
 					throw new IllegalStateException(name + " cannot propagate a gradient: AR_GRAPH_IO_TRACKING"
 							+ " is disabled, so no record of its operands exists");
+				} else if (!aux.isGradientPropagated()) {
+					throw new UnsupportedOperationException(name + " cannot propagate a gradient to its"
+							+ " auxiliary branch, which has no backward cell or ends in a block that has none");
 				}
 
 				return BackwardPass.join(name + " pass", pass -> backward.push(input));

@@ -92,6 +92,18 @@ public class ForwardOnlyBlock implements Block {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The backward cell exists but discards every gradient pushed into it, so none is propagated.</p>
+	 *
+	 * @return {@code false}
+	 */
+	@Override
+	public boolean isGradientPropagated() {
+		return false;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Destroys the wrapped block, which this adapter owns: without this, releasing a pipeline
 	 * that holds a forward-only stage would leave the wrapped layer's buffers allocated until
 	 * they were collected. As the {@link io.almostrealism.lifecycle.Destroyable} contract

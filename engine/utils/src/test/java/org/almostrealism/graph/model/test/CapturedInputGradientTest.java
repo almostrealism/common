@@ -23,6 +23,7 @@ import org.almostrealism.graph.Cell;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.DefaultBlock;
+import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
@@ -275,6 +276,54 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 		UnsupportedOperationException refused =
 				Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
 		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("no backward cell"));
+	}
+
+	/**
+	 * A {@link ForwardOnlyBlock} has a backward cell that discards every gradient pushed into it, so
+	 * capturing one is refused for training, whether it is captured itself or ends a chain. Its
+	 * forward pass still runs for inference.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void capturedForwardOnlyBlockIsRefused() {
+		ForwardOnlyBlock frozen = new ForwardOnlyBlock(dense(weight("frozen", SIZE, SIZE)).apply(shape(SIZE)));
+		Assert.assertNotNull(frozen.getBackward());
+		Assert.assertFalse(frozen.isGradientPropagated());
+
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.add(new ForwardOnlyBlock(dense(weight("also frozen", SIZE, SIZE)).apply(shape(SIZE))));
+		Assert.assertFalse(chain.isGradientPropagated());
+
+		model.add(scale(model.captureInput(frozen)));
+		UnsupportedOperationException refused =
+				Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("no backward cell"));
+
+		try (CompiledModel inference = model.compile(false)) {
+			Assert.assertEquals(SIZE, inference.forward(pack(1.0, 3.0, 2.0), pack(2.0, -1.0, 4.0))
+					.getMemLength());
+		}
+	}
+
+	/**
+	 * A composed layer whose auxiliary branch ends in a block with no backward cell would lose the
+	 * gradient of the branch's output while the layer still trained, so the model is refused for
+	 * training instead. It still runs forward.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void composedLayerWithForwardOnlyBranchIsRefused() {
+		SequentialBlock main = main();
+		SequentialBlock other = main.branch();
+		other.add(new DefaultBlock(shape(SIZE), shape(SIZE), Cell.of((in, next) -> next.push(in)), null));
+		Assert.assertFalse(other.isGradientPropagated());
+		main.add(compose("composed", other, (a, b) -> multiply(a, b)));
+
+		UnsupportedOperationException refused =
+				Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("no backward cell"));
+
+		try (CompiledModel inference = model.compile(false)) {
+			Assert.assertEquals(SIZE, inference.forward(pack(1.0, 3.0, 2.0)).getMemLength());
+		}
 	}
 
 	/**

@@ -100,6 +100,28 @@ public class FrozenViewTest extends TestSuiteBase implements ModelTestFeatures {
 	}
 
 	/**
+	 * A frozen region that spans the last row of one weight and the first row of the next is saved and
+	 * given back around the update of each, and since every value it gives back is one that must not
+	 * change, the update of the first weight survives the update of the second: the rows outside the
+	 * region train in both weights, and the region is unchanged.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void frozenRegionSpanningTwoTrainedWeights() {
+		PackedCollection first = root.range(shape(SIZE, SIZE), 0);
+		PackedCollection span = root.range(shape(2 * SIZE), LENGTH - SIZE);
+		PackedCollection firstRows = root.range(shape(LENGTH - SIZE), 0);
+		PackedCollection lastRows = root.range(shape(LENGTH - SIZE), LENGTH + SIZE);
+		double[] firstBefore = firstRows.toArray();
+		double[] lastBefore = lastRows.toArray();
+
+		assertUnchangedByStep(List.of(span), first, span);
+		Assert.assertFalse("the first weight outside the region must train",
+				Arrays.equals(firstBefore, firstRows.toArray()));
+		Assert.assertFalse("the second weight outside the region must train",
+				Arrays.equals(lastBefore, lastRows.toArray()));
+	}
+
+	/**
 	 * The memory that holds the frozen rows during an update belongs to the update that keeps them, and
 	 * is released with it, while the weight is not.
 	 */
