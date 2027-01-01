@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -24,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Random;
+import java.util.Set;
 
 /**
  * Measures the device memory held by the greedy sampling step of the generator built by
@@ -41,7 +43,9 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 
 	/**
 	 * Selecting a token greedily (temperature zero) many times leaves the allocated device memory
-	 * where one selection left it, and selects the most probable token every time.
+	 * where one selection left it, and selects the most probable token every time. Only the blocks
+	 * allocated after the first selection are counted, so memory that other tests release meanwhile
+	 * does not change the reading.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void greedySelectionDoesNotAccumulateMemory() {
@@ -59,16 +63,52 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 			generator.setTemperature(0.0);
 
 			Assert.assertEquals(3, (int) generator.sample(logits));
-			long before = allocatedMemory();
+			Set<NativeRef<?>> baseline = allocatedBlocks();
 
 			for (int i = 0; i < STEPS; i++) {
 				Assert.assertEquals(3, (int) generator.sample(logits));
 			}
 
-			long after = settledAllocatedMemory(before, 2000);
-			log("allocated before=" + before + " after=" + after + " steps=" + STEPS);
-			Assert.assertEquals("Greedy selection retained memory across " + STEPS + " steps",
-					before, after);
+			long left = settledAllocatedSince(baseline, 0, 2000);
+			log("left=" + left + " steps=" + STEPS);
+			Assert.assertEquals("Greedy selection retained memory across " + STEPS + " steps", 0, left);
+		} finally {
+			if (generator != null) generator.destroy();
+			if (inference != null) inference.destroy();
+			position.destroy();
+			embedBuffer.destroy();
+			logits.destroy();
+			model.getWeights().destroy();
+		}
+	}
+
+	/**
+	 * The greedy selection a generator compiles considers the number of entries of its first use,
+	 * so a later selection over a different number is refused rather than answered by an operation
+	 * compiled for another length. A selection over no entries runs no operation and gives -1.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void greedySelectionRefusesAnotherVocabularySize() {
+		CausalLanguageModel model = new CausalLanguageModel(7, 1, 4, 1, 0, 4, ROPE_BASE, new Random(3));
+		PackedCollection position = new PackedCollection(1);
+		PackedCollection embedBuffer = new PackedCollection(model.getInputShape());
+		PackedCollection logits = pack(0.5, 1.5, -1.0, 3.0, 0.0, -2.0, 1.0);
+
+		CompiledModel inference = null;
+		AutoregressiveModel<Integer> generator = null;
+
+		try {
+			inference = model.compile(false);
+			generator = AutoregressiveModel.of(inference, position, t -> embedBuffer, new Random(1));
+			generator.setTemperature(0.0);
+			AutoregressiveModel<Integer> greedy = generator;
+
+			Assert.assertEquals("nothing to consider", -1, greedy.sampleToken(logits, 0, null));
+			Assert.assertEquals(3, greedy.sampleToken(logits, 7, null));
+			Assert.assertEquals("nothing to consider", -1, greedy.sampleToken(logits, 0, null));
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> greedy.sampleToken(logits, 3, null));
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("compiled for 7 entries, not 3"));
 		} finally {
 			if (generator != null) generator.destroy();
 			if (inference != null) inference.destroy();

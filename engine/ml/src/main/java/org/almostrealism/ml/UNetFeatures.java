@@ -155,7 +155,8 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 	 *                         to itself (see {@link #crossAttentionTransformerBlock})
 	 * @param projOutWeight    output projection, {@code [channels, channels]}
 	 * @param projOutBias      output projection bias, {@code [channels]}
-	 * @return the spatial transformer, mapping {@code inputShape} to itself
+	 * @return the spatial transformer, mapping {@code inputShape} to itself, which owns
+	 *         {@code transformerBlock}
 	 */
 	default Block unetSpatialTransformer(TraversalPolicy inputShape, int groups, double epsilon,
 										 PackedCollection normWeight, PackedCollection normBias,
@@ -173,7 +174,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("norm_bias", normBias);
 		args.put("proj_in_weight", projInWeight);
 		args.put("proj_in_bias", projInBias);
-		args.put("transformer_block", transformerBlock);
+		args.put("transformer_block", PdslLoader.owned(transformerBlock));
 		args.put("proj_out_weight", projOutWeight);
 		args.put("proj_out_bias", projOutBias);
 

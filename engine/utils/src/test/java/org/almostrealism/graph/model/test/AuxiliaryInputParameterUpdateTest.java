@@ -317,6 +317,45 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A composed layer whose two operands are the same value, {@code out = x * x}, sends one sum of
+	 * both gradients, {@code 2 x g}, upstream when a gradient is pushed into it on its own, outside
+	 * any {@link SequentialBlock}.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void composedLayerPushedOnItsOwnDeliversOneSum() {
+		TraversalPolicy shape = shape(SIZE);
+		BranchBlock split = new BranchBlock(shape);
+		SequentialBlock factor = split.append(new SequentialBlock(shape));
+		Block square = split.andThen(compose("square", factor, (in, other) -> multiply(in, other)));
+
+		Random random = new Random(101);
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+		int[] deliveries = new int[1];
+
+		try (PackedCollection output = new PackedCollection(shape);
+				PackedCollection received = new PackedCollection(shape)) {
+			square.getForward().setReceptor(out -> a("output", p(output.each()), out));
+			split.getBackward().setReceptor(in -> {
+				deliveries[0]++;
+				return a("receive", p(received.each()), in);
+			});
+
+			split.getForward().push(cp(x)).get().run();
+			square.getBackward().push(cp(g)).get().run();
+
+			Assert.assertEquals("deliveries", 1, deliveries[0]);
+			for (int i = 0; i < SIZE; i++) {
+				Assert.assertEquals("dL/dx[" + i + "]", 2 * x.toDouble(i) * g.toDouble(i),
+						received.toDouble(i), TOLERANCE);
+			}
+		} finally {
+			square.destroy();
+			split.destroy();
+		}
+	}
+
+	/**
 	 * A {@link BranchBlock} compiled for inference only never builds a backward pass, so it never
 	 * allocates the gradient accumulation buffer that only the backward pass reads. The forward pass
 	 * still runs and the block destroys cleanly even though the buffer was never created.

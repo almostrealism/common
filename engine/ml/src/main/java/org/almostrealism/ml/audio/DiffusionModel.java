@@ -60,12 +60,12 @@ public interface DiffusionModel extends Destroyable {
 	 * conditioning inputs whose first axis all have this length, each entry being predicted from
 	 * its own timestep and conditioning alone.
 	 *
-	 * <p>{@link DiffusionSampler} asks this to decide how to run classifier-free guidance. When the
-	 * model accepts twice the batch being sampled, the conditional and the unconditional prediction
-	 * of a step are made by one call; otherwise they are made by two. A model compiled for one batch
-	 * size accepts only that size, so building it for twice the sampled batch is how a caller
-	 * chooses batched guidance. The default accepts no batch size explicitly, which leaves guidance
-	 * to two calls.</p>
+	 * <p>{@link DiffusionSampler} asks this to decide how to run guidance. When the model accepts the
+	 * batch being sampled times the number of {@link DiffusionGuidance#getConditionings() passes} the
+	 * guidance declares, the predictions of a step are made by one call; otherwise each is made by its
+	 * own. A model compiled for one batch size accepts only that size, so building it for that multiple
+	 * of the sampled batch is how a caller chooses batched guidance. The default accepts no batch size
+	 * explicitly, which leaves guidance to separate calls.</p>
 	 *
 	 * @param batchSize the length of the first axis of every input
 	 * @return true if the model accepts inputs of that batch size

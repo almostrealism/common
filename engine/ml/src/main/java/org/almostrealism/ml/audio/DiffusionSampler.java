@@ -161,7 +161,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 *
 	 * <p>Each null conditioning is whatever the model was trained to see when that condition is
 	 * absent (the encoding of a negative, empty or placeholder prompt); it is not a zero tensor.
-	 * Either may be null when the model does not take that input.</p>
+	 * Either may be null when the model does not take that input. Sampling with active guidance
+	 * rejects an input that is given for only some of the declared conditionings.</p>
 	 *
 	 * @param guidance          the guidance to apply, or null to disable guidance
 	 * @param nullCrossAttnCond the cross-attention conditioning that stands for its absence
@@ -359,10 +360,12 @@ public class DiffusionSampler implements ConsoleFeatures {
 		boolean completed = false;
 
 		try {
-			crossAttn = batched ? joinConditioning("cross-attention conditioning",
-					c -> c.crossAttn(crossAttnCond, nullCrossAttnCond)) : crossAttnCond;
-			global = batched ? joinConditioning("global conditioning",
-					c -> c.global(globalCond, nullGlobalCond)) : globalCond;
+			List<PackedCollection> crossAttnValues = guided ? conditioningValues("cross-attention conditioning",
+					c -> c.crossAttn(crossAttnCond, nullCrossAttnCond)) : null;
+			List<PackedCollection> globalValues = guided ? conditioningValues("global conditioning",
+					c -> c.global(globalCond, nullGlobalCond)) : null;
+			crossAttn = batched ? joinBatches("cross-attention conditioning", crossAttnValues) : crossAttnCond;
+			global = batched ? joinBatches("global conditioning", globalValues) : globalCond;
 
 			for (int step = startStep; step < numInferenceSteps; step++) {
 				double t = timesteps[step];
@@ -483,34 +486,37 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Joins the values one conditioning input takes in each pass the guidance declares into a
-	 * single batch, in the declared order.
+	 * Returns the values one conditioning input takes in each pass the guidance declares, in the
+	 * declared order. An input is given for every pass or for none, whether the model makes the
+	 * passes in one batch or one at a time.
 	 *
 	 * @param name  what the input is, for the failure message
 	 * @param input the value of the input under a conditioning, or null if the model takes none
-	 * @return a new collection holding every pass's value, or null when the model takes none
+	 * @return the value for each pass; every one null when the model takes none
+	 * @throws IllegalArgumentException if the input is given for only some of the passes
 	 */
-	private PackedCollection joinConditioning(String name,
-											  Function<DiffusionGuidance.Conditioning, PackedCollection> input) {
-		return joinBatches(name, guidance.getConditionings().stream().map(input).collect(Collectors.toList()));
+	private List<PackedCollection> conditioningValues(String name,
+													  Function<DiffusionGuidance.Conditioning, PackedCollection> input) {
+		List<PackedCollection> values = guidance.getConditionings().stream().map(input).collect(Collectors.toList());
+		if (values.stream().anyMatch(Objects::isNull) && values.stream().anyMatch(Objects::nonNull)) {
+			throw new IllegalArgumentException("The " + name + " is given for only some of the " +
+					values.size() + " predictions the guidance combines; it is needed for each or for none");
+		}
+
+		return values;
 	}
 
 	/**
 	 * Copies the values of one model input, one per prediction, into a single batch.
 	 *
 	 * @param name   what the input is, for the failure message
-	 * @param values the value for each prediction, in order; each null if the model takes none
+	 * @param values the value for each prediction, in order; every one null if the model takes none
 	 * @return a new collection holding all of them, or null when every value is null
-	 * @throws IllegalArgumentException if only some are given, their shapes differ, or their first
-	 *                                  axis is not the latent's batch
+	 * @throws IllegalArgumentException if their shapes differ, or their first axis is not the
+	 *                                  latent's batch
 	 */
 	private PackedCollection joinBatches(String name, List<PackedCollection> values) {
 		if (values.stream().allMatch(Objects::isNull)) return null;
-
-		if (values.stream().anyMatch(Objects::isNull)) {
-			throw new IllegalArgumentException("The " + name + " is given for only some of the " +
-					values.size() + " predictions; a model that makes them in one batch needs it for each");
-		}
 
 		TraversalPolicy shape = values.get(0).getShape();
 		for (PackedCollection value : values) {

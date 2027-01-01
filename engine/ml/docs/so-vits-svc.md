@@ -56,7 +56,7 @@ or a neural vocoder generator should use them.
 |---|---|---|
 | Dilated 1D convolution, producer and block forms (`convolution1d(..., dilation)`) | `ConvolutionLayerFeatures` | `DilatedConvolutionTests` |
 | Producer-level transposed 1D convolution (`convTranspose1d(Producer, ...)`, the existing block now delegates to it) | `ConvolutionLayerFeatures` | `ConvTranspose1dReferenceTest`, existing |
-| Convolution parameters read from a weight group, plain or weight-normalised (the `ConvolutionWeights(WeightGroup, String)` constructor; the object owns and releases any filters it computes) | `ConvolutionWeights` | `SoVitsModelTest` (published names) |
+| Convolution parameters read from a weight group, plain or weight-normalised (the `ConvolutionWeights(WeightedBlock, WeightGroup, String)` constructor); the filters of a weight-normalised one are a weight of the block that applies it, which computes them during its setup and releases them | `ConvolutionWeights` | `SoVitsModelTest` (published names) |
 | Length-preserving convolution, WaveNet-style gated residual stack with global or local conditioning, HiFi-GAN-style dilated residual block | `ResidualConvolutionFeatures` | `ResidualConvolutionTests` |
 | Affine coupling (mean-only or scaling) and its inverse; channel flip | `CouplingFlowFeatures` | `CouplingFlowTests` (round trips to < 1e-5) |
 | Reverse along an axis | `SlicingFeatures.reverse` | `DilatedConvolutionTests.reverseHandChecked` |
@@ -70,7 +70,8 @@ or a neural vocoder generator should use them.
 `SoVitsConfig.weightShapes()` lists the published name and shape of every parameter the
 inference path reads, in the published checkpoint layout (the `model` dictionary of a
 `G_*.pth` file). Weight-normalised convolutions appear as their stored `weight_g` and
-`weight_v` and are resolved at bind time. `SoVitsModelTest.inferenceReadsExactlyThePublishedNames`
+`weight_v`, and their filters are computed when the model's setup runs, which compiling it does.
+`SoVitsModelTest.inferenceReadsExactlyThePublishedNames`
 checks that building the graph reads exactly those names and none of the training-only
 posterior encoder's; `publishedLayout` checks the published configuration's shapes against
 the architecture. The flow's couplings sit at the even indices of `flow.flows` (the odd

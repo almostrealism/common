@@ -120,6 +120,30 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		assertRejected(positive, new PackedCollection[] { negative[0], null }, "global conditioning");
 	}
 
+	/**
+	 * An input given for only one of the predictions is rejected by a model run once per prediction, as
+	 * it is by one that makes them together, whichever side lacks it, and before the model is run.
+	 */
+	@Test(timeout = 120000)
+	public void conditioningForOnePredictionIsRejectedBySeparatePasses() {
+		PackedCollection[] complete = conditioning(1, 3);
+		PackedCollection[][] partial = { { null, complete[1] }, { complete[0], null } };
+		String[] names = { "cross-attention conditioning", "global conditioning" };
+
+		for (int i = 0; i < partial.length; i++) {
+			PackedCollection[] incomplete = partial[i];
+			PerEntryModel separate = new PerEntryModel(1);
+			IllegalArgumentException missingNull = Assert.assertThrows(IllegalArgumentException.class,
+					() -> sample(separate, 1, complete, incomplete));
+			IllegalArgumentException missingIntended = Assert.assertThrows(IllegalArgumentException.class,
+					() -> sample(separate, 1, incomplete, complete));
+
+			Assert.assertTrue(missingNull.getMessage(), missingNull.getMessage().contains(names[i]));
+			Assert.assertTrue(missingIntended.getMessage(), missingIntended.getMessage().contains(names[i]));
+			Assert.assertEquals(0, separate.calls);
+		}
+	}
+
 	/** Conditioning whose first axis is not the batch of the latent is rejected, even if both agree. */
 	@Test(timeout = 120000)
 	public void conditioningOfAnotherBatchSizeIsRejected() {

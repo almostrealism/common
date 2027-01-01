@@ -32,6 +32,7 @@ import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.music.pattern.PatternLayerManager;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -143,8 +144,8 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 						  KeyPosition<?> root) {
 		this.filters = new ArrayList<>();
 		setForwardPlayback(true);
-		setTree(tree);
 		setRoot(root);
+		setTree(tree);
 	}
 
 	/** Returns the root key position used when building note providers. */
@@ -152,15 +153,22 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 
 	/**
 	 * Sets the root key position. A stored root is the name of a key, resolved by
-	 * {@link KeyPosition#of(String)}.
+	 * {@link KeyPosition#of(String)}. If it changed, the providers already built are built
+	 * again with the new root (see {@link #notesChanged()}).
 	 */
 	@JsonDeserialize(using = KeyPositionDeserializer.Named.class)
-	public void setRoot(KeyPosition<?> root) { this.root = root; }
+	public void setRoot(KeyPosition<?> root) {
+		if (!Objects.equals(this.root, root)) {
+			this.root = root;
+			if (providers != null) computeProviders();
+			notesChanged();
+		}
+	}
 
 	/** Returns the BPM value used for time-based splitting, or {@code null} if not set. */
 	public Double getBpm() { return bpm; }
 
-	/** Sets the BPM value and recomputes notes if the value changed. */
+	/** Sets the BPM value and, if it changed, recomputes the notes (see {@link #notesChanged()}). */
 	public void setBpm(Double bpm) {
 		if (!Objects.equals(this.bpm, bpm)) {
 			this.bpm = bpm;
@@ -170,17 +178,19 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 			}
 
 			computeNotes();
+			notesChanged();
 		}
 	}
 
 	/** Returns the split duration in beats, or {@code null} if not set. */
 	public Double getSplitDurationBeats() { return splitDurationBeats; }
 
-	/** Sets the split duration in beats and recomputes notes if the value changed. */
+	/** Sets the split duration in beats and, if it changed, recomputes the notes (see {@link #notesChanged()}). */
 	public void setSplitDurationBeats(Double splitDurationBeats) {
 		if (!Objects.equals(this.splitDurationBeats, splitDurationBeats)) {
 			this.splitDurationBeats = splitDurationBeats;
 			computeNotes();
+			notesChanged();
 		}
 	}
 
@@ -188,12 +198,15 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	@JsonIgnore
 	public FileWaveDataProviderTree<?> getTree() { return tree; }
 
-	/** Sets the underlying tree and triggers provider recomputation. */
+	/** Sets the underlying tree and, if it differs from the one last read, recomputes the providers (see {@link #notesChanged()}). */
 	@JsonIgnore
 	@Override
 	public void setTree(FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> tree) {
 		this.tree = tree;
-		if (!isUpdated()) computeProviders();
+		if (!isUpdated()) {
+			computeProviders();
+			notesChanged();
+		}
 	}
 
 	/**
@@ -313,9 +326,12 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	@Override
 	public boolean isUseSynthesizer() { return useSynthesizer; }
 
-	/** Sets whether a synthesizer is used for note rendering. */
+	/** Sets whether a synthesizer is used for note rendering (see {@link #notesChanged()}). */
 	public void setUseSynthesizer(boolean useSynthesizer) {
-		this.useSynthesizer = useSynthesizer;
+		if (this.useSynthesizer != useSynthesizer) {
+			this.useSynthesizer = useSynthesizer;
+			notesChanged();
+		}
 	}
 
 	@Override
@@ -323,9 +339,12 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		return forwardPlayback;
 	}
 
-	/** Sets whether forward playback is enabled. */
+	/** Sets whether forward playback is enabled (see {@link #notesChanged()}). */
 	public void setForwardPlayback(boolean forwardPlayback) {
-		this.forwardPlayback = forwardPlayback;
+		if (this.forwardPlayback != forwardPlayback) {
+			this.forwardPlayback = forwardPlayback;
+			notesChanged();
+		}
 	}
 
 	@Override
@@ -333,15 +352,30 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		return reversePlayback;
 	}
 
-	/** Sets whether reverse playback is enabled. */
+	/** Sets whether reverse playback is enabled (see {@link #notesChanged()}). */
 	public void setReversePlayback(boolean reversePlayback) {
-		this.reversePlayback = reversePlayback;
+		if (this.reversePlayback != reversePlayback) {
+			this.reversePlayback = reversePlayback;
+			notesChanged();
+		}
 	}
 
-	/** Recomputes the providers from the current tree. */
+	/**
+	 * Recomputes the providers from the current tree and filters. Call it after changing a
+	 * filter (see {@link #notesChanged()}).
+	 */
+	@Override
 	public void refresh() {
 		computeProviders();
+		notesChanged();
 	}
+
+	/**
+	 * Discards, at their next render, the note audio that patterns rendered from this
+	 * source ({@link PatternLayerManager#invalidateCaches()}). Every edit of this source
+	 * that changes which notes it offers, or how they sound, ends with this.
+	 */
+	private void notesChanged() { PatternLayerManager.invalidateCaches(); }
 
 	/**
 	 * Recomputes the provider list from the current tree using the active filters, then

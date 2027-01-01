@@ -154,4 +154,49 @@ public class RandomTest extends TestSuiteBase {
 		}
 		Assert.assertTrue("refresh() should regenerate the held values", changed);
 	}
+
+	/**
+	 * Destroying a generator releases the values it holds, and does so again without harm.
+	 * Destroying one that was never evaluated has nothing to release.
+	 */
+	@Test(timeout = 10000)
+	public void destroyReleasesHeldValues() {
+		Random random = new Random(new TraversalPolicy(2, 5), true, 7L);
+		random.destroy();
+
+		PackedCollection held = random.get().evaluate();
+		Assert.assertFalse(held.isDestroyed());
+
+		random.destroy();
+		random.destroy();
+		Assert.assertTrue(held.isDestroyed());
+	}
+
+	/**
+	 * A generator evaluated after it was destroyed draws the next series of its source into a new
+	 * collection, rather than returning the released one or repeating its values.
+	 */
+	@Test(timeout = 10000)
+	public void evaluateAfterDestroyDrawsFreshValues() {
+		TraversalPolicy shape = new TraversalPolicy(6);
+		int size = shape.getTotalSize();
+		java.util.Random reference = new java.util.Random(11L);
+		for (int i = 0; i < size; i++) reference.nextDouble();
+
+		Random random = new Random(shape, false, 11L);
+		PackedCollection released = random.get().evaluate();
+		random.destroy();
+
+		PackedCollection fresh = random.get().evaluate();
+		Assert.assertNotSame(released, fresh);
+		Assert.assertFalse(fresh.isDestroyed());
+
+		double tolerance = Hardware.getLocalHardware().getPrecision().epsilon();
+		for (int i = 0; i < size; i++) {
+			Assert.assertEquals(reference.nextDouble(), fresh.toDouble(i), tolerance);
+		}
+
+		random.destroy();
+		Assert.assertTrue(fresh.isDestroyed());
+	}
 }

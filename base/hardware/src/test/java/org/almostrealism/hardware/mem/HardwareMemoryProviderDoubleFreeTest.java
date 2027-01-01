@@ -181,6 +181,34 @@ public class HardwareMemoryProviderDoubleFreeTest {
 	}
 
 	/**
+	 * An explicit release held back for a kernel is still its owner's release when the collector
+	 * is what finds the kernel finished: the block is freed at once and recorded as
+	 * {@link ReleaseOrigin#EXPLICIT}, not as memory its owner leaked.
+	 */
+	@Test(timeout = 30000)
+	public void collectedCompletesHeldBackExplicitRelease() {
+		FakeRam ram = provider.register();
+		NativeRef<RAM> ref = provider.trackedRef(ram);
+		long attempts = HardwareMemoryProvider.getDoubleFreeAttempts();
+
+		provider.heldForProcessThread = true;
+		provider.heldForOthers = true;
+		provider.deallocate(SIZE, ram);
+		Assert.assertFalse("the release must be held back while a kernel uses the block", ref.isFreed());
+
+		provider.heldForOthers = false;
+		enqueueAndAwait(ref);
+		Assert.assertTrue("the collected path should have freed the block", ref.isFreed());
+		Assert.assertEquals("the owner asked for the release",
+				ReleaseOrigin.EXPLICIT, ref.getFreedBy());
+
+		provider.heldForProcessThread = false;
+		awaitSweeps();
+
+		assertReleasedOnceSilently(attempts);
+	}
+
+	/**
 	 * Two explicit releases racing for the same block free it once, and the one that loses the
 	 * claim is reported in full as a prevented double free.
 	 */

@@ -23,7 +23,6 @@ import io.almostrealism.uml.Named;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.SummationCell;
-import org.almostrealism.hardware.OperationList;
 
 import java.util.function.Supplier;
 
@@ -71,12 +70,7 @@ public class GradientAccumulationCell extends SummationCell implements Named, De
 	public Supplier<Runnable> push(Producer<PackedCollection> input) {
 		return BackwardPass.join(getName() + " backward", pass -> {
 			pass.open(this);
-			if (!DefaultGradientPropagation.enableDiagnosticGrad) return super.push(input);
-
-			OperationList add = new OperationList(getName() + " aggregate");
-			add.add(super.push(input));
-			add.add(() -> () -> getCachedValue().print());
-			return add;
+			return super.push(input);
 		});
 	}
 
