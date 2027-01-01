@@ -340,7 +340,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * row, one pass over the row with {@code size * k} comparisons, whose positions are then marked by
 	 * comparing each of them with every position of the row (a {@code [rows, size, k]} grid). Ties
 	 * therefore go to the earlier position, and exactly {@code k} positions of every row are marked,
-	 * whatever values the row holds, including {@code NaN}.</p>
+	 * whatever values the row holds, including {@code NaN}, wherever the kernel keeps IEEE
+	 * comparisons of non-finite values. A backend that compiles with fast math, such as Metal, does
+	 * not guarantee those comparisons, so a row holding {@code NaN} is not guaranteed this behavior
+	 * there.</p>
 	 *
 	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
 	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
@@ -892,10 +895,13 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
 	 * in a {@link PackedCollection} are searched with {@code indexOfMax} instead, whose producer
 	 * is composed into the graph that reads the position: uploading a host array only to search it
-	 * moves host-computed data into device memory, which the memory policy forbids. The two searches are
-	 * the same: both hold the first element and replace it only with a strictly larger one, so they
-	 * agree on ties (the first occurrence) and on {@code NaN}, which is returned when it is the first
-	 * element and never chosen otherwise.</p>
+	 * moves host-computed data into device memory, which the memory policy forbids. The two searches
+	 * follow the same rule: both hold the first element and replace it only with a strictly larger
+	 * one, so they agree on ties (the first occurrence). This host search also follows that rule for
+	 * {@code NaN}, which is returned when it is the first element and never chosen otherwise. The
+	 * device search follows it only where the kernel keeps IEEE comparisons of non-finite values: a
+	 * backend that compiles with fast math, such as Metal, may not, so its choice among rows holding
+	 * {@code NaN} is not guaranteed to match this method.</p>
 	 *
 	 * @param values the array to search
 	 * @return the index of the maximum value, or -1 if the array is empty

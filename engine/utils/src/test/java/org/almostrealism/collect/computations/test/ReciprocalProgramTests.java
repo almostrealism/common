@@ -94,6 +94,25 @@ public class ReciprocalProgramTests extends TestSuiteBase implements Compilation
 		Assert.assertEquals(8.0, pow(c(2.0), c(3.0)).evaluate().toDouble(0), 1e-6);
 	}
 
+	/**
+	 * A base of one raised to a constant {@code -1} is the reciprocal as well: the dispatch to the
+	 * quotient precedes the identity-base shortcut, so {@code pow(c(1.0), c(-1.0))} builds the same
+	 * program as {@code divide(c(1.0), c(1.0))} and gives one. Any other exponent of a base of one
+	 * still takes the shortcut.
+	 */
+	@Test(timeout = 60000)
+	public void baseOfOneWithExponentMinusOneIsTheReciprocal() {
+		CollectionProducer reciprocal = pow(c(1.0), c(-1.0));
+		Assert.assertEquals(CollectionQuotientComputation.class, reciprocal.getClass());
+		Assert.assertEquals(Signature.of(divide(c(1.0), c(1.0))), Signature.of(reciprocal));
+		Assert.assertEquals(1.0, reciprocal.evaluate().toDouble(0), 1e-6);
+		Assert.assertEquals(1.0, c(1.0).pow(-1.0).evaluate().toDouble(0), 1e-6);
+
+		CollectionProducer power = pow(c(1.0), c(3.0));
+		Assert.assertNotEquals(CollectionQuotientComputation.class, power.getClass());
+		Assert.assertEquals(1.0, power.evaluate().toDouble(0), 1e-6);
+	}
+
 	/** An exponent of {@code -1} held in a collection is not known when the graph is built, so it remains a power. */
 	@Test(timeout = 60000)
 	public void exponentHeldInACollectionRemainsAPower() {
