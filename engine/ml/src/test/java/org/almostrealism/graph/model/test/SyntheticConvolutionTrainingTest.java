@@ -220,7 +220,9 @@ public class SyntheticConvolutionTrainingTest extends TestSuiteBase implements M
 			// Calculate accuracy on test set
 			ModelOptimizer testOptimizer = new ModelOptimizer(compiled, () -> testData);
 			testOptimizer.setLossFunction(new NegativeLogLikelihood());
-			double accuracy = testOptimizer.accuracy((expected, actual) -> expected.argmax() == actual.argmax());
+			double accuracy = testOptimizer.accuracy((expected, actual) ->
+					equals(indicesOfMax(cp(expected), 1), indicesOfMax(cp(actual), 1),
+							c(1.0), c(0.0)).evaluate().toDouble(0) == 1.0);
 			log("Test accuracy: " + (accuracy * 100) + "%");
 
 			// Verify reasonable accuracy (random would be 50%)

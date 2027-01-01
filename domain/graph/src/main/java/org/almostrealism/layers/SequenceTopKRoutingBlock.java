@@ -48,11 +48,11 @@ import java.util.function.Supplier;
  * what the routed rows alone would need; computing a member for only its routed rows would need a
  * row count that depends on the data, which a computation graph's fixed shapes do not express.</p>
  *
- * <p>The forward pass first records every row's scores, then chooses and gates them from that record:
- * the search for each row's {@code k} highest scores reads each score from memory rather than
- * recomputing {@code router @ row}. The gates are written to state by the forward pass and
- * read from it by the gate stages, so they are constants of the backward pass: the router weights and
- * the top-{@code k} selection receive no gradient, while the incoming gradient passes through this
+ * <p>The forward pass first records every row's scores, then chooses and gates from that record: the
+ * search for each row's {@code k} highest scores compares every score several times, and reads it
+ * from memory rather than recomputing {@code router @ row} each time. The gates are written to state
+ * by the forward pass and read from it by the gate stages, so they are constants of the backward
+ * pass: the router weights and the top-{@code k} selection receive no gradient, while the incoming gradient passes through this
  * stage unchanged and reaches every member's input through the gates. The scores and
  * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it
  * is built and released when it is {@linkplain #destroy() destroyed}.</p>

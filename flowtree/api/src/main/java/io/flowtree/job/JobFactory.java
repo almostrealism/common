@@ -324,4 +324,19 @@ public interface JobFactory {
     default OutputHandler getOutputHandler() {
         return null;
     }
+
+    /**
+     * Returns whether the completion of a job from this factory should be
+     * reported back to the task that submitted it, waking it again.
+     *
+     * <p>The setting travels with the factory's {@link #encode() encoded} form,
+     * so a factory {@link #decode decoded} from a stored blob answers as the
+     * submitted one did. The default implementation returns {@code false};
+     * a factory whose jobs can ask for this overrides it.</p>
+     *
+     * @return {@code true} when a completed job wakes its submitter
+     */
+    default boolean isSelfNotify() {
+        return false;
+    }
 }

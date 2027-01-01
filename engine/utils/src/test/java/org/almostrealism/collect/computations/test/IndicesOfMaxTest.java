@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
@@ -28,6 +29,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.collect.computations.IndexOfMinComputation;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -36,17 +39,23 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.Reference;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
  * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
  * vector, largest first, with ties going to the earlier position, and its agreement with
- * {@code indexOfMax} at {@code k = 1}.
+ * {@code indexOfMax} at {@code k = 1}; and {@code CollectionFeatures.largestMask}, which marks
+ * the largest values of every row.
  */
-public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasurementFeatures {
+public class IndicesOfMaxTest extends TestSuiteBase
+		implements CompilationMeasurementFeatures, AllocationTestFeatures {
 
 	/** The chosen positions are those of the largest values, in descending order of value. */
 	@Test(timeout = 60000)
@@ -54,6 +63,65 @@ public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasur
 		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
 		PackedCollection chosen = indicesOfMax(cp(values), 3).evaluate();
 		assertPositions(chosen, 4, 1, 3);
+	}
+
+	/**
+	 * Ranking a large row stores no {@code [size, size]} grid: once the mask has been evaluated,
+	 * everything allocated for it, including any constant kept for later evaluations, is smaller
+	 * than one byte per pair of positions.
+	 */
+	@Test(timeout = 60000)
+	public void ranksALargeRowWithoutStoringTheGrid() {
+		int size = 1024;
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		CollectionProducer mask = largestMask(cp(values), 20);
+
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+		Evaluable<? extends PackedCollection> evaluable = Process.optimized(mask).get();
+		PackedCollection marked = evaluable.evaluate();
+		long left = allocatedSince(baseline);
+
+		Assert.assertEquals(20.0, Arrays.stream(marked.toArray()).sum(), 0.0);
+		Assert.assertTrue("Ranking " + size + " values left " + left + " bytes allocated",
+				left < (long) size * size);
+		Reference.reachabilityFence(evaluable);
+	}
+
+	/**
+	 * The grid is not stored when the values are themselves computed, as masked logits are: the
+	 * optimizer gives no kernel of its own to any part of the ranking that holds a value for every
+	 * pair of positions, so no buffer of that size exists even while the mask is evaluated.
+	 */
+	@Test(timeout = 60000)
+	public void ranksComputedValuesWithoutStoringTheGrid() {
+		int size = 1024;
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		CollectionProducer even = equals(mod(integers(0, size), c(2.0)), c(0.0), cp(values), c(-1e9));
+		Process<?, ?> optimized = (Process<?, ?>) Process.optimized(largestMask(even, 20));
+
+		List<Process<?, ?>> isolated = new ArrayList<>();
+		appendIsolated(optimized, isolated);
+		log("isolated=" + isolated.size());
+		Assert.assertFalse("the optimizer isolated nothing, so the check is empty", isolated.isEmpty());
+		isolated.forEach(process -> Assert.assertTrue("a grid of " + shape((Producer<?>) process) + " is stored",
+				shape((Producer<?>) process).getTotalSizeLong() < (long) size * size));
+
+		double[] marked = largestMask(even, 20).evaluate().toArray();
+		Assert.assertEquals(20.0, Arrays.stream(marked).sum(), 0.0);
+		for (int i = 1; i < size; i += 2) {
+			Assert.assertEquals("position " + i + " is masked", 0.0, marked[i], 0.0);
+		}
+	}
+
+	/**
+	 * Appends every process of a tree that is evaluated by a kernel of its own.
+	 *
+	 * @param process  the root of the tree
+	 * @param isolated receives the isolated processes
+	 */
+	private void appendIsolated(Process<?, ?> process, List<Process<?, ?>> isolated) {
+		if (process instanceof Isolated) isolated.add(process);
+		for (Process<?, ?> child : process.getChildren()) appendIsolated(child, isolated);
 	}
 
 	/** Equal values are chosen in position order, and no position is chosen twice. */
@@ -212,9 +280,29 @@ public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasur
 	 */
 	@Test(timeout = 120000)
 	public void embeddedSearchMatchesIsolatedSearch() {
-		int groups = 3;
-		int size = 6;
-		int k = 3;
+		assertEmbeddedMatchesIsolated(3, 6, 3);
+	}
+
+	/**
+	 * The embedded and the isolated search also agree when they choose every position of a group,
+	 * or all but one, so that no slot stays vacant: each group is then sorted, ties in position
+	 * order.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedSearchMatchesIsolatedSearchOfWholeGroup() {
+		assertEmbeddedMatchesIsolated(3, 4, 3);
+		assertEmbeddedMatchesIsolated(3, 4, 4);
+	}
+
+	/**
+	 * Asserts that searches for the {@code k} largest and the {@code k} smallest values of each group
+	 * give the positions a host selection gives, both embedded in a reading kernel and isolated.
+	 *
+	 * @param groups the number of groups
+	 * @param size   the number of values in each group, which hold only three distinct values
+	 * @param k      the number of positions to choose
+	 */
+	private void assertEmbeddedMatchesIsolated(int groups, int size, int k) {
 		PackedCollection values = integers(0, groups * size).multiply(5.0).mod(c(3.0))
 				.reshape(shape(groups, size)).evaluate();
 		PackedCollection negated = cp(values).minus().evaluate();
@@ -238,6 +326,22 @@ public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasur
 				Assert.assertEquals(expectedSmallest[s] + 100.0, isolatedSmallest.toDouble(i), 0.0);
 			}
 		}
+	}
+
+	/**
+	 * {@code largestMask} marks the same positions whether its search for several positions is
+	 * embedded in the kernel of the mask, as without optimization, or isolated in its own. The
+	 * rows are short because the embedded expression grows exponentially with their size.
+	 */
+	@Test(timeout = 120000)
+	public void embeddedMaskMatchesIsolatedMask() {
+		PackedCollection values = pack(2.0, 7.0, 2.0, -1.0,
+				0.0, 5.0, 5.0, 5.0).reshape(shape(2, 4));
+		double[] expected = { 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0 };
+
+		CollectionProducer mask = largestMask(cp(values), 2);
+		Assert.assertArrayEquals(expected, mask.get().evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(expected, mask.evaluate().toArray(), 0.0);
 	}
 
 	/**
@@ -432,6 +536,68 @@ public class IndicesOfMaxTest extends TestSuiteBase implements CompilationMeasur
 			Assert.assertEquals(shape(5), shape(chosen));
 			assertPositions(chosen.evaluate(), expected);
 		}
+	}
+
+	/**
+	 * {@code largestMask} chooses in each row independently, marking the {@code k} largest with
+	 * ties going to the earlier position, for every {@code k} from one to the row's size. A
+	 * {@code k} beyond either end is rejected.
+	 */
+	@Test(timeout = 60000)
+	public void masksTheLargestOfEveryRow() {
+		PackedCollection values = pack(9.0, 0.5, -2.0, 3.0, 0.5, 1.0,
+				0.0, 1.0, 2.0, 3.0, 4.0, 5.0).reshape(shape(2, 6));
+		int[] ranks = { 0, 3, 5, 1, 4, 2, 5, 4, 3, 2, 1, 0 };
+
+		Assert.assertThrows(IllegalArgumentException.class, () -> largestMask(cp(values), 0));
+		Assert.assertThrows(IllegalArgumentException.class, () -> largestMask(cp(values), 7));
+
+		for (int k = 1; k <= 6; k++) {
+			PackedCollection marked = largestMask(cp(values), k).evaluate();
+			Assert.assertEquals(shape(2, 6), marked.getShape());
+
+			double[] actual = marked.toArray();
+			for (int i = 0; i < ranks.length; i++) {
+				Assert.assertEquals("k=" + k + " position " + i, ranks[i] < k ? 1.0 : 0.0, actual[i], 0.0);
+			}
+		}
+	}
+
+	/**
+	 * The mask is made from the {@link IndexOfMaxComputation} that {@code indicesOfMax} is, one group
+	 * per row, rather than from a second way of ranking: the graph holds exactly one such search for
+	 * {@code k} positions, and each row marks the positions {@code indicesOfMax} chooses from it.
+	 */
+	@Test(timeout = 60000)
+	public void largestMaskIsTheIndexOfMaxSearch() {
+		PackedCollection values = new PackedCollection(shape(3, 16)).randnFill();
+		CollectionProducer mask = largestMask(cp(values), 5);
+
+		Set<Process<?, ?>> searches = Collections.newSetFromMap(new IdentityHashMap<>());
+		appendSearches((Process<?, ?>) mask, searches);
+		Assert.assertEquals(1, searches.size());
+		searches.forEach(search ->
+				Assert.assertEquals(5, ((IndexOfMaxComputation) search).getPositionCount()));
+
+		double[] marked = mask.evaluate().toArray();
+		for (int row = 0; row < 3; row++) {
+			double[] expected = new double[16];
+			PackedCollection chosen = indicesOfMax(cp(values.range(shape(16), row * 16)), 5).evaluate();
+			for (double position : chosen.toArray()) expected[(int) position] = 1.0;
+			Assert.assertArrayEquals("row " + row, expected,
+					Arrays.copyOfRange(marked, row * 16, (row + 1) * 16), 0.0);
+		}
+	}
+
+	/**
+	 * Appends every {@link IndexOfMaxComputation} of a tree.
+	 *
+	 * @param process  the root of the tree
+	 * @param searches receives the searches
+	 */
+	private void appendSearches(Process<?, ?> process, Set<Process<?, ?>> searches) {
+		if (process instanceof IndexOfMaxComputation) searches.add(process);
+		for (Process<?, ?> child : process.getChildren()) appendSearches(child, searches);
 	}
 
 	/** A request for no positions, or for more positions than there are values, is rejected. */

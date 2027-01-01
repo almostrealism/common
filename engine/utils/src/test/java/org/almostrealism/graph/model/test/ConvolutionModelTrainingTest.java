@@ -263,7 +263,9 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 	 */
 	public double validate(CompiledModel model, Supplier<Dataset<?>> data) {
 		ModelOptimizer optimizer = new ModelOptimizer(model, data);
-		double accuracy = optimizer.accuracy((expected, actual) -> expected.argmax() == actual.argmax());
+		double accuracy = optimizer.accuracy((expected, actual) ->
+				equals(indicesOfMax(cp(expected), 1), indicesOfMax(cp(actual), 1),
+						c(1.0), c(0.0)).evaluate().toDouble(0) == 1.0);
 		log("Accuracy: " + accuracy);
 		return accuracy;
 	}

@@ -121,6 +121,27 @@ public class LargestMaskTest extends TestSuiteBase implements GradientTestFeatur
 	}
 
 	/**
+	 * A row the size of a token vocabulary is marked for a count of one as for several, when the
+	 * values are themselves computed: one search for a single position is as practical to compile
+	 * there as a search for many.
+	 */
+	@Test(timeout = 60000)
+	public void marksARowTheSizeOfAVocabulary() {
+		int size = 3406;
+		PackedCollection values = integers(0, size).multiply(7.0).mod(c((double) size)).evaluate();
+		double[] host = values.toArray();
+		CollectionProducer candidates = greaterThan(integers(0, size), c(9.0), cp(values), c(-1e9));
+
+		for (int k : new int[] { 1, 20 }) {
+			double[] mask = largestMask(candidates, k).evaluate().toArray();
+			for (int i = 0; i < size; i++) {
+				double expected = i > 9 && host[i] >= size - k ? 1.0 : 0.0;
+				Assert.assertEquals("k=" + k + " position " + i, expected, mask[i], 0.0);
+			}
+		}
+	}
+
+	/**
 	 * A row holding {@code NaN} still has exactly {@code k} positions marked, where the rank grid
 	 * the mask used to be built from marked every {@code NaN} in addition to the {@code k} largest
 	 * values, since no value compares as larger than {@code NaN}.

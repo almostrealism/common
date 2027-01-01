@@ -38,6 +38,7 @@ import org.almostrealism.audio.tone.WesternChromaticSystem;
 import org.almostrealism.audio.tone.WesternScales;
 
 import java.util.Map;
+import java.util.Set;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -125,6 +126,28 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		Assert.assertSame("Frequency data was recomputed", stored, details.getFreqData());
 		Assert.assertEquals(STALE_FRAMES, details.getFreqFrameCount());
+	}
+
+	/**
+	 * Features stored under an identifier the provider replaces are dropped when its own
+	 * features are recorded, while those of any other model are kept.
+	 */
+	@Test(timeout = 120000)
+	public void replacedFeaturesAreDropped() {
+		WaveDetails details = stereoDetails();
+		details.putFeatures(new WaveFeatures("wrong", 1.0, 1, 8, 4, new PackedCollection(4, 8)));
+		details.putFeatures(new WaveFeatures("other", 1.0, 1, 8, 4, new PackedCollection(4, 8)));
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new FixedFeatureProvider() {
+			@Override
+			public Set<String> getReplacedModelIdentifiers() { return Set.of("wrong"); }
+		});
+		factory.forExisting(details);
+
+		Assert.assertNotNull(details.getFeatures(MODEL));
+		Assert.assertNull("replaced features were kept", details.getFeatures("wrong"));
+		Assert.assertNotNull("another model's features were dropped", details.getFeatures("other"));
 	}
 
 	/**

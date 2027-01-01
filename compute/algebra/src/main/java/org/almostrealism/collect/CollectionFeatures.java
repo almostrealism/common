@@ -31,6 +31,7 @@ import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
 import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
@@ -341,6 +342,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * therefore go to the earlier position, and exactly {@code k} positions of every row are marked,
 	 * whatever values the row holds, including {@code NaN}.</p>
 	 *
+	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
+	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
+	 * isolates it when {@code k} is more than one. For all but the smallest rows, evaluate the mask
+	 * through an entry point that optimizes, as {@code evaluate()} does.</p>
+	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
 	 * @return the producer of the mask, in the shape of {@code input}
@@ -447,6 +453,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
 	 * with a batch of values.</p>
 	 *
+	 * <p>A single input that already has the output shape is its own concatenation and is
+	 * returned as it is.</p>
+	 *
 	 * @param shape the shape of the concatenated output
 	 * @param inputs the producers to concatenate
 	 * @return a producer computing the concatenation
@@ -483,7 +492,10 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
-			throw new UnsupportedOperationException();
+			// Every input already has the output's shape: only a single input can fill it
+			if (producers.length == 1) return c(producers[0]);
+			throw new IllegalArgumentException("The inputs already have the output shape " + shape
+					+ ", so they cannot be concatenated into it");
 		}
 
 		int total = 0;
@@ -644,6 +656,40 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Returns {@code collection} with one whole row replaced: the write that pairs with
+	 * {@link #rows(TraversalPolicy, Producer, Producer)}. The collection is laid out as consecutive
+	 * rows of the size of {@code row}, and the row at position {@code rowIndex} is replaced by the
+	 * values of {@code row}; every other element passes through unchanged.
+	 *
+	 * <p>The row offset is formed on integers inside the kernel, from the row index and the row
+	 * length, so it is exact for collections with more elements than single precision can count.
+	 * Each output element reads only its own element of the collection, so the result may be
+	 * assigned back over the collection in the kernel that reads it, which is how a recording, a
+	 * ring buffer or a cache writes one row per step.</p>
+	 *
+	 * @param collection the collection to update, laid out as consecutive rows
+	 * @param rowIndex   the producer of the position of the row to replace, one value
+	 * @param row        the producer of the replacement row
+	 * @return a computation of the collection, in its shape, with the row replaced
+	 * @throws IllegalArgumentException if the collection does not hold a whole number of rows, or
+	 *                                  has more than {@link Integer#MAX_VALUE} elements
+	 */
+	default CollectionProducer withRow(Producer<PackedCollection> collection,
+									   Producer<PackedCollection> rowIndex,
+									   Producer<PackedCollection> row) {
+		TraversalPolicy shape = shape(collection).requireIntegerAddressable("withRow");
+		int total = shape.getTotalSize();
+		int width = shape(row).getTotalSize();
+		if (width <= 0 || total % width != 0) {
+			throw new IllegalArgumentException("A collection of shape " + shape
+					+ " does not hold whole rows of " + width + " values");
+		}
+
+		return new CollectionSlotUpdateComputation(shape, 1, total, width, width,
+				collection, row, rowIndex);
+	}
+
+	/**
 	 * Retrieves values from a collection at multi-dimensional positions.
 	 * Infers the collection shape from the producer itself.
 	 *
@@ -789,7 +835,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			Function<List<String>, String> description,
 			Producer<PackedCollection>... arguments) {
 		return compute((shape, args) -> (Producer<PackedCollection>) new DefaultTraversableExpressionComputation(
-				name, largestTotalSize(args), true, expression.apply(shape),
+				name, shape, true, expression.apply(shape),
 				args.toArray(Producer[]::new)), description, arguments);
 	}
 
@@ -844,9 +890,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * <p>This is deliberately a host search, kept beside {@link AggregationFeatures#indexOfMax(Producer)}
 	 * for values that are computed on the host and never reside on the device, such as the scores
 	 * of the graph algorithms in {@code org.almostrealism.graph.algorithm}. Values that are already
-	 * in a {@link PackedCollection} are searched with {@code indexOfMax} (or
-	 * {@link PackedCollection#argmax()}) instead: uploading a host array only to search it moves
-	 * host-computed data into device memory, which the memory policy forbids. The two searches are
+	 * in a {@link PackedCollection} are searched with {@code indexOfMax} instead, whose producer
+	 * is composed into the graph that reads the position: uploading a host array only to search it
+	 * moves host-computed data into device memory, which the memory policy forbids. The two searches are
 	 * the same: both hold the first element and replace it only with a strictly larger one, so they
 	 * agree on ties (the first occurrence) and on {@code NaN}, which is returned when it is the first
 	 * element and never chosen otherwise.</p>

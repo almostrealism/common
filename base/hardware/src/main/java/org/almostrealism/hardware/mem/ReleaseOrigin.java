@@ -26,8 +26,12 @@ package org.almostrealism.hardware.mem;
  * a double free only when both the winning and the losing request were explicit; a collected
  * request racing an explicit one is the expected outcome of the two paths overlapping, and is
  * not reported.</p>
+ *
+ * <p>The origin of a freed block is public ({@link MemoryReference#getFreedBy()}) so that a test
+ * of what an owner releases can tell memory its owner released from memory it leaked and the
+ * collector reclaimed.</p>
  */
-enum ReleaseOrigin {
+public enum ReleaseOrigin {
 	/** An owner asked for the memory to be released ({@link HardwareMemoryProvider#deallocate(int, RAM)}). */
 	EXPLICIT,
 

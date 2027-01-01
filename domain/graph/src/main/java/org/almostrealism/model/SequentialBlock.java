@@ -18,6 +18,8 @@ package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Named;
@@ -35,11 +37,12 @@ import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 /**
  * A {@link Block} that chains multiple child {@link Block} instances in sequence, wiring
@@ -67,20 +70,17 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/** When {@code true}, logs a warning when a block with no backward cell is added. */
 	public static boolean enableWarnings = false;
 
-	/**
-	 * When {@code true} (default), uses composite {@link BranchBlock}-based implementations
-	 * for {@link #accum} and {@link #product}; when {@code false} uses simpler cell-level paths.
-	 */
-	public static boolean enableComposites = true;
-
 	/** The input shape of the first block in the chain (or the block itself if empty). */
 	private final TraversalPolicy inputShape;
 
-	/** The operation run during {@link #setup()} ahead of the child blocks, or {@code null}. */
-	private final Supplier<Runnable> initialization;
-
 	/** The ordered list of child blocks. */
 	private List<Block> blocks;
+
+	/**
+	 * The child blocks this block does not own, identified by reference: they were supplied by
+	 * a caller through {@link #borrow(Block)}, and {@link #destroy()} leaves them alive.
+	 */
+	private final Set<Block> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	/** The lazily constructed entry cell returned by {@link #getForward()}. */
 	private Cell<PackedCollection> entry;
@@ -110,21 +110,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @param inputShape the shape of data arriving at the first block's forward cell
 	 */
 	public SequentialBlock(TraversalPolicy inputShape) {
-		this(inputShape, null);
-	}
-
-	/**
-	 * Creates an empty sequential block with the given input shape and an operation of its own to
-	 * run during setup, ahead of the setup of the child blocks. A block whose children were given
-	 * their weights uses it to initialize those weights when the model is set up, as a layer that
-	 * creates its own weights does.
-	 *
-	 * @param inputShape     the shape of data arriving at the first block's forward cell
-	 * @param initialization the operation to run during {@link #setup()}, or {@code null} for none
-	 */
-	public SequentialBlock(TraversalPolicy inputShape, Supplier<Runnable> initialization) {
 		this.inputShape = inputShape;
-		this.initialization = initialization;
 		this.blocks = new ArrayList<>();
 
 		this.push = in -> {
@@ -150,7 +136,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
 		this.parameterUpdate = update;
 
-		blocks.forEach(b -> {
+		children().forEach(b -> {
 			if (b instanceof Learning)
 				((Learning) b).setParameterUpdate(update);
 		});
@@ -163,17 +149,19 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public void setInputTracking(boolean inputTracking) {
-		Tracking.propagate(blocks, inputTracking);
+		Tracking.propagate(children(), inputTracking);
 	}
 
 	/**
-	 * Appends the block produced by {@code factory} for the current output shape.
+	 * Appends the block produced by {@code factory} for the current output shape. If the block
+	 * cannot be appended, for example because of its input shape, it is destroyed before the
+	 * failure propagates, since nothing else holds it.
 	 *
 	 * @param <T>     the concrete block type
 	 * @param factory a function that creates the block given the current output shape
 	 */
 	public <T extends Block> void add(Function<TraversalPolicy, T> factory) {
-		add(factory.apply(getOutputShape()));
+		Try.initialize(factory.apply(getOutputShape()), block -> add(block));
 	}
 
 	/**
@@ -254,6 +242,22 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		} else {
 			forward.setReceptor(push);
 		}
+		return block;
+	}
+
+	/**
+	 * Appends a block this block does not own, wiring it exactly as {@link #add(Block)} does.
+	 * The block belongs to whoever supplied it, which remains responsible for releasing it:
+	 * {@link #destroy()} destroys every other child but leaves a borrowed one alive.
+	 *
+	 * @param <T>   the concrete block type
+	 * @param block the block to append
+	 * @return {@code block}, for fluent chaining
+	 * @throws IllegalArgumentException if the block's input shape does not match the current output shape
+	 */
+	public <T extends Block> T borrow(T block) {
+		add(block);
+		borrowed.add(block);
 		return block;
 	}
 
@@ -432,18 +436,14 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (branch && value.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Create a branch to direct the current output
-			// to the other block
-			if (branch)
-				value = branch(value);
+		// Create a branch to direct the current output
+		// to the other block
+		if (branch)
+			value = branch(value);
 
-			// Creat a Block which combines the residual and
-			// the output of the other block
-			add(accum(value.getOutputShape(), value, requirements));
-		} else {
-			add(accum(getOutputShape(), value.getForward(), requirements));
-		}
+		// Create a Block which combines the residual and
+		// the output of the other block
+		add(accum(value.getOutputShape(), value, requirements));
 	}
 
 	/**
@@ -486,19 +486,15 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (b.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Branch b off the current output so it receives the same input as a
-			b = branch(b);
+		// Branch b off the current output so it receives the same input as a
+		b = branch(b);
 
-			// Build a sub-block: apply a, then element-wise add b's output
-			SequentialBlock sum = new SequentialBlock(getOutputShape());
-			sum.add(a);
-			sum.add(accum(a.getOutputShape(), b, requirements));
+		// Build a sub-block: apply a, then element-wise add b's output
+		SequentialBlock sum = new SequentialBlock(getOutputShape());
+		sum.add(a);
+		sum.add(accum(a.getOutputShape(), b, requirements));
 
-			add(sum);
-		} else {
-			add(accum(getOutputShape(), b.getForward(), requirements));
-		}
+		add(sum);
 	}
 
 	/**
@@ -570,22 +566,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 		if (b.getInputShape().getTotalSize() != getOutputShape().getTotalSize())
 			throw new IllegalArgumentException();
 
-		if (enableComposites) {
-			// Create a branch to direct the current output
-			// to Block 'b' along with the next block
-			b = branch(b);
+		// Create a branch to direct the current output
+		// to Block 'b' along with the next block
+		b = branch(b);
 
-			// Create a block to apply Block 'a' and then
-			// multiply its output with the output of Block 'b'
-			SequentialBlock product = new SequentialBlock(getOutputShape());
-			product.add(a);
-			product.add(product(a.getOutputShape(), b, requirements));
+		// Create a block to apply Block 'a' and then
+		// multiply its output with the output of Block 'b'
+		SequentialBlock product = new SequentialBlock(getOutputShape());
+		product.add(a);
+		product.add(product(a.getOutputShape(), b, requirements));
 
-			// Make the product Block the next block
-			add(product);
-		} else {
-			add(product(a.getInputShape(), a.getOutputShape(), a.getForward(), b.getForward(), requirements));
-		}
+		// Make the product Block the next block
+		add(product);
 	}
 
 	/** {@inheritDoc} */
@@ -610,13 +602,11 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Runs this block's own initialization, when it was given one, and then the setup of each
-	 * child block in order.</p>
+	 * <p>Runs the setup of each child block in order.</p>
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return Stream.concat(Stream.ofNullable(initialization), blocks.stream().map(Block::setup))
-				.collect(OperationList.collector());
+		return children().stream().map(Block::setup).collect(OperationList.collector());
 	}
 
 	/** {@inheritDoc} */
@@ -632,25 +622,45 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public TraversalPolicy getOutputShape() {
-		return blocks.isEmpty() ? getInputShape() : lastBlock().getOutputShape();
+		return children().isEmpty() ? getInputShape() : lastBlock().getOutputShape();
 	}
 
 	/**
 	 * Returns the first block in the chain, or {@code null} if the chain is empty.
 	 *
 	 * @return the first {@link Block}, or {@code null}
+	 * @throws IllegalStateException if this block has been destroyed
 	 */
 	public Block firstBlock() {
-		return blocks.isEmpty() ? null : blocks.get(0);
+		List<Block> children = children();
+		return children.isEmpty() ? null : children.get(0);
 	}
 
 	/**
 	 * Returns the last block in the chain, or {@code null} if the chain is empty.
 	 *
 	 * @return the last {@link Block}, or {@code null}
+	 * @throws IllegalStateException if this block has been destroyed
 	 */
 	public Block lastBlock() {
-		return blocks.isEmpty() ? null : blocks.get(blocks.size() - 1);
+		List<Block> children = children();
+		return children.isEmpty() ? null : children.get(children.size() - 1);
+	}
+
+	/**
+	 * Returns the child blocks, failing for a destroyed block, which has none to consult: the
+	 * cells of a destroyed block and every operation on its children route through here, so using
+	 * it fails with this explanation rather than reporting an empty chain.
+	 *
+	 * @return the child blocks
+	 * @throws IllegalStateException if this block has been destroyed
+	 */
+	private List<Block> children() {
+		if (blocks == null) {
+			throw new IllegalStateException("The block has been destroyed");
+		}
+
+		return blocks;
 	}
 
 	/**
@@ -659,7 +669,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * @return an unmodifiable list of {@link Block} instances
 	 */
 	public List<Block> getBlocks() {
-		return Collections.unmodifiableList(blocks);
+		return Collections.unmodifiableList(children());
 	}
 
 	/**
@@ -670,7 +680,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 */
 	@Override
 	public void setComputeRequirements(List<ComputeRequirement> requirements) {
-		blocks.forEach(block -> block.setComputeRequirements(requirements));
+		children().forEach(block -> block.setComputeRequirements(requirements));
 	}
 
 	/**
@@ -725,7 +735,7 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * {@inheritDoc}
 	 *
 	 * <p>Returns a lazily constructed backward cell that delegates pushes to the last child block
-	 * and exposes receptor set operations on the first child block. A child with no backward cell
+	 * and exposes the receptor of the first child block. A child with no backward cell
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
 	 * whose first child has none is never reached, so the chain contributes no input gradient.</p>
@@ -758,6 +768,16 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 						first.getBackward().setReceptor(r);
 					}
 				}
+
+				@Override
+				public Receptor<PackedCollection> getReceptor() {
+					Block first = firstBlock();
+					if (first == null) {
+						return SequentialBlock.this.upstream;
+					}
+
+					return first.getBackward() == null ? null : first.getBackward().getReceptor();
+				}
 			};
 		}
 
@@ -767,13 +787,23 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Destroys all child blocks and nulls the internal list.</p>
+	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
+	 * belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
+	 * fields of subclasses. The receptors attached to this block's own cells are dropped, and
+	 * pushing to those cells, connecting them to another receptor or reading their receptor
+	 * throws an {@link IllegalStateException}.</p>
 	 */
 	@Override
 	public void destroy() {
 		if (blocks != null) {
-			blocks.forEach(Block::destroy);
+			blocks.stream().filter(block -> !borrowed.contains(block)).forEach(Block::destroy);
 			blocks = null;
+			borrowed.clear();
 		}
+
+		downstream = null;
+		upstream = null;
+
+		Block.super.destroy();
 	}
 }
