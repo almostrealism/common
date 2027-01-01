@@ -13,6 +13,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.time.computations.FourierTransform;
+import org.almostrealism.time.computations.WindowComputation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,7 +36,8 @@ import java.util.Random;
  *       create the complex spectrum</li>
  *   <li>Ensure conjugate symmetry for real-valued output</li>
  *   <li>Apply IFFT to get time-domain frame</li>
- *   <li>Apply a Hann window and overlap-add the frames into the output</li>
+ *   <li>Apply a periodic Hann window ({@link WindowComputation.Type#HANN_PERIODIC})
+ *       and overlap-add the frames into the output</li>
  *   <li>Divide the overlap-added output by the overlap-added window (weighted
  *       overlap-add), so the synthesis window leaves no envelope ripple</li>
  * </ol>
@@ -233,7 +235,6 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 		PackedCollection accumulated = null;
 		PackedCollection windowSum = null;
-		PackedCollection window = null;
 		PackedCollection spectra = null;
 		PackedCollection frameSpectrum = null;
 		PackedCollection transformed = null;
@@ -245,7 +246,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		try {
 			accumulated = new PackedCollection(accumulatedLength);
 			windowSum = new PackedCollection(accumulatedLength);
-			window = createHannWindow(fftSize);
+			CollectionProducer window = window(WindowComputation.Type.HANN_PERIODIC, fftSize);
 			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins,
 					fftSize, hopSize, phaseRandom());
 			frameSpectrum = new PackedCollection(shape(fftSize, 2));
@@ -261,10 +262,10 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			segment = new PackedCollection(fftSize);
 			windowSegment = new PackedCollection(fftSize);
 			Evaluable windowedAdd = cp(segment)
-					.add(cp(frameSamples).multiply(cp(window)))
+					.add(cp(frameSamples).multiply(window))
 					.into(segment.traverseEach());
 			Evaluable windowAdd = cp(windowSegment)
-					.add(cp(window))
+					.add(window)
 					.into(windowSegment.traverseEach());
 
 			for (int frame = 0; frame < freqFrames; frame++) {
@@ -293,7 +294,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
-			release(accumulated, windowSum, window, spectra, frameSpectrum, transformed,
+			release(accumulated, windowSum, spectra, frameSpectrum, transformed,
 					frameSamples, segment, windowSegment, output);
 		}
 	}
@@ -543,14 +544,6 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	private CollectionProducer realPart(PackedCollection transformed, int fftSize) {
 		return subset(shape(fftSize, 1), cp(transformed.reshape(shape(fftSize, 2))), 0, 0)
 				.reshape(shape(fftSize));
-	}
-
-	/**
-	 * Creates a Hann window of the specified size.
-	 */
-	private PackedCollection createHannWindow(int size) {
-		return c(1.0).subtract(cos(integers(0, size).multiply(2 * Math.PI / size)))
-				.multiply(0.5).evaluate();
 	}
 
 	/**

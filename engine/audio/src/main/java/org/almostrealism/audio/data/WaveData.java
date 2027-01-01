@@ -382,21 +382,26 @@ public class WaveData implements Destroyable, Signature, SamplingFeatures, Colle
 
 	/**
 	 * Returns the peak absolute sample across all channels, in dBFS (decibels
-	 * relative to a full-scale sample of 1.0). The maximum is computed by a
-	 * single reduction over the whole collection, so only the resulting scalar
-	 * is transferred to the host.
+	 * relative to a full-scale sample of 1.0): {@code 20 log10} of the
+	 * {@link #peak()}, computed as a natural logarithm scaled by
+	 * {@code 20 / ln 10}. The logarithm of a zero peak is negative infinity, so
+	 * digital silence measures negative infinity.
 	 *
-	 * @return the peak level in dBFS, or negative infinity for digital silence
-	 *         or audio with no frames
+	 * @return a producer shaped {@code [1]} for the peak level in dBFS
 	 */
-	public double peakDbfs() {
-		int length = getData().getMemLength();
-		if (length == 0) return Double.NEGATIVE_INFINITY;
+	public CollectionProducer peakDbfs() {
+		return peak().log().multiply(c(20.0 / Math.log(10.0)));
+	}
 
-		try (PackedCollection result = cp(getData().reshape(length)).abs().max().evaluate()) {
-			double peak = result.toDouble(0);
-			return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
-		}
+	/**
+	 * Returns a producer for the peak absolute sample across all channels, as a linear
+	 * amplitude: a single reduction over the whole collection. A collection always holds
+	 * at least one sample, so there is no empty case to handle.
+	 *
+	 * @return a producer shaped {@code [1]} for the largest absolute sample
+	 */
+	public CollectionProducer peak() {
+		return cp(getData().reshape(getData().getMemLength())).abs().max();
 	}
 
 	/**
