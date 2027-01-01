@@ -143,4 +143,17 @@ public class JobRunTest extends TestSuiteBase {
         assertSame(later, run.fatal());
         Assert.assertArrayEquals(new Throwable[] {later}, first.getSuppressed());
     }
+
+    /** An {@link Error} that a recorded exception carries as suppressed is still rethrown. */
+    @Test(timeout = 10000)
+    public void suppressedErrorIsFatal() {
+        JobRun run = new JobRun();
+        IllegalStateException thrown = new IllegalStateException("the capture failed");
+        Error suppressed = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        thrown.addSuppressed(suppressed);
+        run.fail(thrown);
+
+        assertSame(thrown, run.failure());
+        assertSame(suppressed, run.fatal());
+    }
 }

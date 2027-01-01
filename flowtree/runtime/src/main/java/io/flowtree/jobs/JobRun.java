@@ -16,7 +16,10 @@
 
 package io.flowtree.jobs;
 
+import io.almostrealism.error.Try;
+
 import java.time.Instant;
+import java.util.stream.Stream;
 
 /**
  * The one execution of a {@link GitManagedJob}: when it started and finished,
@@ -130,7 +133,10 @@ final class JobRun {
      * finalises it. The first one recorded is the execution's failure
      * ({@link #failure()}); a later one is attached to it as suppressed. The
      * first {@link Error} is kept as well, for the job to rethrow
-     * ({@link #fatal()}).
+     * ({@link #fatal()}), including one that {@code thrown} carries as
+     * suppressed: {@link Try#runAll(Iterable)}, which runs the steps that
+     * finalise the job, attaches an error there when an earlier step failed
+     * with an exception.
      *
      * @param thrown what was thrown
      */
@@ -140,7 +146,10 @@ final class JobRun {
         } else if (thrown != failure) {
             failure.addSuppressed(thrown);
         }
-        if (fatal == null && thrown instanceof Error) fatal = (Error) thrown;
+        if (fatal == null) {
+            fatal = Stream.concat(Stream.of(thrown), Stream.of(thrown.getSuppressed()))
+                    .filter(Error.class::isInstance).map(Error.class::cast).findFirst().orElse(null);
+        }
     }
 
     /**

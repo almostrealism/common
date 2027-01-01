@@ -142,8 +142,7 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	String execute(List<String> command, String input, Duration timeout) throws IOException {
 		String unfinished = command.get(0) + " did not finish in " + timeout.toSeconds() + " seconds";
 		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-		// Rooted at the handle, not the Process, whose destruction would close the output still being read
-		OsProcessTree tree = new OsProcessTree(process.toHandle());
+		OsProcessTree tree = new OsProcessTree(process);
 		// Set before the tree is ended, since the command's exit can be seen here before end returns
 		AtomicBoolean timedOut = new AtomicBoolean();
 		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {

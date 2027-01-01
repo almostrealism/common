@@ -90,6 +90,44 @@ public class AgentSessionTreeTest extends TestSuiteBase {
     }
 
     /**
+     * A session that starts a background command and exits at once, before any
+     * observation could see the command, does not leave it behind.
+     */
+    @Test(timeout = 30000)
+    public void unobservedBackgroundCommandEndsWithTheSession() {
+        assertUnobservedCommandEnds(false);
+    }
+
+    /** The same holds for a tmux session, whose hangup the command ignores. */
+    @Test(timeout = 60000)
+    public void unobservedBackgroundCommandEndsWithATmuxSession() {
+        assertTrue("tmux must be on the PATH to test the tmux session path", TmuxSession.isAvailable());
+        assertUnobservedCommandEnds(true);
+    }
+
+    /**
+     * Runs, several times, an agent that exits as soon as it has started a
+     * background command that ignores {@code SIGHUP}, and verifies that the
+     * command has ended and that the agent's own exit code is reported.
+     *
+     * @param useTmux whether to run the agent in a tmux session
+     */
+    private void assertUnobservedCommandEnds(boolean useTmux) {
+        for (int run = 0; run < 5; run++) {
+            RecordingLogger logger = new RecordingLogger();
+            ProcessBuilder pb = new ProcessBuilder("sh", "-c",
+                    "trap '' HUP; sleep 60 >/dev/null 2>&1 & echo background=$!; exit 3");
+
+            AgentProcessRunner.Result result = AgentProcessRunner.runAttempt(
+                    pb, useTmux, 60_000L, "unobserved-test-" + run, logger);
+
+            assertEquals("the agent's exit code is reported", 3, result.exitCode());
+            assertFalse("run " + run + ": the background command must not outlive the session",
+                    isAlive(logger.pid("background=")));
+        }
+    }
+
+    /**
      * Closing a tmux session that is still starting processes leaves none of
      * them running, including those started since the tree was last observed.
      * Each ignores {@code SIGHUP}, so the hangup tmux delivers ends only the

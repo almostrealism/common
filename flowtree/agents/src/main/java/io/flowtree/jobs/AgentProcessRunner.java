@@ -245,8 +245,12 @@ public final class AgentProcessRunner {
      * does a launched process that exits leaving a background descendant
      * running. The caller treats this method's return as the end of the phase,
      * so it must not return while the agent can still change the working tree.
-     * What the tree can miss, a process started and re-parented between two
-     * observations, is stated by {@link OsProcessTree}.</p>
+     * The command leads a process group of its own, which is killed when it
+     * exits, so a process it leaves there is ended even if it was never
+     * observed. What can still be missed, a process in another group or session
+     * that is re-parented between two observations, is stated by
+     * {@link OsProcessTree}. The process id logged is that of the shell that
+     * owns the group; the agent is its child.</p>
      */
     private static Result runInProcess(ProcessBuilder pb,
                                        long inactivityTimeoutMillis,
@@ -265,7 +269,7 @@ public final class AgentProcessRunner {
         OsProcessTree tree = null;
         String ending = "the session's output ended and it exited";
         try {
-            Process process = pb.start();
+            Process process = OsProcessTree.startGrouped(pb);
             startNanos = System.nanoTime();
             started = true;
             OsProcessTree session = new OsProcessTree(process);

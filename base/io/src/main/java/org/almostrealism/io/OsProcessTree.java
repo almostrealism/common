@@ -16,6 +16,9 @@
 
 package org.almostrealism.io;
 
+import io.almostrealism.error.Try;
+
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayDeque;
@@ -54,16 +57,18 @@ import java.util.concurrent.TimeoutException;
  * caller creates the tree as soon as it starts the command, so the whole run is
  * observed.</p>
  *
- * <p>A command that is launched through {@link #grouped(List)} is also run as
- * the leader of a process group of its own, and every process still in that
+ * <p>A command that is launched through {@link #startGrouped(ProcessBuilder)} is
+ * also run as the leader of a process group of its own, and every process still in that
  * group when the leader exits is killed by the group id, so a background
  * process it leaves behind is ended however quickly it was re-parented. A
- * caller that runs a self-contained command, such as a shell command line,
- * launches it that way. Grouping does not help with a command that itself
- * starts processes in sessions or process groups of their own: a signal to
- * the root's group does not reach those, and only observation finds them. One
- * that is both started and re-parented between two observations is not
- * seen.</p>
+ * caller that runs a self-contained command, such as a shell command line or
+ * an agent, launches it that way. {@link #end(String)} signals the group of
+ * every process of the tree that leads one, so a command stopped while it is
+ * running is ended as completely. Grouping does not help with a command that
+ * itself starts processes in sessions or process groups of their own: a signal
+ * to the root's group does not reach those, and only observation finds them. One
+ * that is both started and re-parented between two observations, and is left
+ * in a group no observed process leads, is not seen.</p>
  *
  * @author Michael Murray
  */
@@ -79,17 +84,22 @@ public final class OsProcessTree implements ConsoleFeatures {
         return thread;
     });
 
-    /** How long {@link #end(String)} waits, in all, for the destroyed processes to exit. */
+    /**
+     * How long each step of {@link #end(String)} may take: suspending the tree,
+     * killing its groups, and waiting for the destroyed processes to exit.
+     */
     private static final long TERMINATION_WAIT_MILLIS = 10_000L;
 
     /** How long {@link #GROUP_RUNNER} waits for the group to empty once it is killed. */
     private static final long GROUP_TERMINATION_WAIT_SECONDS = 5;
 
     /**
-     * The shell that runs its arguments as a command (see {@link #grouped(List)}).
+     * The shell that runs its arguments as a command (see {@link #startGrouped(ProcessBuilder)}).
      * Job control ({@code set -m}) starts the command as the leader of its own
      * process group, whose id is its process id; job control is then turned off
-     * again, so the shell reports nothing of its own. Once the command exits, every
+     * again, so the shell reports nothing of its own. The shell then gives up the
+     * streams it shares with the command, so that the command closing its input or
+     * output is seen by the caller when it happens. Once the command exits, every
      * process still in that group (a background child the command left behind,
      * which the operating system has re-parented away from it, so
      * {@link ProcessHandle#descendants()} no longer reaches it) is killed by
@@ -105,19 +115,29 @@ public final class OsProcessTree implements ConsoleFeatures {
                     + "\"$@\" &\n"
                     + "leader=$!\n"
                     + "set +m\n"
+                    + "exec </dev/null >/dev/null 2>&1\n"
                     + "wait \"$leader\"\n"
                     + "status=$?\n"
-                    + "kill -KILL -- \"-$leader\" 2>/dev/null\n"
+                    + "kill -KILL -- \"-$leader\"\n"
                     + "tries=0\n"
-                    + "while kill -0 -- \"-$leader\" 2>/dev/null && [ \"$tries\" -lt "
+                    + "while kill -0 -- \"-$leader\" && [ \"$tries\" -lt "
                     + (GROUP_TERMINATION_WAIT_SECONDS * 20) + " ]; do\n"
                     + "  sleep 0.05\n"
                     + "  tries=$((tries + 1))\n"
                     + "done\n"
                     + "exit \"$status\"\n";
 
-    /** The launched process, when the tree was created from one; otherwise {@code null}. */
-    private final Process process;
+    /**
+     * Suspends each process given as an argument and, when it leads a process
+     * group, the whole group. {@code kill} fails, and the shell goes on, for a
+     * process that leads no group or has exited.
+     */
+    private static final String SUSPEND =
+            "for pid; do kill -s STOP -- \"-$pid\"; kill -s STOP \"$pid\"; done; exit 0";
+
+    /** Kills the process group led by each process given as an argument, when it leads one. */
+    private static final String KILL_GROUPS =
+            "for pid; do kill -s KILL -- \"-$pid\"; done; exit 0";
 
     /** The root of the tree. */
     private final ProcessHandle root;
@@ -141,62 +161,94 @@ public final class OsProcessTree implements ConsoleFeatures {
     private volatile ScheduledFuture<?> observation;
 
     /**
-     * Creates the tree of a process this JVM launched and records its
-     * descendants as they are now. Ending the tree while
-     * {@code process} is running also closes the streams the JVM holds to it,
-     * through {@link Process#destroyForcibly()}.
+     * Creates the tree of a process this JVM launched, which is the tree
+     * rooted at its handle.
      *
      * @param process the launched process
      */
     public OsProcessTree(Process process) {
-        this(process, process.toHandle());
+        this(process.toHandle());
     }
 
     /**
-     * Creates the tree rooted at {@code root} and records its descendants as
-     * they are now. Ending the tree destroys {@code root} through its handle
-     * and leaves every stream to it open. This is the tree of a root that
-     * has no {@link Process} in this JVM, because something else started it,
-     * and of a launched process whose output its caller goes on reading after
-     * the tree is ended.
+     * Creates the tree rooted at {@code root}, records its descendants as they
+     * are now and goes on observing them every {@link #OBSERVE_INTERVAL_MILLIS}.
+     * Ending the tree closes none of the streams the JVM holds to {@code root},
+     * so a caller can still read what the command wrote before it was ended.
      *
      * @param root the root process
      */
     public OsProcessTree(ProcessHandle root) {
-        this(null, root);
+        this.root = root;
+        observe();
+        this.observation = OBSERVER.scheduleWithFixedDelay(this::observe,
+                OBSERVE_INTERVAL_MILLIS, OBSERVE_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     /**
-     * Returns the command line that runs {@code command} as the leader of a
-     * process group of its own and, once it exits, ends every process still
-     * in that group before exiting with its status. A process launched from
-     * this command line is ended with its whole tree by an {@link OsProcessTree}
-     * created from it as soon as it starts: the group ends what the command
-     * left running when it exits by itself, and {@link #end(String)} ends the
-     * tree when the caller stops it.
+     * Returns the command line that runs {@code command} through
+     * {@link #GROUP_RUNNER}.
      *
      * @param command the command and its arguments, starting with the executable
      * @return the command line to give a {@link ProcessBuilder}
      */
-    public static List<String> grouped(List<String> command) {
+    private static List<String> grouped(List<String> command) {
         List<String> line = new ArrayList<>(List.of("bash", "-c", GROUP_RUNNER, "process-group-runner"));
         line.addAll(command);
         return line;
     }
 
     /**
-     * Creates the tree, records the root's current descendants and starts
-     * observing them every {@link #OBSERVE_INTERVAL_MILLIS}.
+     * Starts the command of {@code builder} as the leader of a process group of
+     * its own; once it exits, every process still in that group is ended before
+     * the returned process exits with the command's status. An
+     * {@link OsProcessTree} created from the returned process as soon as it
+     * starts ends the command with its whole tree: the group ends what the
+     * command left running when it exits by itself, and {@link #end(String)}
+     * ends the tree when the caller stops it.
      *
-     * @param process the launched process, or {@code null}
-     * @param root    the root process
+     * <p>Fails as {@link ProcessBuilder#start()} does when the command's
+     * executable does not exist. Without that check the shell would start, and
+     * the missing executable would look like a command that ran and failed. The
+     * builder holds the same command afterwards.</p>
+     *
+     * @param builder the configured builder, holding the command itself
+     * @return the started process, to create an {@link OsProcessTree} from
+     * @throws IOException if the executable cannot be found or the process cannot be started
      */
-    private OsProcessTree(Process process, ProcessHandle root) {
-        this.process = process;
-        this.root = root;
-        observe();
-        this.observation = OBSERVER.scheduleWithFixedDelay(this::observe,
-                OBSERVE_INTERVAL_MILLIS, OBSERVE_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+    public static Process startGrouped(ProcessBuilder builder) throws IOException {
+        List<String> command = builder.command();
+        if (!isExecutable(command.get(0), builder)) {
+            throw new IOException("Cannot run program \"" + command.get(0) + "\": no such executable file");
+        }
+        try {
+            return builder.command(grouped(command)).start();
+        } finally {
+            builder.command(command);
+        }
+    }
+
+    /**
+     * Returns whether {@code name} is an executable file that the shell started
+     * by {@code builder} would find: a path, relative to the builder's working
+     * directory, or a name in one of the directories of its {@code PATH}.
+     *
+     * @param name    the executable, as the command names it
+     * @param builder the builder whose directory and environment apply
+     * @return {@code true} when there is such a file
+     */
+    private static boolean isExecutable(String name, ProcessBuilder builder) {
+        boolean isPath = name.contains("/");
+        String path = builder.environment().get("PATH");
+        // Without a PATH the shell falls back to a default of its own
+        if (!isPath && path == null) return true;
+
+        for (String directory : isPath ? new String[] {""} : path.split(File.pathSeparator, -1)) {
+            File file = new File(directory.isEmpty() ? name : directory + "/" + name);
+            if (!file.isAbsolute()) file = new File(builder.directory(), file.getPath());
+            if (file.isFile() && file.canExecute()) return true;
+        }
+        return false;
     }
 
     /**
@@ -290,7 +342,9 @@ public final class OsProcessTree implements ConsoleFeatures {
      * has exited and not been reaped by its parent) and is named in a warning.
      * A survivor the kill could not be delivered to (one the operating system
      * does not let this JVM signal) is still running, and this method throws
-     * rather than return as though the tree had ended.
+     * rather than return as though the tree had ended. A process that was never
+     * observed, but is in a group one of them leads, is killed with them; it is
+     * neither awaited nor returned, because only its group is known.
      *
      * <p>Safe to call on a tree that already ended, and from several threads:
      * endings are made one at a time, and a process that exited is skipped, so a
@@ -301,21 +355,23 @@ public final class OsProcessTree implements ConsoleFeatures {
      * @param reason why the tree is being ended, for the log
      * @return the ids of the processes that had to be destroyed; empty when
      *         the whole tree had already ended
-     * @throws RuntimeException if the tree could not be read or suspended, so
-     *         that it may have members this did not find (every process known to
-     *         belong to it has been destroyed by then), or if a process of the
-     *         tree could not be killed and is still running
+     * @throws RuntimeException if the tree could not be read or suspended, or its
+     *         groups could not be signalled, so that it may have members this did
+     *         not find (every process known to belong to it has been destroyed
+     *         and awaited by then), or if a process of the tree could not be
+     *         killed and is still running; when several of these happen, the
+     *         later ones are attached to the first as suppressed
      */
     public List<Long> end(String reason) {
         synchronized (ending) {
             observation.cancel(false);
-            List<Long> destroyed;
             try {
                 suspend();
-            } finally {
-                destroyed = destroy(reason);
+            } catch (RuntimeException | Error e) {
+                Try.runAfterFailure(e, () -> destroy(reason));
+                throw e;
             }
-            return destroyed;
+            return destroy(reason);
         }
     }
 
@@ -330,7 +386,7 @@ public final class OsProcessTree implements ConsoleFeatures {
      *         {@link #TERMINATION_WAIT_MILLIS}
      */
     private void suspend() {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_WAIT_MILLIS);
+        long deadline = terminationDeadline();
         Set<ProcessHandle> suspended = new HashSet<>();
         while (true) {
             scan();
@@ -341,25 +397,26 @@ public final class OsProcessTree implements ConsoleFeatures {
                 throw new IllegalStateException("The process tree of pid " + root.pid()
                         + " was still starting processes after " + TERMINATION_WAIT_MILLIS + "ms");
             }
-            stop(running, deadline);
+            signal(SUSPEND, running, deadline);
             suspended.addAll(running);
         }
     }
 
     /**
-     * Sends {@code SIGSTOP} to {@code handles}, through the shell's own
-     * {@code kill} since the JVM can only terminate a process. One that has
-     * exited in the meantime is skipped by the shell. One the operating system
-     * does not let this JVM signal is not stopped, but cannot be killed either,
-     * which {@link #destroy(String)} reports.
+     * Signals {@code handles} by running {@code script}, which uses the shell's
+     * own {@code kill} since the JVM can only terminate a process, and cannot
+     * signal a group. One that has exited in the meantime is skipped by the
+     * shell. One the operating system does not let this JVM signal is not
+     * affected, but cannot be killed either, which
+     * {@link #killAndAwait(List, String)} reports.
      *
-     * @param handles  the processes to stop
+     * @param script   {@link #SUSPEND} or {@link #KILL_GROUPS}
+     * @param handles  the processes to signal
      * @param deadline the {@link System#nanoTime()} by which to stop waiting for the shell
      * @throws IllegalStateException if the shell did not get through every process
      */
-    private static void stop(List<ProcessHandle> handles, long deadline) {
-        List<String> command = new ArrayList<>(List.of("sh", "-c",
-                "for pid; do kill -s STOP \"$pid\"; done; exit 0", "process-tree-stop"));
+    private static void signal(String script, List<ProcessHandle> handles, long deadline) {
+        List<String> command = new ArrayList<>(List.of("sh", "-c", script, "process-tree-signal"));
         for (ProcessHandle handle : handles) command.add(String.valueOf(handle.pid()));
         try {
             Process kill = new ProcessBuilder(command)
@@ -367,16 +424,19 @@ public final class OsProcessTree implements ConsoleFeatures {
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             // Once it has exited, join only waits for the JVM to record the exit status
             if (!awaitExit(kill.toHandle(), deadline) || kill.onExit().join().exitValue() != 0) {
-                throw new IllegalStateException("The processes of a tree could not all be suspended");
+                throw new IllegalStateException("The processes of a tree could not all be signalled");
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("Could not suspend a process tree", e);
+            throw new UncheckedIOException("Could not signal a process tree", e);
         }
     }
 
     /**
      * Destroys every process of the tree that is still alive and waits for each
-     * of them to exit; see {@link #end(String)}.
+     * of them to exit; see {@link #end(String)}. The groups they lead are killed
+     * first, while the leaders still hold the group ids. A failure to kill the
+     * groups is thrown only once the processes themselves have been killed and
+     * awaited.
      *
      * @param reason why the tree is being ended, for the log
      * @return the ids of the processes that had to be destroyed
@@ -388,17 +448,29 @@ public final class OsProcessTree implements ConsoleFeatures {
 
         for (ProcessHandle handle : alive) destroyed.add(handle.pid());
         warn("Process tree still running (" + reason + "); destroying pids " + destroyed);
+        Try.runAll(List.of(() -> signal(KILL_GROUPS, alive, terminationDeadline()),
+                () -> killAndAwait(alive, reason)));
+        return destroyed;
+    }
+
+    /**
+     * Kills each of {@code handles} and waits for it to exit.
+     *
+     * @param handles the processes to kill
+     * @param reason  why the tree is being ended, for the error message
+     * @throws IllegalStateException if a process the kill could not be delivered
+     *         to is still running when the wait ends
+     */
+    private void killAndAwait(List<ProcessHandle> handles, String reason) {
+        long deadline = terminationDeadline();
         Set<ProcessHandle> refused = new HashSet<>();
-        for (ProcessHandle handle : alive) {
+        for (ProcessHandle handle : handles) {
             if (!handle.destroyForcibly()) refused.add(handle);
         }
-        // Only the handle says whether the kill was delivered; the Process also closes its streams
-        if (process != null && alive.contains(root)) process.destroyForcibly();
 
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_WAIT_MILLIS);
         List<Long> survivors = new ArrayList<>();
         List<Long> running = new ArrayList<>();
-        for (ProcessHandle handle : alive) {
+        for (ProcessHandle handle : handles) {
             if (awaitExit(handle, deadline)) continue;
             (refused.contains(handle) ? running : survivors).add(handle.pid());
         }
@@ -410,7 +482,15 @@ public final class OsProcessTree implements ConsoleFeatures {
             throw new IllegalStateException("Processes " + running + " of the process tree of pid "
                     + root.pid() + " could not be killed and are still running (" + reason + ")");
         }
-        return destroyed;
+    }
+
+    /**
+     * Returns when a step of an ending that starts now must be over.
+     *
+     * @return the {@link System#nanoTime()} {@link #TERMINATION_WAIT_MILLIS} from now
+     */
+    private static long terminationDeadline() {
+        return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(TERMINATION_WAIT_MILLIS);
     }
 
     /**

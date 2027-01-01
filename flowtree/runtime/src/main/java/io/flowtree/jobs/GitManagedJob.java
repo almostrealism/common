@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.error.Try;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
@@ -546,33 +547,24 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         } finally {
             // Last thing inside the lock: the completion event is built after
             // it is released, by which time the tree may belong to another job.
-            // Each step is isolated so its failure is recorded and cannot skip the next.
+            boolean locked = workspaceHeld;
             try {
-                workOutcome.capture(workspaceHeld, execution.failure());
+                Try.runAll(List.of(() -> workOutcome.capture(locked, execution.failure()),
+                        this::releaseEnvironment, workspaceLock::release));
             } catch (RuntimeException | Error e) {
-                warn("Could not capture the job's work outcome: " + e.getMessage(), e);
+                warn("Could not capture the job's outcome and release its workspace: " + e.getMessage(), e);
                 execution.fail(e);
             }
-            try {
-                releaseEnvironment();
-            } catch (RuntimeException | Error e) {
-                warn("Could not release the job's environment: " + e.getMessage(), e);
-                execution.fail(e);
-            }
-            workspaceLock.release();
             execution.finish();
             try {
-                fireJobCompleted(execution.failure());
+                Try.runAll(List.of(() -> fireJobCompleted(execution.failure()),
+                        heartbeat::stop, () -> future.complete(null)));
             } catch (RuntimeException | Error e) {
                 warn("Could not report the job's completion: " + e.getMessage(), e);
                 execution.fail(e);
-                throw e;
-            } finally {
-                heartbeat.stop();
-                future.complete(null);
-                // Thrown here so that a failure to report cannot replace it
-                if (execution.fatal() != null) throw execution.fatal();
+                if (execution.fatal() == null) throw e;
             }
+            if (execution.fatal() != null) throw execution.fatal();
         }
     }
 

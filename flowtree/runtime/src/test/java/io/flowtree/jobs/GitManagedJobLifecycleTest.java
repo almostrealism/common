@@ -254,6 +254,30 @@ public class GitManagedJobLifecycleTest extends TestSuiteBase {
     }
 
     /**
+     * When the capture fails with an exception and the release then fails with an
+     * {@link Error}, the exception is the reported failure, and the error is
+     * attached to it and still reaches the worker.
+     */
+    @Test(timeout = 120000)
+    public void errorAfterAnExceptionInFinalisationIsRethrown() throws Exception {
+        IllegalStateException captureFailure = new IllegalStateException("the capture failed");
+        LifecycleJob job = configure(new LifecycleJob("job-capture-release", work, true, (j, repo) -> { }));
+        job.setWorkOutcome(new JobWorkOutcome(job) {
+            @Override
+            void capture(boolean locked, Exception error) {
+                throw captureFailure;
+            }
+        });
+        job.releaseError = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        Assert.assertSame(job.releaseError, Assert.assertThrows(NoClassDefFoundError.class, job::run));
+
+        Assert.assertSame(captureFailure, job.execution().failure());
+        Assert.assertArrayEquals(new Throwable[] {job.releaseError}, captureFailure.getSuppressed());
+        assertEquals("the capture failed", job.events.get(0).get("errorMessage").asText());
+        assertTrue("waiters are unblocked", job.getCompletableFuture().isDone());
+    }
+
+    /**
      * A failure to release the environment after the work has failed neither
      * replaces the first failure nor is lost: it is attached to it.
      */

@@ -18,9 +18,13 @@ package org.almostrealism.io;
 
 import org.junit.Test;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -40,8 +44,8 @@ import static org.junit.Assert.fail;
 /**
  * Verifies that an {@link OsProcessTree} ends a command together with every
  * process the command started, including one that was re-parented away from
- * it, and that a command launched through {@link OsProcessTree#grouped(List)}
- * leaves nothing running when it exits by itself.
+ * it, and that a command launched through
+ * {@link OsProcessTree#startGrouped(ProcessBuilder)} leaves nothing running when it exits by itself.
  */
 public class OsProcessTreeTest {
 
@@ -53,8 +57,8 @@ public class OsProcessTreeTest {
     public void groupedCommandEndsWhatItLeftRunning() throws Exception {
         Path pidFile = Files.createTempFile("process-tree-", ".pid");
         try {
-            Process process = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c",
-                    "sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"", pidFile.toString()))).start();
+            Process process = OsProcessTree.startGrouped(new ProcessBuilder("sh", "-c",
+                    "sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"", pidFile.toString()));
             OsProcessTree tree = new OsProcessTree(process);
             assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
             assertEquals(0, process.exitValue());
@@ -68,13 +72,13 @@ public class OsProcessTreeTest {
     }
 
     /**
-     * Running a command through {@link OsProcessTree#grouped(List)} adds nothing
-     * to what it writes and keeps its exit status.
+     * Running a command through {@link OsProcessTree#startGrouped(ProcessBuilder)}
+     * adds nothing to what it writes and keeps its exit status.
      */
     @Test(timeout = 30000)
     public void groupedCommandIsTransparent() throws Exception {
-        Process process = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c",
-                "echo out; echo err >&2; exit 3"))).start();
+        Process process = OsProcessTree.startGrouped(new ProcessBuilder("sh", "-c",
+                "echo out; echo err >&2; exit 3"));
         OsProcessTree tree = new OsProcessTree(process);
         String out = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         String err = new String(process.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -84,6 +88,85 @@ public class OsProcessTreeTest {
         assertEquals("out\n", out);
         assertEquals("err\n", err);
         assertEquals(3, process.exitValue());
+    }
+
+    /**
+     * A grouped command that closes its output is seen to have closed it while it
+     * goes on running, because the shell that runs it keeps none of its streams.
+     */
+    @Test(timeout = 30000)
+    public void groupedCommandClosesItsOwnOutput() throws Exception {
+        Process process = OsProcessTree.startGrouped(new ProcessBuilder("sh", "-c",
+                "echo out; exec >/dev/null 2>&1; sleep 60").redirectErrorStream(true));
+        OsProcessTree tree = new OsProcessTree(process);
+        try {
+            assertEquals("out\n", new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+            assertTrue("the command is still running", process.isAlive());
+        } finally {
+            tree.end("test");
+        }
+        assertFalse("the command has ended", process.isAlive());
+    }
+
+    /**
+     * Ending a grouped command that is still running also ends a process that was
+     * re-parented before any observation could see it. The tree is created only
+     * once that has happened, so it never observes the process.
+     */
+    @Test(timeout = 30000)
+    public void endingAGroupedCommandEndsWhatWasNeverObserved() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = OsProcessTree.startGrouped(new ProcessBuilder("sh", "-c",
+                    "sh -c 'sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"' \"$0\"; sleep 60",
+                    pidFile.toString()));
+            ProcessHandle background = ProcessHandle.of(readPid(pidFile)).orElseThrow();
+            while (process.descendants().anyMatch(background::equals)) Thread.sleep(10L);
+            assertTrue("the process outlives its parent", background.isAlive());
+
+            List<Long> destroyed = new OsProcessTree(process).end("test");
+            assertFalse("the process was never observed", destroyed.contains(background.pid()));
+            background.onExit().get(10, TimeUnit.SECONDS);
+            assertFalse("the command has ended", process.isAlive());
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * Starting a grouped command fails when its executable does not exist, whether
+     * it is given as a path or as a name, and leaves the builder's command alone.
+     */
+    @Test(timeout = 30000)
+    public void startGroupedFailsWithoutAnExecutable() {
+        for (String missing : List.of("/nonexistent/program", "no-such-program-on-the-path", "./sh", "/bin")) {
+            ProcessBuilder builder = new ProcessBuilder(missing);
+            try {
+                OsProcessTree.startGrouped(builder);
+                fail(missing + " must not start");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(missing));
+            }
+            assertEquals(List.of(missing), builder.command());
+        }
+    }
+
+    /**
+     * Starting a grouped command finds its executable by name, by absolute path and
+     * by a path relative to the working directory, and passes on its exit status.
+     */
+    @Test(timeout = 30000)
+    public void startGroupedFindsTheExecutable() throws Exception {
+        for (String present : List.of("sh", "/bin/sh", "./sh")) {
+            List<String> command = List.of(present, "-c", "exit 4");
+            ProcessBuilder builder = new ProcessBuilder(command).directory(new File("/bin"));
+            Process process = OsProcessTree.startGrouped(builder);
+            OsProcessTree tree = new OsProcessTree(process);
+            assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+            tree.end("test");
+            assertEquals(4, process.exitValue());
+            assertEquals("the builder keeps its command", command, builder.command());
+        }
     }
 
     /**
@@ -347,6 +430,79 @@ public class OsProcessTreeTest {
 
         assertEquals("the background process is destroyed", 1, tree.end("test").size());
         assertEquals("done\n", new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    /**
+     * What a running root had written before the tree was ended can still be read
+     * afterwards: ending the tree closes none of the caller's streams.
+     */
+    @Test(timeout = 30000)
+    public void outputOfAKilledRootRemainsReadable() throws Exception {
+        Process process = new ProcessBuilder("sh", "-c", "echo done; sleep 60").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        awaitChildren(process.toHandle(), 1); // The sleep starts only after the output is written
+
+        assertTrue("the root is destroyed", tree.end("test").contains(process.pid()));
+        assertEquals("done\n", new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    /**
+     * When the shell that signals the tree cannot be started, the processes are
+     * still killed and awaited before the failure reaches the caller, and one that
+     * could not be killed is still reported. Run in a JVM whose {@code PATH} has
+     * no shell; see {@link WithoutAShell}.
+     */
+    @Test(timeout = 60000)
+    public void treeIsAwaitedWhenItCannotBeSignalled() throws Exception {
+        ProcessBuilder builder = new ProcessBuilder(
+                ProcessHandle.current().info().command().orElseThrow(),
+                "-cp", System.getProperty("java.class.path"), WithoutAShell.class.getName());
+        builder.environment().put("PATH", "/nonexistent");
+        Process process = builder.redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(output, 0, process.waitFor());
+    }
+
+    /**
+     * Ends two trees in a JVM that cannot start the signalling shell, and exits
+     * with a failure unless each ending reports that, the first with every process
+     * of its tree gone and the second with the process it could not kill named.
+     */
+    public static final class WithoutAShell {
+        /**
+         * Runs the check.
+         *
+         * @param args unused
+         * @throws Exception if the check could not be made
+         */
+        public static void main(String[] args) throws Exception {
+            int count = 50;
+            Process process = new ProcessBuilder("/bin/sh", "-c",
+                    "i=0; while [ $i -lt " + count + " ]; do /bin/sleep 60 & i=$((i + 1)); done; wait").start();
+            OsProcessTree tree = new OsProcessTree(process);
+            awaitChildren(process.toHandle(), count);
+            List<ProcessHandle> processes = process.descendants().collect(Collectors.toList());
+            processes.add(process.toHandle());
+            try {
+                tree.end("test");
+                fail("a tree that could not be signalled must not be reported as ended");
+            } catch (UncheckedIOException e) {
+                assertEquals("every process has exited when end throws", List.of(),
+                        processes.stream().filter(ProcessHandle::isAlive).collect(Collectors.toList()));
+            }
+
+            Process survivor = new ProcessBuilder("/bin/sleep", "60").start();
+            try {
+                new OsProcessTree(unkillable(survivor.toHandle())).end("test");
+                fail("a process that could not be killed must be reported");
+            } catch (UncheckedIOException e) {
+                StringWriter trace = new StringWriter();
+                e.printStackTrace(new PrintWriter(trace, true));
+                assertTrue(trace.toString(), trace.toString().contains("could not be killed and are still running"));
+            } finally {
+                survivor.destroyForcibly().waitFor();
+            }
+        }
     }
 
     /**

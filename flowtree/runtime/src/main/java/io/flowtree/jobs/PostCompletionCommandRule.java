@@ -24,7 +24,6 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -303,7 +302,7 @@ class PostCompletionCommandRule implements EnforcementRule {
         String ending = "the post-completion command was interrupted";
         try {
             outputFile = File.createTempFile("post-completion-", ".log");
-            ProcessBuilder pb = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c", command)));
+            ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
             if (effectiveWorkingDir != null) {
                 pb.directory(new File(effectiveWorkingDir));
             }
@@ -312,7 +311,7 @@ class PostCompletionCommandRule implements EnforcementRule {
             GitOperations.augmentPath(pb);
             job.applyEnvironmentTo(pb.environment());
 
-            Process process = pb.start();
+            Process process = OsProcessTree.startGrouped(pb);
             tree = new OsProcessTree(process);
             lastTimedOut = false;
 

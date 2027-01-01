@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -110,12 +109,11 @@ public final class CiPromptScript {
         Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
         OsProcessTree tree = null;
         try {
-            ProcessBuilder builder = new ProcessBuilder(OsProcessTree.grouped(
-                    List.of("bash", script.toString(), output.toString())));
+            ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
-            Process process = builder.start();
+            Process process = OsProcessTree.startGrouped(builder);
             tree = new OsProcessTree(process);
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Prompt builder timed out: " + script.getFileName());

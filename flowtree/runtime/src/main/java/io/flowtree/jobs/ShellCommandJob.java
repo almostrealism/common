@@ -27,7 +27,6 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -243,7 +242,7 @@ public class ShellCommandJob extends GitManagedJob {
 			outFile = File.createTempFile("shellcmd-out-", ".log");
 			errFile = File.createTempFile("shellcmd-err-", ".log");
 
-			ProcessBuilder pb = new ProcessBuilder(OsProcessTree.grouped(List.of("sh", "-c", command)));
+			ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
 			if (getWorkingDirectory() != null) {
 				pb.directory(new File(getWorkingDirectory()));
 			}
@@ -253,7 +252,7 @@ public class ShellCommandJob extends GitManagedJob {
 			GitOperations.augmentPath(pb);
 			applyEnvironmentTo(pb.environment());
 
-			Process process = pb.start();
+			Process process = OsProcessTree.startGrouped(pb);
 			tree = new OsProcessTree(process);
 			boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			ending = finished ? "the command finished" : "the command timed out";

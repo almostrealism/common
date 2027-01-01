@@ -491,6 +491,11 @@ public final class TmuxSession implements AutoCloseable {
      * ready signal (sent once pipe-pane is wired and the child is observed) and
      * then replaces itself with the command, which keeps that id.
      *
+     * <p>The wrapper leads the pane's process group, to which the command and
+     * whatever it starts belong unless they leave it. Its last act is to kill
+     * that group, itself included, so a background process that ignores the
+     * hangup and was re-parented before it was ever observed is ended too.</p>
+     *
      * @param command the command and its arguments
      * @throws IOException if the script cannot be written
      */
@@ -504,6 +509,7 @@ public final class TmuxSession implements AutoCloseable {
         sb.append('\n');
         sb.append("status=$?\n");
         sb.append("echo \"$status\" > ").append(shellQuote(exitCodeFile.toString())).append('\n');
+        sb.append("kill -KILL -- \"-$$\"\n");
         Files.writeString(wrapperScript, sb.toString());
         if (!wrapperScript.toFile().setExecutable(true, true)) {
             throw new IOException("Failed to mark wrapper script executable: " + wrapperScript);
