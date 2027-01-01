@@ -348,6 +348,37 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Audio that cannot be read is reported with the failure behind it, whether its header or
+	 * only its samples cannot be read, so a fault in a decoder can be told from a damaged file.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void unreadableAudioIsReportedWithItsCause() throws IOException {
+		List<Throwable> reported = new ArrayList<>();
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE) {
+			@Override
+			public void warn(String message, Throwable ex) { reported.add(ex); }
+		};
+		factory.setFeatureProvider(new SpectralFeatureProvider());
+
+		UncheckedIOException failure = new UncheckedIOException(
+				new IOException("Malformed audio file", new ArrayIndexOutOfBoundsException("decoder")));
+		File sound = write(tempDir.resolve("Sound.wav"), tone(233.0));
+		Assert.assertNull(factory.forClip(failingProvider(sound, failure)));
+		Assert.assertEquals("unreadable samples", List.of(failure), reported);
+
+		File garbage = Files.writeString(tempDir.resolve("Garbage.wav"), "not a sound").toFile();
+		reported.clear();
+		Assert.assertFalse(new FileWaveDataProvider(garbage) {
+			@Override
+			public void warn(String message, Throwable ex) { reported.add(ex); }
+		}.isReadable());
+		Assert.assertEquals("unreadable header", 1, reported.size());
+		Assert.assertTrue("the failure itself: " + reported, reported.get(0) instanceof UncheckedIOException);
+	}
+
+	/**
 	 * Returns a provider of a file whose header can be read but whose samples cannot.
 	 *
 	 * @param file    the file

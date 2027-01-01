@@ -329,7 +329,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 		try {
 			return !isCorrupt() && getSampleRate() > 0;
 		} catch (UncheckedIOException e) {
-			warn(getResourcePath() + " cannot be read (" + e.getMessage() + ")");
+			warn(getResourcePath() + " cannot be read", e);
 			return false;
 		}
 	}

@@ -505,7 +505,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 		try {
 			data = provider.get(getSampleRate());
 		} catch (UncheckedIOException e) {
-			warn("Could not read " + provider.getKey() + " (" + e.getMessage() + ")");
+			warn("Could not read " + provider.getKey(), e);
 			return null;
 		}
 
