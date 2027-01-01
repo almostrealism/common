@@ -24,6 +24,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
+import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsNode;
@@ -150,6 +151,34 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		factory.setFeatureProvider(new SpectralFeatureProvider());
 		assertRejects(IllegalArgumentException.class,
 				() -> factory.forClip(track(new WaveData(tone(233.0), 22050))));
+	}
+
+	/**
+	 * A factory with no feature provider cannot describe any clip, and says so the same way
+	 * whatever it is given: a clip, a readable provider, an unreadable provider or no provider
+	 * at all. The missing provider is checked before the input, so it is never mistaken for
+	 * audio that could not be read.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void missingFeatureProviderIsRejectedForEveryInput() throws IOException {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		Assert.assertNull(factory.getFeatureProvider());
+
+		WaveData clip = clip(tone(233.0));
+		assertRejects(IllegalStateException.class, () -> factory.forClip(clip));
+
+		FileWaveDataProvider readable = new FileWaveDataProvider(write(tempDir.resolve("Sound.wav"), tone(233.0)));
+		Assert.assertTrue(readable.isReadable());
+		assertRejects(IllegalStateException.class, () -> factory.forClip(readable));
+
+		File garbage = Files.writeString(tempDir.resolve("Garbage.wav"), "not a sound").toFile();
+		FileWaveDataProvider unreadable = new FileWaveDataProvider(garbage);
+		Assert.assertFalse(unreadable.isReadable());
+		assertRejects(IllegalStateException.class, () -> factory.forClip(unreadable));
+
+		assertRejects(IllegalStateException.class, () -> factory.forClip((WaveDataProvider) null));
 	}
 
 	/**

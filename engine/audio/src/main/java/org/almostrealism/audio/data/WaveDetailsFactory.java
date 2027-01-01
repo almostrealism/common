@@ -491,12 +491,17 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * cause is logged. Any other failure is thrown, so {@code null} always means the clip itself
 	 * could not be used.</p>
 	 *
+	 * <p>A factory with no feature provider cannot describe any clip, so that is checked before
+	 * the audio is looked at: it is thrown for every input, including a {@code null} or
+	 * unreadable provider, exactly as {@link #forClip(WaveData)} throws it.</p>
+	 *
 	 * @param provider the audio to describe
 	 * @return the query details, or {@code null} if the provider is {@code null},
 	 *         unreadable, or supplies no audio
-	 * @throws IllegalStateException if this factory has no feature provider
+	 * @throws IllegalStateException if this factory has no feature provider, whatever the provider
 	 */
 	public WaveDetails forClip(WaveDataProvider provider) {
+		requireFeatureProvider();
 		if (provider == null || !provider.isReadable()) return null;
 
 		// By the contract of WaveDataProvider.get(int), only a resampled result belongs to the caller
@@ -538,9 +543,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * @throws IllegalArgumentException if the clip is not at this factory's sample rate
 	 */
 	public WaveDetails forClip(WaveData clip) {
-		if (featureProvider == null) {
-			throw new IllegalStateException("A feature provider is required to describe a clip");
-		}
+		requireFeatureProvider();
 
 		if (clip.getSampleRate() != getSampleRate()) {
 			throw new IllegalArgumentException("The clip is at " + clip.getSampleRate()
@@ -552,6 +555,18 @@ public class WaveDetailsFactory implements CodeFeatures {
 		details.setFrameCount(clip.getFrameCount());
 		putCurrentFeatures(details, clip);
 		return details;
+	}
+
+	/**
+	 * Checks that this factory can describe a clip, which both {@code forClip} overloads do before
+	 * looking at their input, so a missing feature provider is reported the same way for any clip.
+	 *
+	 * @throws IllegalStateException if this factory has no feature provider
+	 */
+	private void requireFeatureProvider() {
+		if (featureProvider == null) {
+			throw new IllegalStateException("A feature provider is required to describe a clip");
+		}
 	}
 
 	/**
