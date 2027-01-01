@@ -318,7 +318,10 @@ class NewTypeAudit {
     }
 
     /**
-     * Runs the scanner and returns its standard output.
+     * Runs the scanner and returns its standard output. The scanner is started
+     * through {@link OsProcessTree#startGrouped(ProcessBuilder)} and its tree is
+     * ended however the run ends, so nothing it started outlives this method,
+     * including a background process it left before any observation saw it.
      *
      * @param command the command line
      * @param root    the directory to run in
@@ -330,17 +333,13 @@ class NewTypeAudit {
             throws IOException, InterruptedException {
         Path output = Files.createTempFile("type_equivalence", ".json");
         try {
-            Process process = new ProcessBuilder(command).directory(root)
+            Process process = OsProcessTree.startGrouped(new ProcessBuilder(command).directory(root)
                     .redirectOutput(output.toFile())
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
-            OsProcessTree tree = new OsProcessTree(process);
-            try {
+                    .redirectError(ProcessBuilder.Redirect.DISCARD));
+            try (OsProcessTree tree = new OsProcessTree(process)) {
                 if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                     throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
                 }
-            } finally {
-                tree.end("the scanner finished, was interrupted or timed out");
             }
             if (process.exitValue() != 0) {
                 throw new IOException("scanner exited with " + process.exitValue());

@@ -529,7 +529,10 @@ public class OpencodeRunner implements AgentRunner {
     /**
      * Runs {@code opencode --version} and returns the trimmed stdout, or
      * {@code null} when the probe fails. Probe failure does not block runner
-     * launch — operators can still run jobs with an unknown version.
+     * launch — operators can still run jobs with an unknown version. The
+     * binary is started through {@link OsProcessTree#startGrouped(ProcessBuilder)}
+     * and its tree is ended before this returns, so a background process it
+     * started does not outlive the probe even when no observation saw it.
      *
      * @param binary the resolved binary path
      * @return the version string or {@code null}
@@ -538,12 +541,9 @@ public class OpencodeRunner implements AgentRunner {
         try {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);
-            Process p = pb.start();
-            OsProcessTree tree = new OsProcessTree(p);
-            try {
+            Process p = OsProcessTree.startGrouped(pb);
+            try (OsProcessTree tree = new OsProcessTree(p)) {
                 if (!p.waitFor(5, TimeUnit.SECONDS)) return null;
-            } finally {
-                tree.end("opencode --version finished, was interrupted or did not finish in 5s");
             }
             // Read only once the tree has ended, so nothing left running holds the output open
             byte[] data = p.getInputStream().readAllBytes();

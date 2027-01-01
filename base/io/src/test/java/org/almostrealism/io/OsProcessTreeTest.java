@@ -196,6 +196,53 @@ public class OsProcessTreeTest {
     }
 
     /**
+     * A tree held in a try-with-resources statement is ended when the statement
+     * closes it, with the re-parented process it observed, and destroying it
+     * again has nothing left to end.
+     */
+    @Test(timeout = 30000)
+    public void closingTheTreeEndsIt() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        try {
+            Process process = new ProcessBuilder("sh", "-c",
+                    "sh -c 'sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"; sleep 1' \"$0\"; sleep 1",
+                    pidFile.toString()).start();
+            OsProcessTree closed;
+            long background;
+            try (OsProcessTree tree = new OsProcessTree(process)) {
+                closed = tree;
+                assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+                background = readPid(pidFile);
+                assertTrue("the background process outlives its parent until the tree ends", isAlive(background));
+            }
+            assertFalse("the re-parented process must not outlive the closed tree", isAlive(background));
+            assertTrue("a closed tree has nothing left to end", closed.end("test").isEmpty());
+        } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * A grouped command is given the executable it names by its absolute path,
+     * so the shell that runs it looks nothing up; a name is found on the
+     * builder's {@code PATH}, or on this JVM's when the builder has none.
+     */
+    @Test(timeout = 30000)
+    public void startGroupedRunsTheExecutableItFound() throws Exception {
+        for (boolean withPath : List.of(true, false)) {
+            ProcessBuilder builder = new ProcessBuilder("sh", "-c", "echo \"$0\"").redirectErrorStream(true);
+            if (!withPath) builder.environment().remove("PATH");
+            Process process = OsProcessTree.startGrouped(builder);
+            try (OsProcessTree tree = new OsProcessTree(process)) {
+                String shell = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                assertTrue("the command exits", process.waitFor(20, TimeUnit.SECONDS));
+                assertTrue(shell + " is an absolute path", new File(shell).isAbsolute());
+                assertTrue(shell + " is the executable", new File(shell).canExecute());
+            }
+        }
+    }
+
+    /**
      * Ending a tree whose command is still running destroys the command and
      * its children, and returns only once they have exited.
      */

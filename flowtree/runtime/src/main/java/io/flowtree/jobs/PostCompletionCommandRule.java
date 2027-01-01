@@ -298,8 +298,6 @@ class PostCompletionCommandRule implements EnforcementRule {
     private void runCommand(CodingAgentJob job) {
         String effectiveWorkingDir = workingDir != null ? workingDir : job.getWorkingDirectory();
         File outputFile = null;
-        OsProcessTree tree = null;
-        String ending = "the post-completion command was interrupted";
         try {
             outputFile = File.createTempFile("post-completion-", ".log");
             ProcessBuilder pb = new ProcessBuilder("sh", "-c", command);
@@ -312,13 +310,14 @@ class PostCompletionCommandRule implements EnforcementRule {
             job.applyEnvironmentTo(pb.environment());
 
             Process process = OsProcessTree.startGrouped(pb);
-            tree = new OsProcessTree(process);
             lastTimedOut = false;
 
-            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-            ending = finished ? "the post-completion command finished" : "the post-completion command timed out";
+            boolean finished;
+            try (OsProcessTree tree = new OsProcessTree(process)) {
+                finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+                if (!finished) tree.end("the post-completion command timed out");
+            }
             if (!finished) {
-                tree.end(ending);
                 lastTimedOut = true;
                 lastExitCode = 1;
                 lastOutput = readOutputFile(outputFile);
@@ -336,7 +335,6 @@ class PostCompletionCommandRule implements EnforcementRule {
             lastExitCode = 1;
             lastOutput = "Command interrupted: " + e.getMessage();
         } finally {
-            if (tree != null) tree.end(ending);
             cacheValid = true;
             if (outputFile != null && outputFile.exists()) {
                 // Best-effort cleanup; failure to delete is non-fatal because the

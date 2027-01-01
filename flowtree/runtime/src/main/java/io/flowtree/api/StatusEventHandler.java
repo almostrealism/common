@@ -27,6 +27,7 @@ import io.flowtree.slack.NotifierRegistry;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -108,7 +109,8 @@ final class StatusEventHandler implements ConsoleFeatures {
      *
      * @param body         the posted JSON body, or {@code null} when it could not be read
      * @param workstreamId the workstream the event belongs to
-     * @return {@code {"ok":true}}, or a 400 response for a missing or invalid status
+     * @return {@code {"ok":true}}, or a 400 response for a missing or invalid
+     *         status, or a start or finish time that is not an ISO-8601 instant
      */
     Response handle(String body, String workstreamId) {
         if (body == null) {
@@ -132,7 +134,12 @@ final class StatusEventHandler implements ConsoleFeatures {
 
         // Rebuild the event from the posted body (inverse of toJson); self-notify
         // is resolved from the server-side registry, not the body.
-        JobCompletionEvent event = JobCompletionEvent.fromStatusBody(jobId, eventStatus, description, body);
+        JobCompletionEvent event;
+        try {
+            event = JobCompletionEvent.fromStatusBody(jobId, eventStatus, description, body);
+        } catch (DateTimeParseException e) {
+            return badRequest.respond("Invalid time: " + e.getParsedString());
+        }
         event.withSelfNotify(jobId != null && selfNotifyJobs.remove(jobId));
 
         log("Status event: " + eventStatus + " for job " + jobId + " in workstream " + workstreamId);

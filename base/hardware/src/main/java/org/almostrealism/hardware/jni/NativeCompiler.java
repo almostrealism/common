@@ -607,18 +607,13 @@ private static final String REDUCED_OPT_PRAGMA = "#if defined(__OPTIMIZE__)\n#pr
 				throw new HardwareException(e.getMessage(), new UnsupportedOperationException(e));
 			}
 
-			OsProcessTree tree = new OsProcessTree(process);
-
-			try {
+			try (OsProcessTree tree = new OsProcessTree(process)) {
 				process.waitFor();
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
-				tree.end("compilation of native code for " + name + " was interrupted");
 				throw new HardwareException("Interrupted while compiling native code for " + name,
 						new UnsupportedOperationException(e));
 			}
-
-			tree.end("compilation of native code for " + name + " finished");
 
 			if (process.exitValue() != 0) {
 				if (enableVerbose) {

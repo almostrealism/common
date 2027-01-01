@@ -112,7 +112,9 @@ public class MavenInstallation {
      *
      * <p>The output goes to a temporary file rather than a pipe, so a hung
      * {@code mvn} cannot block a read past the timeout; on timeout no output
-     * is reported. However the probe ends, its process tree is ended with it.</p>
+     * is reported. The probe is started through
+     * {@link OsProcessTree#startGrouped(ProcessBuilder)}, and however it ends,
+     * its process tree is ended with it.</p>
      *
      * @return the installation the output identifies; one that supports
      *         nothing when {@code mvn} could not be run or did not finish in time
@@ -126,13 +128,9 @@ public class MavenInstallation {
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile());
             GitOperations.augmentPath(pb);
-            Process p = pb.start();
-            OsProcessTree tree = new OsProcessTree(p);
-            try {
+            Process p = OsProcessTree.startGrouped(pb);
+            try (OsProcessTree tree = new OsProcessTree(p)) {
                 if (!p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return new MavenInstallation(null);
-            } finally {
-                tree.end("mvn --version finished, was interrupted or did not finish in "
-                        + PROBE_TIMEOUT_SECONDS + "s");
             }
             return new MavenInstallation(Files.readString(output, StandardCharsets.UTF_8));
         } catch (IOException e) {

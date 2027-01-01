@@ -437,6 +437,37 @@ public class OpencodeRunnerTest extends TestSuiteBase {
         assertBackgroundEnded(pidFile);
     }
 
+    /**
+     * A binary that starts a background process ignoring {@code SIGHUP} and
+     * exits at once, before any observation of its tree could see that process,
+     * still leaves nothing running once the probe returns. Repeated so the race
+     * with the first observation is lost on some run.
+     */
+    @Test(timeout = 60000)
+    public void versionProbeEndsAnUnobservedBackgroundProcess() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Path pidFile = dir.resolve("background-" + attempt + ".pid");
+            Path binary = dir.resolve("opencode-" + attempt);
+            Files.writeString(binary, "#!/bin/sh\n"
+                    + "trap '' HUP\n"
+                    + "sleep 300 > /dev/null 2>&1 &\n"
+                    + "echo $! > " + pidFile + "\n"
+                    + "echo 1.2.3\n");
+            assertTrue(binary.toFile().setExecutable(true));
+
+            Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+            assertBackgroundEnded(pidFile);
+        }
+    }
+
+    /** A binary that does not exist yields no version rather than a shell's error text. */
+    @Test(timeout = 10000)
+    public void versionProbeOfAMissingBinaryReportsNoVersion() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Assert.assertNull(OpencodeRunner.probeVersion(dir.resolve("missing-opencode")));
+    }
+
     /** Asserts that the process whose id the stand-in binary wrote to {@code pidFile} has exited. */
     private void assertBackgroundEnded(Path pidFile) throws Exception {
         long pid = Long.parseLong(Files.readString(pidFile).trim());

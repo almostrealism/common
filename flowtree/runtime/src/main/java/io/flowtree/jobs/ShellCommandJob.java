@@ -236,8 +236,6 @@ public class ShellCommandJob extends GitManagedJob {
 
 		File outFile = null;
 		File errFile = null;
-		OsProcessTree tree = null;
-		String ending = "the command was interrupted";
 		try {
 			outFile = File.createTempFile("shellcmd-out-", ".log");
 			errFile = File.createTempFile("shellcmd-err-", ".log");
@@ -253,10 +251,12 @@ public class ShellCommandJob extends GitManagedJob {
 			applyEnvironmentTo(pb.environment());
 
 			Process process = OsProcessTree.startGrouped(pb);
-			tree = new OsProcessTree(process);
-			boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-			ending = finished ? "the command finished" : "the command timed out";
-			if (!finished) tree.end(ending);
+			boolean finished;
+			// Nothing the command started may keep running, or keep writing, once the job reports it.
+			try (OsProcessTree tree = new OsProcessTree(process)) {
+				finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+				if (!finished) tree.end("the command timed out");
+			}
 			stdout = readCapped(outFile);
 			if (finished) {
 				exitCode = process.exitValue();
@@ -280,8 +280,6 @@ public class ShellCommandJob extends GitManagedJob {
 			stdout = stdout == null ? "" : stdout;
 			Thread.currentThread().interrupt();
 		} finally {
-			// Nothing the command started may keep running, or keep writing, once the job reports it.
-			if (tree != null) tree.end(ending);
 			deleteQuietly(outFile);
 			deleteQuietly(errFile);
 		}

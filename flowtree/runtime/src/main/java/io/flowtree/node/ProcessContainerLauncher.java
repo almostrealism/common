@@ -128,9 +128,11 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 * Runs a host command as {@link #execute(List, String)} does, allowing it the given
 	 * time. A command that takes longer is ended with everything it started, and is
 	 * reported as not having finished rather than by the exit status its kill gave it. One
-	 * whose wait is interrupted, or whose output cannot be read, is ended the same way. What
-	 * a command that exits by itself left running is kept, since a command that starts a
-	 * container machine leaves the machine behind on purpose.
+	 * still running when its wait is interrupted, or its output cannot be read, is ended the
+	 * same way. What a command that has exited by itself left running is kept, even when the
+	 * wait or the read fails afterwards, since a command that starts a container machine
+	 * leaves the machine behind on purpose, and a failure of this JVM to read what the
+	 * command wrote is no reason to stop that machine.
 	 *
 	 * @param command  the command line, starting with the executable.
 	 * @param input    what the command reads from standard input.

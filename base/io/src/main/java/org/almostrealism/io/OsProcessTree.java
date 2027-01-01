@@ -17,6 +17,7 @@
 package org.almostrealism.io;
 
 import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
 
 import java.io.File;
 import java.io.IOException;
@@ -70,9 +71,15 @@ import java.util.concurrent.TimeoutException;
  * that is both started and re-parented between two observations, and is left
  * in a group no observed process leads, is not seen.</p>
  *
+ * <p>The tree is {@link Destroyable}: a caller that ends it once the command is
+ * over, however that happens, holds it in a try-with-resources statement, and
+ * destroying it ends it as {@link #end(String)} does. A caller that must end it
+ * from another thread, or with a reason of its own, calls {@link #end(String)};
+ * a tree already ended is destroyed without effect.</p>
+ *
  * @author Michael Murray
  */
-public final class OsProcessTree implements ConsoleFeatures {
+public final class OsProcessTree implements ConsoleFeatures, Destroyable {
 
     /** The interval between two observations of the root's descendants. */
     private static final long OBSERVE_INTERVAL_MILLIS = 250L;
@@ -207,10 +214,12 @@ public final class OsProcessTree implements ConsoleFeatures {
      * command left running when it exits by itself, and {@link #end(String)}
      * ends the tree when the caller stops it.
      *
-     * <p>Fails as {@link ProcessBuilder#start()} does when the command's
-     * executable does not exist. Without that check the shell would start, and
-     * the missing executable would look like a command that ran and failed. The
-     * builder holds the same command afterwards.</p>
+     * <p>The executable is found here, once, and the shell is given its absolute
+     * path, so the shell looks nothing up and cannot find a different program.
+     * When there is no such executable this fails as {@link ProcessBuilder#start()}
+     * does; the shell is never started, so a missing executable cannot look like
+     * a command that ran and failed. The builder holds the same command
+     * afterwards.</p>
      *
      * @param builder the configured builder, holding the command itself
      * @return the started process, to create an {@link OsProcessTree} from
@@ -218,37 +227,38 @@ public final class OsProcessTree implements ConsoleFeatures {
      */
     public static Process startGrouped(ProcessBuilder builder) throws IOException {
         List<String> command = builder.command();
-        if (!isExecutable(command.get(0), builder)) {
-            throw new IOException("Cannot run program \"" + command.get(0) + "\": no such executable file");
-        }
+        List<String> resolved = new ArrayList<>(command);
+        resolved.set(0, executable(command.get(0), builder));
         try {
-            return builder.command(grouped(command)).start();
+            return builder.command(grouped(resolved)).start();
         } finally {
             builder.command(command);
         }
     }
 
     /**
-     * Returns whether {@code name} is an executable file that the shell started
-     * by {@code builder} would find: a path, relative to the builder's working
-     * directory, or a name in one of the directories of its {@code PATH}.
+     * Returns the absolute path of the executable file {@code name} names for
+     * {@code builder}: a path, relative to the builder's working directory, or a
+     * name in one of the directories of the builder's {@code PATH}, or of this
+     * JVM's {@code PATH} when the builder has none, as {@link ProcessBuilder#start()}
+     * uses. An empty entry of the {@code PATH} is the working directory.
      *
      * @param name    the executable, as the command names it
      * @param builder the builder whose directory and environment apply
-     * @return {@code true} when there is such a file
+     * @return the absolute path of the executable file
+     * @throws IOException if there is no such executable file
      */
-    private static boolean isExecutable(String name, ProcessBuilder builder) {
-        boolean isPath = name.contains("/");
-        String path = builder.environment().get("PATH");
-        // Without a PATH the shell falls back to a default of its own
-        if (!isPath && path == null) return true;
+    private static String executable(String name, ProcessBuilder builder) throws IOException {
+        String path = builder.environment().getOrDefault("PATH", System.getenv("PATH"));
+        String[] directories = name.contains("/") ? new String[] {""}
+                : path == null ? new String[0] : path.split(File.pathSeparator, -1);
 
-        for (String directory : isPath ? new String[] {""} : path.split(File.pathSeparator, -1)) {
+        for (String directory : directories) {
             File file = new File(directory.isEmpty() ? name : directory + "/" + name);
             if (!file.isAbsolute()) file = new File(builder.directory(), file.getPath());
-            if (file.isFile() && file.canExecute()) return true;
+            if (file.isFile() && file.canExecute()) return file.getAbsolutePath();
         }
-        return false;
+        throw new IOException("Cannot run program \"" + name + "\": no such executable file");
     }
 
     /**
@@ -368,11 +378,24 @@ public final class OsProcessTree implements ConsoleFeatures {
             try {
                 suspend();
             } catch (RuntimeException | Error e) {
-                Try.runAfterFailure(e, () -> destroy(reason));
+                Try.runAfterFailure(e, () -> killAlive(reason));
                 throw e;
             }
-            return destroy(reason);
+            return killAlive(reason);
         }
+    }
+
+    /**
+     * Ends the tree as {@link #end(String)} does, for a caller whose scope over
+     * the command has closed: every process of the tree is ended and awaited
+     * before this returns. Safe to call on a tree that already ended.
+     *
+     * @throws RuntimeException as {@link #end(String)} does
+     */
+    @Override
+    public void destroy() {
+        end("the scope that launched pid " + root.pid() + " closed");
+        Destroyable.super.destroy();
     }
 
     /**
@@ -441,7 +464,7 @@ public final class OsProcessTree implements ConsoleFeatures {
      * @param reason why the tree is being ended, for the log
      * @return the ids of the processes that had to be destroyed
      */
-    private List<Long> destroy(String reason) {
+    private List<Long> killAlive(String reason) {
         List<ProcessHandle> alive = alive();
         List<Long> destroyed = new ArrayList<>();
         if (alive.isEmpty()) return destroyed;

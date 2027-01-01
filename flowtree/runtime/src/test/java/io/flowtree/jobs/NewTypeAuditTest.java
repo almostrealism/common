@@ -806,6 +806,44 @@ public class NewTypeAuditTest extends TestSuiteBase {
         assertBackgroundEnded(pidFile);
     }
 
+    /**
+     * A scanner that starts a background process ignoring {@code SIGHUP} and
+     * exits at once, before any observation of its tree could see that process,
+     * still leaves nothing running, and its output is returned. Repeated so the
+     * race with the first observation is lost on some run.
+     */
+    @Test(timeout = 120000)
+    public void unobservedBackgroundProcessOfTheScannerIsEnded() throws Exception {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Path pidFile = repo.resolve("background-" + attempt + ".pid");
+            String output = NewTypeAudit.run(List.of("sh", "-c",
+                    "trap '' HUP; sleep 300 > /dev/null 2>&1 & echo $! > " + pidFile + "; echo scanned"),
+                    repo.toFile());
+
+            assertEquals("scanned", output.trim());
+            assertBackgroundEnded(pidFile);
+        }
+    }
+
+    /**
+     * A scanner that fails reports its own exit status, not that of the shell
+     * which runs it as the leader of a process group.
+     */
+    @Test(timeout = 60000)
+    public void failingScannerReportsItsOwnExitStatus() {
+        IOException thrown = Assert.assertThrows(IOException.class, () ->
+                NewTypeAudit.run(List.of("sh", "-c", "exit 7"), repo.toFile()));
+        assertEquals("scanner exited with 7", thrown.getMessage());
+    }
+
+    /** A scanner whose executable does not exist cannot be run. */
+    @Test(timeout = 60000)
+    public void missingScannerExecutableCannotRun() {
+        IOException thrown = Assert.assertThrows(IOException.class, () ->
+                NewTypeAudit.run(List.of("no-such-scanner-executable"), repo.toFile()));
+        assertTrue(thrown.getMessage(), thrown.getMessage().contains("no-such-scanner-executable"));
+    }
+
     /** Asserts that the process whose id the scanner wrote to {@code pidFile} has exited. */
     private void assertBackgroundEnded(Path pidFile) throws IOException {
         long pid = Long.parseLong(Files.readString(pidFile).trim());

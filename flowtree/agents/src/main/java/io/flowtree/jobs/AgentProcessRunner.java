@@ -266,59 +266,57 @@ public final class AgentProcessRunner {
         Thread monitor = null;
         long startNanos = 0L;
         boolean started = false;
-        OsProcessTree tree = null;
-        String ending = "the session's output ended and it exited";
         try {
             Process process = OsProcessTree.startGrouped(pb);
             startNanos = System.nanoTime();
             started = true;
-            OsProcessTree session = new OsProcessTree(process);
-            tree = session;
-            long pid = process.pid();
-            logger.log("Process started (PID: " + pid + ")");
-
-            Runnable killAction = () -> session.end("the runner stopped the session");
-
-            if (stdinConsumer != null) {
+            // Whatever ends the read, the session is over only once its whole tree is.
+            try (OsProcessTree session = new OsProcessTree(process)) {
                 try {
-                    stdinConsumer.accept(process.getOutputStream());
-                } catch (RuntimeException e) {
-                    killAction.run();
-                    logger.warn("Streaming stdin setup failed; destroyed child process (PID "
-                            + pid + "): " + e.getMessage());
-                    return new Result(-1, out.toString(), killed.get(), loopKilled.get(),
-                            (System.nanoTime() - startNanos) / 1_000_000L);
+                    long pid = process.pid();
+                    logger.log("Process started (PID: " + pid + ")");
+
+                    Runnable killAction = () -> session.end("the runner stopped the session");
+
+                    if (stdinConsumer != null) {
+                        try {
+                            stdinConsumer.accept(process.getOutputStream());
+                        } catch (RuntimeException e) {
+                            killAction.run();
+                            logger.warn("Streaming stdin setup failed; destroyed child process (PID "
+                                    + pid + "): " + e.getMessage());
+                            return new Result(-1, out.toString(), killed.get(), loopKilled.get(),
+                                    (System.nanoTime() - startNanos) / 1_000_000L);
+                        }
+                    }
+
+                    AtomicLong lastOutputAt = new AtomicLong(System.currentTimeMillis());
+                    monitor = new AgentInactivityMonitor(
+                            process::isAlive, killAction, lastOutputAt, inactivityTimeoutMillis, activityTracker,
+                            idleMillis -> {
+                                killed.set(true);
+                                logger.warn("No Claude output for " + (idleMillis / 1000)
+                                        + "s -- killing process tree (PID " + pid + ")");
+                            },
+                            "claude-inactivity-monitor-" + taskId).start();
+
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                        pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
+                                activityTracker, killAction, loopKilled, logger);
+                    }
+
+                    logger.log("Process output stream closed, waiting for exit...");
+                    exitCode = process.waitFor();
+                    logger.log("Completed with exit code: " + exitCode);
+                } finally {
+                    if (monitor != null) {
+                        monitor.interrupt();
+                    }
                 }
             }
-
-            AtomicLong lastOutputAt = new AtomicLong(System.currentTimeMillis());
-            monitor = new AgentInactivityMonitor(
-                    process::isAlive, killAction, lastOutputAt, inactivityTimeoutMillis, activityTracker,
-                    idleMillis -> {
-                        killed.set(true);
-                        logger.warn("No Claude output for " + (idleMillis / 1000)
-                                + "s -- killing process tree (PID " + pid + ")");
-                    },
-                    "claude-inactivity-monitor-" + taskId).start();
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, killAction, loopKilled, logger);
-            }
-
-            logger.log("Process output stream closed, waiting for exit...");
-            exitCode = process.waitFor();
-            logger.log("Completed with exit code: " + exitCode);
         } catch (IOException | InterruptedException | RuntimeException | Error e) {
-            ending = "the runner's read loop ended with " + e;
             accountFor(e, killed.get() || loopKilled.get(), logger);
-        } finally {
-            if (monitor != null) {
-                monitor.interrupt();
-            }
-            // Whatever ended the read, the session is over only once its whole tree is.
-            if (tree != null) tree.end(ending);
         }
         long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
         return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
@@ -547,8 +545,8 @@ public final class AgentProcessRunner {
 
     /**
      * Accounts for what ended a session's read loop. An unchecked exception or
-     * an error is rethrown unchanged, for the caller's {@code finally} to end
-     * the session's tree on the way out. An interrupt is preserved so upstream
+     * an error is rethrown unchanged; the session's tree has already been ended
+     * by the time it arrives here. An interrupt is preserved so upstream
      * callers can react. An I/O failure or interrupt is logged either as a
      * benign post-kill notice or as a real error, per {@code killed}.
      *

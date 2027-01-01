@@ -107,16 +107,17 @@ public final class CiPromptScript {
         }
         Path output = Files.createTempFile(temporaryDirectory, "ci-prompt-", ".txt");
         Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
-        OsProcessTree tree = null;
         try {
             ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
             Process process = OsProcessTree.startGrouped(builder);
-            tree = new OsProcessTree(process);
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                throw new IOException("Prompt builder timed out: " + script.getFileName());
+            // Ended before the files are deleted below, so nothing it started can recreate one.
+            try (OsProcessTree tree = new OsProcessTree(process)) {
+                if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IOException("Prompt builder timed out: " + script.getFileName());
+                }
             }
             if (process.exitValue() != 0) {
                 throw new IOException("Prompt builder " + script.getFileName() + " exited with "
@@ -128,8 +129,6 @@ public final class CiPromptScript {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while running " + script.getFileName(), e);
         } finally {
-            // Ends the builder and whatever it started, so none can recreate a file deleted below.
-            if (tree != null) tree.end("prompt builder " + script.getFileName() + " finished or was abandoned");
             Files.deleteIfExists(output);
             Files.deleteIfExists(transcript);
         }

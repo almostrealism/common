@@ -306,6 +306,8 @@ public class JobCompletionEvent {
      * @param description the job description
      * @param body        the raw JSON body of the status post
      * @return the reconstructed event
+     * @throws DateTimeParseException if the body carries a {@code startedAt} or
+     *         {@code finishedAt} that is not an ISO-8601 instant
      */
     public static JobCompletionEvent fromStatusBody(String jobId, Status status,
                                                     String description, String body) {
@@ -366,16 +368,16 @@ public class JobCompletionEvent {
      * Parses an ISO-8601 instant from a status post, as {@link #toJson()}
      * writes {@link #startedAt} and {@link #finishedAt}.
      *
+     * A time that is present but unreadable is a defect of the job that
+     * posted it, and is not passed over as an unknown time.
+     *
      * @param text the instant's text, or {@code null}
-     * @return the instant, or {@code null} when absent or unreadable
+     * @return the instant, or {@code null} when absent
+     * @throws DateTimeParseException if {@code text} is not an ISO-8601 instant
      */
     private static Instant parseInstant(String text) {
         if (text == null || text.isEmpty()) return null;
-        try {
-            return Instant.parse(text);
-        } catch (DateTimeParseException e) {
-            return null;
-        }
+        return Instant.parse(text);
     }
 
     /**
