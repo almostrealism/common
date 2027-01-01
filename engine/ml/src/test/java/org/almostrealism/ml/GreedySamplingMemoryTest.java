@@ -83,6 +83,48 @@ public class GreedySamplingMemoryTest extends TestSuiteBase implements Allocatio
 	}
 
 	/**
+	 * A generator writes every greedily selected token into the same collection of its own, and
+	 * instruction set reuse gives each selection the kernel already compiled, so after the first
+	 * selection no further one allocates anything, not even briefly: the peak of the allocated
+	 * memory stays where the selections found it.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void greedySelectionAllocatesNothingPerToken() {
+		CausalLanguageModel model = new CausalLanguageModel(7, 1, 4, 1, 0, 4, ROPE_BASE, new Random(3));
+		PackedCollection position = new PackedCollection(1);
+		PackedCollection embedBuffer = new PackedCollection(model.getInputShape());
+		PackedCollection logits = pack(0.5, 1.5, -1.0, 3.0, 0.0, -2.0, 1.0);
+
+		CompiledModel inference = null;
+		AutoregressiveModel<Integer> generator = null;
+
+		try {
+			inference = model.compile(false);
+			generator = AutoregressiveModel.of(inference, position, t -> embedBuffer, new Random(1));
+			generator.setTemperature(0.0);
+
+			Assert.assertEquals(3, (int) generator.sample(logits));
+			resetPeakAllocatedMemory();
+			long before = allocatedMemory();
+
+			for (int i = 0; i < STEPS; i++) {
+				Assert.assertEquals(3, (int) generator.sample(logits));
+			}
+
+			long allocated = peakAllocatedMemory() - before;
+			log("allocated=" + allocated + " steps=" + STEPS);
+			Assert.assertEquals("Greedy selection allocated memory across " + STEPS + " steps", 0, allocated);
+		} finally {
+			if (generator != null) generator.destroy();
+			if (inference != null) inference.destroy();
+			position.destroy();
+			embedBuffer.destroy();
+			logits.destroy();
+			model.getWeights().destroy();
+		}
+	}
+
+	/**
 	 * A generator keeps no selection of its own, so every selection considers exactly the number of
 	 * entries it is given, whatever an earlier one considered. A selection over no entries runs no
 	 * operation and gives -1.

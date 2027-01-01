@@ -598,7 +598,10 @@ public abstract class PdslNode implements Tree<PdslNode> {
 		/** Returns whether this parameter takes the weights a model is built from. */
 		public boolean isCheckpoint() { return typeToken.is(PdslToken.ContextualWord.CHECKPOINT); }
 
-		/** Returns the name of the type, {@code shape} for a bare shape, for display only. */
+		/**
+		 * Returns the name of the type as declared, {@code shape} for a bare shape. Unlike
+		 * {@link #getType()} it tells apart parameters of two different named configurations.
+		 */
 		public String getTypeName() {
 			return getType() == PdslToken.Type.LBRACKET ? "shape" : typeToken.getValue();
 		}

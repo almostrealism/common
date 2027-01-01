@@ -288,9 +288,14 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
 		int vocabSize = tokenIds.getShape().getTotalSize();
 		Runnable ids = Process.optimized(a("Token Ids", cp(tokenIds), integers(0, vocabSize))).get();
-		Runnable labels = Process.optimized(labels()).get();
 		try {
 			ids.run();
+		} finally {
+			Destroyable.destroy(ids);
+		}
+
+		Runnable labels = Process.optimized(labels()).get();
+		try {
 			return Try.initialize(new InstructionCache(), cache -> {
 				for (InstructionExample example : examples) {
 					try {
@@ -301,7 +306,6 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 				}
 			});
 		} finally {
-			Destroyable.destroy(ids);
 			Destroyable.destroy(labels);
 		}
 	}
