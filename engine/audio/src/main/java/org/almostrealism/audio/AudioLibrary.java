@@ -1104,7 +1104,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param details    the details to find matches for
 	 * @param candidates how many nearest items to score
 	 * @param excluded   identifiers of items to leave out
-	 * @return a map from item identifiers to similarity scores
+	 * @return a map from item identifiers to similarity scores, empty only if no item that
+	 *         is not excluded can be compared with the details
 	 */
 	public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates, Set<String> excluded) {
 		return new SimilaritySearch(this).nearest(details, candidates, excluded);

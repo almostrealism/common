@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -172,32 +173,48 @@ public class SimilaritySearch implements ConsoleFeatures {
 	 * the scores are computed afresh rather than read from the stored similarity
 	 * map, which may hold scores computed under an earlier definition.</p>
 	 *
-	 * <p>A failure to score is thrown to the caller, so an empty result always means
-	 * there was nothing to compare, never that the comparison failed.</p>
+	 * <p>The nearest items the index finds may include some that cannot be compared with
+	 * the details, such as those not analysed for the current model yet. When none of them
+	 * can be, the next nearest are considered, twice as many each time, until one can be
+	 * compared or every item has been considered. An empty result therefore always means
+	 * that no item that is not excluded can be compared, so a caller that excludes the
+	 * items it has already been given and asks again can stop at the first empty one. A
+	 * failure to score is thrown to the caller, never answered with an empty result.</p>
 	 *
 	 * <p>Excluded items are never scored, so they cost nothing to leave out;
 	 * {@code candidates} counts the items that remain.</p>
 	 *
 	 * @param details    the details to find matches for
-	 * @param candidates how many nearest items to score
+	 * @param candidates how many nearest items to score, unless none of them can be compared
 	 * @param excluded   identifiers of items to leave out
 	 * @return a map from item identifiers to similarity scores, covering the
-	 *         scored items and no excluded item; an item that cannot be compared,
-	 *         such as one not analysed for the current model yet, is left out
+	 *         scored items that can be compared and no excluded item; empty only
+	 *         if no remaining item can be compared
 	 * @throws RuntimeException if the items could not be read or scored
 	 */
 	public Map<String, Double> nearest(WaveDetails details, int candidates, Set<String> excluded) {
 		if (details == null) return Collections.emptyMap();
 
-		List<String> targets = nearestIdentifiers(details, candidates, excluded);
-		if (targets == null) {
-			targets = library.getAllIdentifiers().stream()
-					.filter(id -> !excluded.contains(id))
-					.toList();
-		}
+		Set<String> considered = new HashSet<>(excluded);
+		int count = candidates;
 
-		// Scored afresh, so a score stored under an earlier definition is not mixed in
-		return score(details, targets);
+		while (true) {
+			List<String> targets = nearestIdentifiers(details, count, considered);
+			if (targets == null) {
+				targets = library.getAllIdentifiers().stream()
+						.filter(id -> !considered.contains(id))
+						.toList();
+			}
+
+			if (targets.isEmpty()) return Collections.emptyMap();
+
+			// Scored afresh, so a score stored under an earlier definition is not mixed in
+			Map<String, Double> scores = score(details, targets);
+			if (!scores.isEmpty()) return scores;
+
+			considered.addAll(targets);
+			count *= 2;
+		}
 	}
 
 	/**

@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -251,23 +252,13 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void clipRootReleasesTheSnapshotsReadForItsTree() throws IOException {
-		Path samples = Files.createDirectories(tempDir.resolve("stored"));
-		WaveDetailsFactory describer = new WaveDetailsFactory(SAMPLE_RATE);
-		describer.setFeatureProvider(new SpectralFeatureProvider());
-
 		Map<String, WaveDetails> stored = new LinkedHashMap<>();
-		List<File> files = new ArrayList<>();
-		for (double frequency : new double[] { 220.0, 880.0, 3520.0 }) {
-			File file = write(samples.resolve("Tone" + (int) frequency + ".wav"), tone(frequency));
-			files.add(file);
-			stored.put(FileWaveDataProvider.computeIdentifier(file),
-					described(describer.forClip(clip(tone(frequency)))));
-		}
+		List<File> files = storedTones(stored);
 
 		SnapshotStore store = new SnapshotStore(stored);
 		boolean[] failSecondRanking = { false };
 		int[] rankings = { 0 };
-		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE, store) {
+		library = new AudioLibrary(new FileWaveDataProviderNode(files.get(0).getParentFile()), SAMPLE_RATE, store) {
 			@Override
 			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
 															  Set<String> excluded) {
@@ -302,6 +293,80 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		Assert.assertEquals("the failed root ranked twice", 2, rankings[0]);
 		Assert.assertFalse("the failed root read snapshots", store.snapshots.isEmpty());
 		assertAllReleased(store, stored);
+	}
+
+	/**
+	 * A node destroyed while its children are being computed, as Explore's columns do when a
+	 * new root replaces one whose next column is still filling, keeps the details that
+	 * computation reads until it ends, and everything is then released, the children just
+	 * computed included. A destroyed node computes no children.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 120000)
+	public void nodeDestroyedWhileItsChildrenAreComputedIsReleasedAfterwards() throws IOException {
+		Map<String, WaveDetails> stored = new LinkedHashMap<>();
+		List<File> files = storedTones(stored);
+		SnapshotStore store = new SnapshotStore(stored);
+		WaveDetailsNode[] replaced = new WaveDetailsNode[1];
+		List<Boolean> keptWhileRead = new ArrayList<>();
+
+		library = new AudioLibrary(new FileWaveDataProviderNode(files.get(0).getParentFile()), SAMPLE_RATE, store) {
+			@Override
+			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
+															  Set<String> excluded) {
+				if (replaced[0] != null) {
+					// From another thread, as the JavaFX thread does, and without waiting for this one
+					CompletableFuture.runAsync(replaced[0]::destroy).join();
+					keptWhileRead.add(!details.getFeatures(MODEL).getFeatureData().isDestroyed());
+				}
+
+				return super.getNearestSimilarities(details, candidates, excluded);
+			}
+		};
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		files.forEach(library::indexFile);
+
+		// One child per node, so that the child has sounds left to list itself
+		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
+		WaveDetailsNode root = WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 1);
+		WaveDetailsNode child = root.getChildren().iterator().next();
+		int read = store.snapshots.size();
+
+		replaced[0] = root;
+		child.prepareChildren();
+		Assert.assertEquals("the details being read outlive the destroy", List.of(true), keptWhileRead);
+		Assert.assertTrue("the child's column was computed", store.snapshots.size() > read);
+		assertAllReleased(store, stored);
+
+		read = store.snapshots.size();
+		child.prepareChildren();
+		Assert.assertTrue("a destroyed node lists nothing", child.getChildren().isEmpty());
+		Assert.assertEquals("a destroyed node reads nothing", read, store.snapshots.size());
+	}
+
+	/**
+	 * Writes three tones to a folder of their own and describes each, for a store to hold.
+	 *
+	 * @param stored receives the description of each tone, by identifier
+	 * @return the tones' files
+	 * @throws IOException if the files cannot be written
+	 */
+	private List<File> storedTones(Map<String, WaveDetails> stored) throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("stored"));
+		WaveDetailsFactory describer = new WaveDetailsFactory(SAMPLE_RATE);
+		describer.setFeatureProvider(new SpectralFeatureProvider());
+
+		List<File> files = new ArrayList<>();
+		for (double frequency : new double[] { 220.0, 880.0, 3520.0 }) {
+			File file = write(samples.resolve("Tone" + (int) frequency + ".wav"), tone(frequency));
+			files.add(file);
+			stored.put(FileWaveDataProvider.computeIdentifier(file),
+					described(describer.forClip(clip(tone(frequency)))));
+		}
+
+		return files;
 	}
 
 	/**

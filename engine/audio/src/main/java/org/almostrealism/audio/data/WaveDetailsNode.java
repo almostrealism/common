@@ -84,7 +84,9 @@ import java.util.function.Predicate;
  * which releases a store-backed library's snapshot and keeps an in-memory library's
  * shared record, and those {@link #forClip} describes are released whole. Details a
  * caller passes to a constructor remain the caller's. A node also owns its children,
- * so destroying a root releases everything read for the tree below it.
+ * so destroying a root releases everything read for the tree below it. A node may be
+ * destroyed by one thread while another is computing its children: what it holds is then
+ * released as soon as that computation no longer reads it.
  * <p>
  * Example usage:
  * <pre>
@@ -195,6 +197,15 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * if neither is known. A copy of the sound with this content is not listed as similar to it.
 	 */
 	private String contentIdentifier;
+
+	/**
+	 * How many threads are computing this node's children now ({@link #refreshChildren()}),
+	 * and so may be reading its details. Guarded by this node's monitor.
+	 */
+	private int refreshing;
+
+	/** Whether {@link #destroy()} has been called. Guarded by this node's monitor. */
+	private boolean destroyed;
 
 	/**
 	 * Returns how many of the nearest items by mean-pooled embedding a node
@@ -385,13 +396,20 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	/**
 	 * Destroys this node's children, and gives back its details when this node obtained
 	 * them itself ({@link #detailsRelease}); details a caller passed in are left to the
-	 * caller. Destroying a node twice releases nothing further. A destroyed node must not
-	 * be used again.
+	 * caller. Destroying a node twice releases nothing further. A destroyed node computes
+	 * no children.
+	 * <p>
+	 * This never waits for children being computed on another thread. Their computation
+	 * reads the details, so nothing is released until it ends, and the thread that was
+	 * computing them then releases everything, the children just computed included.
 	 */
 	@Override
 	public void destroy() {
 		Consumer<WaveDetails> release;
 		synchronized (this) {
+			destroyed = true;
+			if (refreshing > 0) return;
+
 			release = detailsRelease;
 			detailsRelease = null;
 		}
@@ -478,8 +496,31 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * details of the items that become children pass to those children, which release
 	 * them when destroyed; the details of every other item read are released here, on
 	 * every path, including when the refresh fails.
+	 * <p>
+	 * A node already destroyed computes nothing, and one {@link #destroy() destroyed} by
+	 * another thread during the refresh is released here once the refresh ends.
 	 */
 	protected void refreshChildren() {
+		synchronized (this) {
+			if (destroyed) return;
+			refreshing++;
+		}
+
+		try {
+			computeChildren();
+		} finally {
+			boolean release;
+			synchronized (this) {
+				refreshing--;
+				release = destroyed;
+			}
+
+			if (release) destroy();
+		}
+	}
+
+	/** Computes the children as {@link #refreshChildren()} describes, and replaces the previous ones. */
+	private void computeChildren() {
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = new HashMap<>();
 		Set<String> considered = new HashSet<>(excluded);
