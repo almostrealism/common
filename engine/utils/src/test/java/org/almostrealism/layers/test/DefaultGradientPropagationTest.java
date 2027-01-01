@@ -20,6 +20,7 @@ import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.DefaultGradientPropagation;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.util.TestSuiteBase;
@@ -264,6 +265,53 @@ public class DefaultGradientPropagationTest extends TestSuiteBase {
 		Assert.assertFalse("excluding again must keep the earlier exclusion",
 				update.excluding(List.of(other)).isAppliedTo(root));
 		Assert.assertFalse(update.excluding(List.of(other)).isAppliedTo(other));
+	}
+
+	/**
+	 * {@link DefaultGradientPropagation#enableDiagnosticGrad} adds two assignments to the backward
+	 * pass, the full input Jacobian and the copy of the upstream gradient, and changes nothing the
+	 * pass delivers: on {@code y = x * w + b} the input gradient is {@code g * w} and the weights move
+	 * by the same step whether or not it is set.
+	 */
+	@Test(timeout = 60000)
+	public void diagnosticGradientLeavesTheResultUnchanged() {
+		boolean original = DefaultGradientPropagation.enableDiagnosticGrad;
+		int[] operations = new int[2];
+
+		try {
+			for (boolean diagnostic : new boolean[] { false, true }) {
+				DefaultGradientPropagation.enableDiagnosticGrad = diagnostic;
+
+				PackedCollection w = pack(0.5, -2.0, 1.0, 3.0);
+				PackedCollection b = pack(0.1, 0.2, -0.3, 0.4);
+				double[] weight = w.doubleStream().toArray();
+				double[] bias = b.doubleStream().toArray();
+				double[] x = input().doubleStream().toArray();
+				double[] g = upstream().doubleStream().toArray();
+				Producer<PackedCollection> wp = p(w);
+				Producer<PackedCollection> bp = p(b);
+				PackedCollection received = new PackedCollection(shape(SIZE));
+
+				DefaultGradientPropagation propagation = DefaultGradientPropagation.create("diagnostic",
+						in -> c(in).multiply(wp).add(bp), ParameterUpdate.scaled(LEARNING_RATE), wp, bp);
+				OperationList pass = (OperationList) propagation.propagate(p(upstream()), p(input()),
+						in -> a("receive", traverseEach(p(received)), traverseEach(in)));
+				operations[diagnostic ? 1 : 0] = pass.size();
+				pass.get().run();
+
+				for (int i = 0; i < SIZE; i++) {
+					Assert.assertEquals(g[i] * weight[i], received.toDouble(i), 1e-6);
+					Assert.assertEquals(weight[i] - LEARNING_RATE * g[i] * x[i], w.toDouble(i), 1e-6);
+					Assert.assertEquals(bias[i] - LEARNING_RATE * g[i], b.toDouble(i), 1e-6);
+				}
+
+				propagation.destroy();
+			}
+		} finally {
+			DefaultGradientPropagation.enableDiagnosticGrad = original;
+		}
+
+		Assert.assertEquals("diagnostic assignments", operations[0] + 2, operations[1]);
 	}
 
 	/**

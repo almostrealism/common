@@ -18,6 +18,7 @@ package io.almostrealism.scope.test;
 
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.Statement;
+import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelIndex;
@@ -96,6 +97,32 @@ public class ScopeReplacementOrderTest extends TestSuiteBase {
 		Assert.assertEquals(3, result.size());
 		Assert.assertEquals(Long.class, declaredType(result, row));
 		Assert.assertEquals(Integer.class, declaredType(result, independent));
+	}
+
+	/**
+	 * An expression of a local variable is not declared ahead of the statements when one of them
+	 * assigns the variable before another computes the expression, whether that is a new value or
+	 * the declaration of the variable, but is when the variable is only assigned afterward.
+	 */
+	@Test(timeout = 60000)
+	public void replacementDoesNotPrecedeAssignmentItReads() {
+		Expression<Double> total = new StaticReference<>(Double.class, "total");
+		Expression<?> shared = Exp.of(total);
+
+		for (boolean declaration : new boolean[] { false, true }) {
+			List<Statement<?>> statements = new ArrayList<>();
+			statements.add(new ExpressionAssignment(declaration, total, new StaticReference<>(Double.class, "x")));
+			statements.add(new ExpressionAssignment(new StaticReference<>(Double.class, "first"), shared.multiply(2.0)));
+			statements.add(new ExpressionAssignment(new StaticReference<>(Double.class, "second"), shared.multiply(3.0)));
+			Assert.assertEquals(statements, new ReplacementScope().replace(statements, List.of(shared)));
+
+			if (!declaration) {
+				statements.add(statements.remove(0));
+				List<Statement<?>> result = new ReplacementScope().replace(statements, List.of(shared));
+				Assert.assertEquals(4, result.size());
+				Assert.assertTrue(result.get(0).isDeclarationOf(shared));
+			}
+		}
 	}
 
 	/**

@@ -25,7 +25,8 @@ import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
+import org.almostrealism.hardware.MemoryDataFeatures;
+import org.almostrealism.hardware.computations.Assignment;
 
 import java.util.Objects;
 
@@ -35,7 +36,7 @@ import java.util.Objects;
  *
  * <p>This class extends {@link Provider} to handle {@link PackedCollection} values with
  * optimized memory operations. Unlike general providers, {@link CollectionProvider} uses
- * {@link MemoryDataCopy} for efficient hardware-accelerated copying of collection data
+ * an {@link Assignment} for efficient hardware-accelerated copying of collection data
  * to destination buffers.</p>
  *
  * <h2>Purpose and Usage</h2>
@@ -50,8 +51,9 @@ import java.util.Objects;
  * </ul>
  *
  * <h2>Memory Efficiency</h2>
- * <p>The {@link #into(Object)} method creates a {@link MemoryDataCopy} operation that
- * performs direct memory transfer between the source collection and destination buffer.
+ * <p>The {@link #into(Object)} method creates an {@link Assignment} between the source
+ * collection and the destination buffer, which the compute context that manages the destination
+ * performs as a direct memory transfer.
  * This avoids unnecessary intermediate copies and enables hardware-accelerated data movement.</p>
  *
  * <h2>Usage Examples</h2>
@@ -77,7 +79,7 @@ import java.util.Objects;
  * <p><strong>Efficient copying into existing buffer:</strong></p>
  * <pre>{@code
  * PackedCollection source = new PackedCollection(shape(100));
- * source.fill(pos -> pos[0]);
+ * integers(0, 100).into(source.each()).evaluate();
  *
  * CollectionProvider<PackedCollection> provider = new CollectionProvider<>(source);
  * PackedCollection destination = new PackedCollection(shape(100));
@@ -97,7 +99,7 @@ import java.util.Objects;
  * <h2>Performance Characteristics</h2>
  * <ul>
  *   <li><strong>Memory:</strong> Stores one copy of the source collection</li>
- *   <li><strong>Copy Operation:</strong> O(n) using {@link MemoryDataCopy} (hardware-accelerated)</li>
+ *   <li><strong>Copy Operation:</strong> O(n) using an {@link Assignment} (hardware-accelerated)</li>
  *   <li><strong>Destination Creation:</strong> O(1) allocation (data copied on evaluation)</li>
  *   <li><strong>Thread Safety:</strong> Safe for concurrent reads if source collection is immutable</li>
  * </ul>
@@ -106,12 +108,12 @@ import java.util.Objects;
  *
  * @see Provider
  * @see CollectionProviderProducer
- * @see MemoryDataCopy
+ * @see Assignment
  * @see PackedCollection
  *
  * @author Michael Murray
  */
-public class CollectionProvider<T extends PackedCollection> extends Provider<T> implements CollectionFeatures {
+public class CollectionProvider<T extends PackedCollection> extends Provider<T> implements CollectionFeatures, MemoryDataFeatures {
 	/**
 	 * Constructs a provider that supplies the specified {@link PackedCollection}.
 	 *
@@ -147,9 +149,10 @@ public class CollectionProvider<T extends PackedCollection> extends Provider<T> 
 	 * Creates an {@link Evaluable} that efficiently copies the provided collection into
 	 * the specified destination buffer.
 	 *
-	 * <p>This method uses {@link MemoryDataCopy} to perform hardware-accelerated memory
-	 * transfer from the source collection to the destination. The copy operation is
-	 * created once and can be evaluated multiple times efficiently.</p>
+	 * <p>This method uses an {@link Assignment} between flat views of the backing memory of the
+	 * source collection and the destination ({@link PackedCollection#delegate(MemoryData, int, int)})
+	 * to perform hardware-accelerated memory transfer. The copy operation is created once and can
+	 * be evaluated multiple times efficiently.</p>
 	 *
 	 * <p>The destination must be a {@link MemoryData} object (such as {@link PackedCollection})
 	 * with sufficient capacity to hold the source collection's data. Because the copy moves
@@ -236,8 +239,9 @@ public class CollectionProvider<T extends PackedCollection> extends Provider<T> 
 		}
 
 		// the copy moves backing memory, so it transfers one element per input position
-		Runnable copy = new MemoryDataCopy("CollectionProvider Evaluate Into",
-				this::get, () -> (MemoryData) destination, shape.getTotalInputSize()).get();
+		int length = shape.getTotalInputSize();
+		Runnable copy = copy("CollectionProvider Evaluate Into", p(value.delegate(0, length)),
+				p(PackedCollection.delegate((MemoryData) destination, 0, length)), length).get();
 		return args -> {
 			copy.run();
 			return (T) destination;

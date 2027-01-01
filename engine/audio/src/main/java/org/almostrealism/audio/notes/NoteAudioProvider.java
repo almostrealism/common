@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -171,7 +172,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 							 Double bpm, int sampleRate, KeyboardTuning tuning) {
 		this.provider = provider;
 		this.tuning = tuning;
-		setRoot(root);
+		this.root = root;
 		setBpm(bpm);
 		this.sampleRate = sampleRate;
 		this.notes = new HashMap<>();
@@ -192,11 +193,19 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	public KeyPosition<?> getRoot() { return root; }
 
 	/**
-	 * Sets the key position of the audio at its natural pitch.
+	 * Sets the key position of the audio at its natural pitch. Every note is resampled
+	 * relative to it, so when it changes the audio cached for the old one is
+	 * {@linkplain #releaseCachedAudio() released}, as it is for a changed
+	 * {@linkplain #setTuning(KeyboardTuning) tuning}.
 	 *
 	 * @param root the root key position
 	 */
-	public void setRoot(KeyPosition<?> root) { this.root = root; }
+	public synchronized void setRoot(KeyPosition<?> root) {
+		if (!Objects.equals(this.root, root)) {
+			this.root = root;
+			releaseCachedAudio();
+		}
+	}
 
 	/** Returns the source tempo in BPM, or null if not configured. */
 	public Double getBpm() { return bpm; }

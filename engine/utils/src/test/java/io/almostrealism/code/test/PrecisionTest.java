@@ -28,9 +28,16 @@ public class PrecisionTest extends TestSuiteBase {
 
 	/**
 	 * Parses a literal the way a target compiler would, tolerating the single
-	 * precision suffix.
+	 * precision suffix and evaluating the parenthesised division a non-finite
+	 * value is rendered as.
 	 */
 	private double parse(String literal) {
+		if (literal.startsWith("(") && literal.endsWith(")")) {
+			String[] operands = literal.substring(1, literal.length() - 1).split(" / ");
+			Assert.assertEquals(literal, 2, operands.length);
+			return parse(operands[0]) / parse(operands[1]);
+		}
+
 		return Double.parseDouble(literal.endsWith("f")
 				? literal.substring(0, literal.length() - 1) : literal);
 	}
@@ -63,13 +70,12 @@ public class PrecisionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An infinite value is replaced with the furthest finite value of the SAME SIGN. The
-	 * negative case is the one worth pinning down: {@link Float#MIN_VALUE} and
-	 * {@link Double#MIN_VALUE} are the smallest positive values, so using them here turned
-	 * negative infinity into a tiny positive number.
+	 * An infinite value stays infinite and keeps its sign, rather than being replaced with
+	 * the furthest finite value: a folded constant must read on the device as the value the
+	 * device's own arithmetic would have produced.
 	 */
 	@Test(timeout = 30000)
-	public void infiniteValuesSaturateWithTheirSign() {
+	public void infiniteValuesStayInfiniteWithTheirSign() {
 		for (Precision p : Precision.values()) {
 			double positive = parse(p.stringForDouble(Double.POSITIVE_INFINITY));
 			double negative = parse(p.stringForDouble(Double.NEGATIVE_INFINITY));
@@ -77,9 +83,21 @@ public class PrecisionTest extends TestSuiteBase {
 			Assert.assertTrue(p.name(), positive > 0);
 			Assert.assertTrue(p.name(), negative < 0);
 			Assert.assertEquals(p.name(), positive, -negative, 0.0);
-			Assert.assertFalse(p.name(), Double.isInfinite(positive));
-			Assert.assertFalse(p.name(), Double.isInfinite(negative));
+			Assert.assertTrue(p.name(), Double.isInfinite(positive));
+			Assert.assertTrue(p.name(), Double.isInfinite(negative));
 		}
+	}
+
+	/**
+	 * A non-finite literal below {@link Precision#FP64} carries the single precision suffix on
+	 * both operands of its division, as every other literal at that precision does.
+	 */
+	@Test(timeout = 30000)
+	public void nonFiniteLiteralsAreTyped() {
+		Assert.assertEquals("(1.0f / 0.0f)", Precision.FP32.stringForDouble(Double.POSITIVE_INFINITY));
+		Assert.assertEquals("(-1.0f / 0.0f)", Precision.FP16.stringForDouble(Double.NEGATIVE_INFINITY));
+		Assert.assertEquals("(0.0 / 0.0)", Precision.FP64.stringForDouble(Double.NaN));
+		Assert.assertEquals("(0.0 / 0.0)", Precision.FP32.rawStringForDouble(Double.NaN));
 	}
 
 	/**
@@ -95,12 +113,13 @@ public class PrecisionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * NaN has no literal form in the target languages, so it is emitted as zero.
+	 * NaN has no literal form shared by the target languages, so it is emitted as the
+	 * division that yields it, and stays NaN rather than becoming zero.
 	 */
 	@Test(timeout = 30000)
-	public void notANumberBecomesZero() {
+	public void notANumberStaysNotANumber() {
 		for (Precision p : Precision.values()) {
-			Assert.assertEquals(p.name(), 0.0, parse(p.stringForDouble(Double.NaN)), 0.0);
+			Assert.assertTrue(p.name(), Double.isNaN(parse(p.stringForDouble(Double.NaN))));
 		}
 	}
 }

@@ -10,6 +10,7 @@ This module provides audio persistence, discovery, and composition tools.
 | `AudioLayerGroupLibrary` | Persist `AudioLayerGroup`s as first-class library entries, content-addressed by MD5 |
 | `AudioLayerPitch` | Single, authoritative accessor for the captured pitch of an `AudioLayer` |
 | `LibraryDestination` | Manages batched protobuf file paths (PREFIX_0.bin, PREFIX_1.bin, etc.) |
+| `PatternLayers` | Builds and follows `AudioLayer`s that carry a note pattern, the audio rendered from it and the variations made from it |
 | `PatternElementPersistence` | Lossless codec between `PatternLayer` / `PatternElement` / `PatternNote` and the `PatternLayerData` / `PatternData` / `PatternElementData` / `PatternNoteData` protobuf messages |
 | `PrototypeDiscovery` | Console app and reusable API for finding representative samples using graph algorithms |
 
@@ -240,7 +241,63 @@ that still carry it, and returns a `WaveDetails` whose `getData()` is
 metadata can additionally call `releaseData()` to drop the raw audio and
 free that memory.
 
+## Patterns and Their Renderings as Audio Layers
+
+An `AudioLayer` can carry a note pattern: its `content` may be a `PatternData` (the same
+form `PatternElementPersistence` writes), beside inline audio, audio referenced by content
+identifier (`audio_ref`) or MIDI. How a layer was made is recorded with the existing
+provenance fields rather than a separate structure:
+
+- A **pattern layer** has a `GENERATE` transform whose `parameters` are the values the
+  pattern was produced from (for example a genome). If it was made as a variation of another
+  pattern, `derived_from` names that pattern layer; a pattern made from parameters alone
+  names none. A pattern layer whose elements are not known keeps its transform and has no
+  content.
+- A **rendering layer** references the rendered audio by its content identifier
+  (`audio_ref`, the MD5 of the file's bytes as `FileWaveDataProvider.computeIdentifier`
+  computes it) and has a `RENDER` transform: `derived_from`
+  names the pattern layer, `render` (`RenderSettings`) records the arrangement channels,
+  channel name, tempo, measures and the length of the audio, and `elapsed_millis` the time
+  the render took.
+
+`PatternLayers` builds both kinds of layer and indexes a group so the derivation can be
+followed:
+
+```java
+Audio.AudioLayerGroup group = Audio.AudioLayerGroup.newBuilder()
+        .addLayers(PatternLayers.pattern("p0", elements, genome, null))
+        .addLayers(PatternLayers.rendering("a0", "p0", renderedAudioRef, settings, 1234L))
+        .addLayers(PatternLayers.pattern("p1", variedElements, variedGenome, "p0"))
+        .build();
+
+PatternLayers layers = new PatternLayers(group);
+layers.roots();            // [p0]
+layers.variations("p0");   // [p1]
+layers.rendering("p0");    // a0
+PatternLayers.elements(layers.roots().get(0));
+```
+
+A group is meant to move between machines, so it never records where a file is: no field
+of an `AudioLayer` holds a file path, a directory, a host or user name. Audio is always
+referenced by `audio_ref`, whether or not it is a library entry, and a reader resolves it by
+searching wherever it keeps audio for the file with that identifier.
+`LibraryFiles` resolves identifiers in any folder of audio files that way (`fileFor`, from
+its content index once `indexFiles` has run and by searching the folder otherwise); every
+`AudioLibrary` keeps its files in one, and a folder of rendered audio can be given its own,
+so it is searched exactly as a library is. `PatternLayers.rendering` takes the identifier
+(`FileWaveDataProvider.computeIdentifier` of the rendered file); the file's location is
+not recorded.
+
+The index keeps `layer_id` unique, through `AudioLayerGroupPersistence.indexByLayerId`: when a
+corrupt group repeats an id, only the first layer with it is indexed, and a layer naming its
+own id in `derived_from` is ignored. The variations below the roots are therefore a tree,
+and a recursive walk down `variations` always ends.
+
 ## Pattern Layers
+
+A `PatternData` holds a pattern's elements and, in `measures`, the length the pattern was
+written for. The elements alone do not give that length, since a pattern may end in rests.
+`measures` is 0 when the length is not known, as in data written before the field existed.
 
 `PatternElementPersistence.toLayerData(PatternLayer)` encodes a `PatternLayer` and every
 layer chained beneath it as a `PatternLayerData` message: the layer's elements (a

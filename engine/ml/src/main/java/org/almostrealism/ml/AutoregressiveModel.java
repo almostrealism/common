@@ -36,7 +36,6 @@ import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.ToIntFunction;
 
 /**
  * Manages autoregressive token generation for language models, parameterized
@@ -103,7 +102,7 @@ import java.util.function.ToIntFunction;
  * }</pre>
  *
  * <h2>Lifecycle</h2>
- * <p>{@link #destroy()} releases the compiled position operations this class creates. The
+ * <p>{@link #destroy()} releases the position and selection operations this class compiles. The
  * position, temperature and generation steps passed to the constructor are not released,
  * because they may be shared with other parts of the computation graph. A generator that
  * allocates resources of its own, such as its input buffers or a compiled model, is a subclass
@@ -165,8 +164,8 @@ public class AutoregressiveModel<T> implements Destroyable {
 	/**
 	 * The nucleus (top-p) sampling threshold, in {@code (0, 1]}; {@code 1.0} (the default) disables
 	 * filtering and samples from the full tempered distribution. Unlike {@link #temperature}, this
-	 * value never enters a computation graph: it is read only on the host inside
-	 * {@link #sampleToken(PackedCollection, int, double, double, Random)}, so it is a plain field
+	 * value never enters a computation graph: it is read only on the host by the
+	 * {@link #draw(PackedCollection, double, Random) draw} of a token, so it is a plain field
 	 * rather than a device-resident collection.
 	 */
 	private double topP = 1.0;
@@ -179,6 +178,28 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/** The model output produced by the most recent forward pass; used to sample the next token. */
 	private PackedCollection cachedOutput;
+
+	/**
+	 * Finds the position of the largest logit; compiled by the first greedy
+	 * {@link #sampleToken(PackedCollection, int, Random)} and reused for every later one.
+	 */
+	private Evaluable<PackedCollection> indexOfMax;
+
+	/** The single-element collection {@link #indexOfMax} writes the selected token into. */
+	private PackedCollection selected;
+
+	/**
+	 * Computes the probability of every token from the logits and the {@link #temperature}; compiled
+	 * by the first {@link #sampleToken(PackedCollection, int, Random)} that is not greedy and reused
+	 * for every later one.
+	 */
+	private Evaluable<PackedCollection> distribution;
+
+	/** The collection {@link #distribution} writes the probabilities into. */
+	private PackedCollection probabilities;
+
+	/** The number of logits {@link #indexOfMax} and {@link #distribution} are compiled to consider. */
+	private int selectionSize;
 
 	/**
 	 * Creates a new autoregressive model with the specified components.
@@ -264,9 +285,9 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Releases the compiled position operations this class creates; both releases are attempted
-	 * even when the first fails. The position, temperature and generation steps passed to the
-	 * constructor are not released. A subclass that allocates resources of its own overrides
+	 * Releases the compiled position and selection operations this class creates; every
+	 * release is attempted even when one fails. The position, temperature and generation steps
+	 * passed to the constructor are not released. A subclass that allocates resources of its own overrides
 	 * this method to release them, releasing its compiled operations before the memory they
 	 * read and calling this method. The generator cannot be used afterwards; a repeated call is
 	 * harmless.
@@ -275,7 +296,11 @@ public class AutoregressiveModel<T> implements Destroyable {
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
-				() -> Destroyable.destroy(advancePosition)));
+				() -> Destroyable.destroy(advancePosition),
+				() -> Destroyable.destroy(indexOfMax),
+				() -> Destroyable.destroy(selected),
+				() -> Destroyable.destroy(distribution),
+				() -> Destroyable.destroy(probabilities)));
 	}
 
 	/**
@@ -507,103 +532,208 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering.
+	 * Samples a token at this generator's {@link #getTemperature() temperature} and
+	 * {@link #getTopP() top-p} threshold.
 	 *
-	 * <p>When temperature is 0 or random is null, uses greedy argmax.
-	 * Otherwise applies temperature scaling, optional nucleus filtering, and categorical sampling.</p>
+	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
+	 * the largest logit on the device and reads back only its position. Any other selection computes
+	 * the probability of every token on the device, reads the probabilities back and
+	 * {@link #draw(PackedCollection, double, Random) draws} the token. Each operation is compiled by
+	 * the first selection that needs it and, with the collection it writes into, reused for every
+	 * later one until {@link #destroy()}.</p>
+	 *
+	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
+	 * @param vocabSize number of entries to consider, the same for every call on this generator
+	 * @param random    random number generator (null = greedy)
+	 * @return selected token index, or {@code -1} when there are no entries to consider
+	 * @throws IllegalArgumentException if a different number of entries is considered than by the
+	 *                                  first selection, for which the operations are compiled
+	 * @throws IllegalStateException if sampling finds no entry with a positive probability
+	 */
+	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
+		if (vocabSize == 0) return -1;
+
+		if (selectionSize == 0) {
+			selectionSize = vocabSize;
+		} else if (vocabSize != selectionSize) {
+			throw new IllegalArgumentException("Token selection was compiled for " + selectionSize
+					+ " entries, not " + vocabSize);
+		}
+
+		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
+
+		if (isGreedy(getTemperature(), random)) {
+			if (indexOfMax == null) {
+				selected = new PackedCollection(1);
+				indexOfMax = greedySelection(vocabSize);
+			}
+
+			return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
+		}
+
+		if (distribution == null) {
+			probabilities = new PackedCollection(vocabSize);
+			distribution = distribution(vocabSize);
+		}
+
+		return draw(distribution.into(probabilities.each()).evaluate(considered, temperature), getTopP(), random);
+	}
+
+	/**
+	 * Returns whether a token is selected greedily rather than sampled.
+	 *
+	 * @param temperature the sampling temperature
+	 * @param random      the source of randomness, or null
+	 * @return whether the most probable token is selected
+	 */
+	private static boolean isGreedy(double temperature, Random random) {
+		return temperature <= 0.0 || random == null;
+	}
+
+	/**
+	 * Compiles the greedy selection both forms of {@code sampleToken} run: the position of the
+	 * largest of {@code vocabSize} logits, the first of any that tie. The selection is optimized
+	 * before it is compiled, so {@link Process#optimize()} decides its kernels.
+	 *
+	 * @param vocabSize number of entries the operation considers
+	 * @return the compiled operation, taking the logits as its argument
+	 */
+	private static Evaluable<PackedCollection> greedySelection(int vocabSize) {
+		return (Evaluable<PackedCollection>) Process.optimized(Ops.o().indexOfMax(Ops.o().x(vocabSize))).get();
+	}
+
+	/**
+	 * Compiles the distribution both forms of {@code sampleToken} draw from: the softmax of
+	 * {@code vocabSize} logits divided by the temperature. The temperature is an argument, so one
+	 * kernel serves every temperature.
+	 *
+	 * @param vocabSize number of entries the operation considers
+	 * @return the compiled operation, taking the logits and the temperature as its arguments
+	 */
+	static Evaluable<PackedCollection> distribution(int vocabSize) {
+		Ops ops = Ops.o();
+		return (Evaluable<PackedCollection>) Process.optimized(
+				ops.logSoftmax(ops.x(1, vocabSize).divide(ops.y(1))).exp()).get();
+	}
+
+	/**
+	 * Draws a token from a distribution, restricted to its nucleus: the smallest set of most probable
+	 * tokens whose cumulative probability reaches {@code topP}. The draw is scaled to the total
+	 * probability of the nucleus, so the probabilities are used as the device computed them. The
+	 * source of randomness, and with it the choice, is the host's.
+	 *
+	 * @param probabilities the probability of every token
+	 * @param topP          nucleus sampling threshold (1.0 = no filtering)
+	 * @param random        random number generator
+	 * @return the drawn token, which has a positive probability
+	 * @throws IllegalStateException if no token has a positive probability, as when a logit is not a
+	 *                               number
+	 */
+	static int draw(PackedCollection probabilities, double topP, Random random) {
+		double[] probs = probabilities.toArray();
+		double total = 1.0;
+
+		if (topP < 1.0) {
+			Integer[] ranked = new Integer[probs.length];
+			Arrays.setAll(ranked, i -> i);
+			Arrays.sort(ranked, (a, b) -> Double.compare(probs[b], probs[a]));
+
+			int size = 0;
+			total = 0.0;
+			while (size < ranked.length && !(total >= topP)) {
+				total += probs[ranked[size++]];
+			}
+
+			for (int i = size; i < ranked.length; i++) {
+				probs[ranked[i]] = 0.0;
+			}
+		}
+
+		double r = random.nextDouble() * total;
+		double cumulative = 0.0;
+		int last = -1;
+		for (int i = 0; i < probs.length; i++) {
+			if (probs[i] > 0.0) last = i;
+			cumulative += probs[i];
+			if (r < cumulative) return i;
+		}
+
+		if (last < 0) {
+			throw new IllegalStateException("The logits do not define a distribution to sample from");
+		}
+
+		return last;
+	}
+
+	/**
+	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering, for a
+	 * caller that has no generator.
+	 *
+	 * <p>The token is selected by the same device operations as
+	 * {@link #sampleToken(PackedCollection, int, Random)}: greedily when temperature is 0 or random is
+	 * null, and otherwise by a draw from the distribution at the temperature. Each call builds its
+	 * operation anew and releases it before returning, but the shared instruction cache matches it by
+	 * signature to the kernel the first call compiled, and releasing an operation leaves shared
+	 * instructions in place, so a caller choosing one token per step (such as a GRU decode loop)
+	 * compiles the selection only once.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
 	 * @param temperature scaling factor (0 = greedy argmax)
 	 * @param topP        nucleus sampling threshold (1.0 = no filtering)
 	 * @param random      random number generator (null = greedy)
-	 * @return selected token index
+	 * @return selected token index, or {@code -1} when there are no entries to consider
+	 * @throws IllegalStateException if sampling finds no entry with a positive probability, as when
+	 *                               a logit is not a number
 	 */
 	public static int sampleToken(PackedCollection logits, int vocabSize,
 								  double temperature, double topP, Random random) {
-		double[] values = logits.toArray(0, vocabSize);
+		if (vocabSize == 0) return -1;
 
-		if (temperature <= 0.0 || random == null) {
-			return Ops.o().argmax(values);
-		}
+		boolean greedy = isGreedy(temperature, random);
+		Evaluable<PackedCollection> selection = greedy ? greedySelection(vocabSize) : distribution(vocabSize);
 
-		double[] probs = new double[vocabSize];
-		double maxLogit = Double.NEGATIVE_INFINITY;
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] = values[i] / temperature;
-			if (probs[i] > maxLogit) maxLogit = probs[i];
+		try (PackedCollection result = new PackedCollection(greedy ? 1 : vocabSize);
+			 PackedCollection scale = PackedCollection.of(temperature)) {
+			PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
+			if (greedy) return (int) selection.into(result).evaluate(considered).toDouble(0);
+			return draw(selection.into(result.each()).evaluate(considered, scale), topP, random);
+		} finally {
+			Destroyable.destroy(selection);
 		}
-
-		double sum = 0.0;
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] = Math.exp(probs[i] - maxLogit);
-			sum += probs[i];
-		}
-		for (int i = 0; i < vocabSize; i++) {
-			probs[i] /= sum;
-		}
-
-		if (topP < 1.0) {
-			Integer[] indices = new Integer[vocabSize];
-			for (int i = 0; i < vocabSize; i++) indices[i] = i;
-			Arrays.sort(indices, (a, b) -> Double.compare(probs[b], probs[a]));
-
-			double cumProb = 0.0;
-			double topSum = 0.0;
-			int cutoff = vocabSize;
-			for (int i = 0; i < vocabSize; i++) {
-				cumProb += probs[indices[i]];
-				topSum += probs[indices[i]];
-				if (cumProb >= topP) {
-					cutoff = i + 1;
-					break;
-				}
-			}
-			for (int i = cutoff; i < vocabSize; i++) {
-				probs[indices[i]] = 0.0;
-			}
-			for (int i = 0; i < vocabSize; i++) {
-				probs[i] /= topSum;
-			}
-		}
-
-		double r = random.nextDouble();
-		double cumulative = 0.0;
-		for (int i = 0; i < vocabSize; i++) {
-			cumulative += probs[i];
-			if (r < cumulative) return i;
-		}
-		return vocabSize - 1;
 	}
 
 	/**
-	 * Builds the per-step input loader for a model whose tokens carry a fixed number of
-	 * attribute values. The embedding is compiled once, with the values as a kernel
-	 * argument, and reused for every token: an embedding built from a token's values as
+	 * Builds an operation that a generation step runs on a fixed number of values known only at
+	 * that step: the attribute values of a token to embed into a model input, or the bounds of the
+	 * tokens the step permits, by which its logits are filtered. The computation is compiled once,
+	 * with the values as a kernel argument, and reused for every step: one built from the values as
 	 * literals would be a different program per distinct token, which is the cost every
 	 * autoregressive model would otherwise pay each step. The compiled operation assigns
-	 * the embedding directly into {@code input}, so no intermediate result is copied
-	 * through the host.
+	 * the result directly into {@code destination}, so no intermediate result is copied
+	 * through the host. The computation may read other collections too, such as an embedding table
+	 * or the output of a compiled model, whose contents are read each time the operation runs.
 	 *
-	 * <p>The loader owns the token-value buffer and the compiled operation it creates, and
-	 * {@link TokenLoader#destroy() destroying} it releases them; {@code input} remains the
+	 * <p>The loader owns the value buffer and the compiled operation it creates, and
+	 * {@link TokenLoader#destroy() destroying} it releases them; {@code destination} remains the
 	 * caller's, and so is the loader: the generator that creates it releases it.</p>
 	 *
-	 * @param <T>       the token type
-	 * @param input     the model input the embedding is written into
-	 * @param values    how many values a token packs
-	 * @param pack      writes a token's values into a collection of {@code values} elements
-	 * @param embedding builds the embedding of the values behind the given producer
-	 * @return a loader that writes a token into {@code input} before a forward pass
+	 * @param <T>         the type a step supplies its values as, such as the token type
+	 * @param destination the collection the result is written into, such as a model input
+	 * @param values      how many values a step packs
+	 * @param pack        writes a step's values into a collection of {@code values} elements
+	 * @param computation builds the result, such as an embedding, from the values behind the given
+	 *                    producer
+	 * @return a loader that computes {@code destination} from the values of a step
 	 */
-	public static <T> TokenLoader<T> tokenLoader(PackedCollection input, int values,
+	public static <T> TokenLoader<T> tokenLoader(PackedCollection destination, int values,
 												 BiConsumer<T, PackedCollection> pack,
-												 Function<Producer<PackedCollection>, Producer<PackedCollection>> embedding) {
+												 Function<Producer<PackedCollection>, Producer<PackedCollection>> computation) {
 		Ops ops = Ops.o();
 		PackedCollection tokenValues = new PackedCollection(values);
-		TraversalPolicy shape = ops.shape(input.getShape().getTotalSize());
-		Runnable load = Process.optimized(ops.a(ops.cp(input.reshape(shape)),
-				ops.c(embedding.apply(ops.cp(tokenValues))).reshape(shape))).get();
+		TraversalPolicy shape = ops.shape(destination.getShape().getTotalSize());
+		Runnable load = Process.optimized(ops.a(ops.cp(destination.reshape(shape)),
+				ops.c(computation.apply(ops.cp(tokenValues))).reshape(shape))).get();
 
 		return new TokenLoader<>() {
 			@Override
@@ -622,10 +752,10 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Loads tokens into a model input, as created by {@link #tokenLoader}, and releases the
-	 * resources it loads with when destroyed.
+	 * Computes a collection, such as a model input, from the values of one generation step, as
+	 * created by {@link #tokenLoader}, and releases the resources it computes with when destroyed.
 	 *
-	 * @param <T> the token type
+	 * @param <T> the type a step supplies its values as, such as the token type
 	 */
 	public interface TokenLoader<T> extends Consumer<T>, Destroyable {
 	}
@@ -663,15 +793,12 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 * {@link #of(CompiledModel, PackedCollection, IntFunction)} form delegates here with a fresh,
 	 * unseeded {@link Random}.
 	 *
-	 * <p>Sampling matches {@link SlidingWindowAutoregressiveModel}: the raw model output is routed
-	 * through {@link #sampleToken(PackedCollection, int, double, double, Random)} once, with the
-	 * configured {@link #getTemperature() temperature} and {@link #getTopP() top-p}, so the two
-	 * generators sample identically from the same logits under the same temperature, top-p and
-	 * seed. The greedy case (temperature {@code 0}) instead selects the argmax on the device via
-	 * {@code indexOfMax}, avoiding a full {@code vocabSize} read-back per step.</p>
+	 * <p>Sampling matches {@link SlidingWindowAutoregressiveModel}: both route the raw model output
+	 * through {@link #sampleToken(PackedCollection, int, Random)}, so the two generators sample
+	 * identically from the same logits under the same temperature, top-p and seed.</p>
 	 *
-	 * <p>The returned model owns the input buffer, temperature and the greedy argmax operation
-	 * created here, so {@link #destroy()} releases them; {@code model}, {@code position} and the
+	 * <p>The returned model owns the input buffer and temperature created here, so
+	 * {@link #destroy()} releases them; {@code model}, {@code position} and the
 	 * embeddings returned by {@code tokenEmbed} remain the caller's.</p>
 	 *
 	 * @param model      the compiled transformer model
@@ -687,12 +814,6 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		PackedCollection temperature = new PackedCollection(1);
 
-		Evaluable<PackedCollection> indexOfMax = Ops.o().indexOfMax(Ops.o().x(vocabSize)).get();
-
-		// Greedy selection reads the argmax back from the device; kept a factory-local lambda so
-		// that device read stays at the `of` pipeline boundary rather than in the sample override.
-		ToIntFunction<PackedCollection> greedy = logits -> (int) indexOfMax.evaluate(logits).toDouble(0);
-
 		return new AutoregressiveModel<>(position, temperature) {
 			@Override
 			protected void load(Integer t) {
@@ -706,18 +827,13 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 			@Override
 			protected Integer sample(PackedCollection logits) {
-				if (getTemperature() == 0.0) {
-					return greedy.applyAsInt(logits);
-				}
-
-				return sampleToken(logits, vocabSize, getTemperature(), getTopP(), random);
+				return sampleToken(logits, vocabSize, random);
 			}
 
 			@Override
 			public void destroy() {
 				Try.runAll(List.<Runnable>of(
 						super::destroy,
-						() -> Destroyable.destroy(indexOfMax),
 						in::destroy,
 						temperature::destroy));
 			}

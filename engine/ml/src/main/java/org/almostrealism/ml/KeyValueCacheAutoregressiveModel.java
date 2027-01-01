@@ -244,6 +244,6 @@ public class KeyValueCacheAutoregressiveModel extends AutoregressiveModel<Intege
 	 */
 	@Override
 	protected Integer sample(PackedCollection logProbabilities) {
-		return sampleToken(logProbabilities, vocabSize, getTemperature(), getTopP(), random);
+		return sampleToken(logProbabilities, vocabSize, random);
 	}
 }

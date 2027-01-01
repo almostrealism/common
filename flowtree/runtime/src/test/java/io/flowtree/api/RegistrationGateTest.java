@@ -20,14 +20,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.RegistrationLedger;
 import io.flowtree.workstream.RegistrationLedger.Entry;
 import io.flowtree.workstream.RegistrationLedger.Kind;
 import io.flowtree.workstream.Workstream;
+import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -93,6 +95,13 @@ public class RegistrationGateTest extends TestSuiteBase {
     private final List<String> notices = new ArrayList<>();
     /** The clock the gate reads; starts at {@link #NOW} and is advanced by tests. */
     private final AdjustableClock clock = new AdjustableClock(NOW);
+    /**
+     * What precedes the message in a line the handler logs through
+     * {@link org.almostrealism.io.ConsoleFeatures#log(String)}.
+     */
+    private static final String HANDLER_LOG_PREFIX = WorkstreamRegistrationHandler.class.getSimpleName() + ": ";
+    /** The console listeners that forward the handler's log lines to a test. */
+    private final List<Consumer<String>> consoleListeners = new ArrayList<>();
     /** The gate under test. */
     private final RegistrationGate gate = new RegistrationGate(ledger,
             () -> registry.allWorkstreams().values(), registry::workspaceOf, lastJobs::get,
@@ -136,10 +145,23 @@ public class RegistrationGateTest extends TestSuiteBase {
      */
     private WorkstreamRegistrationHandler handler(Consumer<String> log,
             BiFunction<String, String, List<PullRequest>> pullRequests) {
+        Consumer<String> listener = line -> {
+            int at = line == null ? -1 : line.indexOf(HANDLER_LOG_PREFIX);
+            if (at >= 0) log.accept(line.substring(at + HANDLER_LOG_PREFIX.length()).strip());
+        };
+        Console.root().addListener(listener);
+        consoleListeners.add(listener);
         return new WorkstreamRegistrationHandler(registry, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"ok\":false,\"error\":\"" + msg + "\"}"),
-                log, pullRequests, null, gate);
+                pullRequests, null, gate);
+    }
+
+    /** Removes the console listeners {@link #handler(Consumer, BiFunction)} added. */
+    @After
+    public void removeConsoleListeners() {
+        consoleListeners.forEach(Console.root()::removeListener);
+        consoleListeners.clear();
     }
 
     /** Registers an existing workstream directly, as if registered long ago. */
@@ -517,22 +539,24 @@ public class RegistrationGateTest extends TestSuiteBase {
     }
 
     /**
-     * A dependent-repo candidate whose primary repository has no open pull
-     * request on the branch does not cover it, so the gated call is not
-     * answered with it and goes through the gate as a new registration.
+     * A dependent-repo owner whose primary repository has no open pull request
+     * on the branch still owns it — its jobs commit to the branch either way —
+     * so the gated call is answered with that owner before the gate: no token
+     * is issued, nothing is created, and the reuse is recorded as EXISTING.
      */
     @Test(timeout = 10000)
-    public void uncoveredDependentRepoCandidateStillGoesThroughTheGate() {
-        coveringDownstream("feature/audio-codec");
+    public void dependentRepoOwnerWithoutOpenPullRequestIsReusedBeforeTheGate() {
+        Workstream downstream = coveringDownstream("feature/audio-codec");
 
         WorkstreamRegistrationHandler.Registration result = handler(msg -> { }, (repo, branch) -> List.of())
                 .register(body("feature/audio-codec", JUSTIFICATION, null, null), "feature/audio-codec");
 
-        assertNull(result.workstream());
-        assertEquals(Response.Status.CONFLICT, result.failure().getStatus());
-        assertEquals("confirmation-required", json(result.failure()).path("refusal").asText());
-        assertTrue(ledger.entries(Kind.EXISTING).isEmpty());
-        assertEquals(1, ledger.entries(Kind.ATTEMPT).size());
+        assertNull(result.failure());
+        assertTrue(result.matchedAsDependentRepo());
+        assertEquals(downstream.getWorkstreamId(), result.workstream().getWorkstreamId());
+        assertEquals(1, notifier.getWorkstreams().size());
+        assertEquals(1, ledger.entries(Kind.EXISTING).size());
+        assertTrue(ledger.entries(Kind.ATTEMPT).isEmpty());
     }
 
     /** A statement long enough to confirm when no workstream was listed. */

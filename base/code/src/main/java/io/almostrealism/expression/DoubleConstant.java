@@ -55,6 +55,14 @@ public class DoubleConstant extends Constant<Double> {
 	public String getExpression(LanguageOperations lang) { return lang.getPrecision().stringForDouble(value); }
 
 	/**
+	 * Reports whether the value is infinite or not a number.
+	 *
+	 * @return {@code true} if the value is not finite
+	 */
+	@Override
+	public boolean isNonFiniteLiteral() { return !Double.isFinite(value); }
+
+	/**
 	 * Reports the value as an {@code int} when an {@code int} represents it
 	 * without loss. This is a value accessor, not a type conversion; the
 	 * expression remains {@link Double} typed.

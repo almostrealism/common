@@ -195,6 +195,8 @@ public abstract class RAM implements Memory {
 	 * container and content pointers differ (e.g., for wrapper objects).</p>
 	 *
 	 * @return The container pointer
+	 * @throws IllegalStateException if this block is no longer {@link #isActive() active} and
+	 *                               its backend cannot report the address of a freed block
 	 */
 	public long getContainerPointer() {
 		return getContentPointer();
@@ -263,6 +265,11 @@ public abstract class RAM implements Memory {
 
 	/**
 	 * Returns whether this memory is still active (not destroyed).
+	 *
+	 * <p>Once this returns {@code false}, the backend has freed the memory and the block no
+	 * longer has an address: {@link #getContainerPointer()} and {@link #getContentPointer()}
+	 * may throw rather than report one (a released Metal or CUDA handle does), so code that
+	 * may hold a freed block asks this first instead of reading its address.</p>
 	 *
 	 * <p>Default implementation returns true. Override if subclass tracks lifecycle.</p>
 	 *

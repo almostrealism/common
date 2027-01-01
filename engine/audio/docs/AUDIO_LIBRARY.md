@@ -124,10 +124,32 @@ current model's features and a similarity is never computed across models.
 features specifically, so switching to a different model recomputes beside the
 old data rather than being blocked by it.
 
+A provider whose earlier features were wrong rather than merely different names
+them in `WaveDataFeatureProvider.getReplacedModelIdentifiers()`. They are dropped
+when the provider's own features are recorded instead of being kept beside them.
+
+A provider is given audio at the library's sample rate, which need not be the
+`getAudioSampleRate()` its model expects. `WaveData.atRate(rate, maxFrames)` returns
+the computation that converts it, with the content a lower rate cannot hold filtered
+out, so the conversion stays part of whatever consumes it: `AutoEncoderFeatureProvider`
+hands it to the autoencoder as its input, and `WaveData.conform(rate, channels, frames)`
+converts and conforms a fixed-size model input in one evaluation.
+
 The `featureData`/`feature*`/`similarities` fields remain as the **legacy
 unkeyed slot** — the data an older application wrote with no provenance —
 reachable through the `getLegacyFeature*`/`getLegacySimilarities` accessors used
 by the persistence layer and the cleanup accounting.
+
+#### Similarity versions
+
+A stored similarity map (the legacy map and each feature set's map) is written with
+`WaveDetailsFactory.SIMILARITY_VERSION`, the version of the rule that turns two feature
+analyses into a score. `ProtobufWaveDetailsStore.decode` loads a map only when its version
+is the current one; a map from an earlier rule (or written before the version was
+recorded, which reads as `0`) is dropped without asking, whether the record comes from
+the store, a legacy library file or a migration. Its scores are recomputed when they are
+next needed, so scores from two rules are never ranked side by side. The version is
+increased whenever the rule changes the score a pair of analyses gets.
 
 `AudioLibrary.otherModelFeatures()` reports how much feature data belongs to
 models other than the current one (an item count and byte total, including the
@@ -296,6 +318,9 @@ int count = library.getIndexedFileCount();
 // index is replaced — by indexFiles(), by clearFileIndex(), and by the
 // tree-refresh path — and when indexFile(File) changes what an identifier
 // resolves to (recording a further copy of indexed content does not count).
+// A file returned by indexedFileFor and since deleted (or restored) on disk
+// also counts, and is noticed when the generation is next read. A change to
+// getContentGroups() alone does not count; read those again when needed.
 long generation = library.getIndexGeneration();
 
 // Drop the index, returning fileFor() to walking the tree for every call
@@ -310,6 +335,12 @@ it, and that depends on where each group's members are. The index is rebuilt
 whenever the tree is refreshed, so callers that need the shortcut and the
 ordinary `fileFor` path see the same answers for any identifier the tree
 holds.
+
+### Releasing Records
+
+A caller finished with a record it was given calls `library.release(details)`. The library
+frees the record's native memory only when no one else can still be using it, so callers
+never decide that themselves.
 
 ### Computing Similarities
 
@@ -327,8 +358,12 @@ itself lives. `library.computeSimilarities(details)` scores one item against eve
 complete item of the library, which for a store-backed library larger than its
 memory budget decodes the whole store on each call. When only the closest matches
 are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
-takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
-index and computes the exact similarity for those alone. The narrowing is best
+takes the nearest items from the store's nearest-neighbor index
+(`WaveDetailsStore.searchNeighbors(details, model, count)`) and computes the exact
+similarity for those alone. The index ranks by the two things the exact score is made
+of: the mean-pooled embedding of the frames an item sounds for, leaving out the
+silence that pads a short item to the clip its features were computed over, and the
+ratio of the two lengths. The narrowing is best
 effort, not a guaranteed bound: without a store, without an embedding for the
 current model, or while the index covers less than `NEIGHBOR_INDEX_COVERAGE` of the
 complete items, it falls back to scoring every non-excluded complete item so no item
@@ -398,6 +433,7 @@ message WaveDetailData {
   string key_estimator_version = 28;     // KeyEstimator version the computed key came from
   string tempo_estimator_version = 29;   // TempoEstimator version the computed tempo came from
   int64 history = 30;                    // changes when the record is replaced wholesale; 0 = never
+  int32 similarity_version = 31;         // similarity rule of `similarities`; 0 = unrecorded
 }
 
 message KeyEstimate {                    // InstrumentEstimate has the same oneof, without a revision
@@ -437,6 +473,7 @@ message FeatureSet {
   string model_identifier = 1;           // Provenance: the producing model
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+  int32 similarity_version = 8;          // similarity rule of `similarities`; 0 = unrecorded
   // (plus feature_sample_rate/channel_count/bin_count/frame_count)
 }
 ```
@@ -447,8 +484,8 @@ message FeatureSet {
 
 `feature_sets` (field 21) is additive. The legacy fields 11 and 12–16 are left
 exactly where they are and are preserved verbatim on every round-trip;
-`AudioLibraryPersistence.encode`/`decode` is the single serialization point (also
-used by `ProtobufWaveDetailsStore`), encoding each `WaveFeatures` into a
+`ProtobufWaveDetailsStore.encode`/`decode` is the single serialization point (also
+used by the legacy `AudioLibraryPersistence` batch files), encoding each `WaveFeatures` into a
 `FeatureSet` while writing the legacy fields from the legacy slot unchanged.
 
 A previous release reads only fields 11 and 12–16; proto3 forward compatibility
@@ -470,7 +507,7 @@ harder consequence, however. The computed slots are recomputable, but a **user
 correction** and the **origins** are not: if an earlier release re-saves a record (for
 example after its own background analysis touches it), it drops those fields for good.
 This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
-every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+every write goes through `ProtobufWaveDetailsStore.encode`, so nothing is lost.
 `AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
 carries the fields into a channel-subset copy unchanged.
 

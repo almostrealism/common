@@ -250,23 +250,40 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return deltaUnlessTarget(target, delta);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A floating-point sum is flattened in place: each nested sum is replaced by its own
+	 * terms at the position it occupied, so the terms are added in the order they were written.
+	 * An integer sum lists the terms of its nested sums first, since integer addition gives the
+	 * same value in any order.</p>
+	 */
 	@Override
 	public List<Expression<?>> flatten() {
 		List<Expression<?>> flat = super.flatten();
-
-		List<Expression<?>> terms = flat.stream()
-				.filter(e -> e instanceof Sum)
-				.flatMap(e -> e.flatten().stream())
-				.collect(Collectors.toList());
-
-		if (terms.size() == 0) return flat;
+		if (flat.stream().noneMatch(e -> e instanceof Sum)) return flat;
 
 		List<Expression<?>> children = new ArrayList<>();
-		terms.forEach(children::add);
+
+		if (isFP()) {
+			for (Expression<?> e : flat) {
+				if (e instanceof Sum) {
+					children.addAll(e.flatten());
+				} else {
+					children.add(e);
+				}
+			}
+
+			return children;
+		}
+
+		flat.stream()
+				.filter(e -> e instanceof Sum)
+				.flatMap(e -> e.flatten().stream())
+				.forEach(children::add);
 		children.addAll(flat.stream()
 				.filter(e -> !(e instanceof Sum))
 				.collect(Collectors.toList()));
-
 		return children;
 	}
 
@@ -275,8 +292,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		Expression<?> simple = super.simplify(context, depth);
 		if (!(simple instanceof Sum)) return simple;
 
-		List<Expression<?>> children = simple.flatten().stream()
-				.sorted(depthOrder()).collect(Collectors.toList());
+		List<Expression<?>> children = combinationOrder(simple.flatten(), simple.isFP());
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
@@ -421,6 +437,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	protected Optional<Expression<?>> reducedModulo(long m) {
 		if (!Mod.enableInnerSumSimplify || isFP()) return Optional.empty();
 		return scaledRemainder().map(remainder -> remainder.modulo(m));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A sum is wide when it adds floating-point values and has more than {@code maxTerms}
+	 * terms.</p>
+	 */
+	@Override
+	public boolean isWideSum(int maxTerms) {
+		return isFP() && getChildren().size() > maxTerms;
 	}
 
 	/**
@@ -619,16 +646,20 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 				}
 			}
 
-			// Add all the non-zero terms as operands
+			// The combined terms come first, where they were taken from, so a sum wider
+			// than the extraction width keeps its order instead of being rotated
+			List<Expression<?>> remaining = new ArrayList<>(operands);
+			operands.clear();
 			combinedOperands.stream()
 					.filter(e -> e.doubleValue().orElse(1.0) != 0.0)
 					.forEach(operands::add);
+			operands.addAll(remaining);
 		}
 
 		if (operands.isEmpty()) return (Expression) new IntegerConstant(0);
 		if (operands.size() == 1) return (Expression) operands.get(0);
 
-		return (Expression) new Sum(operands.stream().sorted(depthOrder()).collect(Collectors.toList()));
+		return (Expression) new Sum(combinationOrder(operands, fp));
 	}
 
 	/**

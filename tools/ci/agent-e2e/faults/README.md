@@ -83,10 +83,15 @@ faults/
 
 | key | meaning |
 |---|---|
-| `module` | Maven module to run, e.g. `flowtree/runtime` |
-| `test` | The catalogue class, e.g. `AgentJobFaultCatalogue` |
+| `test` | The catalogue class, e.g. `AgentJobFaultCatalogue` (simple or fully qualified name) |
 | `method` | The catalogue method whose result is read |
 | `outcome` | `fail` (default) or `pass` — see below |
+
+There is no `module` key. The Maven module a fault runs in is the one whose
+`src/test/java` holds the `test` class (`../test-sources.sh`), so the catalogue
+is still found when the coding-agent jobs and their tests move out of
+`flowtree/runtime`. A class found in no module, or in more than one, fails the
+fault; an old `module` line is ignored with a notice when it disagrees.
 
 The verdict comes from the Surefire XML, never Maven's exit code — Maven
 exits non-zero on every healthy run here, because the faults are supposed to
@@ -130,7 +135,7 @@ tools/ci/agent-e2e/run-fault-catalogue.sh <name> ...   # just these (debugging)
 tools/ci/agent-e2e/run-fault-catalogue.sh selftest     # the verdict reader alone
 ```
 
-The modules `flowtree/runtime` depends on must already be installed in the
+The modules the catalogue's module (today `flowtree/runtime`) depends on must already be installed in the
 local Maven repository. Set `MVN_OFFLINE=` to allow Maven to reach the
 network when `~/.m2` is not primed.
 

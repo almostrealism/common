@@ -16,11 +16,12 @@
 
 package io.flowtree.api;
 
+import io.flowtree.git.RepositoryUrl;
 import io.flowtree.github.BranchCommit;
 import io.flowtree.github.BranchHistory;
 import io.flowtree.github.CompanionDescription;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.jobs.DependentRepoPush;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.io.ConsoleFeatures;
@@ -160,7 +161,7 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
             String org = (prCtx.githubOrg != null && !prCtx.githubOrg.isEmpty())
                     ? prCtx.githubOrg : GitHubProxyHandler.extractOrgFromRepoUrl(prCtx.repoUrl);
             primaryToken = github.resolveGithubToken(org);
-            primaryOwnerRepo = GitHubProxyHandler.extractOwnerRepo(prCtx.repoUrl);
+            primaryOwnerRepo = new RepositoryUrl(prCtx.repoUrl).getGitHubSlug();
         } else if (event.getPullRequestUrl() != null) {
             // No context, but the completion detected an existing primary PR:
             // recover its owner/repo and token from the URL so the primary PR
@@ -179,7 +180,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
 
         // Companion step: own conditions, not gated on the primary guard or on an
         // auto-PR request (class javadoc explains the no-context fallbacks).
-        List<DependentRepoPush> pushes = event.getDependentRepoPushes();
+        // A branch left with only its base's content has nothing to review.
+        List<DependentRepoPush> pushes = event.getDependentWorkPushes();
         if (pushes.isEmpty()) {
             return;
         }
@@ -263,7 +265,7 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
                     + "'; cannot open a companion PR for " + push.repoUrl());
             return null;
         }
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(push.repoUrl());
+        String ownerRepo = new RepositoryUrl(push.repoUrl()).getGitHubSlug();
         if (ownerRepo == null) {
             warn("Cannot open a companion PR: unable to extract owner/repo from " + push.repoUrl());
             return null;

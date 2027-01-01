@@ -22,6 +22,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderFilter;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.tone.KeyPosition;
+import org.almostrealism.io.CompleteFileWrite;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.music.notes.GroupNoteSource;
@@ -420,6 +421,22 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		return library == null ? Map.of() : capturedPitches.get();
 	}
 
+	/**
+	 * Returns the captured pitch of one file, looked up in {@link #capturedPitches()}
+	 * by the file's canonical path, so a file named any way (relative, through
+	 * {@code .} or a link) finds its pitch.
+	 *
+	 * @param file the file, or {@code null}
+	 * @return its captured pitch, or {@code null} if none is recorded or the file's
+	 *         canonical path cannot be had
+	 */
+	public KeyPosition<?> capturedPitch(File file) {
+		if (file == null) return null;
+
+		String path = canonicalPath(file);
+		return path == null ? null : capturedPitches().get(path);
+	}
+
 	/** Works out {@link #capturedPitches()} from the index and the stored groups. */
 	private Map<String, KeyPosition<?>> workOutCapturedPitches() {
 		Map<String, KeyPosition<?>> pitches = new HashMap<>();
@@ -710,6 +727,11 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * the files it newly indexes into {@code added}, so a failed save can undo
 	 * exactly those.
 	 *
+	 * <p>The source is identified by the bytes it holds when the save runs: a
+	 * caller may rewrite a source WAV and reuse its path, and the identity cached
+	 * for that path would then name the old content, so the member's
+	 * {@code audio_ref} would not describe the bytes copied and analysed.</p>
+	 *
 	 * <p>A member already in the library is referenced where it lies: the content
 	 * is identical by construction, and copying it again under a second name would
 	 * add a duplicate the user never asked for.
@@ -753,6 +775,8 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 			throw new GroupSaveException("No source WAV for audio layer " + layer.getLayerId());
 		}
 
+		// The source may have been rewritten since its identity was cached; read what it holds now
+		FileWaveDataProvider.forgetFile(source);
 		String md5 = identifierOf(source);
 		if (md5 == null) {
 			throw new GroupSaveException("Could not compute identifier for " + source);
@@ -804,9 +828,9 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * <p>The library resolves an identifier to a path it recorded earlier, and a
 	 * path can be overwritten after it was recorded. Reusing it on the strength of
 	 * that record would index and analyse the replacement bytes under {@code md5}.
-	 * So each resolved file has its cached identity forgotten and recomputed; one
-	 * whose content has moved on is indexed again under what it holds now (which
-	 * drops it from {@code md5}), and the next recorded copy is tried. When none
+	 * So each resolved file is indexed again from the bytes it holds now
+	 * ({@link AudioLibrary#indexFile(File)}); one whose content has moved on is
+	 * thereby dropped from {@code md5}, and the next recorded copy is tried. When none
 	 * remains the member is treated as new and placed at a fresh target, where the
 	 * usual collision check applies.</p>
 	 *
@@ -820,8 +844,8 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		Set<File> rejected = new HashSet<>();
 
 		for (File candidate = library.fileFor(md5); candidate != null; candidate = library.fileFor(md5)) {
-			FileWaveDataProvider.forgetFile(candidate);
-			String current = identifierOf(candidate);
+			// Identifies the candidate by its current bytes and corrects its index entry to match
+			String current = library.indexFile(candidate);
 			if (md5.equals(current)) return candidate;
 
 			// Guard against a resolver that keeps naming the same stale file.
@@ -829,11 +853,6 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 
 			warn(candidate.getName() + " no longer holds " + md5 + " (found " + current
 					+ "); it will not be reused for that content");
-			if (current == null) {
-				library.forgetFile(candidate);
-			} else {
-				library.indexFile(candidate);
-			}
 		}
 
 		return null;
@@ -964,10 +983,15 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		return new FileWaveDataProvider(file.getAbsolutePath()).getIdentifier();
 	}
 
-	/** Copies the source WAV to the target path, replacing nothing (caller checked). */
+	/**
+	 * Copies the source WAV to the target path. The copy appears there only once complete,
+	 * so a save cut short never leaves a truncated member, and a file another writer put
+	 * there since the caller checked is never replaced: the copy, and so the save, fails.
+	 */
 	private static void copyWav(File source, File target) {
 		try {
-			Files.copy(source.toPath(), target.toPath(), StandardCopyOption.COPY_ATTRIBUTES);
+			CompleteFileWrite.newFile(target.toPath()).write(partial ->
+					Files.copy(source.toPath(), partial, StandardCopyOption.COPY_ATTRIBUTES));
 		} catch (Exception e) {
 			throw new GroupSaveException("Could not copy " + source + " to " + target
 					+ " (" + e.getMessage() + ")");

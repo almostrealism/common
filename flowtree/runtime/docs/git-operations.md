@@ -527,35 +527,29 @@ file-staging documentation). This prevents false positives from files like
 `claude-output/` or `.claude/` that are expected to be present in the working
 directory but should never be committed.
 
-If uncommitted changes are found, they are treated as residue from a prior
-(likely failed) job run. The working directory is cleaned:
+If uncommitted changes are found, they are residue from a prior (likely failed)
+job run, because agent workers never have manual edits. They are stashed, under a
+label naming the job and the files, so they can still be inspected:
 
 ```
-git checkout .     # Discard modified tracked files
-git clean -fd      # Remove untracked files
+git stash push --include-untracked -m "<label>"
 ```
 
-This is safe in the agent worker context because workers should never have
-manual edits. The cleaning uses two separate git commands because `git checkout .`
-only discards modifications to tracked files, while `git clean -fd` removes
-untracked files and directories. The `-f` flag forces the clean operation (git
-refuses to clean without it by default as a safety measure), and the `-d` flag
-includes untracked directories (not just files).
-
-If `git checkout .` fails (returns a non-zero exit code), a `RuntimeException`
-is thrown immediately. This prevents the job from proceeding with a dirty
-working directory, which would lead to confusing merge conflicts or incorrect
-diffs later.
+When the stash itself fails, for instance over an unresolved merge, the working
+tree is wiped instead (merge aborted, `git reset --hard`, `git clean -fd`), so the
+new job can proceed. A failed `git status` ends the preparation rather than being
+read as a clean tree.
 
 ### Step 3: Fetch Latest Refs
 
 ```
-git fetch origin
+git fetch --prune origin
 ```
 
-All remote refs are updated so that subsequent branch operations see the
-current state of the remote. A non-zero exit code from fetch is retried
-through `GitOperations.retryTransient` (3 attempts, linear backoff); when every
+`--prune` drops the tracking ref of a branch the host has deleted, so a finished
+branch is not taken to be on the remote still. All remote refs are updated so
+that subsequent branch operations see the current state of the remote. A non-zero
+exit code from fetch is retried through `GitOperations.retryTransient` (3 attempts, linear backoff); when every
 attempt fails, preparation fails with a `TransientGitException` (see
 [Transient Git Failures](#transient-git-failures)).
 
@@ -564,121 +558,124 @@ attempt fails, preparation fails with a `TransientGitException` (see
 The target branch is checked out (see [Branch Management](#branch-management)
 below for the full creation/checkout logic).
 
-### Step 5: Fast-Forward Sync with Remote
+### Step 5: Sync with Remote
 
-If a remote tracking branch `origin/<targetBranch>` exists:
-
-```
-git pull --ff-only origin <targetBranch>
-```
-
-If fast-forward fails (e.g., the local branch has diverged due to a
-force-push or rebase on the remote), the job falls back to a hard reset:
+If a remote tracking branch `origin/<targetBranch>` exists, the branch is put at the
+commit just fetched:
 
 ```
 git reset --hard origin/<targetBranch>
 ```
 
-Both the pull and the reset are retried with bounded backoff, because each
-races with a target branch that advances while the job runs. If the reset still
-fails after its retries, preparation fails with a `TransientGitException`
-("both pull and reset failed").
+A local commit `origin` does not have was left by an earlier job that did not
+publish it, possibly because the harness refused it. Building on it would publish
+it, so the branch is reset to `origin` even when it is only ahead, and the local
+tip is first recorded under `refs/flowtree/replaced/<jobId>/<branch>`. A branch
+ahead of `origin` is kept only when the job does not push (`pushToOrigin` is off, or
+it is a dry run), because its commits are meant to stay in this checkout.
+
+The reset is retried with bounded backoff, because a lock held by a concurrent
+process clears on its own. If it still fails, preparation fails with a
+`TransientGitException` naming the branch and the repository.
+
+A dry run only logs the checkout of Step 4 in the primary repository. When another
+branch is checked out there, preparation stops before this step, since the remaining
+steps move whichever branch is checked out.
 
 This ensures tool server files (MCP Python scripts, configuration, etc.) are
 always up to date with the remote.
 
 If no remote tracking branch exists (the branch was just created locally),
-the pull step is skipped entirely.
+this step is skipped entirely.
 
-After a successful sync, the current HEAD hash is logged at the short (7-char)
-level to provide a traceable reference in the job logs:
-
-```
-Working directory is up to date with origin/feature/task-42 at a1b2c3d
-```
+After a successful sync, the current HEAD hash is logged to provide a traceable
+reference in the job logs.
 
 ### Step 6: Base Branch Synchronization
 
-The final preparation step merges the latest base branch into the working
-branch. See [Base Branch Synchronization](#base-branch-synchronization-and-merge-conflict-detection)
+The final preparation step brings the working branch up to date with the latest
+base branch. See [Base Branch Synchronization](#base-branch-synchronization-and-merge-conflict-detection)
 for details.
 
 ### Dependent Repositories
 
-Each dependent repository checked out beside the primary one is prepared on the
-same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
-one difference from the primary sequence: a leftover branch from an earlier round
-of work whose content is already in the base is started again from the base. What
-decides it is the branch's content, never its pull request's state, and no
-branch's work is ever discarded. A base-branch conflict is left in progress for
-the agent to resolve, exactly as the primary repository's is.
+Each dependent repository checked out beside the primary one goes through Steps 2
+to 6 on the same target branch, by the same code: one `BranchSynchronization` per
+repository prepares its branch and records what it did, and `GitCommitHandler`
+publishes from that record. `GitRepositorySetup` only clones the repositories and
+holds their synchronizations. Three things differ: a dependent
+repository's target branch is always created when it is missing, whatever
+`createBranchIfMissing` says; one without the job's base branch is created from,
+and kept up to date with, the repository's own default branch; and commits already on a dependent branch that the
+base lacks (`DependentLeftoverWork`) are listed in the agent's prompt under
+"Earlier Work in Dependent Repositories" unless their pull request is open.
 
-1. Residual changes are stashed (the working tree is wiped if the stash fails).
-2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
-   `git fetch origin` is retried like Step 3; if every attempt fails the job fails
-   with a `TransientGitException`, because the decisions below need current refs.
-   A repository with no `origin` remote skips the fetch.
-3. A target branch that exists neither locally nor on `origin` is created from
-   `origin/<baseBranch>` and nothing more is done. An existing one is checked out
-   and, when `origin/<targetBranch>` exists, fast-forwarded to it (hard reset to it
-   when the fast-forward fails; no retries). Before that reset moves past a local
-   commit `origin` does not have, for instance one a failed job could not publish,
-   the local tip is recorded under `refs/flowtree/replaced/<jobId>/<branch>`.
-4. The branch is then compared with `origin/<baseBranch>` by content:
-   - When `HEAD` is an ancestor of the base, the branch fast-forwards to it.
-   - When `HEAD` already contains the base and has exactly the base's tree
-     (`LeftoverBranch.continuesBase`), as after an earlier job's restart that was
-     never published because that job changed nothing, the branch is kept as it
-     is, so restart commits are never stacked one on another.
-   - When every change on the branch is already in the base (`LeftoverBranch`:
-     the branch's whole diff from its fork point applies in reverse to the base,
-     or to a later base commit touching the same paths, as after a squash merge),
-     the branch is **started again from the base**. The old tip is first recorded
-     under `refs/flowtree/replaced/`, and the restart is a commit whose tree is
-     the base's and whose parents are the old tip and the base head, so the next
-     push is an ordinary fast-forward that keeps the old tip reachable from the
-     remote branch. No force-push is ever made; the restart commit alone is not
-     pushed — it is published only with the job's own work, by the normal push.
-   - Otherwise the branch is kept, the commits it holds that the base lacks
-     (`DependentLeftoverWork`) are listed in the agent's prompt under "Earlier
-     Work in Dependent Repositories" unless its pull request is open, and the
-     base is merged in as in step 5, so any difference is handed to the agent
-     when the job starts rather than at push.
-5. When the branch is kept, `origin/<baseBranch>` is merged in. A clean merge brings the branch
-   up to date and is published even when the agent changes nothing else, as long
-   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`). A
-   commit the agent made itself on top of that clean merge
-   (`isDependentCleanSyncCommittedByAgent`) is never published by this path;
-   instead the job fails, since that commit never passed the staging guardrails,
-   mirroring the conflict case below rather than leaving the commit silently
-   local. A conflict is
-   recorded as a `DependentMergeConflict` and left in progress for the agent to
-   resolve in place; `GitCommitHandler` then commits it as a two-parent merge
-   commit through `RepositoryCommitter` and pushes it. The job fails, and nothing
-   is pushed, when the agent leaves the conflict unresolved; abandons the recorded
-   merge by removing `MERGE_HEAD` so the branch would be left behind its base;
-   replaces it with a different merge whose `MERGE_HEAD` no longer resolves to the
-   recorded merge parent (rejected before any commit, since such a merge is not the
-   synchronization the harness started even when its other parent happens to carry
-   the base commit); aborts the recorded merge, commits on the branch and restarts
-   a merge of the same base commit, so `HEAD` is no longer the target commit the
-   setup recorded when it started the merge (`getDependentMergeTarget`); or runs
-   `git commit` on the recorded
-   merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
-   that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
-   histories) fails the setup rather than leaving the agent a branch behind its
-   base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
-   (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
-   An owner's `accepted_merge_resolutions` grant applies to a dependent repository
-   as it does to the primary one, but a plain path names the primary repository
-   only: a dependent path is granted as `<repository>:<path>`, where
-   `<repository>` is the dependent checkout's directory name
-   (`RepositoryCommitter.grantedPath`). The refusal for a rejected dependent
-   resolution prints the qualified form to use, and the commit's
-   `Merge-Resolution-Accepted` trailer lists the qualified paths.
+A dependent repository with no `origin` remote (`GitOperations.hasOriginRemote()`)
+skips the fetch. The primary repository is published to `origin`, so failing to
+fetch it always fails the job.
 
-Steps 4 and 5 are skipped when there is no base branch, when it equals the target
-branch, or when `origin/<baseBranch>` does not exist.
+#### Publishing a synchronization the agent added nothing to
+
+A branch brought up to date in the job's checkout is of no use to a build that
+checks the branch out from `origin`. When the agent changed nothing in a
+repository, `GitCommitHandler.publishesSyncAlone` pushes the synchronization by
+itself, whether it was a merge, a fast-forward to the base, or a restart from it.
+It does so only when:
+
+- `HEAD` is still exactly what the synchronization left. A commit the agent made
+  on the branch never passed the staging guardrails. In a dependent repository it
+  fails the job and is not published, whether or not the branch needed
+  synchronizing (`BranchSynchronization.isCommittedOnByAgent`). In the primary
+  repository `GitTamperingDetector` detects it, as it does a prepared commit that
+  was reset away, and restores the prepared state.
+- `origin` has the branch and lacks that head. A branch deleted from `origin`
+  after its merge is not recreated.
+- in the primary repository, the job says so (`GitManagedJob.publishesBaseSync()`,
+  an `already_done` block). A new head on the primary branch is what starts
+  another round of CI and review, so a pass that changed nothing must leave it
+  alone or the review loop would never settle. A dependent branch starts no such
+  loop, and the primary repository's build consumes it.
+
+A synchronization that an earlier job made in the same checkout and never
+published, for instance because that job was stopped, is made again by the next job
+and published the same way. The next job starts from `origin`, not from the local
+commit, because nothing in a checkout the agent can write proves who made a commit.
+The commit is dated by the newer of its two parents rather than by the clock
+(`BranchSynchronization.reproducibleGit`), so while neither branch has moved the
+repeated synchronization is the same commit.
+
+Each dependent push is reported on the completion event. One that left the branch
+with exactly the base's content is marked `onlyBaseContent`: it is not the job's
+work, so it opens no companion pull request and does not count as a change.
+
+#### Conflicts in a dependent repository
+
+A base-branch conflict is left in progress for the agent to resolve, exactly as
+the primary repository's is. It is recorded as a `DependentMergeConflict`;
+`GitCommitHandler` then commits the resolution as a two-parent merge commit through
+`RepositoryCommitter` and pushes it. The job fails, and nothing is pushed, when the agent leaves the conflict
+unresolved; abandons the recorded merge by removing `MERGE_HEAD` so the branch
+would be left behind its base; replaces it with a different merge whose
+`MERGE_HEAD` no longer resolves to the recorded merge parent (rejected before
+any commit, since such a merge is not the synchronization the harness started
+even when its other parent happens to carry the base commit); aborts the
+recorded merge, commits on the branch and restarts a merge of the same base
+commit, so `HEAD` is no longer the target commit the setup recorded when it
+started the merge (`BranchSynchronization.getMergeTarget`); or runs `git commit` on the
+recorded merge itself (`BranchSynchronization.isMergeCommittedByAgent`), producing a merge
+commit that never passed the staging guardrails. A merge that fails without
+starting (no `MERGE_HEAD`, as with unrelated histories) fails the setup rather
+than leaving the agent a branch behind its base. The conflict state reaches the
+agent's prompt as a `MergeConflictSummary` (see
+`GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
+
+An owner's `accepted_merge_resolutions` grant applies to a dependent repository
+as it does to the primary one, but a plain path names the primary repository
+only: a dependent path is granted as `<repository>:<path>`, where `<repository>`
+is the dependent checkout's directory name (`RepositoryCommitter.grantedPath`).
+The refusal for a rejected dependent resolution prints the qualified form to
+use, and the commit's `Merge-Resolution-Accepted` trailer lists the qualified
+paths.
 
 At commit time `GitCommitHandler.handleDependentRepos` commits every dependent
 repository, and evaluates every refusal above, before it pushes any of them. A
@@ -705,8 +702,7 @@ commits `origin` lacks, whether a merge is in progress, and whether accepting th
 rescue is a fast-forward) and the next step. No git step by a person is needed for
 the workstream's next job: it starts from each dependent repository's `origin`
 branch and keeps any local tip it moves past under `refs/flowtree/replaced/`. The
-primary repository's state is not described, because the next job does not keep
-its local tip under that ref.
+primary repository's state is not described in the message.
 
 #### Dependent branches inherit the primary branch name
 
@@ -897,7 +893,23 @@ The merge is skipped entirely when:
 
 ### The Merge Operation
 
-When new commits are detected on the base branch:
+The branch is first compared with `origin/<baseBranch>` by content. What decides
+the outcome is the content, never a pull request's state, and no branch's work is
+discarded:
+
+- When `HEAD` is an ancestor of the base, as after a pull request merged with a
+  merge commit, the branch fast-forwards to the base.
+- When every change on the branch is already in the base (`LeftoverBranch`: the
+  branch's whole diff from its fork point applies in reverse to the base, or to a
+  later base commit touching the same paths, as after a squash or rebase merge),
+  the branch is **started again from the base**. The restart is a commit whose
+  tree is the base's and whose parents are the old tip and the base head. The push is an
+  ordinary fast-forward, never a force-push. The landed commits stay reachable
+  as ancestors, but none of their content comes back.
+- When `HEAD` already contains the base and has exactly its tree
+  (`LeftoverBranch.continuesBase`), as after an earlier restart, the branch is
+  kept as it is, so restart commits are never stacked one on another.
+- Otherwise the branch has work of its own, and the base is merged into it:
 
 ```
 git merge origin/<baseBranch> --no-edit -m "Merge origin/<baseBranch> into <targetBranch>"
@@ -912,18 +924,16 @@ git log.
 If the merge exits with a non-zero code, the job enters conflict-handling
 mode:
 
-1. `mergeConflictsDetected` is set to `true`.
+1. The base commit being merged and the current `HEAD` are recorded.
 2. `git status --porcelain` is parsed to identify conflicted files. Status
    codes indicating conflicts are: `UU`, `AA`, `DD`, `AU`, `UA`, `DU`, `UD`.
 3. The conflicted file list is stored in `conflictFiles`.
-4. The merge is **aborted** (`git merge --abort`) to restore the working
-   directory to a clean state.
-5. Subclasses (e.g., `ClaudeCodeJob`) can inspect `hasMergeConflicts()` and
-   `getMergeConflictFiles()` to adjust their behavior -- for instance, by
-   adding conflict resolution instructions to a coding agent's prompt.
+4. The merge is **left in progress**, with `MERGE_HEAD` set and the markers in the
+   files, for the agent to resolve in place. `getMergeConflicts()` puts the
+   conflicted files in its prompt, and the harness commits the resolution.
 
-This design means the agent always starts with a clean working directory but
-is aware of pending conflicts that need resolution.
+A merge that fails without starting (no `MERGE_HEAD`, as with unrelated histories)
+fails the job instead, because the branch would silently stay behind its base.
 
 ### Merge-Base Calculation
 
@@ -1082,8 +1092,8 @@ branch of the same name, regardless of any upstream configuration.
 ### Setting the Upstream
 
 The `-u` flag (`--set-upstream`) configures `origin/<targetBranch>` as the
-upstream for the local branch after the push succeeds. This means subsequent
-operations (like `git pull --ff-only` in a later job run) work correctly
+upstream for the local branch after the push succeeds. This means a manual
+`git pull` or `git status` in the checkout works against the right branch
 without needing an explicit remote/branch argument.
 
 ### Push Conditions

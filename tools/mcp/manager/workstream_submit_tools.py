@@ -575,6 +575,10 @@ def workstream_submit_task(
             touch disjoint files; the choice is recorded in the action log and
             sent to the controller, which then never queues the job. To run
             after the in-flight work instead, use ``queue_on_branch``.
+            The controller enforces the same rule atomically for every
+            submission source (``concurrentOnBranch`` in the request), so a
+            job submitted between this tool's check and its own is refused
+            there; this flag is the only way to run beside either check.
         task_id: The complete id of the tracker task this job serves, copied
             from a tool result. When given, the submission is refused if the
             task does not exist, is closed or declined, or if the workstream
@@ -986,8 +990,9 @@ def workstream_submit_task(
     # open pull request labelled to say CI already dispatched an agent to the
     # branch. ``concurrent_on_branch`` is the caller's explicit decision to
     # run beside that work; when set, the guard makes none of its controller or
-    # GitHub reads. CI's own automated dispatch POSTs to /api/submit directly
-    # and never reaches this tool, so it is unaffected.
+    # GitHub reads. This is the early, friendlier refusal: the controller's own
+    # submit path refuses a second job on the branch atomically for every
+    # source, CI included, and is told of this choice as concurrentOnBranch.
     # ``queue_on_branch`` hands the decision to the controller, which holds
     # the queue and decides atomically with recording the job; it is refused
     # when the controller has no queue, so it can never start a job beside
@@ -1128,6 +1133,13 @@ def workstream_submit_task(
 
     result = server._controller_post("/api/submit", payload)
 
+    # The controller's branch gate answers a refusal as a skip, the shape every
+    # submit-time guard uses; nothing was submitted, so it is reported as one.
+    if result.get("refusal") == "collision":
+        return submit_preflight.controller_collision_refusal(result)
+    if result.get("refusal") == "jobStateUnknown":
+        return submit_preflight.controller_unknown_state_refusal(result)
+
     if result.get("ok") and result.get("queued"):
         queue_id = result.get("queueId", "")
         result["next_steps"] = [
@@ -1137,6 +1149,13 @@ def workstream_submit_task(
             "Only the owner or an orchestrator can withdraw it "
             "(workstream_withdraw_queued_job) or release it if held "
             "(workstream_release_held_job)",
+        ]
+    elif result.get("ok") and result.get("skipped"):
+        # An accepted submission the controller dispatched no job for.
+        result["next_steps"] = [
+            "No job was started: " + (result.get("reason") or "the controller skipped it"),
+            "When work is in flight on the branch, wait for it to finish, or submit "
+            "again with queue_on_branch=true to run after it",
         ]
     elif result.get("ok"):
         job_id = result.get("jobId", "")

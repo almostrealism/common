@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -128,7 +129,9 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 	/**
 	 * Inputs too large to be folded into an aggregate argument, and more of them than the
 	 * argument limit of the context allows, are concatenated in groups that one kernel can read
-	 * each; on a context with no known limit the concatenation reads every input itself.
+	 * each. The grouping is decided when the concatenation is optimized, for the limit of the
+	 * context it compiles for, not when it is built; on a context with no known limit the
+	 * concatenation reads every input itself.
 	 */
 	@Test(timeout = 60000)
 	public void largeInputsAreConcatenatedInGroups() {
@@ -137,14 +140,22 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
 			CollectionProducer concat = concat(0, producers);
 			Assert.assertTrue(concat instanceof CollectionConcatenateComputation);
-			CollectionConcatenateComputation computation = (CollectionConcatenateComputation) concat;
-			Assert.assertFalse(computation.isGroup());
+			CollectionConcatenateComputation built = (CollectionConcatenateComputation) concat;
+			Assert.assertFalse(built.isGroup());
+			Assert.assertEquals(INPUTS, built.getInputShapes().length);
 
-			OptionalInt limit = Hardware.getLocalHardware().getComputer().getContext(computation).getArgumentLimit();
+			ProcessContext ctx = ProcessContext.base(built);
+			OptionalInt limit = ctx.getArgumentLimit(built);
+			Assert.assertEquals(Hardware.getLocalHardware().getComputer().getContext(built).getArgumentLimit(), limit);
 			if (limit.isEmpty()) {
-				Assert.assertEquals(INPUTS, computation.getInputShapes().length);
+				Assert.assertSame(built, built.grouped(ctx, Integer.MAX_VALUE));
 				return;
 			}
+
+			CollectionConcatenateComputation computation = built.grouped(ctx, limit.getAsInt());
+			Assert.assertFalse(computation.isGroup());
+			Assert.assertTrue(built.optimize(ctx) instanceof CollectionConcatenateComputation optimized
+					&& optimized.getInputShapes().length == computation.getInputShapes().length);
 
 			int groups = computation.getInputShapes().length;
 			Assert.assertTrue(groups > 1);
@@ -184,6 +195,32 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 			}
 
 			assertRows(concat);
+		} finally {
+			inputs.forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * Optimizing a concatenation for a context whose kernels declare at most 8 arguments groups
+	 * its {@link #INPUTS} large inputs as {@link CollectionConcatenateComputation#create} does
+	 * for that limit, although the concatenation was built without knowing the limit, and the
+	 * optimized concatenation holds every input as a row, in order. This exercises the grouping
+	 * during optimization on every backend.
+	 */
+	@Test(timeout = 120000)
+	public void optimizationGroupsForTheLimitOfTheContext() {
+		List<PackedCollection> inputs = inputs();
+		try {
+			Producer[] producers = inputs.stream().map(this::cp).toArray(Producer[]::new);
+			CollectionConcatenateComputation concat = (CollectionConcatenateComputation) concat(0, producers);
+			Assert.assertEquals(INPUTS, concat.getInputShapes().length);
+
+			Object optimized = concat.optimize(ProcessContext.base(concat, p -> OptionalInt.of(8)));
+			Assert.assertTrue(optimized instanceof CollectionConcatenateComputation);
+			CollectionConcatenateComputation grouped = (CollectionConcatenateComputation) optimized;
+			Assert.assertFalse(grouped.isGroup());
+			Assert.assertEquals(6, grouped.getInputShapes().length);
+			assertRows(grouped);
 		} finally {
 			inputs.forEach(PackedCollection::destroy);
 		}

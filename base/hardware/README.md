@@ -159,6 +159,7 @@ The hardware module includes comprehensive implementations for multiple accelera
 | **[metal](src/main/java/org/almostrealism/hardware/metal/)** | Apple Metal GPU acceleration | MetalDataContext, MetalMemoryProvider, MTLDevice |
 | **[cuda](src/main/java/org/almostrealism/hardware/cuda/)** | NVIDIA CUDA GPU acceleration (NVRTC-compiled kernels) | CudaDataContext, CudaMemoryProvider, CudaOperator |
 | **[jni](src/main/java/org/almostrealism/hardware/jni/)** | Native C execution via JNI | NativeCompiler, NativeExecution, NativeDataContext |
+| **[jvm](src/main/java/org/almostrealism/hardware/jvm/)** | Heap memory, and the pure-Java backend that interprets scopes with no native toolchain ([design](src/main/java/org/almostrealism/hardware/jvm/README.md)) | JVMMemoryProvider, JavaDataContext, JavaComputeContext, JavaExecution |
 | **[external](src/main/java/org/almostrealism/hardware/external/)** | Running a compiled operation in a separate OS process, exchanging arguments through file-backed memory | ExternalComputeContext, ExternalInstructionSet, ExternalExecution, ExternalDataDirectory, LocalExternalMemoryProvider |
 | **[mem](src/main/java/org/almostrealism/hardware/mem/)** | Memory management abstractions | MemoryProvider, Heap, RAM, Bytes |
 | **[ctx](src/main/java/org/almostrealism/hardware/ctx/)** | Context management | AbstractDataContext, AbstractComputeContext |
@@ -287,26 +288,10 @@ target.set(0, 1.0, 2.0, 3.0, 4.0);
 > `MemoryData.read(ByteBuffer)`, and `setFrom` remains the explicit way to
 > copy one `MemoryData` into another.
 
-**Using `MemoryDataCopy` for Explicit Control:**
+**Using `copy()` (an `Assignment`):**
 
-For low-level control over memory copy operations:
-
-```java
-import org.almostrealism.hardware.mem.MemoryDataCopy;
-
-// Create and execute a copy operation
-MemoryDataCopy copy = new MemoryDataCopy("my copy", source, target);
-copy.get().run();
-
-// With length limit
-MemoryDataCopy copy = new MemoryDataCopy("partial",
-    () -> source, () -> target, length);
-copy.get().run();
-```
-
-**Using `CodeFeatures.copy()` (Producer Pattern - Recommended):**
-
-For hardware-accelerated copy between producers:
+For a copy that is an operation of its own (a member of an `OperationList`, ordered against the work
+around it):
 
 ```java
 import org.almostrealism.CodeFeatures;
@@ -319,6 +304,13 @@ public class MyProcessor implements CodeFeatures {
 }
 ```
 
+The copy is an `Assignment`, performed by the compute context when both sides are existing collections
+and by a kernel otherwise. An `Assignment` writes its whole destination, so `length` must equal the
+size of the target; a target producer with more elements is rejected. To write only the first part of
+a longer target, copy into a `range(...)` of it. To copy the backing memory of a collection whatever
+ordering it reads that memory through, copy between its `PackedCollection.delegate(offset, length)`
+views, which read the memory in order.
+
 **Using `into()` Pattern for Evaluated Results:**
 
 ```java
@@ -330,6 +322,32 @@ normalize(cp(vector)).into(vector).evaluate();
 ```
 
 > **Performance Note:** `setFrom(MemoryData)` is significantly more efficient than element-by-element loops. Use bulk region copies whenever possible; reserve `setMem(int, double)` / `setMem(int, float)` for scalar indexed updates and `set(int, double...)` for whole-content literal writes.
+
+### Assignment: The One Way to Copy or Evaluate Into a Destination
+
+`Assignment` (`org.almostrealism.hardware.computations.Assignment`) is the single operation for
+writing into existing memory, whether the value is a computation or other memory:
+
+- **Evaluate a computation into a destination:** `a(destination, value)` (or
+  `a(memLength, destination, value)`), which compiles the value with the write into one kernel.
+- **Copy memory from one place to another:** `copy(name, source, target, length)` on
+  `MemoryDataFeatures`, which creates an `Assignment` of the source to the target.
+
+There is no second copy mechanism. An `Assignment` keeps two direct paths that compile nothing,
+and these are what makes a copy as cheap as the memory transfer itself:
+
+- Between two existing collections (both operands are providers), the assignment is a plain memory
+  copy performed by the compute context that manages the destination (`Assignment.Runner`, through
+  `ComputeContext.copy`), which batches with the surrounding work on a device that owns a command
+  stream, and is a direct copy within one memory provider otherwise.
+- A constant assigned to a destination in JVM heap memory is written directly on the host, since
+  the data is on the host by definition (`AssignmentHeapDestinationTimingTest` measures the
+  difference).
+
+Every other assignment is a kernel that writes each element of the value through the destination's
+mapping. A copy between `Supplier`s of memory is a kernel too, one shared by every copy of the same
+length; prefer collections (or producers) so that the copy can take the direct path and remain
+visible to optimization.
 
 ### OperationList: Composing Operations
 
@@ -819,6 +837,7 @@ try {
 # CPU Backends (optional overrides)
 export AR_HARDWARE_DRIVER=native  # JNI (fast CPU execution)
 export AR_HARDWARE_DRIVER=cpu     # Abstract CPU (auto-selects)
+export AR_HARDWARE_DRIVER=java    # Pure-Java interpreter (no native toolchain; never a default)
 
 # GPU Backends (optional overrides)
 export AR_HARDWARE_DRIVER=cl      # OpenCL (cross-platform GPU)

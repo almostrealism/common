@@ -305,7 +305,17 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 	/**
 	 * Invalidates all pattern note-audio caches at the next render. Call this after
 	 * assigning a new genome / switching arrangements so that cached note audio from
-	 * the previous arrangement is discarded rather than reused.
+	 * the previous arrangement is discarded rather than reused. The choices' own source
+	 * edits ({@link org.almostrealism.music.notes.NoteAudioChoice#addSource},
+	 * {@link org.almostrealism.music.notes.NoteAudioChoice#replaceSource},
+	 * {@link org.almostrealism.music.notes.NoteAudioChoice#removeSources},
+	 * {@link org.almostrealism.music.notes.FileNoteSource#setRoot},
+	 * {@link org.almostrealism.music.notes.FileNoteSource#setSource},
+	 * {@link org.almostrealism.music.notes.TreeNoteSource#refresh} and that source's tree,
+	 * root, tempo, split, playback direction and synthesizer settings,
+	 * {@link PatternSystemManager#addChoice} and
+	 * {@link PatternSystemManager#removeChoice}) call it themselves, since the cache is
+	 * keyed by pattern elements, which do not change when the sources they resolve to do.
 	 */
 	public static void invalidateCaches() {
 		cacheEpoch.incrementAndGet();
@@ -1109,6 +1119,9 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 	 * repetitions overlap, checks section activity for each, and calls the unified
 	 * {@link PatternFeatures#render} for each choice's elements.</p>
 	 *
+	 * <p>Only whole repetitions are rendered, except for a pattern longer than the
+	 * arrangement: its first repetition is rendered up to the arrangement's end.</p>
+	 *
 	 * <p>This method runs once per buffer tick on a streaming render, so values that are
 	 * fixed for the whole call are hoisted out of the repetition and choice loops rather
 	 * than rebuilt on every iteration (and so on every tick): the {@link ChannelInfo}
@@ -1137,13 +1150,12 @@ public class PatternLayerManager implements PatternFeatures, HeredityFeatures, D
 			return;
 		}
 
-		int totalRepetitions = (int) (ctx.getMeasures() / duration);
-		if (totalRepetitions == 0) {
-			if (enableWarnings) warn("Pattern duration longer than arrangement");
-			return;
-		}
+		// A pattern longer than the arrangement has no whole repetition in it: the
+		// part of its first repetition that the arrangement has room for is rendered
+		boolean longer = duration > ctx.getMeasures();
+		int totalRepetitions = longer ? 1 : (int) (ctx.getMeasures() / duration);
 
-		if (ctx.getMeasures() / duration - totalRepetitions > 0.0001) {
+		if (!longer && ctx.getMeasures() / duration - totalRepetitions > 0.0001) {
 			warn("Pattern duration does not divide measures; there will be gaps");
 		}
 

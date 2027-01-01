@@ -21,7 +21,7 @@ import java.time.Instant;
 import java.util.List;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
 import io.flowtree.workstream.Workstream;
 
 /**
@@ -38,10 +38,12 @@ import io.flowtree.workstream.Workstream;
  *
  * <p>Order of precedence:</p>
  * <ol>
- *   <li>{@code kind == "standing"} or {@code kind == "orchestrator"} — return
- *       {@code "standing"} / {@code "orchestrator"} verbatim. A standing
- *       workstream is never eligible for archival, so the classifier
- *       short-circuits regardless of PR or job data.</li>
+ *   <li>A workstream {@link Workstream#getArchivalExemption() exempt from
+ *       archival} — the same exemption a {@link MergeArchiveOffer} cites —
+ *       short-circuits regardless of PR or job data and is labelled with that
+ *       exemption: {@code "standing"}, {@code "orchestrator"}, or
+ *       {@code "planner"} for a {@code feature} workstream holding the planner
+ *       tracker role.</li>
  *   <li>An open pull request for {@code defaultBranch} → {@code "active"}.</li>
  *   <li>{@code lastJobAt} falls within the idle window → {@code "active"},
  *       even with no open PR: recent work is active regardless of PR
@@ -75,19 +77,6 @@ final class LifecycleClassifier {
 
     /** Not instantiable. */
     private LifecycleClassifier() { }
-
-    /**
-     * Returns whether a workstream {@code kind} names a workstream that
-     * outlives any one pull request ({@code standing} or
-     * {@code orchestrator}), which is therefore never proposed for archival:
-     * neither by {@link #classify} nor by a {@link MergeArchiveOffer}.
-     *
-     * @param kind the workstream kind, may be {@code null}
-     * @return {@code true} for a standing or orchestrator kind
-     */
-    static boolean isLongLivedKind(String kind) {
-        return "standing".equals(kind) || "orchestrator".equals(kind);
-    }
 
     /**
      * Extracts the {@code "lifecycle"} label from a JSON member fragment built
@@ -127,10 +116,10 @@ final class LifecycleClassifier {
      */
     static Classification classify(Workstream ws, List<JsonNode> branchPrs, int idleDays,
                                     Instant lastJobAt) {
-        String kind = ws.getKind();
-        if (isLongLivedKind(kind)) {
-            return new Classification(kind,
-                    "kind=" + kind + " — classifier defers to explicit workstream classification");
+        String exemption = ws.getArchivalExemption();
+        if (exemption != null) {
+            return new Classification(exemption,
+                    "exempt as " + exemption + ": outlives any one pull request");
         }
 
         boolean hasOpenPr = false;

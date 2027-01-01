@@ -16,10 +16,10 @@
 
 package org.almostrealism.studio.midi;
 
-import io.almostrealism.collect.TraversalPolicy;
-import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.model.CompiledModel;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.studio.midi.test.SkyTntMidiTest;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -31,9 +31,9 @@ import java.util.Set;
  * Tests the package-private track-filter helpers of {@link SkyTntMidi}
  * ({@link SkyTntMidi#validateAndExpandTrackFilter(int[])},
  * {@link SkyTntMidi#intersectWithTokenSet(int[], Set)} and
- * {@link SkyTntMidi#removeToken(int[], int)}), the test-only constructor's
- * accessors, and the public {@code generate} entry point's validation of a
- * caller-supplied track filter.
+ * {@link SkyTntMidi#removeToken(int[], int)}), the accessors of a model built
+ * from small synthetic weights, and the public {@code generate} entry point's
+ * validation of a caller-supplied track filter.
  *
  * <p>These helpers run entirely on the host — they manipulate {@code int[]}
  * vocabulary positions and never touch a compiled model — so they are covered
@@ -42,6 +42,34 @@ import java.util.Set;
  * admit or reject the wrong track tokens during generation.</p>
  */
 public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
+
+	/** The weights of the model a test built, or null. */
+	private StateDictionary weights;
+
+	/** The model a test built, or null. */
+	private SkyTntMidi model;
+
+	/** Releases the model a test built and then its weights. */
+	@After
+	public void release() {
+		if (model != null) model.destroy();
+		if (weights != null) weights.destroy();
+		model = null;
+		weights = null;
+	}
+
+	/**
+	 * Builds a model from small synthetic weights, which {@link #release()} destroys after
+	 * the test.
+	 *
+	 * @param config the reduced configuration of the weights
+	 * @return the model
+	 */
+	private SkyTntMidi syntheticModel(SkyTntConfig config) {
+		weights = SkyTntMidiTest.createSyntheticWeights(config, new Random(0));
+		model = new SkyTntMidi(config, weights, new Random(0));
+		return model;
+	}
 
 	/** A null filter means "no filter" and expands to null, not an empty set. */
 	@Test(timeout = 10000)
@@ -140,16 +168,57 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The test-only constructor stores the supplied config and builds a tokenizer,
-	 * both reachable through the public accessors without loading real weights.
+	 * The ids the tokenizer permits at every step of every event type are one contiguous ascending
+	 * range, which is how the logits filter describes them.
+	 */
+	@Test(timeout = 10000)
+	public void validTokenIdsAreContiguous() {
+		SkyTntTokenizerV2 tokenizer = new SkyTntTokenizerV2();
+
+		for (int type = SkyTntTokenizerV2.EVENT_NOTE; type <= SkyTntTokenizerV2.EVENT_KEY_SIGNATURE; type++) {
+			for (int step = 0; step < SkyTntTokenizerV2.MAX_TOKEN_SEQ; step++) {
+				int[] ids = tokenizer.getValidTokenIds(step, type);
+				for (int i = 0; i < ids.length; i++) {
+					Assert.assertEquals("type " + type + " step " + step, ids[0] + i, ids[i]);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The tokenizer permits the same track ids for every event type, and permits none of them, nor
+	 * the {@code patch_change} event id, at any other step. The logits filter relies on both: it
+	 * excludes the tracks a filter leaves out of a note, and a forbidden event type, at every step
+	 * of every event.
+	 */
+	@Test(timeout = 10000)
+	public void filteredTokenIdsBelongToOneStepOfEveryEventType() {
+		SkyTntTokenizerV2 tokenizer = new SkyTntTokenizerV2();
+		int[] tracks = tokenizer.getValidTokenIds(3, SkyTntTokenizerV2.EVENT_NOTE);
+		Assert.assertEquals(SkyTntTokenizerV2.TRACK_RANGE, tracks.length);
+
+		for (int type = SkyTntTokenizerV2.EVENT_NOTE; type <= SkyTntTokenizerV2.EVENT_KEY_SIGNATURE; type++) {
+			Assert.assertArrayEquals("tracks of type " + type, tracks, tokenizer.getValidTokenIds(3, type));
+
+			for (int step = 0; step < SkyTntTokenizerV2.MAX_TOKEN_SEQ; step++) {
+				for (int id : tokenizer.getValidTokenIds(step, type)) {
+					String position = "id " + id + " at step " + step + " of type " + type;
+					Assert.assertEquals(position, step == 3,
+							id >= tracks[0] && id <= tracks[tracks.length - 1]);
+					if (step > 0) Assert.assertNotEquals(position, SkyTntTokenizerV2.EVENT_PATCH_CHANGE, id);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The constructor stores the supplied config and builds a tokenizer, both
+	 * reachable through the public accessors without loading real weights.
 	 */
 	@Test(timeout = 10000)
 	public void testConstructorExposesConfigAndTokenizer() {
-		SkyTntConfig config = new SkyTntConfig();
-		SkyTntMidi model = new SkyTntMidi(config,
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				(CompiledModel) null, (CompiledModel) null, new Random(0));
+		SkyTntConfig config = SkyTntMidiTest.syntheticConfig();
+		SkyTntMidi model = syntheticModel(config);
 
 		Assert.assertSame("getConfig returns the supplied config",
 				config, model.getConfig());
@@ -160,15 +229,11 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 
 	/**
 	 * The public {@code generate} entry point validates the track filter before
-	 * touching the model, so an empty filter is rejected even when the compiled
-	 * models are absent.
+	 * running the model, so an empty filter is rejected before any computation runs.
 	 */
 	@Test(timeout = 10000, expected = IllegalArgumentException.class)
 	public void generateRejectsEmptyTrackFilter() {
-		SkyTntMidi model = new SkyTntMidi(new SkyTntConfig(),
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				(CompiledModel) null, (CompiledModel) null, new Random(0));
+		SkyTntMidi model = syntheticModel(SkyTntMidiTest.syntheticConfig());
 
 		model.generate(new int[][] { { SkyTntTokenizerV2.BOS_ID, 0, 0, 0, 0, 0, 0, 0 } },
 				1, 1.0, 1.0, 0, new int[0]);
@@ -180,10 +245,7 @@ public class SkyTntMidiTrackFilterTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000, expected = IllegalArgumentException.class)
 	public void generateRejectsOutOfRangeTrackFilter() {
-		SkyTntMidi model = new SkyTntMidi(new SkyTntConfig(),
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				new PackedCollection(new TraversalPolicy(1, 1)),
-				(CompiledModel) null, (CompiledModel) null, new Random(0));
+		SkyTntMidi model = syntheticModel(SkyTntMidiTest.syntheticConfig());
 
 		model.generate(new int[][] { { SkyTntTokenizerV2.BOS_ID, 0, 0, 0, 0, 0, 0, 0 } },
 				1, 1.0, 1.0, 0, new int[] { SkyTntTokenizerV2.TRACK_RANGE });

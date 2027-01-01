@@ -234,8 +234,11 @@ def github_pr_review_comments(
     carries its thread's state: ``thread_comment_count``,
     ``thread_last_author`` and ``thread_answered``. ``thread_answered`` is
     ``True`` only when the thread has a reply after its root and its latest
-    comment ends with the marker ``github_pr_reply`` appends to every reply, and
-    ``False`` otherwise. It is never decided by the login: agents post through
+    comment ends with the marker ``github_pr_reply`` appends to every reply and
+    was written by an account with write access (its GitHub
+    ``authorAssociation`` is ``OWNER``, ``MEMBER`` or ``COLLABORATOR``), and
+    ``False`` otherwise, so a commenter who types the marker cannot answer a
+    thread. It is never decided by the login: agents post through
     the owner's account (reported as ``agent_login``), so the owner's own
     comments share it. An unresolved thread with ``thread_answered=False`` is
     one that still needs a response.

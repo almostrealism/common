@@ -25,16 +25,18 @@ import io.flowtree.channel.ChannelRegistry;
 import io.flowtree.channel.ChannelSubscriptions;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.job.AbstractJobFactory;
+import io.flowtree.jobs.PullRequestDetector.BranchPullRequestState;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
-import java.util.function.Function;
+import java.util.stream.Collectors;
 import io.flowtree.submission.PhaseConfigResolver;
+import io.flowtree.submission.SkippedSubmission;
 import io.flowtree.workstream.ListenerCycleChecker;
+import io.flowtree.workstream.TrackerRoles;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.slack.SlackListener;
 import io.flowtree.slack.SlackNotifier;
@@ -42,7 +44,8 @@ import io.flowtree.slack.WorkstreamChannelName;
 import io.flowtree.slack.NotifierRegistry;
 import io.flowtree.github.GitHubOrgs;
 import io.flowtree.github.GitHubProxyHandler;
-import io.flowtree.github.PullRequest;
+import io.flowtree.jobs.PullRequest;
+import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -77,7 +80,7 @@ import java.util.Map;
  * @author Michael Murray
  * @see FlowTreeApiEndpoint
  */
-final class WorkstreamRegistrationHandler {
+final class WorkstreamRegistrationHandler implements ConsoleFeatures {
 
     /** Aggregates the per-workspace notifiers used for routing and lookups. */
     private final NotifierRegistry notifiers;
@@ -85,19 +88,17 @@ final class WorkstreamRegistrationHandler {
     private final Map<String, String> orgToWorkspaceId;
     /** Slack listener used to persist YAML edits; may be {@code null} in tests. */
     private final SlackListener listener;
-    /** Reads the POST body from a NanoHTTPD session; reused from the parent endpoint. */
-    private final Function<IHTTPSession, String> readBody;
-    /** Builds a 400 error response with the given message. */
-    private final Function<String, Response> errorResponse;
-    /** Emits a log line via the parent endpoint's logger. */
-    private final Consumer<String> log;
+    /** Reads the request body of a NanoHTTPD session. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
     /**
      * Lists a repository's pull requests for a branch, keyed by
      * {@code (ownerRepo, branch)}. Returns {@code null} when GitHub could not be
      * asked (no token, transport failure) and an empty list when the branch has
-     * none. Used to confirm a dependent-repo match still reflects a live
-     * companion pull request before reusing a downstream workstream; see
-     * {@link #dependentMatchStillCovers(Workstream, String)}.
+     * none. Used to tell whether the owner of a companion branch has an open
+     * pull request of its own on the branch; see
+     * {@link #ownerPullRequestState(Registration, String)}.
      */
     private final BiFunction<String, String, List<PullRequest>> branchPullRequestLookup;
     /**
@@ -118,9 +119,8 @@ final class WorkstreamRegistrationHandler {
      * @param notifiers               the workspace notifier registry
      * @param orgToWorkspaceId        GitHub-org to workspace-ID lookup; never {@code null}
      * @param listener                Slack listener for YAML persistence (may be {@code null})
-     * @param readBody                body reader supplied by the parent endpoint
-     * @param errorResponse           400-error response factory
-     * @param log                     log line consumer
+     * @param bodyReader              reads the request body of a session
+     * @param badRequest              builds the 400 response for a rejected request
      * @param branchPullRequestLookup lists a repository's pull requests for a
      *                                branch, keyed by {@code (ownerRepo, branch)};
      *                                {@code null} result means "could not ask"
@@ -128,11 +128,10 @@ final class WorkstreamRegistrationHandler {
     WorkstreamRegistrationHandler(NotifierRegistry notifiers,
                                   Map<String, String> orgToWorkspaceId,
                                   SlackListener listener,
-                                  Function<IHTTPSession, String> readBody,
-                                  Function<String, Response> errorResponse,
-                                  Consumer<String> log,
+                                  GitHubProxyHandler.BodyReader bodyReader,
+                                  GitHubProxyHandler.ErrorResponder badRequest,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup) {
-        this(notifiers, orgToWorkspaceId, listener, readBody, errorResponse, log, branchPullRequestLookup, null, null);
+        this(notifiers, orgToWorkspaceId, listener, bodyReader, badRequest, branchPullRequestLookup, null, null);
     }
 
     /**
@@ -142,21 +141,19 @@ final class WorkstreamRegistrationHandler {
      * @param notifiers               the workspace notifier registry
      * @param orgToWorkspaceId        GitHub-org to workspace-ID lookup; never {@code null}
      * @param listener                Slack listener for YAML persistence (may be {@code null})
-     * @param readBody                body reader supplied by the parent endpoint
-     * @param errorResponse           400-error response factory
-     * @param log                     log line consumer
+     * @param bodyReader              reads the request body of a session
+     * @param badRequest              builds the 400 response for a rejected request
      * @param branchPullRequestLookup lists a repository's pull requests for a branch
      * @param channels                the memory channel registry, or {@code null}
      */
     WorkstreamRegistrationHandler(NotifierRegistry notifiers,
                                   Map<String, String> orgToWorkspaceId,
                                   SlackListener listener,
-                                  Function<IHTTPSession, String> readBody,
-                                  Function<String, Response> errorResponse,
-                                  Consumer<String> log,
+                                  GitHubProxyHandler.BodyReader bodyReader,
+                                  GitHubProxyHandler.ErrorResponder badRequest,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
                                   ChannelRegistry channels) {
-        this(notifiers, orgToWorkspaceId, listener, readBody, errorResponse, log, branchPullRequestLookup,
+        this(notifiers, orgToWorkspaceId, listener, bodyReader, badRequest, branchPullRequestLookup,
                 channels, null);
     }
 
@@ -166,9 +163,8 @@ final class WorkstreamRegistrationHandler {
      * @param notifiers               the workspace notifier registry
      * @param orgToWorkspaceId        GitHub-org to workspace-ID lookup; never {@code null}
      * @param listener                Slack listener for YAML persistence (may be {@code null})
-     * @param readBody                body reader supplied by the parent endpoint
-     * @param errorResponse           400-error response factory
-     * @param log                     log line consumer
+     * @param bodyReader              reads the request body of a session
+     * @param badRequest              builds the 400 response for a rejected request
      * @param branchPullRequestLookup lists a repository's pull requests for a branch
      * @param channels                the memory channel registry, or {@code null}
      * @param gate                    the registration gate, or {@code null} for none
@@ -176,9 +172,8 @@ final class WorkstreamRegistrationHandler {
     WorkstreamRegistrationHandler(NotifierRegistry notifiers,
                                   Map<String, String> orgToWorkspaceId,
                                   SlackListener listener,
-                                  Function<IHTTPSession, String> readBody,
-                                  Function<String, Response> errorResponse,
-                                  Consumer<String> log,
+                                  GitHubProxyHandler.BodyReader bodyReader,
+                                  GitHubProxyHandler.ErrorResponder badRequest,
                                   BiFunction<String, String, List<PullRequest>> branchPullRequestLookup,
                                   ChannelRegistry channels,
                                   RegistrationGate gate) {
@@ -187,9 +182,8 @@ final class WorkstreamRegistrationHandler {
         this.notifiers = notifiers;
         this.orgToWorkspaceId = orgToWorkspaceId;
         this.listener = listener;
-        this.readBody = readBody;
-        this.errorResponse = errorResponse;
-        this.log = log;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
         this.branchPullRequestLookup = branchPullRequestLookup;
     }
 
@@ -217,16 +211,16 @@ final class WorkstreamRegistrationHandler {
      * @return JSON with {@code workstreamId}, {@code channelId}, {@code channelName}
      */
     Response handleRegister(IHTTPSession session) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
         String legacyErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
-        if (legacyErr != null) return errorResponse.apply(legacyErr);
+        if (legacyErr != null) return badRequest.respond(legacyErr);
 
         String defaultBranch = JsonFieldExtractor.extractString(body, "defaultBranch");
         if (defaultBranch == null || defaultBranch.isEmpty()) {
-            return errorResponse.apply("Missing required field: defaultBranch");
+            return badRequest.respond("Missing required field: defaultBranch");
         }
 
         Registration registration = register(body, defaultBranch);
@@ -293,6 +287,8 @@ final class WorkstreamRegistrationHandler {
          * tracking it as its own primary repo. Always implies {@link #existing}.
          */
         private final boolean matchedAsDependentRepo;
+        /** Whether the submission named the workstream by its identifier; see {@link #isNamed()}. */
+        private final boolean named;
         /** The failure response, or {@code null} when registration succeeded. */
         private final Response failure;
         /** The registration gate's answer fields for a gated creation, or {@code null}. */
@@ -311,24 +307,26 @@ final class WorkstreamRegistrationHandler {
          */
         private Registration(Workstream workstream, String channelId, String channelName,
                              boolean existing, boolean matchedAsDependentRepo, Response failure) {
-            this(workstream, channelId, channelName, existing, matchedAsDependentRepo, failure, null);
+            this(workstream, channelId, channelName, existing, matchedAsDependentRepo, false, failure, null);
         }
 
         /**
-         * Creates a registration outcome carrying the registration gate's answer.
+         * Creates a registration outcome from all of its parts.
          *
          * @param workstream             the resolved workstream, or {@code null} on failure
          * @param channelId              the created Slack channel ID, or {@code null}
          * @param channelName            the Slack channel name, or {@code null}
          * @param existing               whether the workstream already existed
          * @param matchedAsDependentRepo whether the match was a dependent-repo match
+         * @param named                  whether the submission named the workstream by its identifier
          * @param failure                the failure response, or {@code null} on success
          * @param gateAnswer             the gate's answer fields, or {@code null}
          */
         private Registration(Workstream workstream, String channelId, String channelName,
-                             boolean existing, boolean matchedAsDependentRepo, Response failure,
-                             ObjectNode gateAnswer) {
+                             boolean existing, boolean matchedAsDependentRepo, boolean named,
+                             Response failure, ObjectNode gateAnswer) {
             this.gateAnswer = gateAnswer;
+            this.named = named;
             this.workstream = workstream;
             this.channelId = channelId;
             this.channelName = channelName;
@@ -358,6 +356,27 @@ final class WorkstreamRegistrationHandler {
         boolean matchedAsDependentRepo() { return matchedAsDependentRepo; }
 
         /**
+         * Returns whether the submission named this workstream by its
+         * identifier, in the body or the request path, rather than being
+         * matched to it by branch and repository alone. A submission whose
+         * branch matched the workstream its path also names is a named one.
+         */
+        boolean isNamed() { return named; }
+
+        /**
+         * Returns the skip of a submission that resolved here, naming the
+         * owning workstream when the match was a dependent-repo match.
+         *
+         * @param reason why nothing is dispatched
+         * @return the skip
+         */
+        SkippedSubmission skipped(String reason) {
+            SkippedSubmission skip = new SkippedSubmission(reason);
+            return matchedAsDependentRepo ? skip.with("matchedAsDependentRepo", true)
+                    .with("workstreamId", workstream.getWorkstreamId()) : skip;
+        }
+
+        /**
          * Returns the response that answers the request in place of a
          * workstream — a failure, or a registration gate's clearance to
          * dispatch — or {@code null} when a workstream was resolved.
@@ -375,7 +394,17 @@ final class WorkstreamRegistrationHandler {
          */
         Registration withGateAnswer(ObjectNode answer) {
             return new Registration(workstream, channelId, channelName, existing,
-                    matchedAsDependentRepo, failure, answer);
+                    matchedAsDependentRepo, named, failure, answer);
+        }
+
+        /**
+         * Returns a copy of this outcome for a submission that named the workstream.
+         *
+         * @return the outcome, with {@link #isNamed()} set
+         */
+        Registration asNamed() {
+            return new Registration(workstream, channelId, channelName, existing,
+                    matchedAsDependentRepo, true, failure, gateAnswer);
         }
 
         /**
@@ -456,26 +485,32 @@ final class WorkstreamRegistrationHandler {
         if (bodyWorkstreamId != null && !bodyWorkstreamId.isEmpty()) {
             Workstream match = workstreamById(bodyWorkstreamId);
             if (match != null) {
-                log.accept("Workstream resolved from request body: " + bodyWorkstreamId);
-                return Registration.alreadyRegistered(match);
+                log("Workstream resolved from request body: " + bodyWorkstreamId);
+                return named(match, targetBranch, repoUrl);
             }
         }
 
         if (targetBranch != null && !targetBranch.isEmpty()) {
             NotifierRegistry.BranchResolution res = notifiers.resolveBranch(targetBranch, repoUrl);
-            if (res.error() != null) return Registration.failed(errorResponse.apply(res.error()));
+            if (res.error() != null) return Registration.failed(badRequest.respond(res.error()));
             if (res.match() != null) {
-                log.accept("Workstream resolved by branch=" + targetBranch
+                log("Workstream resolved by branch=" + targetBranch
                     + (repoUrl != null && !repoUrl.isEmpty() ? "/repo=" + repoUrl : "")
                     + ": " + res.match().getWorkstreamId());
-                return Registration.alreadyRegistered(res.match());
+                Registration matched = Registration.alreadyRegistered(res.match());
+                return res.match().getWorkstreamId().equals(pathWorkstreamId) ? matched.asNamed() : matched;
             }
         }
 
         if (pathWorkstreamId != null) {
             Workstream match = workstreamById(pathWorkstreamId);
-            if (match != null) return Registration.alreadyRegistered(match);
+            if (match != null) return named(match, targetBranch, repoUrl);
         }
+
+        // A branch another workstream carries as a dependent-repository branch
+        // is that workstream's, whether or not this call may create one.
+        Registration dependent = dependentMatch(targetBranch, repoUrl);
+        if (dependent != null) return dependent;
 
         if (!createIfMissing) {
             String detail = pathWorkstreamId != null
@@ -483,7 +518,7 @@ final class WorkstreamRegistrationHandler {
                 : "No workstream found for branch: " + targetBranch
                     + ". Register a workstream for this branch, or submit with"
                     + " createWorkstreamIfMissing and a repoUrl to have one created.";
-            return Registration.failed(errorResponse.apply(detail));
+            return Registration.failed(badRequest.respond(detail));
         }
 
         // A workstream is identified by repository and branch together, so
@@ -491,11 +526,11 @@ final class WorkstreamRegistrationHandler {
         // matched again on the next submission — and, without a repository,
         // nothing for the agent to check out.
         if (targetBranch == null || targetBranch.isEmpty()) {
-            return Registration.failed(errorResponse.apply("createWorkstreamIfMissing requires"
+            return Registration.failed(badRequest.respond("createWorkstreamIfMissing requires"
                 + " targetBranch — a workstream cannot be created without the branch it tracks."));
         }
         if (repoUrl == null || repoUrl.isEmpty()) {
-            return Registration.failed(errorResponse.apply("createWorkstreamIfMissing requires"
+            return Registration.failed(badRequest.respond("createWorkstreamIfMissing requires"
                 + " repoUrl — a workstream is identified by repository and branch together, and"
                 + " one created without a repository would have nothing to check out."));
         }
@@ -523,7 +558,7 @@ final class WorkstreamRegistrationHandler {
                         JsonFieldExtractor.extractString(body, "settledCiTrigger")),
                 targetBranch);
         if (created.failure() == null) {
-            log.accept("Workstream " + (created.existing() ? "resolved" : "created")
+            log("Workstream " + (created.existing() ? "resolved" : "created")
                 + " on submit for branch=" + targetBranch + "/repo=" + repoUrl
                 + ": " + created.workstream().getWorkstreamId());
         }
@@ -531,12 +566,34 @@ final class WorkstreamRegistrationHandler {
     }
 
     /**
+     * Returns the resolution of a submission that names {@code workstream} by
+     * its identifier ({@link Registration#isNamed()}). Naming the owner of a
+     * companion branch resolves to it as
+     * the same {@link Registration#dependentRepoMatch} the branch alone finds
+     * ({@link #dependentMatch}): how the owner was found does not change that
+     * the submission is for a repository the owner carries as a dependent.
+     *
+     * @param workstream the workstream the submission names
+     * @param branch     the branch the submission names; {@code null} for the
+     *                   workstream's default branch
+     * @param repoUrl    the repository the submission names; may be {@code null}
+     * @return the resolution
+     */
+    private Registration named(Workstream workstream, String branch, String repoUrl) {
+        String carried = workstream.branchFor(branch);
+        boolean dependent = !workstream.matchesRepo(repoUrl)
+                && notifiers.findAllCommittingToBranch(carried, repoUrl).contains(workstream);
+        return (dependent ? Registration.dependentRepoMatch(workstream)
+                : Registration.alreadyRegistered(workstream)).asNamed();
+    }
+
+    /**
      * Resolves the workstream a submission targets without registering one:
-     * the {@link #resolveOrRegister resolution ladder} with creation off, and,
-     * when that finds nothing, the workstream that already covers the branch
-     * as a {@link #dependentOwner dependent repository}. Used where nothing may
-     * be created — a submission refused because automated jobs are off — but
-     * the branch's owner must still be known.
+     * the {@link #resolveOrRegister resolution ladder} with creation off, which
+     * includes the workstream that carries the branch as a
+     * {@link #dependentMatch dependent repository}. Used where nothing may be
+     * created — a submission refused because automated jobs are off — but the
+     * branch's owner must still be known.
      *
      * @param body             the raw submission body JSON
      * @param targetBranch     the branch named by the submission; may be {@code null}
@@ -546,42 +603,63 @@ final class WorkstreamRegistrationHandler {
      */
     Registration resolveExisting(String body, String targetBranch, String repoUrl,
                                  String pathWorkstreamId) {
-        Registration resolved = resolveOrRegister(body, targetBranch, repoUrl, pathWorkstreamId, false);
-        if (resolved.failure() == null) return resolved;
-        Workstream owner = dependentOwner(targetBranch, repoUrl);
-        return owner == null ? resolved : Registration.dependentRepoMatch(owner);
+        return resolveOrRegister(body, targetBranch, repoUrl, pathWorkstreamId, false);
     }
 
     /**
-     * Returns the workstream that covers {@code branch} of {@code repoUrl} as a
-     * dependent repository — one listing the repository among its
-     * {@code dependentRepos} whose own primary repository still has an open
-     * pull request on the branch ({@link #dependentMatchStillCovers}) — or
-     * {@code null} when none does, or when {@code repoUrl} is absent and there
-     * is nothing to compare.
+     * Decides who owns {@code branch} of {@code repoUrl} when no workstream
+     * tracks that pair itself but other workstreams carry it as a dependent
+     * repository: their primary repository is elsewhere, they list
+     * {@code repoUrl} among their {@code dependentRepos}, and their jobs check
+     * it out and commit to it on the same branch.
      *
-     * @param branch  the branch to match
+     * <p>Every case that is not one live owner refuses rather than registering
+     * a workstream of its own, because a second workstream would put a second
+     * agent on a branch the owner's jobs already commit to:</p>
+     * <ul>
+     *   <li>exactly one live owner: a {@link Registration#dependentRepoMatch};</li>
+     *   <li>several live owners: refused as ambiguous, naming them;</li>
+     *   <li>only archived owners: refused, naming them — an archived workstream
+     *       takes no work, and whoever unarchives it gets the branch back with
+     *       nothing else registered beside it;</li>
+     *   <li>none: {@code null}, and the caller goes on to its other rungs.</li>
+     * </ul>
+     *
+     * <p>Whether the owner's primary repository has an open pull request on the
+     * branch is deliberately not part of this decision: the owner commits to
+     * the branch either way (see {@link CompanionDispatch} for how a submission
+     * for the branch reaches it).</p>
+     *
+     * @param branch  the branch to match; may be {@code null}
      * @param repoUrl the repository the branch belongs to; may be {@code null}
-     * @return the covering workstream, or {@code null}
+     * @return the owner match, a refusal, or {@code null} when nothing else carries the branch
      */
-    private Workstream dependentOwner(String branch, String repoUrl) {
+    private Registration dependentMatch(String branch, String repoUrl) {
         if (repoUrl == null || repoUrl.isEmpty() || branch == null || branch.isEmpty()) return null;
-        List<Workstream> dependentCandidates = notifiers.findAllByBranchAndDependentRepo(branch, repoUrl);
-        for (Workstream candidate : dependentCandidates) {
-            if (dependentMatchStillCovers(candidate, branch)) {
-                log.accept("Branch " + branch + " of " + repoUrl
-                    + " is already covered as a dependent repo of workstream "
-                    + candidate.getWorkstreamId() + " — reusing it");
-                return candidate;
-            }
+        List<Workstream> live = new ArrayList<>();
+        List<Workstream> archived = new ArrayList<>();
+        for (Workstream candidate : notifiers.findAllCommittingToBranch(branch, repoUrl)) {
+            if (candidate.matchesRepo(repoUrl)) continue;
+            (candidate.isArchived() ? archived : live).add(candidate);
         }
-        if (!dependentCandidates.isEmpty()) {
-            log.accept("Branch " + branch + " of " + repoUrl
-                + " matched " + dependentCandidates.size() + " dependent-repo"
-                + " workstream(s), none whose primary repo has an open pull request"
-                + " on the branch — not absorbing its pull request");
+        if (live.size() == 1) {
+            log("Branch " + branch + " of " + repoUrl
+                + " is carried as a dependent repo of workstream "
+                + live.get(0).getWorkstreamId() + " — reusing it");
+            return Registration.dependentRepoMatch(live.get(0));
         }
-        return null;
+        if (live.isEmpty() && archived.isEmpty()) return null;
+        String ids = (live.isEmpty() ? archived : live).stream()
+            .map(Workstream::getWorkstreamId).collect(Collectors.joining(", "));
+        String detail = live.isEmpty()
+            ? "is carried as a dependent-repository branch only by archived workstream(s) "
+                + ids + ". Unarchive the owner to have its jobs work the branch;"
+                + " no workstream was registered and no job was dispatched."
+            : "is carried as a dependent-repository branch by " + live.size()
+                + " live workstreams (" + ids + "), so its owner cannot be determined."
+                + " Archive all but one; no workstream was registered and no job was dispatched.";
+        log("Refusing branch " + branch + " of " + repoUrl + ": " + detail);
+        return Registration.failed(badRequest.respond("Branch " + branch + " of " + repoUrl + " " + detail));
     }
 
     /**
@@ -675,13 +753,13 @@ final class WorkstreamRegistrationHandler {
         if (name.startsWith("#")) {
             name = name.substring(1);
         }
-        log.accept("Workstream " + workstreamId
+        log("Workstream " + workstreamId
             + " has no channel ID; retrying channel creation for " + name);
         String channelId = notifiers.notifierFor(workstreamId).createChannel(name);
         if (channelId == null) return;
 
         workstream.setChannelId(channelId);
-        log.accept("Channel resolved for workstream " + workstreamId + ": " + channelId);
+        log("Channel resolved for workstream " + workstreamId + ": " + channelId);
         // Re-register so channelToWorkstream picks up the new channelId,
         // then persist so the YAML reflects it too.
         if (listener != null) {
@@ -708,19 +786,18 @@ final class WorkstreamRegistrationHandler {
      * <p>Deduplication runs in two steps. An exact {@code (branch, repo)}
      * match is returned as an ordinary {@link Registration#alreadyRegistered}
      * outcome. When that misses, and a {@code repoUrl} was supplied, a second
-     * lookup checks whether a non-archived workstream already covers this
-     * branch as a <em>dependent repo</em> — its primary repo is a downstream
-     * repository that lists {@code repoUrl} among its {@code dependentRepos}
-     * and shares this branch. Such a workstream is reused via
-     * {@link Registration#dependentRepoMatch} rather than registering a
-     * competing duplicate with a suffixed channel — but only while it still
-     * genuinely owns the branch's work, i.e. its primary repo carries an open
-     * pull request on the branch ({@link #dependentMatchStillCovers}). When the
-     * primary repo has no open pull request on the branch (the change touched
-     * only {@code repoUrl}, or the companion closed), reusing it would silently
-     * absorb this repository's own pull request and leave it with no review
-     * loop, so a workstream is registered for {@code repoUrl} instead. The
-     * exact match always wins, so a workstream that genuinely tracks
+     * lookup checks whether another workstream carries this branch as a
+     * <em>dependent repo</em> — its primary repo is a downstream repository
+     * that lists {@code repoUrl} among its {@code dependentRepos} and shares
+     * this branch. One live such workstream is reused via
+     * {@link Registration#dependentRepoMatch}; several, or only archived ones,
+     * refuse the registration ({@link #dependentMatch}). Nothing is ever
+     * registered beside such an owner, whatever the state of its pull
+     * requests: its jobs commit to this repository's branch, so a second
+     * workstream would put a second agent there. A pull request of
+     * {@code repoUrl} that needs work while the owner's primary repository has
+     * none open is worked through the owner (see {@link CompanionDispatch}).
+     * The exact match always wins, so a workstream that genuinely tracks
      * {@code (branch, repo)} is never returned as a dependent-repo match.</p>
      *
      * <p>A genuinely new branch (neither match above) whose
@@ -804,13 +881,13 @@ final class WorkstreamRegistrationHandler {
         String channelName = JsonFieldExtractor.extractString(body, "channelName");
         if (channelName == null || channelName.isEmpty()) {
             if (defaultBranch.endsWith("/")) {
-                return Registration.failed(errorResponse.apply("defaultBranch is malformed: ends with '/'"));
+                return Registration.failed(badRequest.respond("defaultBranch is malformed: ends with '/'"));
             }
             WorkstreamChannelName derived = WorkstreamChannelName.fromBranch(defaultBranch);
             WorkstreamChannelName unique = derived == null ? null
                 : derived.uniqueAmong(notifiers.allWorkstreams().values());
             if (unique == null) {
-                return Registration.failed(errorResponse.apply(
+                return Registration.failed(badRequest.respond(
                     "Could not derive a valid channel name from defaultBranch: " + defaultBranch));
             }
             channelName = unique.toString();
@@ -831,7 +908,7 @@ final class WorkstreamRegistrationHandler {
             settledCiTrigger = CiTrigger.parse(JsonFieldExtractor.extractString(body, "settledCiTrigger"));
             requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
         } catch (IllegalArgumentException e) {
-            return Registration.failed(errorResponse.apply(e.getMessage()));
+            return Registration.failed(badRequest.respond(e.getMessage()));
         }
         boolean hasMaxWallClockHours = JsonFieldExtractor.hasField(body, "maxWallClockHours");
         int maxWallClockHours = hasMaxWallClockHours
@@ -844,7 +921,7 @@ final class WorkstreamRegistrationHandler {
         // the next archive scan. See Workstream.setKind for the vocabulary.
         String kind = JsonFieldExtractor.extractString(body, "kind");
         if (kind != null && !kind.isEmpty() && !Workstream.getKnownKinds().contains(kind)) {
-            return Registration.failed(errorResponse.apply(
+            return Registration.failed(badRequest.respond(
                 "Unknown workstream kind '" + kind
                 + "'. Expected one of: " + Workstream.getKnownKinds() + "."));
         }
@@ -866,14 +943,14 @@ final class WorkstreamRegistrationHandler {
         }
         if ((targetWorkspaceId == null || targetWorkspaceId.isEmpty())
                 && notifiers.isMultiWorkspace()) {
-            return Registration.failed(errorResponse.apply("Could not determine target"
+            return Registration.failed(badRequest.respond("Could not determine target"
                     + " workspace. Supply workspaceId in the request body, or a repoUrl"
                     + " whose GitHub org matches a workspace in the controller config."));
         }
         if (targetWorkspaceId != null && !targetWorkspaceId.isEmpty()
                 && notifiers.isMultiWorkspace()
                 && !notifiers.notifiersByWorkspace().containsKey(targetWorkspaceId)) {
-            return Registration.failed(errorResponse.apply("Unknown workspace: " + targetWorkspaceId));
+            return Registration.failed(badRequest.respond("Unknown workspace: " + targetWorkspaceId));
         }
 
         SlackNotifier targetNotifier = notifiers.notifierForWorkspace(targetWorkspaceId);
@@ -884,19 +961,22 @@ final class WorkstreamRegistrationHandler {
         Workstream existing = notifiers.findByBranchAndRepo(defaultBranch, repoUrl);
         boolean gated = gate != null && RegistrationGate.isGated(body);
         if (existing != null) {
-            log.accept("Workstream already exists for branch " + defaultBranch
+            log("Workstream already exists for branch " + defaultBranch
                 + ": " + existing.getWorkstreamId() + " — returning existing");
             if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), existing);
             return Registration.alreadyRegistered(existing);
         }
 
-        // Reuse a workstream that already covers this branch as a dependent
-        // repo (see method javadoc). Like the exact match it creates nothing,
-        // so it is answered before the gate and recorded as EXISTING.
-        Workstream covering = dependentOwner(defaultBranch, repoUrl);
-        if (covering != null) {
-            if (gated) gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId), covering);
-            return Registration.dependentRepoMatch(covering);
+        // Reuse the workstream that carries this branch as a dependent repo, or
+        // refuse (see method javadoc). Like the exact match a reuse creates
+        // nothing, so it is answered before the gate and recorded as EXISTING.
+        Registration dependent = dependentMatch(defaultBranch, repoUrl);
+        if (dependent != null) {
+            if (gated && dependent.failure() == null) {
+                gate.recordExisting(RegistrationGate.Request.from(body, defaultBranch, targetWorkspaceId),
+                        dependent.workstream());
+            }
+            return dependent;
         }
 
         // Every request-shape refusal runs before the gate and before any
@@ -938,7 +1018,7 @@ final class WorkstreamRegistrationHandler {
             workstream.setDependentRepos(dependentRepos);
         }
         String phaseConfigErr = PhaseConfigResolver.applyToWorkstream(workstream, body);
-        if (phaseConfigErr != null) return Registration.failed(errorResponse.apply(phaseConfigErr));
+        if (phaseConfigErr != null) return Registration.failed(badRequest.respond(phaseConfigErr));
 
         workstream.setPushToOrigin(true);
 
@@ -954,13 +1034,13 @@ final class WorkstreamRegistrationHandler {
         // rejected with a 400; the error message names the offending
         // path so the operator can correct the registration.
         String cycleErr = checkListenerCycle(workstream, completionListeners);
-        if (cycleErr != null) return Registration.failed(errorResponse.apply(cycleErr));
+        if (cycleErr != null) return Registration.failed(badRequest.respond(cycleErr));
         workstream.setCompletionListeners(completionListeners);
         ChannelSubscriptions subscriptions;
         try {
             subscriptions = proposedSubscriptions(workstream, body);
         } catch (IllegalArgumentException e) {
-            return Registration.failed(errorResponse.apply(e.getMessage()));
+            return Registration.failed(badRequest.respond(e.getMessage()));
         }
 
         RegistrationGate.Decision decision = null;
@@ -975,10 +1055,10 @@ final class WorkstreamRegistrationHandler {
             Workstream planOwner =
                 notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
             if (planOwner != null) {
-                log.accept("Refusing to register branch " + defaultBranch
+                log("Refusing to register branch " + defaultBranch
                     + ": planning document " + planningDocument
                     + " is already owned by workstream " + planOwner.getWorkstreamId());
-                return Registration.failed(errorResponse.apply(
+                return Registration.failed(badRequest.respond(
                     "A non-archived workstream already owns this planning document: "
                     + planOwner.getWorkstreamId() + " (branch "
                     + planOwner.getDefaultBranch() + "). A workstream is a collection"
@@ -1004,7 +1084,7 @@ final class WorkstreamRegistrationHandler {
             workstream.setChannelName("#" + channelName);
         }
         String channelErr = createSubscribedChannels(workstream, subscriptions);
-        if (channelErr != null) return Registration.failed(errorResponse.apply(channelErr));
+        if (channelErr != null) return Registration.failed(badRequest.respond(channelErr));
         // Dispatch capability: the default is false; only opt-in workstreams
         // can register or update child workstreams. The flag is purely a
         // harness-CSV switch on the agent allowlist (see McpConfigBuilder);
@@ -1041,11 +1121,11 @@ final class WorkstreamRegistrationHandler {
             String base = workstream.getBaseBranch();
             String def = workstream.getDefaultBranch();
             if (base != null && !base.isEmpty() && base.equals(def)) {
-                workstream.setKind("orchestrator");
+                workstream.setKind(Workstream.KIND_ORCHESTRATOR);
             } else if (def != null && def.startsWith("orchestration/")) {
-                workstream.setKind("standing");
+                workstream.setKind(Workstream.KIND_STANDING);
             } else {
-                workstream.setKind("feature");
+                workstream.setKind(Workstream.KIND_FEATURE);
             }
         }
 
@@ -1058,7 +1138,7 @@ final class WorkstreamRegistrationHandler {
         }
         // Never confirm a registration whose record did not reach disk.
         if (!persisted) {
-            log.accept("Registration persist failed for " + workstream.getWorkstreamId()
+            log("Registration persist failed for " + workstream.getWorkstreamId()
                 + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
             return Registration.failed(FlowTreeApiEndpoint.persistFailureResponse("Registration"));
         }
@@ -1070,7 +1150,7 @@ final class WorkstreamRegistrationHandler {
         // this catches it so the caller gets an honest failure instead of a
         // green ok:true for a workstream that cannot actually be used.
         if (!notifiers.allWorkstreams().containsKey(workstream.getWorkstreamId())) {
-            log.accept("Registration read-back failed for " + workstream.getWorkstreamId()
+            log("Registration read-back failed for " + workstream.getWorkstreamId()
                 + " (branch=" + defaultBranch + ", channel=" + channelName + ")"
                 + " — workstream not resolvable after register");
             return Registration.failed(NanoHTTPD.newFixedLengthResponse(
@@ -1079,12 +1159,12 @@ final class WorkstreamRegistrationHandler {
                 + " persistence; registration is not durable. Retry.\"}"));
         }
 
-        log.accept("Registered workstream via API: " + workstream.getWorkstreamId()
+        log("Registered workstream via API: " + workstream.getWorkstreamId()
             + " (branch=" + defaultBranch + ", channel=" + channelName + ")");
 
         if (gate != null) {
             gate.recordCreated(body, workstream, decision).ifPresent(reason ->
-                log.accept("Registration ledger write failed for " + workstream.getWorkstreamId()
+                log("Registration ledger write failed for " + workstream.getWorkstreamId()
                     + "; the workstream is registered but its creation is not in the ledger: " + reason));
         }
         Registration created = Registration.created(workstream, channelId, channelName);
@@ -1092,42 +1172,33 @@ final class WorkstreamRegistrationHandler {
     }
 
     /**
-     * Whether a dependent-repo candidate still genuinely covers the branch's
-     * work, and so may be reused instead of registering a workstream for the
-     * submitting repository.
+     * Returns the state of the owner's pull request that covers a submission
+     * resolved as a companion: when {@code resolution} is a
+     * {@link Registration#matchedAsDependentRepo() dependent-repository match},
+     * the state of the pull request the owning workstream's primary repository
+     * has on {@code branch}. While it is open, its review loop covers the
+     * companion pull request in the dependent repository too. Any other
+     * resolution is the workstream's own repository, which no other pull request
+     * covers, and answers {@link BranchPullRequestState#NONE} without a lookup.
      *
-     * <p>Reusing {@code candidate} is only correct while the companion-pull-request
-     * arrangement that justifies it is in play: the candidate's primary repository
-     * is downstream and carries its own open pull request on the branch, on which
-     * the review and auto-resolve loop runs. When that primary repository has no
-     * open pull request on the branch — the change touched only the dependent
-     * repository, or the companion was closed — reusing the candidate would
-     * silently absorb the submitting repository's own pull request, leaving it
-     * with no workstream, no review loop, and no settled-CI run. In that case this
-     * returns {@code false} so the caller registers a workstream whose primary repo
-     * is the submitting repository.</p>
+     * <p>This is the one place the companion-covered condition is decided; both
+     * {@link CompanionDispatch} and {@link SettledCiHandler#automatedRejection}
+     * ask it. An owner whose primary repository is not on GitHub has no pull
+     * request whose review loop could cover the companion, and answers
+     * {@link BranchPullRequestState#NONE}. A lookup that could not reach GitHub
+     * answers {@link BranchPullRequestState#UNKNOWN}, which neither caller takes
+     * for an open pull request: the former fails the submission, so it can be
+     * sent again, and the latter starts the companion's own run.</p>
      *
-     * <p>A lookup that could not reach GitHub (a {@code null} result, or a repo
-     * URL with no GitHub slug) is treated as "still covered": absent evidence to
-     * the contrary the deduplication is preserved, so a transient GitHub outage
-     * does not start minting duplicate workstreams. Archived candidates never
-     * reach here — {@link NotifierRegistry#findAllByBranchAndDependentRepo}
-     * excludes them — so an archived downstream workstream already falls through
-     * to registration.</p>
-     *
-     * @param candidate the dependent-repo workstream a lookup matched
-     * @param branch    the branch the submission names
-     * @return {@code true} to reuse {@code candidate}; {@code false} to register
-     *         a workstream for the submitting repository instead
+     * @param resolution the successful resolution of the submission's workstream
+     * @param branch     the shared branch
+     * @return the state of the owner's primary pull request on the branch
      */
-    private boolean dependentMatchStillCovers(Workstream candidate, String branch) {
-        String primaryRepo = candidate.getRepoUrl();
-        if (primaryRepo == null || primaryRepo.isEmpty()) return true;
-        String ownerRepo = GitHubProxyHandler.extractOwnerRepo(primaryRepo);
-        if (ownerRepo == null) return true;
-        List<PullRequest> prs = branchPullRequestLookup.apply(ownerRepo, branch);
-        if (prs == null) return true;
-        return prs.stream().anyMatch(PullRequest::isOpen);
+    BranchPullRequestState ownerPullRequestState(Registration resolution, String branch) {
+        if (!resolution.matchedAsDependentRepo()) return BranchPullRequestState.NONE;
+        String ownerRepo = resolution.workstream().getGitHubSlug();
+        if (ownerRepo == null) return BranchPullRequestState.NONE;
+        return BranchPullRequestState.of(branchPullRequestLookup.apply(ownerRepo, branch));
     }
 
     /**
@@ -1151,18 +1222,18 @@ final class WorkstreamRegistrationHandler {
      * @return JSON response confirming the update
      */
     Response handleUpdate(IHTTPSession session, String workstreamId) {
-        String body = readBody.apply(session);
+        String body = bodyReader.read(session);
         if (body == null) {
-            return errorResponse.apply("Failed to read request body");
+            return badRequest.respond("Failed to read request body");
         }
         String legacyErr = PhaseConfigResolver.rejectLegacyRequestFields(body);
-        if (legacyErr != null) return errorResponse.apply(legacyErr);
+        if (legacyErr != null) return badRequest.respond(legacyErr);
 
         SlackNotifier ownerNotifier = notifiers.notifierFor(workstreamId);
         Workstream workstream = ownerNotifier != null
                 ? ownerNotifier.getWorkstream(workstreamId) : null;
         if (workstream == null) {
-            return errorResponse.apply("Unknown workstream: " + workstreamId);
+            return badRequest.respond("Unknown workstream: " + workstreamId);
         }
 
         String channelId = JsonFieldExtractor.extractString(body, "channelId");
@@ -1190,7 +1261,7 @@ final class WorkstreamRegistrationHandler {
             settledCiTrigger = CiTrigger.parse(JsonFieldExtractor.extractString(body, "settledCiTrigger"));
             requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
         } catch (IllegalArgumentException e) {
-            return errorResponse.apply(e.getMessage());
+            return badRequest.respond(e.getMessage());
         }
 
         if (channelId != null && !channelId.isEmpty()) {
@@ -1215,7 +1286,7 @@ final class WorkstreamRegistrationHandler {
             workstream.setPlanInstructions(planInstructions);
         }
         String phaseConfigErr = PhaseConfigResolver.applyToWorkstream(workstream, body);
-        if (phaseConfigErr != null) return errorResponse.apply(phaseConfigErr);
+        if (phaseConfigErr != null) return badRequest.respond(phaseConfigErr);
         if (!requiredLabels.isEmpty()) {
             workstream.setRequiredLabels(requiredLabels);
         }
@@ -1229,11 +1300,11 @@ final class WorkstreamRegistrationHandler {
             // when present) so the update is validated against the
             // post-update graph, not the pre-update one.
             String cycleErr = checkListenerCycle(workstream, completionListeners);
-            if (cycleErr != null) return errorResponse.apply(cycleErr);
+            if (cycleErr != null) return badRequest.respond(cycleErr);
             workstream.setCompletionListeners(completionListeners);
         }
         String channelErr = applyChannelSubscriptions(workstream, body);
-        if (channelErr != null) return errorResponse.apply(channelErr);
+        if (channelErr != null) return badRequest.respond(channelErr);
         // Dispatch capability: only mutated when the field is present in
         // the body (presence signal mirrors the completion_listeners
         // pattern). Omitting the field leaves the workstream's existing
@@ -1291,7 +1362,7 @@ final class WorkstreamRegistrationHandler {
             String updateKind = JsonFieldExtractor.extractString(body, "kind");
             if (updateKind != null && !updateKind.isEmpty()) {
                 if (!Workstream.getKnownKinds().contains(updateKind)) {
-                    return errorResponse.apply(
+                    return badRequest.respond(
                         "Unknown workstream kind '" + updateKind
                         + "'. Expected one of: " + Workstream.getKnownKinds() + ".");
                 }
@@ -1303,7 +1374,7 @@ final class WorkstreamRegistrationHandler {
             return FlowTreeApiEndpoint.persistFailureResponse("Update");
         }
 
-        log.accept("Updated workstream via API: " + workstreamId);
+        log("Updated workstream via API: " + workstreamId);
 
         StringBuilder json = new StringBuilder();
         json.append("{\"ok\":true,\"workstreamId\":\"")
@@ -1334,7 +1405,7 @@ final class WorkstreamRegistrationHandler {
     private static List<String> readTrackerCapabilities(String body) {
         if (!JsonFieldExtractor.hasField(body, "trackerCapabilities")) return null;
         List<String> capabilities = JsonFieldExtractor.extractStrictStringArray(body, "trackerCapabilities");
-        String unknownCapability = Workstream.unknownTrackerCapability(capabilities);
+        String unknownCapability = TrackerRoles.firstUnknown(capabilities);
         if (unknownCapability != null) {
             throw new IllegalArgumentException("Unknown tracker capability: " + unknownCapability);
         }

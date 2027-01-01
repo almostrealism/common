@@ -155,7 +155,7 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
 | `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/ci/github-api.sh`, `tools/tests/test-infra-classification.sh`, `tools/tests/test-github-api-retry.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite, the `gh api` retry-helper shell suite, and the `test_remediation_job_exclusivity.py` wiring tests) |
 | `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/`, `flowtree/runtime/agent/macos/install.sh`, `flowtree/runtime/agent/entrypoint.sh`, `flowtree/runtime/rebuild.sh` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of those scripts; `test_shellcheck_in_ci.py` keeps the flag and the lint list equal) |
-| `agent_isolation_changed` | agent compose/entrypoint, `DockerNode.java`, `DockerCliContainerLauncher.java` + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
+| `agent_isolation_changed` | agent compose/entrypoint, `DockerNode.java`, `DockerCliContainerLauncher.java`, `PodmanCliContainerLauncher.java` + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
 **No flag exists for `flowtree/` or `tools/` Java code.**
@@ -207,7 +207,10 @@ The `agent_isolation_changed` flag is likewise path-based and gates
 - Determine which layer it belongs to based on its dependencies.
 - If it introduces a new top-level directory, add a `*_changed` flag to the
   `changes` job and gate the appropriate test job on it.
-- If it depends on the `flowtree` family, add its tests to `test-flowtree`
+- If it lives under `flowtree/`, `test-flowtree` tests it as soon as the root
+  `pom.xml` lists it: the job reads its module list from the reactor
+  (`tools/ci/flowtree-modules.py`), so no CI change is needed. A module elsewhere
+  that depends on the `flowtree` family needs its tests added to `test-flowtree`
   (this job runs on every code change) — do NOT create a separately-gated job.
 - If it depends on `tools`, add its tests to the appropriate tools-using
   job (`code-policy-check` or `test-timeout-check`).

@@ -81,6 +81,32 @@ scope.write(writer);
 - `Statement<T>` - Executable code statement
 - `AtomicAccumulation` (`io.almostrealism.code`) - Statement adding a value into an array element as one indivisible update (`destination += value` under concurrent writers), rendered by `LanguageOperations.atomicAccumulation`; backends that cannot express it refuse to render it
 
+**Statements that simplify into scopes.** `Statement.simplify` returns what the statement
+simplifies into, which is a statement or a `Scope` that does the same thing; the type parameter of
+`Statement` says which a statement can become. `Scope.simplify` runs such a scope where the
+statement ran, for every kind of statement: the statements before it stay statements of the
+scope, and the scope it became, followed by the statements after it gathered into scopes of their
+own, run before the children (`StatementSimplification`). A `Repeated` or `Cases` scope runs its
+children repeatedly or selectively, so those statements are not placed in it: `Scope.simplify`
+always returns a scope of the type being simplified, so that a subclass overrides `simplify`, calls
+`super.simplify` and builds on the result, and the statements are then placed ahead of it by
+`Scope.placeSimplifiedStatements`, in a plain stand-in scope that runs the statements, then those
+scopes, then the loop or the choice (`Scope.createStandIn`). The caller of `simplify` places them:
+the parent scope for its children and required scopes, and `simplify(context)` at the root. A scope
+whose statements were left unplaced is refused when it is written, so a caller that skips the
+placement fails rather than rendering a kernel without them. Every scope and
+variable a statement introduces this way is named from `OperationAdapter.functionName`, the counter
+that names functions, so that its names are unique in the kernel.
+
+The first statements that use this are the kinds of `WriteStatement`, `ExpressionAssignment` and
+`AtomicAccumulation`: a write whose value contains a floating-point sum of more than
+`ScopeSettings.maxSumTerms` terms becomes a scope that accumulates the sum in a local variable and
+then performs the write. If the terms repeat a group whose integer constants advance evenly
+(`RepeatingTerms`), a `Repeated` loop over the groups does, so the kernel does not grow with the
+number of terms; otherwise several statements of at most that many terms do. Either adds the terms
+in the order the sum lists them. A sum in a branch of a `Conditional` stays where it is, because the
+condition may be all that keeps its terms from reading outside an array.
+
 ### TraversalPolicy
 
 `TraversalPolicy` defines how a sequence of elements should be traversed to form a multidimensional collection. It specifies dimensions and traversal rates for transforming between output space (collection indices) and input space (natural element order).
@@ -351,8 +377,11 @@ When a `Scope` is simplified, `Scope.processReplacements` hands its simplified s
 `CommonSubexpressions`, offering `ExpressionCache.getCurrentFrequentExpressions()` (the ranking
 of the active cache) as candidates. Each candidate that a statement computes, and that no
 statement declares already, is declared once as a variable of the scope ahead of the
-statements, which then obtain its value from that variable. The statements answer for
-themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
+statements, which then obtain its value from that variable. A candidate that reads a local
+variable is left alone if a statement replaces that variable
+(`VariableReferenceSupport.appendReplacedNames(names)`) before another computes the candidate.
+The statements answer for themselves through `Statement.computes(e)`,
+`Statement.isDeclarationOf(e)` and
 `Statement.replaceComputed(target, replacement)`: an `ExpressionAssignment` computes its
 expression and keeps its destination, and a statement of any other kind is left as it is.
 

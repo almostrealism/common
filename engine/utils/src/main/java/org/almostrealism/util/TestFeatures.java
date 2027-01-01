@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -69,7 +70,8 @@ import java.util.stream.Stream;
  * Primary testing interface providing comprehensive utilities for unit testing, kernel testing,
  * and hardware performance validation in the Almost Realism framework.
  *
- * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures}, and {@link TestSettings}
+ * <p>This interface extends {@link CodeFeatures}, {@link TensorTestFeatures},
+ * {@link ProgramTestFeatures}, and {@link TestSettings}
  * to provide a unified API for:</p>
  * <ul>
  *   <li><b>Assertions</b> - Standard assertions ({@link #assertTrue}, {@link #assertEquals}, etc.)
@@ -122,7 +124,7 @@ import java.util.stream.Stream;
  * @see ModelTestFeatures for ML-specific testing utilities
  * @see TensorTestFeatures for tensor creation utilities
  */
-public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSettings {
+public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramTestFeatures, TestSettings {
 	/** Child console used for test-scoped logging, isolated from the root console output. */
 	Console console = Console.root.child();
 
@@ -349,12 +351,16 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	 * <p>Unlike {@link #compare(PackedCollection, PackedCollection)}, which averages, this
 	 * does not let one large deviation hide among many small ones.</p>
 	 *
+	 * <p>The reduction spans the whole collection whatever traversal axis {@code actual}
+	 * carries, so a view traversed per element (such as a {@code traverseEach()} range)
+	 * is compared in full rather than only at its first item.</p>
+	 *
 	 * @param expected the value every element is required to hold
 	 * @param actual   the device-computed collection to check
 	 * @return the largest absolute deviation from {@code expected}
 	 */
 	default double largestDeviation(double expected, PackedCollection actual) {
-		return max(cp(actual).subtract(c(expected)).abs()).evaluate().toDouble(0);
+		return max(traverse(0, cp(actual).subtract(c(expected)).abs())).evaluate().toDouble(0);
 	}
 
 	/**
@@ -371,6 +377,10 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	 * new kernel for every row; as arguments, every comparison of the same shapes reuses
 	 * a single compiled reduction.</p>
 	 *
+	 * <p>The reduction spans the whole collection whatever traversal axis either argument
+	 * carries, so views traversed per element are compared in full rather than only at
+	 * their first item.</p>
+	 *
 	 * @param expected the expected collection values
 	 * @param actual   the actual collection values
 	 * @return the largest absolute difference between corresponding elements
@@ -378,7 +388,7 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	default double largestDeviation(PackedCollection expected, PackedCollection actual) {
 		Producer<PackedCollection> act = v(actual.getShape(), 0);
 		Producer<PackedCollection> exp = v(expected.getShape(), 1);
-		return max(subtract(act, exp).abs()).get().evaluate(actual, expected).toDouble(0);
+		return max(traverse(0, subtract(act, exp).abs())).get().evaluate(actual, expected).toDouble(0);
 	}
 
 	/**
@@ -479,15 +489,9 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	/**
 	 * Returns the central finite differences of a scalar function with respect to every element of
 	 * {@code values}, for each of several perturbation steps: element {@code [s][i]} of the result is
-	 * {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}. For each element
-	 * the function is evaluated at the steps in order, the positive perturbation of a step before its
-	 * negative one.
-	 *
-	 * <p>Each perturbed copy is written on the device by an assignment from a snapshot of the
-	 * unperturbed values plus a one-hot step whose position is a device-side counter, so the
-	 * perturbation never computes a value on the host and every kernel is compiled once. The
-	 * original values are restored, and the snapshot and compiled perturbations released, before
-	 * returning, including when {@code f} throws or a perturbation fails to compile.</p>
+	 * {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}. The perturbation
+	 * is performed, and the values restored, as by
+	 * {@link #centralDifferences(PackedCollection, IntPredicate, DoubleSupplier, double...)}.
 	 *
 	 * @param values the collection to perturb, which {@code f} must read
 	 * @param f      evaluates the function at the current contents of {@code values}
@@ -495,6 +499,31 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 	 * @return the numeric derivatives for each step, each in memory order
 	 */
 	default double[][] centralDifferences(PackedCollection values, DoubleSupplier f, double... steps) {
+		return centralDifferences(values, i -> true, f, steps);
+	}
+
+	/**
+	 * Returns the central finite differences of a scalar function with respect to the selected
+	 * elements of {@code values}, for each of several perturbation steps: element {@code [s][i]} of
+	 * the result is {@code (f(values + steps[s] e_i) - f(values - steps[s] e_i)) / (2 steps[s])}
+	 * when element {@code i} is selected and {@code NaN} when it is not. For each selected element,
+	 * in memory order, the function is evaluated at the steps in order, the positive perturbation of
+	 * a step before its negative one; it is not evaluated for the others.
+	 *
+	 * <p>Each perturbed copy is written on the device by an assignment from a snapshot of the
+	 * unperturbed values plus a one-hot step whose position is a device-side counter, so the
+	 * perturbation never computes a value on the host and every kernel is compiled once. The
+	 * original values are restored, and the snapshot and compiled perturbations released, before
+	 * returning, including when {@code f} throws or a perturbation fails to compile.</p>
+	 *
+	 * @param values   the collection to perturb, which {@code f} must read
+	 * @param selected whether to differentiate by the element at a position in memory order
+	 * @param f        evaluates the function at the current contents of {@code values}
+	 * @param steps    the perturbation steps
+	 * @return the numeric derivatives for each step, each in memory order
+	 */
+	default double[][] centralDifferences(PackedCollection values, IntPredicate selected,
+										  DoubleSupplier f, double... steps) {
 		int n = values.getMemLength();
 		TraversalPolicy flat = shape(n);
 		PackedCollection original = new PackedCollection(flat);
@@ -519,7 +548,13 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, TestSett
 
 			double[][] result = new double[steps.length][n];
 			for (int i = 0; i < n; i++) {
+				boolean evaluate = selected.test(i);
 				for (int s = 0; s < steps.length; s++) {
+					if (!evaluate) {
+						result[s][i] = Double.NaN;
+						continue;
+					}
+
 					plus[s].run();
 					double up = f.getAsDouble();
 					minus[s].run();

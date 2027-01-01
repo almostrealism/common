@@ -141,4 +141,19 @@ public class NoteAudioProviderPitchRatioTest extends TestSuiteBase implements Au
 		Assert.assertEquals(note.getProvider().getCount(1.0, note.getSampleRate()),
 				note.getShape(new NoteAudioKey(null, 0)).getTotalSize());
 	}
+
+	/** Changing the root releases the audio cached for the old one, and setting the same root keeps it. */
+	@Test(timeout = 30000)
+	public void changingTheRootReleasesCachedAudio() {
+		NoteAudioProvider note = provider(new DefaultKeyboardTuning());
+		note.getAudio(WesternChromatic.G1, 0).get().evaluate();
+		Assert.assertEquals(1, note.getCachedAudioCount());
+
+		note.setRoot(WesternChromatic.C1);
+		Assert.assertEquals(1, note.getCachedAudioCount());
+
+		note.setRoot(WesternChromatic.G1);
+		Assert.assertEquals(0, note.getCachedAudioCount());
+		Assert.assertEquals(1.0, note.getPitchRatio(WesternChromatic.G1), TOLERANCE);
+	}
 }

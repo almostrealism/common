@@ -55,6 +55,20 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An empty string, a missing field and an explicit {@code null} all read as
+	 * absent through {@link JsonFieldExtractor#extractNonEmptyString}, while a
+	 * non-empty value is returned as {@code extractString} reads it.
+	 */
+	@Test(timeout = 10000)
+	public void nonEmptyStringReadsEmptyAsAbsent() {
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"\"}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":null}", "repoUrl"));
+		Assert.assertNull(JsonFieldExtractor.extractNonEmptyString("{\"other\":\"x\"}", "repoUrl"));
+		Assert.assertEquals("https://example.com/r.git",
+				JsonFieldExtractor.extractNonEmptyString("{\"repoUrl\":\"https:\\/\\/example.com\\/r.git\"}", "repoUrl"));
+	}
+
+	/**
 	 * The array decoder and the scalar decoder must agree on the same value.
 	 * {@code extractString} decodes {@code \/}, {@code \b}, and {@code \f}; the
 	 * array decoder must decode them identically rather than leaving stray
@@ -676,5 +690,20 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		JsonFieldExtractor.ifBooleanPresent(body, "off", applied::add);
 		JsonFieldExtractor.ifBooleanPresent(body, "missing", applied::add);
 		Assert.assertEquals(List.of(true, false), applied);
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#ifBooleanPresent} takes the value from the top-level field, so a
+	 * same-named key nested earlier in the body cannot override it, and a nested key alone does
+	 * not count as present. A present non-boolean value is applied as {@code false}.
+	 */
+	@Test(timeout = 10000)
+	public void ifBooleanPresentReadsTopLevelValue() {
+		List<Boolean> applied = new ArrayList<>();
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true},\"x\":false}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":false},\"x\":true}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"wrapper\":{\"x\":true}}", "x", applied::add);
+		JsonFieldExtractor.ifBooleanPresent("{\"x\":\"true\"}", "x", applied::add);
+		Assert.assertEquals(List.of(false, true, false), applied);
 	}
 }

@@ -18,6 +18,7 @@ package org.almostrealism.music.pattern;
 
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -149,7 +150,8 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	/** The chromosomes providing genetic parameters, one per pattern. */
 	private final List<ProjectedChromosome> chromosomes;
 
-	/** The volume scaling collection. */
+	/** The volume scaling collection, allocated by {@link #init()} and owned by this manager. */
+	@Owned
 	private PackedCollection volume;
 
 	/**
@@ -231,6 +233,37 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	/** Returns the list of note audio choices. */
 	public List<NoteAudioChoice> getChoices() {
 		return choices;
+	}
+
+	/**
+	 * Adds a choice to this manager, whose list every pattern layer shares. The choices a
+	 * layer selects among may change, so the note audio of every pattern is discarded at
+	 * its next render ({@link PatternLayerManager#invalidateCaches()}).
+	 *
+	 * @param choice the choice to add
+	 */
+	public void addChoice(NoteAudioChoice choice) {
+		choices.add(choice);
+		PatternLayerManager.invalidateCaches();
+	}
+
+	/**
+	 * Removes a choice from this manager, whose list every pattern layer shares, and
+	 * releases the cached audio of its sources ({@link NoteAudioChoice#releaseCachedAudio()}).
+	 * Once the choice is in no manager, nothing that tears a scene down reaches its
+	 * sources, so this manager, which owned it, is the one that must release them. The
+	 * remaining choices move to other positions, so the note audio of every pattern is
+	 * discarded at its next render ({@link PatternLayerManager#invalidateCaches()}).
+	 *
+	 * @param choice the choice to remove
+	 * @return whether the choice was held here and was removed
+	 */
+	public boolean removeChoice(NoteAudioChoice choice) {
+		if (!choices.remove(choice)) return false;
+
+		choice.releaseCachedAudio();
+		PatternLayerManager.invalidateCaches();
+		return true;
 	}
 
 	/**
@@ -541,25 +574,19 @@ public class PatternSystemManager implements NoteSourceProvider, CodeFeatures, D
 	 * share one code path; the operation is idempotent, so a repeated teardown simply
 	 * finds an already-empty list.
 	 *
-	 * <p>Also releases the manager-owned {@link #volume} collection allocated by
-	 * {@link #init()} and nulls the reference, so a repeated teardown is safe and the
-	 * native memory backing it is freed deterministically rather than left for the
+	 * <p>Then releases the {@link Owned} fields, which is the {@link #volume} collection
+	 * allocated by {@link #init()}: the reference is cleared, so a repeated teardown is safe
+	 * and the native memory backing it is freed deterministically rather than left for the
 	 * garbage collector's reference queue.</p>
 	 *
-	 * <p>The pattern release and the volume release are independent, so they are
+	 * <p>The pattern release and the owned-field release are independent, so they are
 	 * aggregated with {@link Try#runAll(Iterable)}: the volume is freed even
 	 * when {@link #clear()} reports a teardown failure, and that original failure is the
 	 * one rethrown (with any volume-release failure attached as suppressed).</p>
 	 */
 	@Override
 	public void destroy() {
-		Destroyable.super.destroy();
-		Try.runAll(List.of(this::clear, () -> {
-			if (volume != null) {
-				volume.destroy();
-				volume = null;
-			}
-		}));
+		Try.runAll(List.of(this::clear, Destroyable.super::destroy));
 	}
 
 	/**

@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -47,14 +48,14 @@ import java.util.function.Supplier;
  * what the routed rows alone would need; computing a member for only its routed rows would need a
  * row count that depends on the data, which a computation graph's fixed shapes do not express.</p>
  *
- * <p>The forward pass first records every row's scores, then ranks and gates them from that record:
- * the {@code [rows, members, members]} comparisons of the ranking read each score from memory rather
- * than each recomputing {@code router @ row}. The gates are written to state by the forward pass and
+ * <p>The forward pass first records every row's scores, then chooses and gates from that record: the
+ * search for each row's highest scores compares every score several times, and reads it from memory
+ * rather than recomputing {@code router @ row} each time. The gates are written to state by the forward pass and
  * read from it by the gate stages, so they are constants of the backward pass: the router weights and
  * the top-{@code k} selection receive no gradient, while the incoming gradient passes through this
  * stage unchanged and reaches every member's input through the gates. The scores and
- * {@link #getGates() gates} collections are this block's own state, allocated when it is built and
- * released when it is {@linkplain #destroy() destroyed}.</p>
+ * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it
+ * is built and released when it is {@linkplain #destroy() destroyed}.</p>
  *
  * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
  */
@@ -64,10 +65,12 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	private final int rows;
 
 	/** Every row's score for every member, {@code [rows, members]}, written by the forward pass. */
-	private final PackedCollection scores;
+	@Owned
+	private PackedCollection scores;
 
 	/** The gate of every member for every row, {@code [members, rows]}, written by the forward pass. */
-	private final PackedCollection gates;
+	@Owned
+	private PackedCollection gates;
 
 	/**
 	 * Creates the routing stage for an input of the given shape.
@@ -168,18 +171,5 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	 */
 	private CollectionProducer perRow(CollectionProducer values) {
 		return repeat(members, values.reshape(shape(rows, 1)).traverse(1)).reshape(shape(rows, members));
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the {@code scores} and {@code gates} collections this stage allocated to make and
-	 * carry its routing decision.</p>
-	 */
-	@Override
-	public void destroy() {
-		super.destroy();
-		scores.destroy();
-		gates.destroy();
 	}
 }

@@ -420,7 +420,7 @@ Needed a Metal node for the measurement.
 **Category:** Code Quality (correctness) · **Branch:** `project/plan-20261110-032517` ·
 **Plan:** `PLAN-20261110-reflected-ray-shape.md` · **Tracker:** `ec549648-4d2f-4515-b65e-cbb875098d3f`
 
-The rings `raytracer`/`photonfield` libraries migrated into `engine/render` (PRs #869, #875) and the
+The downstream repository's `raytracer`/`photonfield` libraries migrated into `engine/render` (PRs #869, #875) and the
 ferrofluid roadmap (`PLAN-20261106`) opened, but the migration's only two end-to-end render tests were
 both `@TestProperties(knownIssue = true)` — no asserting render test in CI. The reflection case failed
 in `RayTracedScene.realize` for two verified reasons: `ReflectedRay` was a host-Java computation whose

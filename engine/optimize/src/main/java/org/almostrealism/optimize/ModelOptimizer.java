@@ -19,6 +19,7 @@ package org.almostrealism.optimize;
 import io.almostrealism.compute.Process;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.streams.Semaphore;
@@ -30,6 +31,7 @@ import org.almostrealism.graph.Receptor;
 import org.almostrealism.io.Console;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.TrainableModel;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -70,6 +72,15 @@ import java.util.function.Supplier;
  *   <li>Loss receptor for external monitoring</li>
  * </ul>
  *
+ * <h2>Ownership</h2>
+ * <p>
+ * The optimizer allocates the gradient of the loss and the loss terms it writes for every sample,
+ * and compiles the operations that write them; {@link #destroy()} releases all of them. Whoever
+ * created the optimizer destroys it once it is no longer used. The model it trains, including a
+ * model the optimizer compiled from a {@link Model} it was given, and the datasets it reads are
+ * not released: the model's layers remain the caller's, and may be compiled again.
+ * </p>
+ *
  * <h2>Usage Example</h2>
  * <pre>{@code
  * // Prepare dataset
@@ -109,9 +120,9 @@ import java.util.function.Supplier;
  *
  * @author Michael Murray
  */
-public class ModelOptimizer implements CodeFeatures {
-	/** The compiled neural network model being trained. */
-	private final CompiledModel model;
+public class ModelOptimizer implements Destroyable, CodeFeatures {
+	/** The model being trained: a compiled layer graph or any other {@link TrainableModel}. */
+	private final TrainableModel model;
 
 	/** Supplier for the training dataset; called at the start of each training run. */
 	private Supplier<Dataset<?>> dataset;
@@ -136,8 +147,10 @@ public class ModelOptimizer implements CodeFeatures {
 
 	/**
 	 * The gradient of the loss with respect to the model output, written for each sample by
-	 * {@link #lossGradient}, or {@code null} until that operation is first needed.
+	 * {@link #lossGradient}, or {@code null} until that operation is first needed. Allocated here
+	 * and released by {@link #destroy()} after the operation that writes it.
 	 */
+	@Owned
 	private PackedCollection gradient;
 
 	/**
@@ -235,25 +248,24 @@ public class ModelOptimizer implements CodeFeatures {
 	}
 
 	/**
-	 * Creates a model optimizer for a pre-compiled model.
+	 * Creates a model optimizer for any {@link TrainableModel}: a {@link CompiledModel}, or a
+	 * recurrent system trained by backpropagation through time
+	 * ({@link org.almostrealism.model.TrajectoryModel}).
 	 *
-	 * @param model the compiled model to train
+	 * @param model the model to train
 	 */
-	public ModelOptimizer(CompiledModel model) {
+	public ModelOptimizer(TrainableModel model) {
 		this(model, null);
 	}
 
 	/**
-	 * Creates a model optimizer with a compiled model and dataset.
-	 * <p>
-	 * The default loss function is Mean Squared Error. Use {@link #setLossFunction(LossProvider)}
-	 * to change it.
-	 * </p>
+	 * Creates a model optimizer for any {@link TrainableModel} with a dataset. The default loss
+	 * function is Mean Squared Error. Use {@link #setLossFunction(LossProvider)} to change it.
 	 *
-	 * @param model   the compiled model to train
+	 * @param model   the model to train
 	 * @param dataset supplier for the training dataset
 	 */
-	public ModelOptimizer(CompiledModel model, Supplier<Dataset<?>> dataset) {
+	public ModelOptimizer(TrainableModel model, Supplier<Dataset<?>> dataset) {
 		this.model = model;
 		this.averageLoss = -1;
 
@@ -285,12 +297,34 @@ public class ModelOptimizer implements CodeFeatures {
 	public void setLossFunction(LossProvider lossFunction) {
 		this.lossFunction = lossFunction;
 		this.expectedOutput = container(lossFunction.targetShape(model.getOutputShape()).traverseEach());
+		releaseLossOperations();
+	}
+
+	/**
+	 * Destroys the loss gradient and loss terms operations compiled for the current loss
+	 * function, if any, and the collection the terms were written to, so that they are compiled
+	 * again when they are next needed.
+	 */
+	private void releaseLossOperations() {
 		Destroyable.destroy(lossGradient);
 		this.lossGradient = null;
 		Destroyable.destroy(lossTerms);
 		this.lossTerms = null;
 		Destroyable.destroy(terms);
 		this.terms = null;
+	}
+
+	/**
+	 * Releases the loss gradient, the loss terms and the operations compiled to write them: the
+	 * operations and the terms first, then the {@link Owned} gradient the operations write. The
+	 * model and the datasets are not released (see the ownership notes on this class). The
+	 * optimizer must not be used afterwards, and must not be destroyed while a call to
+	 * {@link #optimize(int)} is in progress; a repeated call is harmless.
+	 */
+	@Override
+	public void destroy() {
+		releaseLossOperations();
+		Destroyable.super.destroy();
 	}
 
 	/**
@@ -622,7 +656,7 @@ public class ModelOptimizer implements CodeFeatures {
 	 *   <li>Validation loss doesn't improve for {@link #getEarlyStoppingPatience()} epochs</li>
 	 *   <li>Training loss doesn't improve for {@link #getTrainingPatience()} epochs</li>
 	 *   <li>The epoch-average loss rises by more than {@link #getDivergenceThreshold()}, when that
-	 *       opt-in guard is enabled</li>
+	 *       opt-in guard is enabled; the result also reports {@link TrainingResult#isDiverged()}</li>
 	 * </ul>
 	 * <p>
 	 * It also stops, without marking an early stop, when the average loss falls below
@@ -638,6 +672,8 @@ public class ModelOptimizer implements CodeFeatures {
 	 * @param iterations the maximum number of epochs to run
 	 * @return TrainingResult containing loss history and metrics
 	 * @throws RuntimeException if no dataset samples produce valid results
+	 * @throws IllegalStateException if a validation dataset is set and none of its samples
+	 *                               produces a valid loss, including when it has no samples
 	 */
 	public TrainingResult optimize(int iterations) {
 		Dataset<?> data = dataset.get();
@@ -651,6 +687,7 @@ public class ModelOptimizer implements CodeFeatures {
 		double bestValidationLoss = Double.MAX_VALUE;
 		int epochsWithoutImprovement = 0;
 		boolean earlyStopped = false;
+		boolean diverged = false;
 
 		double bestTrainingLoss = Double.MAX_VALUE;
 		int trainingEpochsWithoutImprovement = 0;
@@ -715,6 +752,10 @@ public class ModelOptimizer implements CodeFeatures {
 			boolean validationStalled = false;
 			if (valData != null) {
 				avgValidationLoss = evaluate(valData);
+				if (Double.isNaN(avgValidationLoss)) {
+					throw new IllegalStateException("No members of the validation dataset produced valid results");
+				}
+
 				validationLossHistory.add(avgValidationLoss);
 
 				if (avgValidationLoss < bestValidationLoss - earlyStoppingMinDelta) {
@@ -773,6 +814,7 @@ public class ModelOptimizer implements CodeFeatures {
 				log("Training stopped at epoch " + (i + 1) + " after the average loss rose from " +
 						previousLoss + " to " + averageLoss);
 				earlyStopped = true;
+				diverged = true;
 				break;
 			}
 
@@ -795,7 +837,8 @@ public class ModelOptimizer implements CodeFeatures {
 				bestEpoch,
 				bestValidationLoss,
 				trainingTime,
-				earlyStopped
+				earlyStopped,
+				diverged
 		);
 	}
 
@@ -803,7 +846,8 @@ public class ModelOptimizer implements CodeFeatures {
 	 * Evaluates the model on a dataset and returns the average loss.
 	 *
 	 * @param data the dataset to evaluate
-	 * @return the average loss over the dataset
+	 * @return the average loss over the samples whose loss is defined, or {@code NaN} when there
+	 *         are none, as for a dataset with no samples
 	 */
 	public double evaluate(Dataset<?> data) {
 		double totalLoss = 0;
@@ -849,6 +893,7 @@ public class ModelOptimizer implements CodeFeatures {
 	 * @param validator a predicate that returns true if the prediction matches
 	 *                  the expected output; receives (expected, predicted)
 	 * @return the accuracy as a ratio from 0.0 to 1.0
+	 * @throws IllegalStateException if the dataset has no members
 	 */
 	public double accuracy(BiPredicate<PackedCollection, PackedCollection> validator) {
 		Dataset<?> data = dataset.get();
@@ -867,6 +912,10 @@ public class ModelOptimizer implements CodeFeatures {
 
 			if (receptor != null)
 				receptor.push(() -> args -> ls).get().run();
+		}
+
+		if (count == 0) {
+			throw new IllegalStateException("Accuracy is undefined for a dataset with no members");
 		}
 
 		return success / (double) count;

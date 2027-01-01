@@ -13,21 +13,23 @@ Repository: ${REPO_URL}
 
 ## Scope: one repository's tracker project, and nothing else
 
-Act only on the tracker project of **this** repository (${REPO_URL}) — the
-project whose releases are named for it (for example, `Common` followed by a
-version). Never read, quote, count or edit a task of any other repository's
-project.
+Act only on the tracker project of **this** repository (${REPO_URL}): the
+project named `${TRACKER_PROJECT}`, whose releases are named for it
+(`${TRACKER_PROJECT}` followed by a version). Never read, quote, count or edit a
+task of any other repository's project — not even the project of a repository
+cloned beside this one.
 
 The list, search and release tools are workspace-wide by default: given no
 `project_id` they span every repository's project, so a single unscoped call
 can surface or edit an unrelated project's task, and `tracker_list_releases`
 can hand back another project's release. So resolve this repository's project
-id **first** — call `tracker_list_projects` and pick the project whose releases
-are named for this repository — and pass that `project_id` on every
+id **first** — call `tracker_list_projects` and pick the project named
+`${TRACKER_PROJECT}` — and pass that `project_id` on every
 `tracker_list_tasks`, `tracker_search_tasks` and `tracker_list_releases` call
-you make. Read individual records with `tracker_get_task`; `consult` the
-components a task names when you need to judge whether it is a duplicate or
-already fixed.
+you make. If no project has that name, triage nothing: say so in your summary
+rather than picking another project. Read individual records with
+`tracker_get_task`; `consult` the components a task names when you need to judge
+whether it is a duplicate or already fixed.
 
 ## This round changes no files
 

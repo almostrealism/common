@@ -1,0 +1,13 @@
+diff --git a/engine/ml/src/main/java/org/example/Mixer.java b/engine/ml/src/main/java/org/example/sub/Mixer.java
+similarity index 90%
+rename from engine/ml/src/main/java/org/example/Mixer.java
+rename to engine/ml/src/main/java/org/example/sub/Mixer.java
+index 1111111..2222222 100644
+--- a/engine/ml/src/main/java/org/example/Mixer.java
++++ b/engine/ml/src/main/java/org/example/sub/Mixer.java
+@@ -1,4 +1,5 @@
+-package org.example;
++package org.example.sub;
+ public class Mixer {
++    PackedCollection mix(Producer x) { return x.evaluate(); }
+ }

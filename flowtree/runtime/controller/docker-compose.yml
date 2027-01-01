@@ -107,6 +107,9 @@ services:
       - /Users/Shared/flowtree/secrets:/secrets:ro
     environment:
       - FLOWTREE_PORT=7766
+      # How many remote Nodes the controller's relay Node accepts as peers,
+      # fleet-wide; counted per Node, not per host. Jobs reach only peers.
+      - FLOWTREE_RELAY_PEERS_MAX=${FLOWTREE_RELAY_PEERS_MAX:-100}
       - AR_MEMORY_URL=http://ar-memory:8020
       - AR_MEMORY_TOKEN=${AR_MEMORY_CONTROLLER_TOKEN:-}
       - AR_MEMORY_DELEGATION_SECRET=${AR_MEMORY_DELEGATION_SECRET:-}

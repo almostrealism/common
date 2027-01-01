@@ -19,15 +19,14 @@ package org.almostrealism.graph;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.CounterRandom;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.LayerFeatures;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -138,27 +137,34 @@ public class LeakyIntegrateAndFirePopulation implements LayerFeatures, Destroyab
 	private final double synapticDecay;
 
 	/** The membrane potential of each neuron, {@code [count]}. */
-	private final PackedCollection membrane;
+	@Owned
+	private PackedCollection membrane;
 
 	/** The synaptic conductance of each neuron, {@code [count]}. */
-	private final PackedCollection conductance;
+	@Owned
+	private PackedCollection conductance;
 
 	/** The refractory countdown of each neuron in whole steps, {@code [count]}. */
-	private final PackedCollection refractory;
+	@Owned
+	private PackedCollection refractory;
 
 	/** The spike vector emitted this step, {@code [count]}, 1 where a neuron fired and 0 elsewhere. */
-	private final PackedCollection spikes;
+	@Owned
+	private PackedCollection spikes;
 
 	/** The spike ring buffer, {@code [rows, count]}, one recent spike vector per row. */
-	private final PackedCollection ring;
+	@Owned
+	private PackedCollection ring;
 
 	/** The ring's write index, a single-element collection advanced each step. */
-	private final PackedCollection writeIndex;
+	@Owned
+	private PackedCollection writeIndex;
 
 	/** The Poisson uniform draw {@code rate * dt} threshold, or {@code null} when no drive is configured. */
 	private Double poissonThreshold;
 
 	/** The counter-based generator producing the Poisson uniform draws, or {@code null} when unused. */
+	@Owned
 	private CounterRandom poisson;
 
 	/** The input-set mask, {@code [count]}, selecting which neurons the Poisson drive applies to, or {@code null} for all. */
@@ -284,10 +290,7 @@ public class LeakyIntegrateAndFirePopulation implements LayerFeatures, Destroyab
 						multiply(subtract(c(1.0), cp(spikes)),
 								rectify(subtract(cp(refractory), c(1.0)))))));
 
-		op.add(into("lif-ring-write",
-				new CollectionSlotUpdateComputation(shape(rows, count), 1, rows * count, count, count,
-						cp(ring), cp(spikes), cp(writeIndex)),
-				cp(ring), false));
+		op.add(into("lif-ring-write", withRow(cp(ring), cp(writeIndex), cp(spikes)), cp(ring), false));
 
 		op.add(a(cp(writeIndex), mod(add(cp(writeIndex), c(1.0)), c((double) rows))));
 
@@ -420,23 +423,13 @@ public class LeakyIntegrateAndFirePopulation implements LayerFeatures, Destroyab
 	public PackedCollection getWriteIndex() { return writeIndex; }
 
 	/**
-	 * Releases the state collections, the compiled reset operation and the Poisson generator. A step
-	 * operation built by {@link #step(Producer)} must be released by the caller before this is called,
-	 * since it reads the state collections.
+	 * Releases the compiled reset operation and then the {@link Owned} state collections and Poisson
+	 * generator; both are attempted even when the first fails. A step operation built by
+	 * {@link #step(Producer)} must be released by the caller before this is called, since it reads
+	 * the state collections. The input-set mask belongs to the caller and is not released.
 	 */
 	@Override
 	public void destroy() {
-		List<Runnable> releases = new ArrayList<>();
-		releases.add(() -> Destroyable.destroy(reset));
-		releases.add(membrane::destroy);
-		releases.add(conductance::destroy);
-		releases.add(refractory::destroy);
-		releases.add(spikes::destroy);
-		releases.add(ring::destroy);
-		releases.add(writeIndex::destroy);
-		if (poisson != null) {
-			releases.add(poisson::destroy);
-		}
-		Try.runAll(releases);
+		Try.runAll(List.<Runnable>of(() -> Destroyable.destroy(reset), () -> Destroyable.super.destroy()));
 	}
 }

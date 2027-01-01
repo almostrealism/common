@@ -20,6 +20,7 @@ import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.code.Precision;
 import io.almostrealism.expression.ArithmeticGenerator;
+import io.almostrealism.expression.ArrayPropertyValue;
 import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Constant;
 import io.almostrealism.expression.ConstantValue;
@@ -34,8 +35,10 @@ import io.almostrealism.expression.LongConstant;
 import io.almostrealism.expression.Mask;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.NAryExpression;
+import io.almostrealism.expression.OffsetValue;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
+import io.almostrealism.expression.SizeValue;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
 import io.almostrealism.expression.Tangent;
@@ -48,6 +51,7 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Method;
 import io.almostrealism.scope.ScopeSettings;
 import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexChild;
@@ -67,6 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -260,6 +265,120 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 	}
 
 	/**
+	 * Three expressions are a progression when they differ only in integer constants that advance
+	 * evenly, and the member of a progression at a position advances each such constant by the
+	 * position times its step while keeping everything else.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatAdvanceEvenlyAreAProgression() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+
+		Assert.assertTrue(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8).multiply(scale)));
+		Assert.assertTrue(element(a, 4).isProgression(element(a, 4), element(a, 4)));
+		Assert.assertFalse(element(a, 2).isProgression(element(a, 5), element(a, 9)));
+		Assert.assertFalse(element(a, 2).isProgression(element(b, 5), element(a, 8)));
+		Assert.assertFalse(element(a, 2).multiply(scale)
+				.isProgression(element(a, 5).multiply(scale), element(a, 8)));
+		Assert.assertFalse(new StaticReference<>(Double.class, "x")
+				.isProgression(new StaticReference<>(Double.class, "y"), new StaticReference<>(Double.class, "z")));
+
+		DefaultIndex position = new DefaultIndex("k", 10);
+		Expression<?> member = element(a, 2).multiply(scale)
+				.progressionMember(element(a, 5).multiply(scale), position);
+		Assert.assertTrue(member.getChildren().contains(scale));
+
+		InstanceReference<?, ?> reference = (InstanceReference<?, ?>) member.getChildren().stream()
+				.filter(InstanceReference.class::isInstance).findFirst().orElseThrow();
+		Assert.assertTrue(reference.containsReference(a));
+		Assert.assertTrue(reference.getIndex().containsIndex(position));
+		Assert.assertEquals(new ArithmeticIndexSequence(2, 3, 1, 10, 10).getExpression(position, true),
+				e(2).progressionMember(e(5), position));
+
+		Assert.assertSame(scale, scale.progressionMember(scale, position));
+	}
+
+	/**
+	 * Expressions that cannot begin a progression have no member at a position: asking for one is
+	 * refused rather than answered with an expression that drops or misplaces part of either.
+	 */
+	@Test(timeout = 30000)
+	public void expressionsThatCannotBeginAProgressionHaveNoMember() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(32));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(32));
+		Expression<Double> scale = new StaticReference<>(Double.class, "scale");
+		DefaultIndex position = new DefaultIndex("k", 10);
+
+		assertNoMember(element(a, 2), element(b, 5), position);
+		assertNoMember(new StaticReference<>(Double.class, "x"),
+				new StaticReference<>(Double.class, "y"), position);
+		assertNoMember(element(a, 2).multiply(scale), element(a, 5), position);
+		assertNoMember(e(2), e(5), new DefaultIndex("u"));
+	}
+
+	/**
+	 * Asserts that {@code next} cannot follow {@code first} in a progression over {@code position}.
+	 *
+	 * @param first    the member at position zero
+	 * @param next     the member at position one
+	 * @param position the position of a member
+	 */
+	private void assertNoMember(Expression<?> first, Expression<?> next, DefaultIndex position) {
+		Assert.assertThrows(IllegalArgumentException.class, () -> first.progressionMember(next, position));
+	}
+
+	/**
+	 * The offset of an array is a typed {@link OffsetValue} naming that array, not a bare
+	 * reference to a name: it renders as the {@code <name>Offset} parameter of generated code,
+	 * depends on its array, is never negative, and cannot be assigned.
+	 */
+	@Test(timeout = 30000)
+	public void offsetValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> offset = a.getOffsetValue();
+		Assert.assertTrue(offset instanceof OffsetValue);
+		Assert.assertSame(a, ((OffsetValue) offset).getArray());
+		Assert.assertEquals("aOffset", offset.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(offset.getDependencies().contains(a));
+		Assert.assertFalse(offset.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), offset.lowerBound(null));
+
+		Assert.assertTrue(offset.compare(a.getOffsetValue()));
+		Assert.assertFalse(offset.compare(b.getOffsetValue()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> offset.assign(e(1)));
+	}
+
+	/**
+	 * The size of an array shares the array-property contract of its offset: it names its
+	 * array, depends on it alone, has no known upper bound, is never negative, cannot be
+	 * assigned, and is distinct from the offset of the same array.
+	 */
+	@Test(timeout = 30000)
+	public void sizeValueNamesItsArray() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		ArrayVariable<Double> b = new ArrayVariable<>(Double.class, "b", e(8));
+
+		Expression<Integer> size = a.length();
+		Assert.assertTrue(size instanceof SizeValue);
+		Assert.assertTrue(size instanceof ArrayPropertyValue);
+		Assert.assertSame(a, ((ArrayPropertyValue) size).getArray());
+		Assert.assertEquals("aSize", size.getExpression(new LanguageOperationsStub()));
+		Assert.assertTrue(size.getDependencies().contains(a));
+		Assert.assertFalse(size.getDependencies().contains(b));
+		Assert.assertEquals(OptionalLong.of(0), size.lowerBound(null));
+		Assert.assertFalse(size.upperBound(null).isPresent());
+
+		Assert.assertTrue(a.getOffsetValue() instanceof ArrayPropertyValue);
+		Assert.assertFalse(size.compare(a.getOffsetValue()));
+		Assert.assertFalse(size.compare(b.length()));
+		Assert.assertThrows(UnsupportedOperationException.class, () -> size.assign(e(1)));
+	}
+
+	/**
 	 * Element references that carry no supplementary index match where their positions are
 	 * equal, rather than at every position, and never match an element reference that does
 	 * carry a supplementary index.
@@ -280,6 +399,25 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 		DefaultIndex i = new DefaultIndex("i", 8);
 		Assert.assertEquals(e(2).eq(i), new InstanceReference<>(a, e(2), null)
 				.matches(new InstanceReference<>(a, i, null)));
+	}
+
+	/**
+	 * An element reference whose position is substituted is the reference to the element at the
+	 * new position: it equals and matches that reference, and no longer matches the reference to
+	 * the element it was made from.
+	 */
+	@Test(timeout = 30000)
+	public void substitutedPositionReferencesTheNewElement() {
+		ArrayVariable<Double> a = new ArrayVariable<>(Double.class, "a", e(8));
+		DefaultIndex i = new DefaultIndex("i", 8);
+
+		Expression<?> substituted = a.reference(i).withIndex(i, 3);
+		Assert.assertEquals(a.reference(e(3)), substituted);
+		Assert.assertEquals(Optional.of(true), substituted.matches(a.reference(e(3))).booleanValue());
+
+		Expression<?> moved = a.reference(e(2)).generate(List.of(e(3)));
+		Assert.assertEquals(a.reference(e(3)), moved);
+		Assert.assertNotEquals(a.reference(e(2)).matches(a.reference(e(2))), moved.matches(a.reference(e(2))));
 	}
 
 	/**
@@ -753,8 +891,8 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 
 	/**
 	 * A numeric constant without a dedicated constant type is rendered through the language's
-	 * literal formatting: floating-point values follow the precision, which replaces
-	 * non-finite values that have no literal of their own, and integral values that do not
+	 * literal formatting: floating-point values follow the precision, which renders a
+	 * non-finite value as the IEEE-754 division that yields it, and integral values that do not
 	 * fit a {@code long} are refused rather than truncated.
 	 */
 	@Test(timeout = 30000)
@@ -767,11 +905,11 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 
 		Assert.assertEquals("1.5", Constant.of(1.5f).getExpression(fp64));
 		Assert.assertEquals("1.5f", Constant.of(1.5f).getExpression(fp32));
-		Assert.assertEquals("0.0", Constant.of(Float.NaN).getExpression(fp64));
-		Assert.assertEquals("0.0f", Constant.of(Float.NaN).getExpression(fp32));
-		Assert.assertEquals(String.valueOf(Double.MAX_VALUE),
+		Assert.assertEquals("(0.0 / 0.0)", Constant.of(Float.NaN).getExpression(fp64));
+		Assert.assertEquals("(0.0f / 0.0f)", Constant.of(Float.NaN).getExpression(fp32));
+		Assert.assertEquals("(1.0 / 0.0)",
 				Constant.of(Float.POSITIVE_INFINITY).getExpression(fp64));
-		Assert.assertEquals(-Float.MAX_VALUE + "f",
+		Assert.assertEquals("(-1.0f / 0.0f)",
 				Constant.of(Float.NEGATIVE_INFINITY).getExpression(fp32));
 		Assert.assertEquals("0.25", Constant.of(new BigDecimal("0.25")).getExpression(fp64));
 		Assert.assertEquals("1.5", new ConstantValue<>(Double.class, 1.5).getExpression(fp64));

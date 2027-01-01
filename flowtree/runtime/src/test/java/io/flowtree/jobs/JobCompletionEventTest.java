@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -230,7 +231,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 		JobCompletionEvent dependentOnly = JobCompletionEvent.success("j", "dependent")
 				.withGitInfo("feature/x", null, null, null, false)
 				.withDependentRepoPushes(List.of(new DependentRepoPush(
-						"https://github.com/acme/lib.git", "feature/x", "abc123")));
+						"https://github.com/acme/lib.git", "feature/x", "abc123", false)));
 		assertFalse("no primary staged files means no primary push", dependentOnly.isPrimaryPushed());
 		assertTrue("a dependent push is still pushed work", dependentOnly.hasPushedWork());
 
@@ -281,7 +282,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void dependentRepoPushesRoundTripThroughJson() {
 		DependentRepoPush push = new DependentRepoPush(
-				"https://github.com/acme/lib.git", "feature/x", "abc123def456");
+				"https://github.com/acme/lib.git", "feature/x", "0123456789ab", false);
 		JobCompletionEvent event = JobCompletionEvent.success("job-dep", "Dependent push")
 				.withDependentRepoPushes(List.of(push));
 
@@ -290,7 +291,69 @@ public class JobCompletionEventTest extends TestSuiteBase {
 		assertEquals(1, parsed.size());
 		assertEquals("https://github.com/acme/lib.git", parsed.get(0).repoUrl());
 		assertEquals("feature/x", parsed.get(0).branch());
-		assertEquals("abc123def456", parsed.get(0).commitHash());
+		assertEquals("0123456789ab", parsed.get(0).commitHash());
+	}
+
+	/**
+	 * A dependent push that only brought the branch up to date with its base
+	 * is reported but is not work: it is left out of
+	 * {@link JobCompletionEvent#getDependentWorkPushes()}, so a job whose only
+	 * push is such a branch has no pushed work, delivers nothing for a pull
+	 * request and is still change-free. A push carrying work alongside it
+	 * changes every one of those answers.
+	 */
+	@Test(timeout = 30000)
+	public void baseContentOnlyDependentPushIsNotWork() {
+		DependentRepoPush upToDate = new DependentRepoPush(
+				"https://github.com/acme/lib.git", "feature/x", "0123456789ab", true);
+		JobCompletionEvent syncOnly = JobCompletionEvent.success("j", "sync only")
+				.withGitInfo("feature/x", null, null, null, false)
+				.withDependentRepoPushes(List.of(upToDate));
+
+		Assert.assertEquals("the push is still reported",
+				List.of(upToDate), syncOnly.getDependentRepoPushes());
+		assertTrue("a branch brought up to date carries no work", syncOnly.getDependentWorkPushes().isEmpty());
+		assertFalse(syncOnly.hasPushedDependentWork());
+		assertFalse("taking on the base's content is not pushed work", syncOnly.hasPushedWork());
+		assertFalse("nothing to open a pull request for", syncOnly.deliveredForPullRequest());
+		assertTrue("the branch is as the job found it", syncOnly.isSuccessWithoutChanges());
+
+		DependentRepoPush work = new DependentRepoPush(
+				"https://github.com/acme/other.git", "feature/x", "0123456789cd", false);
+		JobCompletionEvent withWork = JobCompletionEvent.success("j", "work")
+				.withGitInfo("feature/x", null, null, null, false)
+				.withDependentRepoPushes(List.of(upToDate, work));
+
+		Assert.assertEquals("only the push with content of its own is work",
+				List.of(work), withWork.getDependentWorkPushes());
+		assertTrue(withWork.hasPushedDependentWork());
+		assertTrue(withWork.hasPushedWork());
+		assertTrue(withWork.deliveredForPullRequest());
+		assertFalse(withWork.isSuccessWithoutChanges());
+	}
+
+	/**
+	 * {@link DependentRepoPush#onlyBaseContent()} survives the JSON the
+	 * controller rebuilds the event from, and a push serialized without the
+	 * member, as by a worker that predates it, reads as work.
+	 */
+	@Test(timeout = 30000)
+	public void onlyBaseContentSurvivesJsonAndDefaultsToWork() {
+		JobCompletionEvent event = JobCompletionEvent.success("job-dep", "Dependent push")
+				.withDependentRepoPushes(List.of(
+						new DependentRepoPush("https://github.com/acme/lib.git", "feature/x", "0123456789ab", true),
+						new DependentRepoPush("https://github.com/acme/other.git", "feature/x", "0123456789cd", false)));
+
+		List<DependentRepoPush> parsed = DependentRepoPush.listFromJson(event.toJson());
+		assertEquals(2, parsed.size());
+		assertTrue("a base-content-only push stays one", parsed.get(0).onlyBaseContent());
+		assertFalse("a push with work stays one", parsed.get(1).onlyBaseContent());
+
+		List<DependentRepoPush> legacy = DependentRepoPush.listFromJson(
+				"{\"dependentRepoPushes\":[{\"repoUrl\":\"https://github.com/acme/lib.git\","
+						+ "\"branch\":\"feature/x\",\"commitHash\":\"0123456789ab\"}]}");
+		assertEquals(1, legacy.size());
+		assertFalse("a push without the member is treated as work", legacy.get(0).onlyBaseContent());
 	}
 
 	/** A body with no pushes yields an empty list rather than null. */

@@ -215,6 +215,35 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A file that was absent when it was read (its volume was not mounted) is read once it
+	 * is there, by the provider that failed and by a new one, without being forgotten: only
+	 * its absence was recorded, not that its content is unreadable.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void anAbsentFileIsReadOnceItIsThere() throws IOException {
+		File file = new File(System.getProperty("java.io.tmpdir"),
+				"ar-filewaveprovider-absent-" + System.nanoTime() + ".wav");
+		file.deleteOnExit();
+		ExposedProvider provider = new ExposedProvider(file);
+
+		try {
+			provider.callLoad();
+			Assert.fail("Expected a RuntimeException for an absent file");
+		} catch (RuntimeException expected) {
+			Assert.assertTrue(expected.getCause() instanceof IOException);
+		}
+		Assert.assertFalse("it is unreadable while it is absent", provider.isReadable());
+
+		Files.copy(writeWav(1, 50).toPath(), file.toPath());
+
+		Assert.assertTrue(provider.isReadable());
+		Assert.assertNotNull(provider.callLoad());
+		Assert.assertEquals(44100, new FileWaveDataProvider(file).getSampleRate());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#getChannelData(int, double)} reports the provider key through
 	 * an {@link IllegalStateException} when the source cannot be loaded, rather than leaking the
 	 * low-level load failure or dereferencing absent audio. The first access propagates the load
@@ -463,6 +492,37 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link FileWaveDataProvider#forgetFile(File)} forgets a file whichever spelling
+	 * of its path it is given: a provider created with the canonical path, the form a
+	 * library walk uses, hashes the rewritten bytes after the file is forgotten through
+	 * a spelling that passes through a symbolic link to its directory.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetFileClearsTheCanonicalForm() throws IOException {
+		File dir = Files.createTempDirectory("ar-filewaveprovider-spelling").toFile().getCanonicalFile();
+		File file = new File(dir, "take.wav");
+		Files.copy(writeWav(1, 50).toPath(), file.toPath());
+		File link = new File(dir, "linked");
+		Files.createSymbolicLink(link.toPath(), dir.toPath());
+
+		String canonical = file.getCanonicalPath();
+		String oldId = new FileWaveDataProvider(canonical).getIdentifier();
+
+		Files.copy(writeWav(2, 80).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		String newId;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			newId = DigestUtils.md5Hex(in);
+		}
+		Assert.assertNotEquals(oldId, newId);
+
+		FileWaveDataProvider.forgetFile(new File(link, "take.wav"));
+		Assert.assertEquals("the canonical spelling is hashed again",
+				newId, new FileWaveDataProvider(canonical).getIdentifier());
+	}
+
+	/**
 	 * {@link FileWaveDataProvider#forget(String)} retains nothing per forgotten
 	 * path: forgetting 10,000 distinct paths leaves every static map and
 	 * collection {@link FileWaveDataProvider} declares no larger than before, and
@@ -552,6 +612,47 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 		Assert.assertEquals(48000, provider.getSampleRate());
 		Assert.assertEquals(96L, provider.getCountLong());
 		Assert.assertEquals("no further forget, so the header stays cached", 2, provider.probes);
+	}
+
+	/**
+	 * Forgetting one path invalidates the header cached for that path only: a
+	 * provider for another path keeps its header without probing it again, while
+	 * a provider for the forgotten path probes again whichever spelling of the
+	 * path was forgotten. {@link FileWaveDataProvider#forgetFile(File)} forgets
+	 * one file once, however many forms of its path it clears.
+	 *
+	 * @throws IOException if the fixtures cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetInvalidatesOnlyTheForgottenPath() throws IOException {
+		File a = writeWav(1, 50);
+		File b = writeWav(2, 60);
+		ProbeHookProvider providerA = new ProbeHookProvider(a, () -> { });
+		ProbeHookProvider providerB = new ProbeHookProvider(b, () -> { });
+
+		Assert.assertEquals(1, providerA.getChannelCount());
+		Assert.assertEquals(2, providerB.getChannelCount());
+		Assert.assertEquals(1, providerA.probes);
+		Assert.assertEquals(1, providerB.probes);
+
+		FileWaveDataProvider.forgetFile(a);
+
+		Assert.assertEquals(2, providerB.getChannelCount());
+		Assert.assertEquals("forgetting another path left this header stale", 1, providerB.probes);
+		Assert.assertEquals(1, providerA.getChannelCount());
+		Assert.assertEquals("the forgotten path is probed again", 2, providerA.probes);
+		Assert.assertEquals(44100, providerA.getSampleRate());
+		Assert.assertEquals("one forget costs one probe", 2, providerA.probes);
+
+		File parent = a.getAbsoluteFile().getParentFile();
+		File respelled = new File(new File(parent, "."), a.getName());
+		Assert.assertNotEquals(a.getAbsolutePath(), respelled.getPath());
+		FileWaveDataProvider.forget(respelled.getPath());
+
+		Assert.assertEquals(1, providerA.getChannelCount());
+		Assert.assertEquals("another spelling of the path is the same path", 3, providerA.probes);
+		Assert.assertEquals(2, providerB.getChannelCount());
+		Assert.assertEquals(1, providerB.probes);
 	}
 
 	/**

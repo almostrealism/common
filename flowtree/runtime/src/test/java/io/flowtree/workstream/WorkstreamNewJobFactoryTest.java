@@ -30,8 +30,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Tests for {@link Workstream#newJobFactory(String, String)} and
- * {@link Workstream#newShellJobFactory(String, String)}, the single places every
+ * Tests for {@link Workstream#newJobFactory(String, String, String)} and
+ * {@link Workstream#newShellJobFactory(String, String, String)}, the single places every
  * submission path takes its workstream job defaults from, and for the
  * per-job values derived from workstream state.
  */
@@ -82,7 +82,7 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 	/** An explicit target branch replaces the workstream default. */
 	@Test(timeout = 10000)
 	public void explicitTargetBranchOverridesDefault() {
-		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt", "ci/explicit");
+		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt", "ci/explicit", null);
 		assertEquals("ci/explicit", factory.getTargetBranch());
 		assertFalse(factory.isPushToOrigin());
 	}
@@ -97,21 +97,117 @@ public class WorkstreamNewJobFactoryTest extends TestSuiteBase {
 		assertFalse(factory.isUseTmux());
 	}
 
+	/**
+	 * Naming the repository a job works in makes the workstream's others its
+	 * dependent checkouts, and replaces the ones the factory had: a workstream
+	 * with nothing else to check out leaves none behind.
+	 */
+	@Test(timeout = 10000)
+	public void configureCheckoutsReplacesTheFactorysRepositories() {
+		CodingAgentJob.Factory factory = configuredWorkstream().newJobFactory("prompt");
+		RepositoryBinding pair = new RepositoryBinding();
+		pair.setRepoUrl("https://github.com/owner/repo.git");
+		pair.setDependentRepos(List.of("https://github.com/owner/dep.git"));
+		pair.configureCheckouts(factory, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
+
+		RepositoryBinding single = new RepositoryBinding();
+		single.setRepoUrl("https://github.com/owner/only.git");
+		single.configureCheckouts(factory, null);
+		assertEquals("https://github.com/owner/only.git", factory.getRepoUrl());
+		List<String> left = factory.getDependentRepos();
+		assertTrue("no stale dependent checkout: " + left, left == null || left.isEmpty());
+	}
+
+	/**
+	 * A factory created for the repository a job works in checks that repository
+	 * out as its primary, with the workstream's own primary beside it.
+	 */
+	@Test(timeout = 10000)
+	public void newJobFactoryChecksOutTheNamedPrimary() {
+		CodingAgentJob.Factory factory = configuredWorkstream()
+				.newJobFactory("prompt", null, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git"), factory.getDependentRepos());
+	}
+
+	/**
+	 * A submission may name a repository its workstream does not list, as it
+	 * could before repositories were resolved through the workstream: the job
+	 * works in that repository, with every repository the workstream lists
+	 * checked out beside it, and another URL form of a listed repository still
+	 * resolves to the listed one.
+	 */
+	@Test(timeout = 10000)
+	public void unlistedRepositoryIsCheckedOutAsNamed() {
+		Workstream workstream = configuredWorkstream();
+		CodingAgentJob.Factory factory = workstream.newJobFactory("prompt", null, " https://github.com/owner/other.git ");
+		assertEquals("https://github.com/owner/other.git", factory.getRepoUrl());
+		assertEquals(List.of("https://github.com/owner/repo.git", "https://github.com/owner/dep.git"),
+				factory.getDependentRepos());
+		assertEquals("https://github.com/owner/dep.git", workstream.repoFor("git@github.com:owner/dep.git"));
+	}
+
 	/** A shell-job factory carries the repository, branch, and checkout location. */
 	@Test(timeout = 10000)
 	public void shellJobFactoryCarriesCheckoutDefaults() {
-		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", null);
+		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", null, null);
 		assertEquals("echo hi", factory.getCommand());
 		assertEquals("feature/default", factory.getTargetBranch());
 		assertEquals("/work", factory.getWorkingDirectory());
 		assertEquals("https://github.com/owner/repo.git", factory.getRepoUrl());
 	}
 
+	/** A shell job for a named repository checks out that one, as a coding-agent job does. */
+	@Test(timeout = 10000)
+	public void shellJobFactoryChecksOutTheNamedPrimary() {
+		ShellCommandJob.Factory factory = configuredWorkstream()
+				.newShellJobFactory("echo hi", null, "https://github.com/owner/dep.git");
+		assertEquals("https://github.com/owner/dep.git", factory.getRepoUrl());
+	}
+
 	/** An explicit shell-job target branch replaces the workstream default. */
 	@Test(timeout = 10000)
 	public void shellJobExplicitTargetBranchOverridesDefault() {
-		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", "ci/explicit");
+		ShellCommandJob.Factory factory = configuredWorkstream().newShellJobFactory("echo hi", "ci/explicit", null);
 		assertEquals("ci/explicit", factory.getTargetBranch());
+	}
+
+	/** An empty target branch names no branch, so both factories use the workstream default. */
+	@Test(timeout = 10000)
+	public void emptyTargetBranchFallsBackToDefault() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("feature/default", workstream.newJobFactory("prompt", "", null).getTargetBranch());
+		assertEquals("feature/default", workstream.newShellJobFactory("echo hi", "", null).getTargetBranch());
+	}
+
+	/** A named branch wins; a null or empty one falls back to the default, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void branchForPrefersNamedBranch() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("ci/explicit", workstream.branchFor("ci/explicit"));
+		assertEquals("feature/default", workstream.branchFor(null));
+		assertEquals("feature/default", workstream.branchFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("ci/explicit", bare.branchFor("ci/explicit"));
+		assertNull(bare.branchFor(null));
+		assertNull(bare.branchFor(""));
+	}
+
+	/** A named repository wins; a null or empty one falls back to the workstream's, which may itself be unset. */
+	@Test(timeout = 10000)
+	public void repoForPrefersNamedRepository() {
+		Workstream workstream = configuredWorkstream();
+		assertEquals("https://github.com/owner/dep.git", workstream.repoFor("https://github.com/owner/dep.git"));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(null));
+		assertEquals("https://github.com/owner/repo.git", workstream.repoFor(""));
+
+		Workstream bare = new Workstream("ws", "C", "#c");
+		assertEquals("https://github.com/owner/dep.git", bare.repoFor("https://github.com/owner/dep.git"));
+		assertNull(bare.repoFor(null));
+		assertNull(bare.repoFor(""));
 	}
 
 	/** Submission labels replace the workstream defaults; absent ones fall back to them. */

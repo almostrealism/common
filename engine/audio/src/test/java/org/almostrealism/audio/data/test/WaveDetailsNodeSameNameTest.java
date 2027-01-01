@@ -132,15 +132,46 @@ public class WaveDetailsNodeSameNameTest extends TestSuiteBase {
 		addSample(samples.resolve("Snare.wav"), audio(random), false, features(random, null));
 
 		WaveDetailsNode root = new WaveDetailsNode(library, query, 20);
-		root.prepareChildren();
-
-		List<String> children = root.getChildren().stream()
-				.map(WaveDetailsNode::getResourcePath).toList();
+		List<String> children = root.getChildPaths();
 		Assert.assertEquals("the same sound in two folders is listed once: " + children,
 				1, children.stream().filter(p -> p.endsWith("Tom 01.wav")).count());
 		Assert.assertEquals("distinct sounds sharing a name are both listed: " + children,
 				2, children.stream().filter(p -> p.endsWith("Kick.wav")).count());
 		Assert.assertEquals("every other sound is listed: " + children, 4, children.size());
+	}
+
+	/**
+	 * A node made for the path of a file that cannot be analysed reports it, rather
+	 * than becoming a node with no similar sounds.
+	 */
+	@Test(timeout = 120000, expected = IllegalStateException.class)
+	public void aNodeForAFileThatCannotBeAnalysedIsAFailure() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		Path broken = Files.write(samples.resolve("Broken.wav"), new byte[] { 1, 2, 3 });
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		library.start();
+
+		new WaveDetailsNode(library, broken.toString());
+	}
+
+	/**
+	 * A node's own file is not one of its children, even when the library still holds
+	 * a record of that path's earlier content, under which the file would otherwise be
+	 * found, and the file can no longer be decoded to compare the two.
+	 */
+	@Test(timeout = 120000)
+	public void aNodesOwnFileIsNotItsChild() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("samples"));
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE);
+		Random random = new Random(7);
+		PackedCollection base = features(random, null);
+		String path = addSample(samples.resolve("Tom.wav"), audio(random), false, features(random, base));
+		String near = addSample(samples.resolve("Kick.wav"), audio(random), false, features(random, base));
+		Files.write(Path.of(path), new byte[] { 1, 2, 3 });
+
+		WaveDetailsNode node = new WaveDetailsNode(library, describe("current", features(random, base)),
+				path, 20, Collections.emptySet());
+		Assert.assertEquals(List.of(near), node.getChildPaths());
 	}
 
 	/**

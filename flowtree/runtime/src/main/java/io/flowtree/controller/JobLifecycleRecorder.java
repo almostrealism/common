@@ -16,10 +16,10 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.jobs.GitManagedJobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 
 import java.time.Instant;
-import java.util.Map;
 
 /**
  * Owns the controller-side writes to {@link JobStatsStore} across a job's
@@ -125,21 +125,21 @@ public final class JobLifecycleRecorder {
     /**
      * Records that the controller accepted a job, before any worker has started
      * it. Creates the {@code SUBMITTED} row the instant the controller accepts
-     * the job, so a submitted-but-never-started job is representable.
+     * the job, so a submitted-but-never-started job is representable, and keeps
+     * the factory so the job is dispatched again after a restart.
      *
-     * @param jobId          the job identifier
+     * @param factory        the job's factory, fully configured
+     * @param submission     the request body the job was submitted with, or {@code null}
      * @param workstreamId   the workstream the job belongs to
      * @param description    human-readable description, or {@code null}
      * @param submittedBy    the submitter identity, or {@code null} when unknown
-     * @param requiredLabels the node-routing labels the job was submitted with
      * @param submittedAt    the moment the controller accepted the job
      */
-    public void recordSubmitted(String jobId, String workstreamId, String description,
-                                String submittedBy, Map<String, String> requiredLabels,
-                                Instant submittedAt) {
+    public void recordSubmitted(GitManagedJobFactory factory, String submission, String workstreamId,
+                                String description, String submittedBy, Instant submittedAt) {
         if (statsStore == null) return;
-        statsStore.recordJobSubmitted(jobId, workstreamId, description, submittedBy,
-                requiredLabels, submittedAt);
+        statsStore.recordJobSubmitted(factory, submission, workstreamId, description, submittedBy,
+                submittedAt);
     }
 
     /**
