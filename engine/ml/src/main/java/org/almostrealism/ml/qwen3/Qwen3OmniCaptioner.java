@@ -519,7 +519,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *
 	 * @param directory    the checkpoint directory
 	 * @param fingerprint  the {@link #checkpointFingerprint fingerprint} the files must have
-	 * @param cancellation asked before each block is read whether to stop
+	 * @param cancellation asked before each block is read whether to stop; once it asks, nothing
+	 *                     more is read
 	 * @return the hexadecimal SHA-256 of the files' contents, in that order
 	 * @throws UncheckedIOException  if a file cannot be read
 	 * @throws CancellationException if the cancellation asked for the reading to stop
@@ -532,13 +533,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			byte[] block = new byte[HASH_BLOCK];
 			for (Path file : checkpointFiles(directory)) {
 				try (InputStream in = Files.newInputStream(file)) {
-					for (int read = 0; read >= 0; read = in.read(block)) {
-						if (cancellation.getAsBoolean()) {
-							throw new CancellationException("Hashing the checkpoint was cancelled");
-						}
-
-						digest.update(block, 0, read);
-					}
+					digest(in, digest, block, cancellation);
 				}
 			}
 
@@ -548,6 +543,31 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			throw new UncheckedIOException(e);
 		} catch (NoSuchAlgorithmException e) {
 			throw new IllegalStateException(e);
+		}
+	}
+
+	/**
+	 * Adds everything left in a stream to a digest, one block at a time, asking the cancellation
+	 * before every read (the one that finds the end among them), so that a cancelled hashing reads
+	 * nothing more.
+	 *
+	 * @param in           the stream, which is not closed
+	 * @param digest       the digest to update
+	 * @param block        the buffer each read fills
+	 * @param cancellation asked before each read whether to stop
+	 * @throws IOException           if the stream cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop
+	 */
+	static void digest(InputStream in, MessageDigest digest, byte[] block, BooleanSupplier cancellation)
+			throws IOException {
+		while (true) {
+			if (cancellation.getAsBoolean()) {
+				throw new CancellationException("Hashing the checkpoint was cancelled");
+			}
+
+			int read = in.read(block);
+			if (read < 0) return;
+			digest.update(block, 0, read);
 		}
 	}
 

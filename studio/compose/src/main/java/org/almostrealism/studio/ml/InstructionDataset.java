@@ -541,10 +541,14 @@ public class InstructionDataset implements ConsoleFeatures {
 	 * @param reached told, as each example is reached, how many were read before it, the training
 	 *                examples counting first; the count of each split is {@link #ids}'s size
 	 * @return the cached examples with their tuning, owned by the caller
+	 * @throws IOException                 if an example's audio, or the checkpoint for its identity,
+	 *                                     cannot be read; the examples are read one at a time through
+	 *                                     an iterator, which can only report it unchecked, so it is
+	 *                                     given back here as what it is
 	 * @throws InstructionRefusedException if the tuning refuses an example, as
 	 *                                     {@link InstructionTuning#cache} does
 	 */
-	public Prepared prepare(InstructionTuning tuning, IntConsumer reached) {
+	public Prepared prepare(InstructionTuning tuning, IntConsumer reached) throws IOException {
 		Qwen3OmniCaptioner captioner = tuning.getCaptioner();
 		InstructionCache training = null;
 		Prepared prepared = null;
@@ -553,6 +557,8 @@ public class InstructionDataset implements ConsoleFeatures {
 			InstructionCache heldOut = tuning.cache(examples(true, captioner, ids(false).size(), reached));
 			prepared = new Prepared(tuning, training, heldOut);
 			return prepared;
+		} catch (UncheckedIOException e) {
+			throw e.getCause();
 		} finally {
 			if (prepared == null) {
 				if (training != null) training.destroy();

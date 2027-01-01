@@ -23,12 +23,16 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -83,6 +87,58 @@ public class Qwen3OmniCheckpointHashTest extends TestSuiteBase {
 		Assert.assertThrows(CancellationException.class,
 				() -> Qwen3OmniCaptioner.contentHash(directory, fingerprint, () -> asked.incrementAndGet() == 4));
 		Assert.assertEquals("nothing more is read once it asks to stop", 4, asked.get());
+	}
+
+	/**
+	 * The cancellation is asked before every read, the one that finds the end among them, so a
+	 * cancellation that asks to stop is never followed by another read, and one that never asks
+	 * leaves the digest of everything in the stream.
+	 */
+	@Test(timeout = 60000)
+	public void noBlockIsReadAfterCancellation() throws IOException, NoSuchAlgorithmException {
+		byte[] content = new byte[10];
+		Arrays.fill(content, (byte) 3);
+		byte[] block = new byte[4];
+
+		for (int stopAt = 1; stopAt <= 4; stopAt++) {
+			AtomicInteger reads = new AtomicInteger();
+			AtomicInteger asked = new AtomicInteger();
+			int stop = stopAt;
+			InputStream in = counting(content, reads);
+			Assert.assertThrows(CancellationException.class, () -> Qwen3OmniCaptioner.digest(in,
+					MessageDigest.getInstance("SHA-256"), block, () -> asked.incrementAndGet() == stop));
+			Assert.assertEquals("asked " + stop + " times", stop, asked.get());
+			Assert.assertEquals("no read after the cancellation asked to stop", stop - 1, reads.get());
+		}
+
+		AtomicInteger reads = new AtomicInteger();
+		AtomicInteger asked = new AtomicInteger();
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		Qwen3OmniCaptioner.digest(counting(content, reads), digest, block, () -> asked.incrementAndGet() < 0);
+		Assert.assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(content), digest.digest());
+		Assert.assertEquals("three blocks and the end", 4, reads.get());
+		Assert.assertEquals("asked once before each read", 4, asked.get());
+
+		MessageDigest empty = MessageDigest.getInstance("SHA-256");
+		Qwen3OmniCaptioner.digest(new ByteArrayInputStream(new byte[0]), empty, block, () -> false);
+		Assert.assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(), empty.digest());
+	}
+
+	/**
+	 * Returns a stream of some bytes that counts the calls made to read a block of them.
+	 *
+	 * @param content the bytes
+	 * @param reads   incremented on every block read, the one that finds the end among them
+	 * @return the stream
+	 */
+	private static InputStream counting(byte[] content, AtomicInteger reads) {
+		return new ByteArrayInputStream(content) {
+			@Override
+			public synchronized int read(byte[] b, int off, int len) {
+				reads.incrementAndGet();
+				return super.read(b, off, len);
+			}
+		};
 	}
 
 	/**
