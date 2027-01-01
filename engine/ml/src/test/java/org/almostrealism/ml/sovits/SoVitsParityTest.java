@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.sovits;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
@@ -94,6 +95,7 @@ public class SoVitsParityTest extends TestSuiteBase {
 			PackedCollection speaker = references.require("speaker");
 			int frames = f0.getShape().length(1);
 			SoVitsModel model = new SoVitsModel(SoVitsConfig.published(), weights, 1, frames);
+			Process.optimized(model.setup()).get().run();
 
 			PackedCollection x = model.priorInput(cp(content), cp(f0), cp(uv)).evaluate();
 			for (int i = 0; i < model.getConfig().getEncoderLayers(); i++) {

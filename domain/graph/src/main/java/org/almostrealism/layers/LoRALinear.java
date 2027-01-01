@@ -24,7 +24,9 @@ import io.almostrealism.relation.Factor;
 import io.almostrealism.uml.Named;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.RandomProducer;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.hardware.OperationList;
 
 import java.util.Arrays;
 import java.util.List;
@@ -228,18 +230,22 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 		};
 
 		// Create the delegate using the layer() helper for proper initialization
+		List<PackedCollection> matrices = List.of(loraA, loraB);
 		this.delegate = layer(name, inputShape.traverseEach(), outputShape.traverseEach(),
-				forwardOp, Arrays.asList(loraA, loraB));
+				forwardOp, matrices, matrices, new OperationList());
 	}
 
 	/**
 	 * Initialize LoRA A matrix with small Gaussian values.
-	 * Following the original LoRA paper, A is initialized from N(0, sigma).
+	 * Following the original LoRA paper, A is initialized from N(0, sigma). The generator is
+	 * destroyed once its values are in the matrix, so that they do not stay allocated beside it.
 	 */
 	private PackedCollection initializeLoraA(int inputSize, int rank) {
 		PackedCollection a = new PackedCollection(shape(inputSize, rank));
 		double std = 1.0 / Math.sqrt(inputSize);
-		randn(shape(inputSize, rank), random).multiply(c(std)).into(a).evaluate();
+		try (RandomProducer values = randn(shape(inputSize, rank), random)) {
+			values.multiply(c(std)).into(a).evaluate();
+		}
 		return a;
 	}
 
@@ -380,13 +386,14 @@ public class LoRALinear implements CellularLayer, Learning, Named, LayerFeatures
 
 	/**
 	 * Creates a standard dense layer with the merged weights.
-	 * This can be used for efficient deployment after fine-tuning.
+	 * This can be used for efficient deployment after fine-tuning. The layer owns the merged
+	 * weights, and borrows the base bias as this layer does.
 	 *
 	 * @return A CellularLayer with merged weights
 	 */
 	public CellularLayer toMergedLayer() {
 		PackedCollection mergedWeights = mergeWeights();
-		return dense(inputShape, mergedWeights, baseBias, false);
+		return dense(inputShape, mergedWeights, baseBias, List.of(mergedWeights), false);
 	}
 
 	@Override

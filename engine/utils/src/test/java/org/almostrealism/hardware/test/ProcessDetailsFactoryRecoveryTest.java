@@ -23,9 +23,11 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.mem.Heap;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -175,6 +177,195 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 
 			assertEquals(firstLookups, lookups.get());
 			assertEquals(firstEvaluations, evaluations.get());
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * A constant argument evaluated while a {@link Heap} stage is active is released when the stage
+	 * exits. An operation first run inside a stage therefore evaluates its constants again when it
+	 * runs after the stage, whether into the same output or into another, rather than dispatching
+	 * with released memory.
+	 */
+	@Test(timeout = 120000)
+	public void constantReleasedByHeapStageIsEvaluatedAgain() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> constants = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+		Heap heap = new Heap(1024, 512);
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							MemoryData value = (MemoryData) evaluable.evaluate(args);
+							PackedCollection copy = new PackedCollection(value.getMemLength());
+							copy.setFrom(0, value);
+							constants.add(copy);
+							return (Multiple<V>) Heap.addCreatedMemory(copy);
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			PackedCollection reused = output(outputs, size);
+			heap.use(() -> Heap.stage(() -> ev.into(reused).evaluate()));
+			int evaluated = constants.size();
+			assertTrue("no argument was evaluated as a constant", evaluated > 0);
+			constants.forEach(c -> assertTrue("the stage did not release its constant", c.isDestroyed()));
+
+			reused.clear();
+			ev.into(reused).evaluate();
+			assertEquals(2 * evaluated, constants.size());
+
+			PackedCollection other = output(outputs, size);
+			ev.into(other).evaluate();
+			assertEquals(2 * evaluated, constants.size());
+
+			for (int i = 0; i < size; i++) {
+				assertEquals(5.0, reused.toDouble(i));
+				assertEquals(5.0, other.toDouble(i));
+			}
+		} finally {
+			factory.setEvaluator(original);
+			constants.forEach(PackedCollection::destroy);
+			outputs.forEach(PackedCollection::destroy);
+			heap.destroy();
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * The values of constant arguments a factory evaluated without a destination belong to the
+	 * factory, so destroying it releases them, while the caller's collections those values were
+	 * computed from stay alive. The constant evaluator returns a fresh allocation of its
+	 * argument's length, so every value the factory receives can be observed. The values of a
+	 * snapshot discarded by a reset are not among those released, since an invocation in flight
+	 * at the time may still read them; the factory simply no longer holds them.
+	 */
+	@Test(timeout = 120000)
+	public void destroyReleasesEvaluatedConstants() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> constants = new ArrayList<>();
+		List<PackedCollection> superseded = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							MemoryData value = (MemoryData) evaluable.evaluate(args);
+							PackedCollection copy = new PackedCollection(value.getMemLength());
+							constants.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertFalse("no argument was evaluated as a constant", constants.isEmpty());
+			constants.forEach(c -> assertFalse(c.isDestroyed()));
+
+			superseded.addAll(constants);
+			constants.clear();
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			assertEquals(superseded.size(), constants.size());
+
+			factory.destroy();
+
+			constants.forEach(c -> assertTrue("an evaluated constant was not released", c.isDestroyed()));
+			superseded.forEach(c -> assertFalse("a constant an earlier invocation may read was released",
+					c.isDestroyed()));
+			assertFalse("the caller's input was released", a.isDestroyed());
+			assertFalse("the caller's input was released", b.isDestroyed());
+		} finally {
+			factory.setEvaluator(original);
+			superseded.forEach(PackedCollection::destroy);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * Evaluables resolved ahead of the first invocation are used by it rather than obtained
+	 * again, and {@link ProcessDetailsFactory#reset()} discards them along with the prepared
+	 * snapshot, so the invocation after a reset obtains every one of them again.
+	 */
+	@Test(timeout = 120000)
+	public void resetDiscardsResolvedEvaluables() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		AtomicInteger lookups = new AtomicInteger();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					lookups.incrementAndGet();
+					return original.getEvaluable(argument);
+				}
+			});
+
+			factory.prepareEvaluables();
+			int resolved = lookups.get();
+			assertTrue("the operation resolves no argument through its evaluator", resolved > 0);
+
+			factory.init(output(outputs, size), new Object[0]);
+			assertEquals(resolved, lookups.get());
+
+			factory.reset();
+			factory.init(output(outputs, size), new Object[0]);
+			assertTrue("the evaluables were not obtained again after the reset", lookups.get() > resolved);
 		} finally {
 			factory.setEvaluator(original);
 			outputs.forEach(PackedCollection::destroy);

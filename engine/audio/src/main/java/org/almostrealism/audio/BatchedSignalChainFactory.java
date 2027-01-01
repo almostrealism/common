@@ -62,10 +62,16 @@ public class BatchedSignalChainFactory extends BatchedEnvelopeCurveFactory imple
 	 * @param targetLength target samples per note after resampling
 	 * @param sampleRate   audio sample rate in Hz
 	 * @param filterOrder  FIR filter order for the per-row lowpass stage
+	 * @throws IllegalArgumentException if the batch size, a length or the sample rate is not
+	 *         positive, since the chain's kernels divide by the lengths
 	 */
 	public BatchedSignalChainFactory(int n, int sourceLength, int targetLength,
 									 int sampleRate, int filterOrder) {
 		super(n, targetLength, sampleRate);
+		if (sourceLength <= 0) {
+			throw new IllegalArgumentException("Source length must be positive, was " + sourceLength);
+		}
+
 		this.sourceLength = sourceLength;
 		this.filterOrder = filterOrder;
 	}

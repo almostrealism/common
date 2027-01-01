@@ -83,6 +83,24 @@ public class LanguageOperationsStub implements LanguageOperations {
 		return "kernel" + index;
 	}
 
+	/**
+	 * {@inheritDoc} Returns {@code lane}.
+	 *
+	 * <p>This language renders {@link io.almostrealism.expression.Expression#signature()
+	 * signatures}, which are taken of every expression, including those of kernels that assign
+	 * several lanes to a work item, so it names the lane rather than refusing it.</p>
+	 */
+	@Override
+	public String laneIndex() {
+		return "lane";
+	}
+
+	/** {@inheritDoc} Returns {@code laneSum(value)}, for the same reason as {@link #laneIndex()}. */
+	@Override
+	public String laneSum(String value) {
+		return "laneSum(" + value + ")";
+	}
+
 	@Override
 	public String declaration(Class type, String destination, String expression, String arrayLength) {
 		if (type == null) {
