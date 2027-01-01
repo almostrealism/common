@@ -828,9 +828,9 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 	 * <p>The library resolves an identifier to a path it recorded earlier, and a
 	 * path can be overwritten after it was recorded. Reusing it on the strength of
 	 * that record would index and analyse the replacement bytes under {@code md5}.
-	 * So each resolved file has its cached identity forgotten and recomputed; one
-	 * whose content has moved on is indexed again under what it holds now (which
-	 * drops it from {@code md5}), and the next recorded copy is tried. When none
+	 * So each resolved file is indexed again from the bytes it holds now
+	 * ({@link AudioLibrary#indexFile(File)}); one whose content has moved on is
+	 * thereby dropped from {@code md5}, and the next recorded copy is tried. When none
 	 * remains the member is treated as new and placed at a fresh target, where the
 	 * usual collision check applies.</p>
 	 *
@@ -844,8 +844,8 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 		Set<File> rejected = new HashSet<>();
 
 		for (File candidate = library.fileFor(md5); candidate != null; candidate = library.fileFor(md5)) {
-			FileWaveDataProvider.forgetFile(candidate);
-			String current = identifierOf(candidate);
+			// Identifies the candidate by its current bytes and corrects its index entry to match
+			String current = library.indexFile(candidate);
 			if (md5.equals(current)) return candidate;
 
 			// Guard against a resolver that keeps naming the same stale file.
@@ -853,11 +853,6 @@ public class AudioLayerGroupLibrary implements ConsoleFeatures {
 
 			warn(candidate.getName() + " no longer holds " + md5 + " (found " + current
 					+ "); it will not be reused for that content");
-			if (current == null) {
-				library.forgetFile(candidate);
-			} else {
-				library.indexFile(candidate);
-			}
 		}
 
 		return null;
