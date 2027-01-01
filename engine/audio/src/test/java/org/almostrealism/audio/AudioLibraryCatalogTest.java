@@ -79,6 +79,36 @@ public class AudioLibraryCatalogTest extends TestSuiteBase {
 		return d;
 	}
 
+	/**
+	 * A refresh that queues no analysis still ends with a progress tick reading
+	 * complete, sent once the job marking the end of the refresh has run on the
+	 * analysis worker. The tick the refresh sends itself comes while that marker
+	 * may still be waiting, so a listener could otherwise be left short of complete.
+	 */
+	@Test(timeout = 60000)
+	public void refreshWithNoWorkEndsWithACompleteTick() throws Exception {
+		AudioLibrary library = library();
+		try {
+			Thread caller = Thread.currentThread();
+			List<Double> workerTicks = new ArrayList<>();
+			library.setProgressListener(progress -> {
+				if (Thread.currentThread() != caller) {
+					synchronized (workerTicks) { workerTicks.add(progress); }
+				}
+			});
+
+			library.refresh().get(30, TimeUnit.SECONDS);
+
+			synchronized (workerTicks) {
+				Assert.assertFalse("no progress was reported once the refresh drained", workerTicks.isEmpty());
+				Assert.assertEquals(1.0, workerTicks.get(workerTicks.size() - 1), 0.0);
+			}
+			Assert.assertEquals(1.0, library.getProgress(), 0.0);
+		} finally {
+			library.stop();
+		}
+	}
+
 	/** A record without an identifier cannot be included. */
 	@Test(timeout = 60000)
 	public void includeRequiresAnIdentifier() throws IOException {

@@ -123,7 +123,10 @@
 #   SETTLE_AFTER_JOB  - the name of a job of this workflow run (e.g. "Deploy
 #                       rehearsal") that must succeed before the test run is
 #                       started on SETTLE_WITHOUT_REVIEW. The submission is then
-#                       sent without settleWithoutReview, so a review the
+#                       sent with gatesPassed instead of settleWithoutReview: it
+#                       says the pass is a review of a clean commit, so the
+#                       controller still skips a companion's review its owner
+#                       covers, and asks for no test run, so a review the
 #                       controller dispatches goes ahead at once. Only when no
 #                       review is coming (a skip the controller marks `settled`,
 #                       or a refusal because automated jobs are off, and never
@@ -147,6 +150,18 @@
 #   PR_DRAFT          - open the auto-created PR as a draft, the convention for
 #                       a PR carrying only a plan awaiting approval (default:
 #                       false). No effect unless AUTO_CREATE_PR is true.
+#   REFUSE_IF_IN_FLIGHT - "true" for a job that must never run beside another on
+#                       its workstream, the goal-decomposition round for one
+#                       (default: false). Needs WORKSTREAM_ID. Before submitting,
+#                       this asks the controller (tools/ci/workstream-idle.sh with
+#                       FAIL_CLOSED=true) and, when a job is pending or running on
+#                       the workstream or the answer cannot be read, submits
+#                       nothing, says so, and exits 0 with submitted=false. It
+#                       also sends refuseIfInFlight, so the controller repeats the
+#                       check atomically with recording the job and skips it if
+#                       another submission got there first. There is no option to
+#                       bypass either check.
+#   WORKSTREAM_ID     - the workstream REFUSE_IF_IN_FLIGHT checks
 #   STARTED_AFTER     - epoch millis; skip if a newer job exists (default: unset)
 #   DELAY_SECONDS     - delay execution by this many seconds (default: unset → run immediately)
 #   TRIGGER_COMMIT    - commit that triggered this run; the controller uses it
@@ -209,11 +224,24 @@
 #                       The same commit is marked with a successful
 #                       `dependent-repo` status when the controller skips the
 #                       job because this branch belongs to a workstream another
-#                       repository owns (`matchedAsDependentRepo`): this pull
-#                       request is the companion of that repository's pull
-#                       request, whose review and tests cover both, and the
-#                       labeller shows `ci: companion` for it rather than
+#                       repository owns and that repository's open pull request
+#                       covers it (`matchedAsDependentRepo` on a skip): this
+#                       pull request is the companion of that pull request,
+#                       whose review and tests cover both, and the labeller
+#                       shows `ci: companion` for it rather than
 #                       `ci: auto-review` (no review agent was sent from here).
+#                       Any other companion submission (a failed check, a
+#                       conflict, a review nothing else covers) is dispatched
+#                       by the controller on the owning workstream and reported
+#                       like any other created job. A skip because work is in
+#                       flight on the branch (`refusal: collision`, on the
+#                       owning or any other workstream that commits to it), or
+#                       because the controller cannot read which jobs are
+#                       (`refusal: jobStateUnknown`), sent nobody and is
+#                       recorded as a failing `remediation-submitted` status.
+#                       When the owner's pull request could not be looked up,
+#                       the controller decided nothing and answers 503, which
+#                       fails the step like any other controller error.
 #                       The rest of the outcome is recorded on the same commit
 #                       as the `remediation-submitted` status: `success` when
 #                       the controller created a job, `failure` with the reason
@@ -404,6 +432,31 @@ case "$CREATE_WORKSTREAM" in
         ;;
 esac
 
+REFUSE_IF_IN_FLIGHT="${REFUSE_IF_IN_FLIGHT:-false}"
+case "$REFUSE_IF_IN_FLIGHT" in
+    true|false) ;;
+    *)
+        echo "ERROR: REFUSE_IF_IN_FLIGHT must be true or false (got: $REFUSE_IF_IN_FLIGHT)" >&2
+        exit 1
+        ;;
+esac
+if [ "$REFUSE_IF_IN_FLIGHT" = "true" ]; then
+    if [ -z "${WORKSTREAM_ID:-}" ]; then
+        echo "ERROR: REFUSE_IF_IN_FLIGHT=true needs WORKSTREAM_ID." >&2
+        exit 1
+    fi
+    IN_FLIGHT=$(FAIL_CLOSED=true GITHUB_OUTPUT="" bash "$SUBMIT_SCRIPT_DIR/workstream-idle.sh" \
+        | sed -n 's/^inflight=//p')
+    if [ "$IN_FLIGHT" != "false" ]; then
+        echo "::notice::Not submitted: a job is already pending or running on workstream ${WORKSTREAM_ID} (or its jobs could not be read), and this job must not run beside it."
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            echo "Agent job for \`$BRANCH\` was not submitted — a job is already in flight on workstream ${WORKSTREAM_ID}." >> "$GITHUB_STEP_SUMMARY"
+        fi
+        emit_submitted false
+        exit 0
+    fi
+fi
+
 ENDPOINT="${CONTROLLER_BASE}/api/submit"
 
 # Build the JSON payload; maxTurns and maxBudgetUsd are omitted by default
@@ -530,8 +583,12 @@ if [ -n "${SETTLE_WITHOUT_REVIEW:-}" ]; then
             exit 1
             ;;
     esac
-    if [ "$SETTLE_WITHOUT_REVIEW" = "true" ] && [ -z "${SETTLE_AFTER_JOB:-}" ]; then
-        PAYLOAD=$(echo "$PAYLOAD" | jq '. + {settleWithoutReview: true}')
+    if [ "$SETTLE_WITHOUT_REVIEW" = "true" ]; then
+        if [ -z "${SETTLE_AFTER_JOB:-}" ]; then
+            PAYLOAD=$(echo "$PAYLOAD" | jq '. + {settleWithoutReview: true}')
+        else
+            PAYLOAD=$(echo "$PAYLOAD" | jq '. + {gatesPassed: true}')
+        fi
     fi
 fi
 
@@ -574,6 +631,10 @@ if [ -n "${BYPASS_AGENT_PERMISSION_PROMPTS:-}" ]; then
     if [ "$BYPASS_AGENT_PERMISSION_PROMPTS" = "true" ]; then
         PAYLOAD=$(echo "$PAYLOAD" | jq '. + {bypassAgentPermissionPrompts: true}')
     fi
+fi
+
+if [ "$REFUSE_IF_IN_FLIGHT" = "true" ]; then
+    PAYLOAD=$(echo "$PAYLOAD" | jq '. + {refuseIfInFlight: true}')
 fi
 
 if [ -n "${STARTED_AFTER:-}" ]; then
@@ -695,10 +756,15 @@ if [ "$SKIPPED" = "true" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
     DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
+    # The controller's collision reason is longer than a status description may
+    # be, so the status below names the blocking jobs instead.
+    if [ "$(echo "$BODY" | jq -r '.refusal // empty')" = "collision" ]; then
+        REASON="in flight on the branch: $(echo "$BODY" | jq -r '[.blockingJobs[]?.jobId] | join(", ")')"
+    fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
-    # job in flight means an agent is working; an owner-action hold sent nobody
-    # and waits on the owner; every other skip (the pass already ran on this
-    # commit, remediation state unreadable) sent nobody.
+    # job, or any job in flight (REFUSE_IF_IN_FLIGHT), means an agent is working;
+    # an owner-action hold sent nobody and waits on the owner; every other skip
+    # (the pass already ran on this commit, remediation state unreadable) sent nobody.
     if [ "$(echo "$BODY" | jq -r '.ownerAction // empty')" = "true" ]; then
         OWNER_GATE=$(echo "$BODY" | jq -r '.gate // empty')
         mark_head_commit owner-action "Owner action required for ${OWNER_GATE:-a gate}: $REASON" \
@@ -707,7 +773,7 @@ if [ "$SKIPPED" = "true" ]; then
         case "$REASON" in
             *"remediation cap"*)
                 mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
-            *[Nn]"ewer job exists"*) ;;
+            *[Nn]"ewer job exists"*|*"already in flight"*) ;;
             *)
                 [ "$DEPENDENT" = "true" ] \
                     || mark_settled_ci "$BODY" "the pass already ran on this commit" \
@@ -761,6 +827,10 @@ echo "workstream_id=$(echo "$BODY" | jq -r '.workstreamId // empty')"
 echo "Agent job submitted: $JOB_ID"
 emit_submitted true
 mark_submission success "An agent job was submitted"
+
+if [ "$(echo "$BODY" | jq -r '.companionDispatch // empty')" = "true" ]; then
+    echo "::notice::This branch belongs to workstream $(echo "$BODY" | jq -r '.workstreamId // "unknown"') of another repository; the job was dispatched there, working in this repository's checkout"
+fi
 
 if [ "$(echo "$BODY" | jq -r '.workstreamCreated // empty')" = "true" ]; then
     WS_ID=$(echo "$BODY" | jq -r '.workstreamId // "unknown"')

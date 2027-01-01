@@ -19,8 +19,11 @@ package org.almostrealism.audio.data;
 import org.almostrealism.concurrent.SuspendableThreadPoolExecutor;
 import org.almostrealism.io.ConsoleFeatures;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -30,8 +33,8 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>The worker can be paused, which holds back every job whose priority is
  * below the pause priority given at construction, and resumed. It can be
- * stopped and started again; stopping discards the jobs still waiting and
- * waits a bounded time for the job in flight.</p>
+ * stopped and started again; stopping {@link WaveDetailsJob#cancel() cancels} the
+ * jobs still waiting and waits a bounded time for the job in flight.</p>
  */
 public class WaveDetailsJobQueue implements ConsoleFeatures {
 	/** Jobs waiting to run, highest priority first. */
@@ -98,9 +101,35 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * @return the same job
 	 */
 	public WaveDetailsJob submit(WaveDetailsJob job) {
-		executor.execute(job);
-		totalJobs++;
+		if (run(job)) totalJobs++;
 		return job;
+	}
+
+	/**
+	 * Hands a job to the worker. A job given to a queue that is not running (never
+	 * started, or {@link #stop(int) stopped} or stopping) is refused rather than run:
+	 * it is completed at once with {@code null}, the result of a job that failed, so a
+	 * caller waiting on it is answered and nothing is analysed (or written to a store)
+	 * once the queue has begun to stop.
+	 *
+	 * @param job the job
+	 * @return {@code true} if the worker took the job, {@code false} if it was refused
+	 */
+	private boolean run(WaveDetailsJob job) {
+		SuspendableThreadPoolExecutor running = executor;
+
+		if (running != null) {
+			try {
+				running.execute(job);
+				return true;
+			} catch (RejectedExecutionException e) {
+				// Stopping: refused below, as for a queue already stopped
+			}
+		}
+
+		log("Not running " + job + ": analysis is stopped");
+		job.complete(null);
+		return false;
 	}
 
 	/**
@@ -112,7 +141,7 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * @param job the marker job to run
 	 */
 	public void submitMarker(WaveDetailsJob job) {
-		executor.execute(job);
+		run(job);
 	}
 
 	/** Returns how many jobs have been submitted through {@link #submit}. */
@@ -148,7 +177,8 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 	 * wait inside its taken job until interrupted), then waiting up to the given number
 	 * of seconds for the job in flight. If it does not finish in time the worker is
 	 * interrupted and this waits that long again. Stopping a stopped queue reports
-	 * whether the worker last stopped has since terminated.
+	 * whether the worker last stopped has since terminated. A job that never ran is
+	 * {@link WaveDetailsJob#cancel() cancelled}, so nothing goes on waiting for it.
 	 *
 	 * @param timeout the maximum number of seconds to wait, and again after interrupting
 	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if
@@ -158,14 +188,16 @@ public class WaveDetailsJobQueue implements ConsoleFeatures {
 		boolean terminated = true;
 
 		try {
-			queue.clear();
+			List<WaveDetailsJob> waiting = new ArrayList<>();
+			queue.drainTo(waiting);
+			waiting.forEach(WaveDetailsJob::cancel);
 			if (executor == null) return stoppedExecutor == null || stoppedExecutor.isTerminated();
 
 			stoppedExecutor = executor;
 			executor.resumeAllTasks();
 			executor.shutdown();
 			if (!executor.awaitTermination(timeout, TimeUnit.SECONDS)) {
-				executor.shutdownNow();
+				executor.shutdownNow().forEach(job -> ((WaveDetailsJob) job).cancel());
 				terminated = executor.awaitTermination(timeout, TimeUnit.SECONDS);
 				if (!terminated) warn("Analysis did not stop within " + 2 * timeout +
 						" seconds; the job in flight may still write to the store");

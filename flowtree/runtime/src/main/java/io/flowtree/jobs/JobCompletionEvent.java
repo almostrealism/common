@@ -567,7 +567,7 @@ public class JobCompletionEvent {
      * @return {@code true} when a commit or dependent-repo push exists
      */
     public boolean deliveredForPullRequest() {
-        return commitHash != null || !getDependentRepoPushes().isEmpty();
+        return commitHash != null || hasPushedDependentWork();
     }
 
     /**
@@ -632,9 +632,11 @@ public class JobCompletionEvent {
     /**
      * Returns whether this is a successful completion of a job on a branch
      * that left the branch exactly as it found it: no commit, nothing staged,
-     * nothing held back by the staging guardrails, nothing pushed to any
-     * repository. A held-back file counts as a change, because the job did
-     * edit the tree; the guardrails only kept the edit out of the commit.
+     * nothing held back by the staging guardrails, no work pushed to any
+     * repository. A dependent branch that was only brought up to date with its
+     * base is not work ({@link DependentRepoPush#onlyBaseContent()}). A held-back
+     * file counts as a change, because the job did edit the tree; the guardrails
+     * only kept the edit out of the commit.
      *
      * @return {@code true} for a successful, change-free job with a target branch
      */
@@ -644,7 +646,7 @@ public class JobCompletionEvent {
                 && commitHash == null && !pushed
                 && (stagedFiles == null || stagedFiles.isEmpty())
                 && (skippedFiles == null || skippedFiles.isEmpty())
-                && dependentRepoPushes.isEmpty();
+                && !hasPushedDependentWork();
     }
 
     /**
@@ -727,7 +729,17 @@ public class JobCompletionEvent {
      *         repository was pushed
      */
     public boolean hasPushedWork() {
-        return isPrimaryPushed() || !dependentRepoPushes.isEmpty();
+        return isPrimaryPushed() || hasPushedDependentWork();
+    }
+
+    /**
+     * Returns whether any dependent repository was pushed with content its base
+     * does not have, as opposed to a branch only brought up to date.
+     *
+     * @return {@code true} when a dependent repository received work
+     */
+    boolean hasPushedDependentWork() {
+        return !getDependentWorkPushes().isEmpty();
     }
 
     /**
@@ -793,6 +805,18 @@ public class JobCompletionEvent {
      * @return the dependent-repo pushes, never {@code null}
      */
     public List<DependentRepoPush> getDependentRepoPushes() { return dependentRepoPushes; }
+
+    /**
+     * Returns the pushes that gave a dependent repository content its base does
+     * not have: {@link #getDependentRepoPushes()} without the branches only
+     * brought up to date ({@link DependentRepoPush#onlyBaseContent()}), which
+     * leave nothing to review.
+     *
+     * @return the dependent-repo pushes that carry work, never {@code null}
+     */
+    public List<DependentRepoPush> getDependentWorkPushes() {
+        return dependentRepoPushes.stream().filter(push -> !push.onlyBaseContent()).toList();
+    }
 
     /**
      * Returns the companion pull request URLs the controller opened or reused

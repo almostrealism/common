@@ -85,8 +85,9 @@ Measurement classes (all `@TestDepth(3)`; run one class at a time):
   elements) and `wideLeafHeavySum512`, `…4096`, `…16384`. The wide sum is a deliberately large,
   leaf-heavy synthetic workload: one kernel summing `n` shifted reads of one input, each scaled by
   one of eight weights, so the same input variable, the same kernel index and the same eight
-  constants repeat thousands of times. At 16384 terms it compiles to one kernel of about 900
-  thousand characters whose expression objects alone occupy 14.6 MB. The unrestructured RoPE
+  constants repeat thousands of times. When the figures below were taken, 16384 terms compiled
+  to one kernel of about 900 thousand characters whose expression objects alone occupied 14.6 MB;
+  [Wide sums as loops](#wide-sums-as-loops) shows what it compiles to now. The unrestructured RoPE
   gather that once produced a 44 MB kernel expression was not used: it no longer exists in the
   code, and rebuilding it would mean reintroducing the defective producer in production code.
 
@@ -129,6 +130,32 @@ is 0, within ±5 KB of unrelated noise, for every workload with interning off):
 
 So retained expression memory is a sum over the cached kernels, bounded by the cache's 500
 entries. A process that keeps many large kernels cached holds all of their trees.
+
+### Wide sums as loops
+
+An assignment or atomic accumulation whose value contains a floating-point sum of more than
+`ScopeSettings.maxSumTerms` terms (1024) now simplifies into a scope that accumulates the sum in a
+local variable: by a loop over groups of terms when the terms repeat, as those of the wide sums
+do, and by several statements of at most that many terms when they do not. Measured on the Apple
+M5 Ultra host above (macOS 27.2, JDK 17, its default backends, `AR_HARDWARE_DRIVER` unset), one
+run of each form, three rounds each; the one-statement run used a limit above the number of terms,
+which keeps the sum in one statement, as before the change:
+
+| Workload | form | `sourceChars` | `treeNodes` | `medianCompileMs` | `medianWallMs` | `retainedExpressionBytes` | `peakLiveBytes` (median) |
+|---|---|---|---|---|---|---|---|
+| wideLeafHeavySum512 | one statement (below the limit) | 32,505 | 2,945 | 18.0 | 100.0 | 493,368 | 29,619,216 |
+| wideLeafHeavySum4096 | one statement | 250,055 | 23,553 | 192.1 | 1,878.4 | 3,944,688 | 69,818,320 |
+| | loop | 6,359 | 480 | 7.8 | 1,223.2 | 2,575,536 | 69,632,152 |
+| wideLeafHeavySum16384 | one statement | 1,040,320 | 94,209 | 1,903.8 | 29,872.2 | 15,778,032 | 226,593,672 |
+| | loop | 6,571 | 480 | 8.3 | 22,829.2 | 10,206,384 | 210,336,016 |
+
+`meanAbsDiffVsBaseline` was 0.0 and `distinctFingerprints` 1 in every row, and each workload has
+the same fingerprint in both forms. The kernel of the loop does not grow with the number of terms,
+and its native compile time no longer does either. The whole sum is still built and simplified as
+an expression before the loop is made from it, which is why most of the wall time remains and the
+peak barely moves: what the loop saves is the native compile and about a third of the expression
+memory the compiled kernel keeps. The expression bytes that remain belong to the operation's process
+tree and argument bindings.
 
 ## Leaf interning: removed
 

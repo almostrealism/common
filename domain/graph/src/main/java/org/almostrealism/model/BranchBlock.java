@@ -98,10 +98,17 @@ public class BranchBlock implements Block, Learning, Tracking {
 		this.backwards = new GradientAccumulationCell("BranchBlock", shape);
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Runs the setup of every {@link #append(Block) appended} child. A child is part of this
+	 * branch point, so nothing else in the model runs its setup.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return new OperationList("BranchBlock Setup");
+		OperationList setup = new OperationList("BranchBlock Setup");
+		children.forEach(child -> setup.add(child.setup()));
+		return setup;
 	}
 
 	/**
@@ -227,5 +234,24 @@ public class BranchBlock implements Block, Learning, Tracking {
 	@Override
 	public void setComputeRequirements(List<ComputeRequirement> requirements) {
 		children.forEach(child -> child.setComputeRequirements(requirements));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Releases the {@link #append(Block) appended} children and the backward cell, together
+	 * with the gradient it accumulates. A child is part of this branch point: nothing else in the
+	 * model holds it as a step, so the branch is the only place its memory can be released from.
+	 * A block that must outlive this branch is appended inside a block that
+	 * {@link SequentialBlock#borrow(Block) borrows} it. As the
+	 * {@link io.almostrealism.lifecycle.Destroyable} contract requires, the inherited
+	 * {@code destroy()} runs as well.</p>
+	 */
+	@Override
+	public void destroy() {
+		children.forEach(Block::destroy);
+		children.clear();
+
+		Block.super.destroy();
 	}
 }

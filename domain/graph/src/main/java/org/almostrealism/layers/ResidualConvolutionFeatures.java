@@ -70,8 +70,15 @@ public interface ResidualConvolutionFeatures extends ConvolutionLayerFeatures {
 	 * @param conv     the convolution's parameters
 	 * @param dilation the spacing between kernel taps
 	 * @return the convolved signal, {@code [batch, outputChannels, length]}
+	 * @throws IllegalArgumentException if the parameters are those of a transposed convolution,
+	 *                                  whose filters count the input channels on their leading axis
 	 */
 	default CollectionProducer sameConvolution1d(Producer<PackedCollection> input, ConvolutionWeights conv, int dilation) {
+		if (conv.isTransposed()) {
+			throw new IllegalArgumentException("Filters of a transposed convolution, "
+					+ conv.getWeight().getShape() + ", cannot be applied as a convolution");
+		}
+
 		return convolution1d(input, conv.getWeight(), conv.getBias(), 1,
 				lengthPreservingPadding(conv.getKernelSize(), dilation), dilation);
 	}

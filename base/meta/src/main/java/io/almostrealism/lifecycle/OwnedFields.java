@@ -18,6 +18,9 @@ package io.almostrealism.lifecycle;
 
 import io.almostrealism.error.Try;
 
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -46,6 +49,9 @@ final class OwnedFields {
 		}
 	};
 
+	/** The descriptor of {@link Owned} in a class file. */
+	private static final String OWNED_DESCRIPTOR = "L" + Owned.class.getName().replace('.', '/') + ";";
+
 	/** The owned fields, in the order they are released. */
 	private final List<Field> fields;
 
@@ -53,17 +59,18 @@ final class OwnedFields {
 	 * Collects and validates the owned fields of {@code type} and its superclasses.
 	 *
 	 * <p>Every class in the hierarchy is inspected with {@link Class#getDeclaredFields()}, which
-	 * resolves the type of each declared field, annotated or not. A class with a field whose type
-	 * cannot be loaded at runtime (an absent optional dependency) therefore fails here with a
-	 * {@link LinkageError} rather than being skipped. Skipping it could leak an owned field that
-	 * class declares. Because {@link ClassValue} does not cache a failed computation, the same
-	 * error is raised again on every later release.</p>
+	 * resolves the type of each declared field, annotated or not. When a class has a field whose
+	 * type cannot be loaded at runtime (an absent optional dependency) that call fails with a
+	 * {@link LinkageError}, and the class file itself is read instead to learn which of its fields
+	 * are {@link Owned} (see {@link #ownedFieldNames(Class, LinkageError)}). A class that declares none has
+	 * nothing to release and is skipped, so the owned fields of the rest of the hierarchy are
+	 * still released. A class that declares some cannot have them released, because they cannot
+	 * be reached by reflection; that is reported rather than leaked.</p>
 	 *
 	 * @param type the class whose owned fields to collect
 	 * @throws IllegalStateException if an {@link Owned} field is static, final, or of a type
-	 *                               that cannot be released
-	 * @throws NoClassDefFoundError  if the type of a field declared in the hierarchy cannot be
-	 *                               loaded
+	 *                               that cannot be released, or if a class that declares owned
+	 *                               fields has a field whose type cannot be loaded
 	 */
 	private OwnedFields(Class<?> type) {
 		List<Field> found = new ArrayList<>();
@@ -71,7 +78,7 @@ final class OwnedFields {
 		int depth = 0;
 
 		for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
-			for (Field field : c.getDeclaredFields()) {
+			for (Field field : declaredFields(c)) {
 				if (!field.isAnnotationPresent(Owned.class)) continue;
 
 				validate(field);
@@ -87,6 +94,163 @@ final class OwnedFields {
 				.thenComparingInt(depths::get)
 				.thenComparing(Field::getName));
 		this.fields = Collections.unmodifiableList(found);
+	}
+
+	/**
+	 * The fields {@code type} declares, or none when they cannot be resolved and none of them
+	 * is {@link Owned}.
+	 *
+	 * @param type a class in the hierarchy of an owner
+	 * @return the declared fields
+	 * @throws IllegalStateException if the fields cannot be resolved and some of them are owned
+	 */
+	private static Field[] declaredFields(Class<?> type) {
+		try {
+			return type.getDeclaredFields();
+		} catch (LinkageError e) {
+			List<String> owned = ownedFieldNames(type, e);
+			if (owned.isEmpty()) return new Field[0];
+
+			throw new IllegalStateException("Owned fields " + owned + " of " + type.getName() +
+					" cannot be released because the type of a field it declares cannot be loaded", e);
+		}
+	}
+
+	/**
+	 * Reads the names of the {@link Owned} fields {@code type} declares from its class file,
+	 * without resolving the type of any field.
+	 *
+	 * @param type    a class whose declared fields cannot be resolved by reflection
+	 * @param failure the error reflection raised, attached to any failure to read the class file
+	 * @return the names of the owned fields, in declaration order
+	 * @throws IllegalStateException if the class file cannot be found or read
+	 */
+	private static List<String> ownedFieldNames(Class<?> type, LinkageError failure) {
+		String resource = "/" + type.getName().replace('.', '/') + ".class";
+
+		try (InputStream in = type.getResourceAsStream(resource)) {
+			if (in == null) {
+				throw new IllegalStateException("Cannot find the class file of " + type.getName() +
+						" to look for owned fields", failure);
+			}
+
+			return ownedFieldNames(new DataInputStream(in));
+		} catch (IOException e) {
+			IllegalStateException error = new IllegalStateException("Cannot read the class file of " +
+					type.getName() + " to look for owned fields", e);
+			error.addSuppressed(failure);
+			throw error;
+		}
+	}
+
+	/**
+	 * Parses a class file up to the end of its field table, returning the names of the fields
+	 * carrying a runtime-visible {@link Owned} annotation.
+	 *
+	 * @param in the class file
+	 * @return the names of the owned fields, in declaration order
+	 * @throws IOException if the class file cannot be read
+	 */
+	private static List<String> ownedFieldNames(DataInputStream in) throws IOException {
+		in.readInt();
+		in.readUnsignedShort();
+		in.readUnsignedShort();
+
+		int poolSize = in.readUnsignedShort();
+		String[] utf8 = new String[poolSize];
+
+		for (int i = 1; i < poolSize; i++) {
+			int tag = in.readUnsignedByte();
+
+			if (tag == 1) {
+				utf8[i] = in.readUTF();
+			} else if (tag == 5 || tag == 6) {
+				in.skipNBytes(8);
+				i++;
+			} else if (tag == 3 || tag == 4 || (tag >= 9 && tag <= 12) || tag == 17 || tag == 18) {
+				in.skipNBytes(4);
+			} else if (tag == 15) {
+				in.skipNBytes(3);
+			} else if (tag == 7 || tag == 8 || tag == 16 || tag == 19 || tag == 20) {
+				in.skipNBytes(2);
+			} else {
+				throw new IOException("Unknown constant pool tag " + tag);
+			}
+		}
+
+		in.skipNBytes(6);
+		in.skipNBytes(2L * in.readUnsignedShort());
+
+		List<String> owned = new ArrayList<>();
+		int fieldCount = in.readUnsignedShort();
+
+		for (int f = 0; f < fieldCount; f++) {
+			in.readUnsignedShort();
+			String name = utf8[in.readUnsignedShort()];
+			in.readUnsignedShort();
+
+			int attributes = in.readUnsignedShort();
+			boolean isOwned = false;
+
+			for (int a = 0; a < attributes; a++) {
+				String attribute = utf8[in.readUnsignedShort()];
+				int length = in.readInt();
+
+				if (!"RuntimeVisibleAnnotations".equals(attribute)) {
+					in.skipNBytes(length);
+					continue;
+				}
+
+				int annotations = in.readUnsignedShort();
+				for (int n = 0; n < annotations; n++) {
+					isOwned |= OWNED_DESCRIPTOR.equals(utf8[in.readUnsignedShort()]);
+					skipElementValuePairs(in);
+				}
+			}
+
+			if (isOwned) owned.add(name);
+		}
+
+		return owned;
+	}
+
+	/**
+	 * Skips the element-value pairs of an annotation in a class file, after its type index.
+	 *
+	 * @param in the class file, positioned at the pair count of an annotation
+	 * @throws IOException if the class file cannot be read
+	 */
+	private static void skipElementValuePairs(DataInputStream in) throws IOException {
+		int pairs = in.readUnsignedShort();
+
+		for (int p = 0; p < pairs; p++) {
+			in.readUnsignedShort();
+			skipElementValue(in);
+		}
+	}
+
+	/**
+	 * Skips one element value of an annotation in a class file.
+	 *
+	 * @param in the class file, positioned at the tag of an element value
+	 * @throws IOException if the class file cannot be read
+	 */
+	private static void skipElementValue(DataInputStream in) throws IOException {
+		int tag = in.readUnsignedByte();
+
+		if (tag == 'e') {
+			in.skipNBytes(4);
+		} else if (tag == '@') {
+			in.readUnsignedShort();
+			skipElementValuePairs(in);
+		} else if (tag == '[') {
+			int values = in.readUnsignedShort();
+			for (int v = 0; v < values; v++) {
+				skipElementValue(in);
+			}
+		} else {
+			in.skipNBytes(2);
+		}
 	}
 
 	/**

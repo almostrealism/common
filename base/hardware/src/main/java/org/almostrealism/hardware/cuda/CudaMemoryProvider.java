@@ -59,8 +59,8 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	 * {@code disabled} to turn it off (the flag accepts only {@code enabled} and
 	 * {@code disabled}; {@code false} is rejected at initialization). Reuse avoids the cost of allocating and freeing native memory repeatedly
 	 * (freeing synchronizes the device), which a workload such as a training loop pays on every
-	 * step, at the cost of holding memory against the reservation (freed when an allocation would
-	 * otherwise exceed it). When off, every released buffer is freed at once and every allocation
+	 * step, at the cost of holding idle memory (freed when it would take the total past the
+	 * provider's ceiling). When off, every released buffer is freed at once and every allocation
 	 * is made fresh.
 	 */
 	public static boolean enableAllocationCache =
@@ -109,20 +109,15 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	/** The size in bytes of one number. */
 	private final int numberSize;
 
-	/** The maximum number of bytes this provider may have allocated at once. */
-	private final long memoryMax;
-
 	/** Whether allocations are managed rather than device-only. */
 	private final boolean managed;
-
-	/** The number of bytes currently allocated and in use. */
-	private long memoryUsed;
 
 	/**
 	 * Released buffers kept for reuse. Allocating a buffer and freeing one are each expensive
 	 * (freeing synchronizes the device), and a workload such as a training loop allocates the
-	 * same sizes over and over. Held buffers count toward the reservation, and are freed when an
-	 * allocation would otherwise exceed it. Reuse is governed by {@link #enableAllocationCache};
+	 * same sizes over and over. Held buffers are not {@linkplain #getAllocatedMemory() allocated},
+	 * and are freed when they and the allocated memory would together exceed
+	 * {@link #getMemoryMax()}. Reuse is governed by {@link #enableAllocationCache};
 	 * when it is off the cache is given a capacity of zero, so it holds nothing and the provider
 	 * allocates and frees every buffer directly.
 	 */
@@ -137,9 +132,9 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	 * @param managed    whether to allocate managed rather than device-only memory
 	 */
 	public CudaMemoryProvider(CudaDataContext context, int numberSize, long memoryMax, boolean managed) {
+		super(memoryMax);
 		this.context = context;
 		this.numberSize = numberSize;
-		this.memoryMax = memoryMax;
 		this.managed = managed;
 		this.cache = new AllocationCache<>(
 				enableAllocationCache ? memoryMax / 8 : 0, maxCachedAllocation);
@@ -154,47 +149,29 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	/** Returns whether allocations are managed, and therefore addressable from the host. */
 	public boolean isManaged() { return managed; }
 
-	/** Returns the number of bytes currently allocated. */
-	@Override
-	public synchronized long getAllocatedMemory() { return memoryUsed; }
-
-	/** Returns the fraction of the maximum reservation currently allocated. */
-	public double getMemoryUsed() {
-		return getAllocatedMemory() / (double) memoryMax;
-	}
-
 	@Override
 	protected NativeRef<CudaMemory> nativeRef(CudaMemory ram) {
 		return new CudaMemoryRef(ram, getReferenceQueue());
 	}
 
 	@Override
-	public CudaMemory allocate(int size) {
-		long bytes = numberSize * (long) size;
-
+	protected CudaMemory createMemory(int size, long bytes) {
 		logLargeAllocation(size, largeAllocationSize);
 
-		beginAllocation();
-
-		try {
-			CudaMemory mem = allocated(new CudaMemory(this, buffer(bytes)));
-			allocationSizes.addEntry(bytes);
-			return mem;
-		} finally {
-			endAllocation();
-		}
+		CudaMemory mem = new CudaMemory(this, buffer(bytes));
+		allocationSizes.addEntry(bytes);
+		return mem;
 	}
 
 	/**
-	 * Allocates a buffer of the given size, enforcing the maximum reservation. The driver rejects
-	 * an allocation of zero bytes, so an empty region is given a one-byte buffer; the reservation
-	 * accounts for the bytes actually allocated, which is also what is released when the buffer is.
+	 * Obtains a buffer of the given size, reusing a released one when there is one. Otherwise a
+	 * new one is allocated, after freeing the buffers kept for reuse if they and the allocated
+	 * memory, which already includes this buffer, would together exceed {@link #getMemoryMax()}.
 	 *
-	 * @throws HardwareException if the allocation would exceed the maximum reservation
+	 * @param bytes the size of the buffer
+	 * @return the buffer
 	 */
-	private CUDeviceBuffer buffer(long requested) {
-		long bytes = Math.max(requested, 1);
-
+	private CUDeviceBuffer buffer(long bytes) {
 		CUDeviceBuffer reused = cache.take(bytes);
 		if (reused != null) {
 			try {
@@ -204,35 +181,15 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 				throw e;
 			}
 
-			synchronized (this) {
-				memoryUsed += bytes;
-			}
-
 			return reused;
 		}
 
-		if (getAllocatedMemory() + cache.getHeldBytes() + bytes > memoryMax) {
+		if (getAllocatedMemory() + cache.getHeldBytes() > getMemoryMax()) {
 			cache.flush(CUDeviceBuffer::release);
 		}
 
-		synchronized (this) {
-			if (memoryUsed + bytes > memoryMax) {
-				throw memoryMaxReached("Memory Max Reached", bytes, memoryUsed, memoryMax);
-			}
-
-			memoryUsed += bytes;
-		}
-
-		try {
-			CUContext ctx = context.getCudaContext();
-			return managed ? ctx.allocateManaged(bytes) : ctx.allocate(bytes);
-		} catch (RuntimeException e) {
-			synchronized (this) {
-				memoryUsed -= bytes;
-			}
-
-			throw e;
-		}
+		CUContext ctx = context.getCudaContext();
+		return managed ? ctx.allocateManaged(bytes) : ctx.allocate(bytes);
 	}
 
 	/**
@@ -247,10 +204,6 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 			CUDeviceBuffer buf = ((CudaMemoryRef) ref).getBuffer();
 
 			if (buf.isReleased()) return;
-
-			synchronized (this) {
-				memoryUsed -= ref.getSize();
-			}
 
 			if (!cache.offer(ref.getSize(), buf)) {
 				buf.release();

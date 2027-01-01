@@ -420,6 +420,47 @@ public class SimulationRunnerTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Runs and resets issued one after another are chained on each other's completions: the
+	 * counts used for scheduling are those of the steps issued, the first operation of the second
+	 * run is ordered after the first run, a run after a chained reset starts from the setup, and
+	 * the state is that of the last run once its completion has fired.
+	 */
+	@Test(timeout = 120000)
+	public void runsAndResetsAreChained() {
+		CountedSystem system = new CountedSystem();
+		SimulationRunner runner = new SimulationRunner(system, DT);
+		SimulationRunner.Recording recording = runner.record(cp(system.x), 1, 5);
+		ChainProbe probe = new ChainProbe();
+		runner.addInput(1, () -> probe);
+
+		Semaphore first = runner.submit(3, null);
+		Assert.assertNotNull("the run was waited for before it returned", first);
+		assertEquals(3, runner.getStepCount());
+		assertEquals(3, recording.getSampleCount());
+
+		Semaphore second = runner.submit(2, first);
+		Assert.assertSame("the second run was not chained on the first", first, probe.received.get(3));
+		assertEquals(5, runner.getStepCount());
+
+		Semaphore reset = runner.reset(second);
+		assertEquals(0, runner.getStepCount());
+		assertEquals(0, recording.getSampleCount());
+		Semaphore last = runner.submit(4, reset);
+		if (last != null) last.waitFor();
+
+		assertEquals(2, system.setups.get());
+		assertEquals(0, probe.hostRuns.get());
+		assertEquals(4, system.x.toDouble(0), 0.0);
+		assertEquals(4, runner.getStep().toDouble(0), 0.0);
+		assertEquals(4, recording.getSampleCount());
+		for (int j = 0; j < 4; j++) {
+			assertEquals(j + 1, recording.getBuffer().toDouble(j), 0.0);
+		}
+
+		runner.destroy();
+	}
+
+	/**
 	 * When dispatching fails partway through a step, {@code run} waits for the work already
 	 * dispatched before the failure propagates, so nothing is still running against state the
 	 * caller may release; a failure of that work is attached to the propagating one as
@@ -532,6 +573,38 @@ public class SimulationRunnerTest extends TestSuiteBase {
 			assertEquals(j + 1, recording.getBuffer().toDouble(j), 0.0);
 		}
 
+		runner.destroy();
+	}
+
+	/**
+	 * The operations returned by the inherited {@code setup()} and {@code tick()} are chained by a
+	 * list that composes them: what follows each is submitted on its completion rather than after
+	 * a host wait. Setup that has already been issued passes on the completion it is given.
+	 */
+	@Test(timeout = 120000)
+	public void inheritedEntryPointsAreChained() {
+		CountedSystem system = new CountedSystem();
+		SimulationRunner runner = new SimulationRunner(system, DT);
+		ChainProbe probe = new ChainProbe();
+
+		OperationList composed = new OperationList("Composed Simulation");
+		composed.add(runner.setup());
+		composed.add(() -> probe);
+		composed.add(runner.tick());
+		composed.add(() -> probe);
+		composed.get().run();
+
+		assertEquals(0, probe.hostRuns.get());
+		assertEquals(2, probe.received.size());
+		Assert.assertNotNull("setup did not hand on its completion", probe.received.get(0));
+		Assert.assertNotNull("the step did not hand on its completion", probe.received.get(1));
+		assertEquals(1, system.setups.get());
+		assertEquals(1, runner.getStepCount());
+		assertEquals(1, system.x.toDouble(0), 0.0);
+
+		Semaphore prior = probe.received.get(1);
+		Assert.assertSame(prior, Submittable.of(runner.setup().get()).submit(prior));
+		assertEquals(1, system.setups.get());
 		runner.destroy();
 	}
 

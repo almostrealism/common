@@ -28,7 +28,8 @@ import java.util.List;
 /**
  * Validates {@link Try#runAll(Iterable)}: every release action runs even when earlier
  * ones fail, and the first failure is rethrown with the later ones attached as suppressed. Also
- * validates {@link Destroyable#runOnce(Runnable)}, which destroys a one-shot operation after it runs.
+ * validates {@link Destroyable#runOnce(Runnable)}, which destroys a one-shot operation after it runs,
+ * and {@link Try#initialize}, which destroys what it could not complete.
  *
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module.</p>
@@ -208,6 +209,95 @@ public class DestroyableReleaseAllTest {
 		}
 
 		Assert.assertEquals(List.of("run", "destroy"), events);
+	}
+
+	/** {@link Try#initialize} returns the object it completed, and leaves it alive. */
+	@Test(timeout = 10000)
+	public void initializeReturnsTheCompletedTarget() {
+		List<String> events = new ArrayList<>();
+		OneShot target = new OneShot(events, null);
+
+		Assert.assertSame(target, Try.initialize(target, OneShot::run));
+		Assert.assertEquals(List.of("run"), events);
+	}
+
+	/**
+	 * An object whose initialization fails is destroyed, and the initialization failure is the
+	 * one rethrown, with a failure to destroy the object attached as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void initializeDestroysTheTargetWhenItFails() {
+		List<String> events = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("initialization failed");
+		IllegalArgumentException destroyFailure = new IllegalArgumentException("destroy failed");
+
+		try {
+			Try.initialize(new OneShot(events, failure, destroyFailure), OneShot::run);
+			Assert.fail("The initialization failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+			Assert.assertArrayEquals(new Throwable[] { destroyFailure }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(List.of("run", "destroy"), events);
+	}
+
+	/** Every part created is handed, in order, to the placement, and none of them is destroyed. */
+	@Test(timeout = 10000)
+	public void initializePartsPlacesEveryPart() {
+		List<String> events = new ArrayList<>();
+		List<OneShot> placed = new ArrayList<>();
+
+		Try.<OneShot>initialize(3, index -> new OneShot(events, null), placed::addAll);
+
+		Assert.assertEquals(3, placed.size());
+		Assert.assertEquals(List.of(), events);
+	}
+
+	/**
+	 * When creating a part fails, every part created before it is destroyed and the creation
+	 * failure propagates; the placement never runs.
+	 */
+	@Test(timeout = 10000)
+	public void initializePartsDestroysCreatedPartsWhenCreationFails() {
+		List<String> events = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("creation failed");
+		List<OneShot> placed = new ArrayList<>();
+
+		try {
+			Try.<OneShot>initialize(3, index -> {
+				if (index == 2) throw failure;
+				return new OneShot(events, null);
+			}, placed::addAll);
+			Assert.fail("The creation failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+		}
+
+		Assert.assertEquals(List.of("destroy", "destroy"), events);
+		Assert.assertEquals(List.of(), placed);
+	}
+
+	/**
+	 * When placing the parts fails, every part is destroyed and the placement failure is the one
+	 * rethrown, with a failure to destroy a part attached as suppressed.
+	 */
+	@Test(timeout = 10000)
+	public void initializePartsDestroysEveryPartWhenPlacementFails() {
+		List<String> events = new ArrayList<>();
+		IllegalStateException failure = new IllegalStateException("placement failed");
+		IllegalArgumentException destroyFailure = new IllegalArgumentException("destroy failed");
+
+		try {
+			Try.<OneShot>initialize(2, index -> new OneShot(events, null, destroyFailure),
+					parts -> { throw failure; });
+			Assert.fail("The placement failure must propagate");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(failure, e);
+			Assert.assertArrayEquals(new Throwable[] { destroyFailure, destroyFailure }, e.getSuppressed());
+		}
+
+		Assert.assertEquals(List.of("destroy", "destroy"), events);
 	}
 
 	/** A one-shot operation that is not {@link Destroyable} is simply run once. */

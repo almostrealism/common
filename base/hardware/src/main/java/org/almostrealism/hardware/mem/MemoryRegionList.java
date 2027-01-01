@@ -101,7 +101,8 @@ public class MemoryRegionList {
 	 * the tree touches. It did not when the operation walked is not a {@link Process}, or a node
 	 * of its tree reports {@link Process#getDestinations() destinations} that are not
 	 * {@link ProcessCollection#isComplete() complete} (a
-	 * {@link MemoryDataCopy} of raw suppliers, for example, or a producer that closes over a
+	 * copy between raw suppliers, whose operands are
+	 * {@link org.almostrealism.hardware.DynamicProducerForMemoryData}, for example, or a producer that closes over a
 	 * collection) or has a missing child: such a node may read or write memory that is not in
 	 * this list. A provider of
 	 * {@link MemoryData} is not descended into, so it is exposed by its own region.
@@ -141,6 +142,20 @@ public class MemoryRegionList {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Returns whether the operation whose walk built this list may touch the given memory. It may
+	 * unless the walks prove otherwise: both lists are {@link #isComplete() complete}, the given
+	 * list names at least one region, and no pair of regions {@link #overlaps(MemoryRegionList)
+	 * overlaps}. An analysis that is only correct when the memory is not touched asks this, since
+	 * {@link #overlaps(MemoryRegionList)} answers false for memory a walk could not find.
+	 *
+	 * @param memory the regions of the memory in question
+	 * @return false only if the operation is known not to touch the memory
+	 */
+	public boolean mayTouch(MemoryRegionList memory) {
+		return !isComplete() || !memory.isComplete() || memory.isEmpty() || overlaps(memory);
 	}
 
 	/**

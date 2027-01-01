@@ -25,15 +25,13 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -69,10 +67,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class FileWaveDataProvider extends WaveDataProviderAdapter implements PathResource {
 	/**
 	 * Paths of files that failed to load; these are skipped on subsequent access
-	 * attempts. Synchronized because analysis threads record failures while
-	 * {@link #forget(String)} removes entries.
+	 * attempts. The value is whether the file was absent when it failed: that says
+	 * nothing about its content, so such an entry holds only while the file is still
+	 * absent (see {@link #isCorrupt()}). A concurrent map because analysis threads
+	 * record failures while {@link #forget(String)} removes entries.
 	 */
-	private static final List<String> corruptFiles = Collections.synchronizedList(new ArrayList<>());
+	private static final Map<String, Boolean> corruptFiles = new ConcurrentHashMap<>();
 
 	/**
 	 * Cache mapping file paths to their MD5-based identifier strings. A
@@ -146,6 +146,11 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	@Override
 	public String getKey() { return getResourcePath(); }
 
+	/**
+	 * Returns the path of the audio file: this provider supplies the whole of it.
+	 *
+	 * @return the path of the audio file
+	 */
 	@Override
 	public String getResourcePath() {
 		return resourcePath;
@@ -215,7 +220,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	public static void forget(String path) {
 		if (path == null) return;
 		identifiers.remove(path);
-		corruptFiles.removeIf(path::equals);
+		corruptFiles.remove(path);
 		headerVersions.remove(headerKey(path));
 		clearKey(path);
 	}
@@ -290,12 +295,30 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
+	 * Returns whether this file is recorded as unreadable after a failed read. The
+	 * record of a file that was absent when it was read (it was moved, or its volume
+	 * was not mounted) is dropped once the file is there, so it is read again. A file
+	 * that was there and could not be read stays recorded until it is
+	 * {@link #forget(String) forgotten}.
+	 *
+	 * @return whether reads of this file are to be skipped
+	 */
+	private boolean isCorrupt() {
+		Boolean absent = corruptFiles.get(getResourcePath());
+		if (absent == null) return false;
+		if (!absent || !new File(getResourcePath()).exists()) return true;
+
+		corruptFiles.remove(getResourcePath(), absent);
+		return false;
+	}
+
+	/**
 	 * Returns whether this file can be read, honoring the
 	 * {@link WaveDataProvider#isReadable()} contract that a readable provider
 	 * reports a positive sample rate. A file already recorded as corrupt after a
 	 * prior failed read is answered from the corrupt-file record alone, so a file
 	 * that has failed once in this JVM is reported unreadable without being
-	 * reopened. For a file not yet marked corrupt the sample rate is read from the
+	 * reopened, unless it was absent then and is there now. For a file not yet marked corrupt the sample rate is read from the
 	 * header (lazily, and cached), so a header reporting a non-positive rate is
 	 * reported unreadable rather than entering analysis with a zero rate.
 	 *
@@ -304,32 +327,32 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 */
 	@Override
 	public boolean isReadable() {
-		return !corruptFiles.contains(getResourcePath()) && getSampleRate() > 0;
+		return !isCorrupt() && getSampleRate() > 0;
 	}
 
 	@Override
 	public int getSampleRate() {
-		if (corruptFiles.contains(getResourcePath())) return 0;
+		if (isCorrupt()) return 0;
 		if (header().getFrameCount() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
 		return header().getSampleRate();
 	}
 
 	@Override
 	public long getCountLong() {
-		if (corruptFiles.contains(getResourcePath())) return 0;
+		if (isCorrupt()) return 0;
 		if (header().getFrameCount() > Integer.MAX_VALUE) throw new UnsupportedOperationException();
 		return header().getFrameCount();
 	}
 
 	@Override
 	public double getDuration() {
-		if (corruptFiles.contains(getResourcePath())) return 0.0;
+		if (isCorrupt()) return 0.0;
 		return header().getDuration();
 	}
 
 	@Override
 	public int getChannelCount() {
-		if (corruptFiles.contains(getResourcePath())) return 0;
+		if (isCorrupt()) return 0;
 		return header().getChannelCount();
 	}
 
@@ -344,7 +367,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * again. A file that cannot be probed is recorded as corrupt.
 	 *
 	 * @return the header
-	 * @throws RuntimeException wrapping the {@link IOException} if the header
+	 * @throws UncheckedIOException wrapping the {@link IOException} if the header
 	 *                          cannot be read, after marking the file corrupt
 	 */
 	private AudioFileHeader header() {
@@ -384,11 +407,11 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * Loads the audio file and returns its audio data.
 	 *
 	 * @return the loaded WaveData, or null if the file is marked corrupt
-	 * @throws RuntimeException wrapping any IOException encountered during loading
+	 * @throws UncheckedIOException wrapping any IOException encountered during loading
 	 */
 	@Override
 	protected WaveData load() {
-		if (corruptFiles.contains(getResourcePath())) return null;
+		if (isCorrupt()) return null;
 
 		return readTracking(() -> {
 			if (WaveOutput.enableVerbose)
@@ -409,15 +432,15 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * @param operation the read to perform
 	 * @param <T>       the type of value produced by the read
 	 * @return the value produced by {@code operation}
-	 * @throws RuntimeException wrapping any {@link IOException} encountered,
+	 * @throws UncheckedIOException wrapping any {@link IOException} encountered,
 	 *                          after marking the file corrupt
 	 */
 	private <T> T readTracking(FileOperation<T> operation) {
 		try {
 			return operation.read();
 		} catch (IOException e) {
-			corruptFiles.add(getResourcePath());
-			throw new RuntimeException(e);
+			corruptFiles.put(getResourcePath(), !new File(getResourcePath()).exists());
+			throw new UncheckedIOException(e);
 		}
 	}
 

@@ -41,7 +41,6 @@ import io.almostrealism.expression.MinimumValue;
 import io.almostrealism.expression.Minus;
 import io.almostrealism.expression.Mod;
 import io.almostrealism.expression.Quotient;
-import io.almostrealism.expression.Rectify;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.expression.Sum;
@@ -495,17 +494,6 @@ public interface ExpressionFeatures {
 	 */
 	default CollectionExpression tanh(TraversalPolicy shape, TraversableExpression<Double> input) {
 		return new UniformCollectionExpression("tanh", shape, args -> Tangent.of(args[0], true), input);
-	}
-
-	/**
-	 * Creates a collection expression that applies ReLU ({@code max(x, 0)}) element-wise.
-	 *
-	 * @param shape the traversal policy defining the output shape
-	 * @param input the input expression
-	 * @return a rectified linear unit collection expression
-	 */
-	default CollectionExpression rectify(TraversalPolicy shape, TraversableExpression<Double> input) {
-		return new UniformCollectionExpression("rectify", shape, args -> Rectify.of(args[0]), input);
 	}
 
 	/**

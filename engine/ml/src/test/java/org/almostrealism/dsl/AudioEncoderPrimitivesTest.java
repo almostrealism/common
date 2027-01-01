@@ -29,6 +29,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -227,6 +228,15 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("one tensor"));
 		}
+	}
+
+	/** A width the table cannot have is an error of the program that names the built-in. */
+	@Test(timeout = 60000)
+	public void invalidSinusoidWidthNamesTheBuiltin() {
+		PdslParseException rejected = Assert.assertThrows(PdslParseException.class, () -> new PdslBuiltins()
+				.call("sinusoids", List.of(4, 5), new PdslProgramScope()));
+		Assert.assertTrue(rejected.getMessage(), rejected.getMessage().startsWith("sinusoids() A sinusoidal"));
+		Assert.assertTrue(rejected.getCause() instanceof IllegalArgumentException);
 	}
 
 	/** A convolution whose filters would not move is rejected when its operator is built. */

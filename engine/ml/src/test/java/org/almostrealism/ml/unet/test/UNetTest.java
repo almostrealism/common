@@ -25,7 +25,6 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.RandomProducer;
 import org.almostrealism.color.RGBFeatures;
-import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.DiffusionFeatures;
 import org.almostrealism.model.Block;
@@ -220,44 +219,6 @@ public class UNetTest extends TestSuiteBase implements AttentionFeatures, Diffus
 		return resNet;
 	}
 
-
-	/**
-	 * Creates a weighted sum function for attention output aggregation.
-	 *
-	 * @param v Value block
-	 * @param heads Number of attention heads
-	 * @param dimHead Dimension per head
-	 * @param size Spatial size
-	 * @return Function producing weighted sum aggregation
-	 */
-	@Override
-	public Function<TraversalPolicy, CellularLayer> weightedSum(
-			Block v, int heads, int dimHead, int size) {
-		if (v.getOutputShape().getDimensions() != 4 ||
-				v.getOutputShape().length(1) != heads ||
-				v.getOutputShape().length(2) != dimHead ||
-				v.getOutputShape().length(3) != size) {
-			throw new IllegalArgumentException();
-		}
-
-		return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
-				(a, b) -> {
-					CollectionProducer pa = c(a)
-							.traverse(4)
-							.repeat(dimHead);
-					CollectionProducer pb = c(b)
-							.traverse(2)
-							.enumerate(3, 1)
-							.traverse(2)
-							.repeat(size);
-					return multiply(pa, pb)
-							.reshape(batchSize, heads, size, size, dimHead)
-							.traverse(3)
-							.enumerate(4, 1)
-							.sum(4);
-				});
-	}
-
 	/**
 	 * Creates an attention block with shape-inferred dimensions.
 	 *
@@ -314,7 +275,7 @@ public class UNetTest extends TestSuiteBase implements AttentionFeatures, Diffus
 		attention.add(scale(scale));
 		attention.add(similarity(k, heads, size, size));
 		attention.add(softmax2d());
-		attention.add(weightedSum(v, heads, dimHead, size));
+		attention.add(scaledDotProduct(v, true));
 		attention.reshape(batchSize, size, hiddenDim)
 				.enumerate(1, 2, 1)
 				.reshape(batchSize, hiddenDim, rows, cols);
