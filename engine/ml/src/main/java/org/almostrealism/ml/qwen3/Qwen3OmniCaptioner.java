@@ -420,7 +420,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * the same size and then given back its old modification time is not told apart; see
 	 * {@link #checkpointFingerprint} for why that is accepted.</p>
 	 *
-	 * @param cancellation asked, as the shards are read, whether to stop
+	 * @param cancellation asked before each block of a shard is read whether to stop, and not asked
+	 *                     at all when the hash is already known
 	 * @return the checkpoint's hash
 	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
 	 * @throws CancellationException if the cancellation asked for the reading to stop; nothing is kept
@@ -428,16 +429,26 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
 	 *                               this captioner was loaded from
 	 */
-public synchronized String getCheckpointHash() {
-		return getCheckpointHash(() -> false);
-	}
-
 	public synchronized String getCheckpointHash(BooleanSupplier cancellation) {
 		if (checkpointHash == null) {
 			checkpointHash = contentHash(directory, fingerprint, cancellation);
 		}
 
 		return checkpointHash;
+	}
+
+	/**
+	 * Returns the identity of the checkpoint as {@link #getCheckpointHash(BooleanSupplier)} does, but
+	 * without a way to stop: the first call for a checkpoint loaded from a directory reads every
+	 * shard in full before it returns, and cannot be cancelled.
+	 *
+	 * @return the checkpoint's hash
+	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
+	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
+	 *                               this captioner was loaded from
+	 */
+	public synchronized String getCheckpointHash() {
+		return getCheckpointHash(() -> false);
 	}
 
 	/**
