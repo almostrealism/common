@@ -168,7 +168,8 @@ try (CompiledModel compiled = model.compile(true, true)) {
 ```
 
 `gradientOfSize` identifies a weight by its number of values and fails unless exactly one recorded
-gradient has that size.
+gradient has that size. `gradientOf(name)` identifies it by the name the model wired it with, for a
+trainer such as `TrajectoryModel` that names every parameter.
 
 ### Utilities
 

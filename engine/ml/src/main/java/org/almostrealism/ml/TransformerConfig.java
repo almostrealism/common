@@ -390,6 +390,19 @@ public class TransformerConfig implements RotationFeatures {
 	}
 
 	/**
+	 * Returns the shape of the key cache, or of the value cache, of a whole decoder that decodes
+	 * one token at a time: one {@code [seqLen, width]} cache per layer, stacked along a leading
+	 * layer axis, where the width is that of the attention's projected keys. A model program takes
+	 * one such tensor for its keys and one for its values, and gives each layer its
+	 * {@code range(...)} view at that layer's position. This configuration's width is {@link #dim}.
+	 *
+	 * @return {@code [layerCount, seqLen, dim]}
+	 */
+	public TraversalPolicy keyValueCacheShape() {
+		return new TraversalPolicy(layerCount, seqLen, dim);
+	}
+
+	/**
 	 * Returns this configuration as the {@code settings} argument of a PDSL model, which reads
 	 * each entry as {@code settings.<name>}: {@code dim}, {@code hidden_dim}, {@code layers},
 	 * {@code heads}, {@code kv_heads}, {@code vocab_size} and {@code seq_len}; {@code rope_theta}

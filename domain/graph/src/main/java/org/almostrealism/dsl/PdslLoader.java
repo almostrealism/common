@@ -18,10 +18,12 @@ package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.model.WeightedBlock;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,8 +38,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Public API for loading Producer DSL (.pdsl) files and constructing
@@ -82,15 +87,14 @@ public class PdslLoader {
 
 	/**
 	 * Programs resolved by {@link #mergeResources} from one or more root resources and everything they
-	 * import, keyed by the canonical paths of the roots in the order given. A merge is a pure
-	 * function of the cached programs it reads, so each set of roots is merged at most once per JVM,
-	 * whether it is requested through {@link #parseResource(String)} or
-	 * {@link #parseResources(String...)}, and a model building one layer of an asset per block
-	 * shares one merged program. Unlike {@link #RESOURCE_CACHE}, which holds each resource's own
-	 * program with its imports unresolved (the form a merge reads), this holds resolved programs; a
-	 * resource that imports nothing is already resolved, so both hold the same instance for it.
-	 * A traced load neither reads nor populates this cache, for the reason it bypasses
-	 * {@link #RESOURCE_CACHE}.
+	 * import, keyed by the set of the roots' canonical paths. A merge is a pure function of the cached
+	 * programs it reads, and the interpreter indexes a program's definitions by kind and name, so the
+	 * order the roots are named in does not change the program: each set of roots is merged at most
+	 * once per JVM, whether it is requested through {@link #parseResource(String)} or
+	 * {@link #parseResources(String...)}, and in whatever order. Unlike {@link #RESOURCE_CACHE}, which
+	 * holds each resource's own program with its imports unresolved (the form a merge reads), this
+	 * holds resolved programs. A traced load neither reads nor populates this cache, for the reason it
+	 * bypasses {@link #RESOURCE_CACHE}.
 	 */
 	private static final Map<String, PdslNode.Program> MERGED_CACHE = new ConcurrentHashMap<>();
 
@@ -116,9 +120,9 @@ public class PdslLoader {
 	/**
 	 * Resources already parsed during one traced run, keyed by canonical resource path. A traced load
 	 * bypasses the shared {@link #RESOURCE_CACHE} so every stage is recorded, but a single run must
-	 * still record each resource exactly once: {@link #mergeResources} parses a single root to
-	 * inspect its imports and parses it again while merging, which would otherwise record the
-	 * root document, its tokens and its parse tree twice and inflate {@code documentCount}. This per-run
+	 * still record each resource exactly once: two loads in the same run that reach one resource
+	 * (an asset and another that imports it, say) would otherwise record its document, its tokens
+	 * and its parse tree twice and inflate {@code documentCount}. This per-run
 	 * map returns the first parse of a resource for every later request in the same run, so the trace
 	 * holds one document per resource and the built program's nodes are the ones the trace recorded.
 	 * Left empty and unused for an untraced loader, which relies on {@link #RESOURCE_CACHE} instead.
@@ -220,6 +224,27 @@ public class PdslLoader {
 	}
 
 	/**
+	 * Returns the argument that gives {@code block} to the program that places it as a stage. A
+	 * block passed as an argument directly still belongs to the caller, and outlives the block or
+	 * model the build returns. An assembler that creates a block only for the program to place
+	 * passes this instead: like the result of any other factory argument, the block then belongs
+	 * to what the build returns, and is destroyed with it. A build that fails destroys the block,
+	 * whether it failed before reaching the stage, could not place the block, for example because
+	 * of its shape, or failed after placing it. A build that succeeds without placing the block
+	 * leaves it the caller's.
+	 *
+	 * <p>The block is given away once: it can be placed at one position of the program, whose
+	 * input shape it must accept, so a program that places the argument a second time is refused
+	 * rather than wiring one block into two positions that would both release it.</p>
+	 *
+	 * @param block the block to give away
+	 * @return the value to supply for a {@code block} or {@code projection} parameter
+	 */
+	public static Function<TraversalPolicy, Block> owned(Block block) {
+		return new PdslOwnedBlock(block);
+	}
+
+	/**
 	 * Build a {@link Block} from a named layer definition.
 	 *
 	 * @param program    the parsed PDSL program
@@ -252,25 +277,31 @@ public class PdslLoader {
 	}
 
 	/**
-	 * Build a {@link Block} from a named layer definition of a classpath .pdsl resource, applying
-	 * compute requirements to every layer the definition constructs. The resource is parsed, with
-	 * its imports, by {@link #parseResource(String)}, which parses each resource once per JVM, so a
-	 * model building one layer of an asset per block reads the asset once. This is the way a model
-	 * or a features mixin builds a layer of its asset: it names the asset rather than wrapping the
-	 * parse and the build in a helper of its own.
+	 * Build a {@link Block} from a named layer definition whose arguments include weights that
+	 * the returned block creates, such as the effective filters of a weight-normalised convolution
+	 * or the randomly drawn weights of an untrained layer. The layer is built inside a
+	 * {@link WeightedBlock}, which {@code bindings} receives together with the argument map: it
+	 * allocates each created weight with {@link WeightedBlock#weight}, so the weight is computed
+	 * during the block's setup and released with it, and binds the weights and every other
+	 * argument by name. If the build fails, the weights already created are released before the
+	 * failure propagates.
 	 *
-	 * @param classpathResource absolute classpath path to the .pdsl resource
-	 * @param layerName         the name of the layer to build
-	 * @param inputShape        the input tensor shape
-	 * @param args              parameter bindings (name to value)
-	 * @param requirements      compute requirements applied to every constructed layer
-	 * @return the constructed Block
-	 * @throws IllegalStateException if the resource, or one it imports, is not found or cannot be read
+	 * @param program    the parsed PDSL program
+	 * @param layerName  the name of the layer to build
+	 * @param inputShape the input tensor shape
+	 * @param bindings   adds the layer's argument bindings to the map, creating the weights it
+	 *                   computes as weights of the block it is given
+	 * @return the block holding the layer, which owns the weights created for it
 	 */
-	public Block buildLayer(String classpathResource, String layerName,
-							TraversalPolicy inputShape, Map<String, Object> args,
-							ComputeRequirement... requirements) {
-		return buildLayer(parseResource(classpathResource), layerName, inputShape, args, requirements);
+	public Block buildLayer(PdslNode.Program program, String layerName, TraversalPolicy inputShape,
+							BiConsumer<WeightedBlock, Map<String, Object>> bindings) {
+		return Try.initialize(new WeightedBlock(inputShape), block -> {
+			Map<String, Object> args = new HashMap<>();
+			block.add(PdslOwnedBlock.releasingUnplaced(args, () -> {
+				bindings.accept(block, args);
+				return buildLayer(program, layerName, inputShape, args);
+			}));
+		});
 	}
 
 	/**
@@ -364,9 +395,9 @@ public class PdslLoader {
 	 * depends on another; this method remains the way to assemble genuinely unrelated assets
 	 * into one program. Each resource is parsed on its own (so a parse error reports its line
 	 * within that resource) together with everything it imports, and the definitions are
-	 * gathered in the order given, imported dependencies before the resource that imports them.
-	 * The program is memoized in {@link #MERGED_CACHE}, except during a traced load, so naming the
-	 * same resources again returns the same instance.
+	 * gathered imported dependencies before the resource that imports them. The program is
+	 * memoized in {@link #MERGED_CACHE}, except during a traced load, so naming the same resources
+	 * again, in any order, returns the same instance.
 	 *
 	 * @param classpathResources absolute classpath paths of the .pdsl resources
 	 * @return the program holding every definition of every resource and its imports
@@ -376,15 +407,17 @@ public class PdslLoader {
 	 *                               leave all but one of the definitions silently unreachable
 	 */
 	public PdslNode.Program parseResources(String... classpathResources) {
-		if (trace != null) {
-			return mergeResources(classpathResources);
-		}
-
-		List<String> roots = new ArrayList<>();
+		Set<String> roots = new TreeSet<>();
 		for (String resource : classpathResources) {
 			roots.add(normalizeResource(resource));
 		}
-		return MERGED_CACHE.computeIfAbsent(String.join("\n", roots), key -> mergeResources(classpathResources));
+
+		String[] ordered = roots.toArray(new String[0]);
+		if (trace != null) {
+			return mergeResources(ordered);
+		}
+
+		return MERGED_CACHE.computeIfAbsent(String.join("\n", roots), key -> mergeResources(ordered));
 	}
 
 	/**
@@ -400,8 +433,8 @@ public class PdslLoader {
 	 * shared cache. Parsing is a pure function of the text, so the fresh program is structurally
 	 * identical to the cached one and the trace's block-to-node links point at the nodes of the
 	 * program actually built. Within one run it memoizes that fresh parse in {@link #runParses}, so a
-	 * resource reached twice in a run (the root, parsed once to read its imports and again while
-	 * merging) is recorded once rather than duplicated in the trace.</p>
+	 * resource reached by two loads of the run is recorded once rather than duplicated in the
+	 * trace.</p>
 	 *
 	 * @param classpathResource absolute classpath path to the .pdsl resource
 	 * @return the resource's own parsed program, imports unresolved
@@ -463,8 +496,7 @@ public class PdslLoader {
 	 * merged once (so a diamond of imports pulls a shared dependency in a single time); a
 	 * resource reached while it is still being resolved is an import cycle; and a name defined
 	 * by two distinct resources for the same kind of definition is a collision. Definitions are
-	 * gathered depth-first, imports before importer, in the order the roots are given. A single root
-	 * that imports nothing is already resolved, so its own program is returned as it is.
+	 * gathered depth-first, imports before importer, in the order the roots are given.
 	 *
 	 * <p>This always resolves; {@link #parseResources} is where the result is memoized.</p>
 	 *
@@ -473,11 +505,6 @@ public class PdslLoader {
 	 * @throws PdslParseException if an import cycle or a duplicate definition name is detected
 	 */
 	private PdslNode.Program mergeResources(String... roots) {
-		if (roots.length == 1) {
-			PdslNode.Program parsed = parseSingleResource(roots[0]);
-			if (parsed.getImports().isEmpty()) return parsed;
-		}
-
 		List<PdslNode.Definition> definitions = new ArrayList<>();
 		Map<String, String> definedBy = new HashMap<>();
 		Set<String> merged = new HashSet<>();

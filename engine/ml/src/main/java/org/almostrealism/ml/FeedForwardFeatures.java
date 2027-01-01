@@ -142,7 +142,8 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 			double epsilon,
 			ComputeRequirement... requirements) {
 		int dim = w2.getShape().length(0);
-		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, "swiglu_ffn",
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), "swiglu_ffn",
 				shape(1, dim), feedForwardArguments(rms, w1, w2, w3, epsilon), requirements);
 	}
 
@@ -321,7 +322,8 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 		String layer = GATED_LINEAR_FEED_FORWARD_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm")
 				+ (modScale == null ? "" : "_modulated");
-		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, layer, inputShape, args, requirements);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), layer, inputShape, args, requirements);
 	}
 
 	/**
@@ -358,7 +360,8 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 								 ComputeRequirement... requirements) {
 		Map<String, Object> args = gluFeedForwardArguments(inputShape, weightIn, biasIn,
 				weightOut, biasOut, gateActivation, projectionFactory);
-		return new PdslLoader().buildLayer(FEED_FORWARD_ASSET, "glu_feed_forward",
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FEED_FORWARD_ASSET), "glu_feed_forward",
 				inputShape, args, requirements);
 	}
 
@@ -409,9 +412,9 @@ public interface FeedForwardFeatures extends LayerFeatures, LayerRoutingFeatures
 		args.put("seq_len", inputShape.length(1));
 		args.put("dim", inputShape.length(2));
 		args.put("inner_dim", innerDim);
-		args.put("in_projection", inProjection);
-		args.put("out_projection", outProjection);
-		args.put("gate_activation", gateActivation.apply(gatedShape));
+		args.put("in_projection", PdslLoader.owned(inProjection));
+		args.put("out_projection", PdslLoader.owned(outProjection));
+		args.put("gate_activation", PdslLoader.owned(gateActivation.apply(gatedShape)));
 		return args;
 	}
 }

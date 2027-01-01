@@ -43,7 +43,21 @@ public class BadRequestResponder implements GitHubProxyHandler.ErrorResponder {
      */
     @Override
     public Response respond(String message) {
-        return NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
+        return error(Response.Status.BAD_REQUEST, message);
+    }
+
+    /**
+     * Builds the {@code {"ok":false,"error":"<message>"}} answer at any status,
+     * for a handler that also ends requests with something other than a
+     * {@code 400} (a {@code 404}, or a {@code 503} when a dependency could not
+     * be reached) and so renders all of its errors here.
+     *
+     * @param status  the HTTP status
+     * @param message the human-readable reason the request was not served
+     * @return the {@code ok:false} response
+     */
+    public static Response error(Response.Status status, String message) {
+        return NanoHTTPD.newFixedLengthResponse(status, "application/json",
                 "{\"ok\":false,\"error\":\"" + JsonFieldExtractor.escapeJson(message) + "\"}");
     }
 }

@@ -185,10 +185,10 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		Map<String, Object> embedding = sizes();
 		embedding.put("vocab_embed", weights.get(MaskedDiffusionConfig.EMBEDDING_KEY));
 		PdslLoader loader = new PdslLoader();
-		add(loader.buildLayer(ASSET, "mdlm_embedding", config.getInputShape(), embedding));
+		add(loader.buildLayer(loader.parseResource(ASSET), "mdlm_embedding", config.getInputShape(), embedding));
 
 		for (int i = 0; i < config.layerCount; i++) {
-			add(loader.buildLayer(ASSET, "mdlm_block", streamShape, blockArguments(i)));
+			add(loader.buildLayer(loader.parseResource(ASSET), "mdlm_block", streamShape, blockArguments(i)));
 		}
 
 		String adaLN = MaskedDiffusionConfig.OUTPUT_PREFIX + "adaLN_modulation";
@@ -201,7 +201,7 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 		output.put("scale", residualScale(modulation(adaLN, components, 1)));
 		output.put("linear", weights.get(MaskedDiffusionConfig.OUTPUT_PREFIX + "linear.weight"));
 		output.put("linear_bias", weights.get(MaskedDiffusionConfig.OUTPUT_PREFIX + "linear.bias"));
-		add(loader.buildLayer(ASSET, "mdlm_output", streamShape, output));
+		add(loader.buildLayer(loader.parseResource(ASSET), "mdlm_output", streamShape, output));
 	}
 
 	/**

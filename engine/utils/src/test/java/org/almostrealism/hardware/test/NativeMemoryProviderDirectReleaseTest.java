@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Precision;
+import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.nio.NativeBuffer;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.nio.TestNativeBuffer;
@@ -25,6 +26,12 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Tests that {@link NativeMemoryProvider} in direct mode requests a collection once enough
@@ -228,6 +235,52 @@ public class NativeMemoryProviderDirectReleaseTest extends TestSuiteBase {
 		Assert.assertTrue(provider.collect());
 		Assert.assertEquals(2, provider.collections);
 		Assert.assertEquals(0, provider.getReleasedDirectBytes());
+	}
+
+	/**
+	 * Verifies that released bytes are not cleared against a collection pass that an allocation
+	 * at the memory ceiling had already started before they were released: the request waits for
+	 * that pass to finish and then runs one of its own. The block released during the first pass
+	 * is smaller than the threshold, so the allocation has no reason to request another.
+	 */
+	@Test(timeout = 30_000)
+	public void collectionFollowsPassAlreadyInFlight() throws Exception {
+		CountingProvider provider = new CountingProvider(4096);
+		RAM held = provider.allocate(256);
+		CountDownLatch passRunning = new CountDownLatch(1);
+		CountDownLatch passMayFinish = new CountDownLatch(1);
+
+		provider.onCollect = () -> {
+			provider.onCollect = null;
+			passRunning.countDown();
+
+			try {
+				passMayFinish.await(10, TimeUnit.SECONDS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+
+			provider.deallocate(256, held);
+		};
+
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<RAM> allocation = executor.submit(() -> provider.allocate(1024));
+			Assert.assertTrue(passRunning.await(10, TimeUnit.SECONDS));
+
+			provider.release(TestNativeBuffer.create(null, 1000L, 128));
+			provider.release(TestNativeBuffer.create(null, 2000L, 128));
+			Future<Boolean> collection = executor.submit(provider::collect);
+			while (provider.getReleasedDirectBytes() != 0) Thread.sleep(1);
+			passMayFinish.countDown();
+
+			Assert.assertTrue(collection.get(10, TimeUnit.SECONDS));
+			Assert.assertEquals(4096, allocation.get(10, TimeUnit.SECONDS).getSize());
+			Assert.assertEquals("The second pass must be the request's own", 2, provider.collections);
+		} finally {
+			executor.shutdownNow();
+		}
 	}
 
 	/**

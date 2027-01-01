@@ -72,7 +72,7 @@ public class WorkstreamTrackerCapabilitiesTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void stewardIsALegacyAliasOfPlanner() {
 		assertEquals(Set.of("planner"), Workstream.TRACKER_CAPABILITIES);
-		assertNull(Workstream.unknownTrackerCapability(List.of("steward")));
+		assertNull(TrackerRoles.firstUnknown(List.of("steward")));
 		Workstream ws = new Workstream("ws-alias", "C", "#c");
 		ws.setTrackerCapabilities(List.of("steward"));
 		assertEquals(List.of("planner"), ws.getTrackerCapabilities());
@@ -97,8 +97,8 @@ public class WorkstreamTrackerCapabilitiesTest extends TestSuiteBase {
 	/** An unknown role is refused, and a null list grants nothing. */
 	@Test(timeout = 10000)
 	public void onlyKnownRolesAreAccepted() {
-		assertEquals("admin", Workstream.unknownTrackerCapability(List.of("planner", "admin")));
-		assertNull(Workstream.unknownTrackerCapability(null));
+		assertEquals("admin", TrackerRoles.firstUnknown(List.of("planner", "admin")));
+		assertNull(TrackerRoles.firstUnknown(null));
 		Workstream ws = new Workstream("ws-bad", "C", "#c");
 		try {
 			ws.setTrackerCapabilities(List.of("admin"));
@@ -118,7 +118,7 @@ public class WorkstreamTrackerCapabilitiesTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void aNullRoleEntryIsRefusedCleanly() {
-		assertEquals("null", Workstream.unknownTrackerCapability(Arrays.asList("planner", null)));
+		assertEquals("null", TrackerRoles.firstUnknown(Arrays.asList("planner", null)));
 		Workstream ws = new Workstream("ws-null", "C", "#c");
 		try {
 			ws.setTrackerCapabilities(Arrays.asList((String) null));

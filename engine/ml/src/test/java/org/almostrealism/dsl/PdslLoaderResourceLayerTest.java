@@ -16,7 +16,6 @@
 
 package org.almostrealism.dsl;
 
-import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.DiffusionFeatures;
 import org.almostrealism.model.Block;
@@ -30,11 +29,10 @@ import java.util.Map;
 import java.util.Random;
 
 /**
- * Checks {@link PdslLoader#buildLayer(String, String, TraversalPolicy, Map,
- * io.almostrealism.code.ComputeRequirement...)}, which builds a layer of a classpath asset by
- * naming the asset: the layer it builds computes exactly what the layer built from the parsed
- * program does, an asset that does not exist is rejected, and an asset with imports is merged
- * once and shared.
+ * Checks building a layer of a classpath asset from the program {@link PdslLoader#parseResource}
+ * gives for it: the layer built from the shared cached program computes exactly what the layer
+ * built from a fresh parse of the asset's text does, an asset that does not exist is rejected, and
+ * an asset with imports is merged once and shared.
  */
 public class PdslLoaderResourceLayerTest extends TestSuiteBase {
 
@@ -65,9 +63,9 @@ public class PdslLoaderResourceLayerTest extends TestSuiteBase {
 		}
 	}
 
-	/** The layer built by naming the asset computes what the layer built from its parsed program does. */
+	/** The layer built from an asset's cached program computes what the layer built from a fresh parse does. */
 	@Test(timeout = 120000)
-	public void resourceLayerMatchesParsedProgramLayer() {
+	public void cachedProgramLayerMatchesFreshParseLayer() {
 		Random random = new Random(17);
 		Map<String, Object> args = new HashMap<>();
 		args.put("w_in", new PackedCollection(shape(HIDDEN, IN)).randnFill(random));
@@ -77,13 +75,14 @@ public class PdslLoaderResourceLayerTest extends TestSuiteBase {
 		PackedCollection input = new PackedCollection(shape(1, IN)).randnFill(random);
 
 		PdslLoader loader = new PdslLoader();
-		double[] named = run(loader.buildLayer(DiffusionFeatures.SILU_MLP_ASSET, "silu_mlp", shape(1, IN), args), input).toArray();
-		double[] parsed = run(loader.buildLayer(loader.parseResource(DiffusionFeatures.SILU_MLP_ASSET), "silu_mlp",
+		double[] cached = run(loader.buildLayer(loader.parseResource(DiffusionFeatures.SILU_MLP_ASSET), "silu_mlp",
 				shape(1, IN), args), input).toArray();
+		double[] fresh = run(loader.buildLayer(loader.parse(loader.readResource(DiffusionFeatures.SILU_MLP_ASSET)),
+				"silu_mlp", shape(1, IN), args), input).toArray();
 
-		assertEquals(OUT, named.length);
+		assertEquals(OUT, cached.length);
 		for (int i = 0; i < OUT; i++) {
-			assertEquals(parsed[i], named[i], 0.0);
+			assertEquals(fresh[i], cached[i], 0.0);
 		}
 	}
 
@@ -91,7 +90,7 @@ public class PdslLoaderResourceLayerTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void missingResourceIsRejected() {
 		try {
-			new PdslLoader().buildLayer("/pdsl/no_such_asset.pdsl", "layer", shape(1, IN), new HashMap<>());
+			new PdslLoader().parseResource("/pdsl/no_such_asset.pdsl");
 			throw new AssertionError("a missing asset must be rejected");
 		} catch (IllegalStateException e) {
 			assertTrue(e.getMessage(), e.getMessage().contains("no_such_asset"));

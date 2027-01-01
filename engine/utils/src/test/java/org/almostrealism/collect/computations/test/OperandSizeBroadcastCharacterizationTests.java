@@ -270,6 +270,36 @@ public class OperandSizeBroadcastCharacterizationTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Every binary element-wise operation has the shape the aligned operands share whichever
+	 * operand is the smaller: a scalar or a (2, 1) column first against a (2, 3) matrix gives a
+	 * (2, 3) result, as {@code add} does, and not the shape of the smaller operand repeated up to
+	 * the matrix's size. The values are those of the broadcast.
+	 */
+	@Test(timeout = 60000)
+	public void smallerFirstOperandKeepsSharedShape() {
+		PackedCollection column = pack(2.0, 3.0).reshape(shape(2, 1));
+		CollectionProducer[] scalarFirst = {
+				c(2.0).add(cp(m23())), pow(c(2.0), cp(m23())), mod(c(2.0), cp(m23())),
+				max(c(2.0), cp(m23())), min(c(2.0), cp(m23())) };
+		CollectionProducer[] columnFirst = {
+				cp(column).add(cp(m23())), pow(cp(column), cp(m23())), mod(cp(column), cp(m23())),
+				max(cp(column), cp(m23())), min(cp(column), cp(m23())) };
+
+		for (int op = 0; op < scalarFirst.length; op++) {
+			Assert.assertEquals(m23().getShape(), shape(scalarFirst[op]));
+			Assert.assertEquals(m23().getShape(), shape(columnFirst[op]));
+		}
+
+		PackedCollection pow = pow(cp(column), cp(m23())).evaluate();
+		PackedCollection mod = mod(cp(column), cp(m23())).evaluate();
+		for (int i = 0; i < 6; i++) {
+			double base = column.toDouble(i / 3);
+			assertEquals(Math.pow(base, m23().toDouble(i)), pow.toDouble(i));
+			assertEquals(base % m23().toDouble(i), mod.toDouble(i));
+		}
+	}
+
+	/**
 	 * Emits a profiled run of the accepted per-row broadcast {@code (2, 3) + (2, 1)} so the
 	 * generated kernel source and its argument bindings can be read with {@code ar-profile-analyzer}.
 	 *

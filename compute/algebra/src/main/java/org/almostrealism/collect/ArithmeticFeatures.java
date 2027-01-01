@@ -19,25 +19,23 @@ package org.almostrealism.collect;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.collect.UniformCollectionExpression;
-import io.almostrealism.expression.Absolute;
-import io.almostrealism.expression.Floor;
-import io.almostrealism.expression.Max;
-import io.almostrealism.expression.Min;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.util.DescribableParent;
 import org.almostrealism.algebra.computations.ScalarMatrixComputation;
 import org.almostrealism.collect.computations.AtomicConstantComputation;
+import org.almostrealism.collect.computations.CollectionAbsoluteComputation;
 import org.almostrealism.collect.computations.CollectionAddComputation;
 import org.almostrealism.collect.computations.CollectionExponentComputation;
 import org.almostrealism.collect.computations.CollectionExponentialComputation;
+import org.almostrealism.collect.computations.CollectionExtremumComputation;
+import org.almostrealism.collect.computations.CollectionFloorComputation;
 import org.almostrealism.collect.computations.CollectionLogarithmComputation;
 import org.almostrealism.collect.computations.CollectionMinusComputation;
+import org.almostrealism.collect.computations.CollectionModuloComputation;
 import org.almostrealism.collect.computations.CollectionProductComputation;
 import org.almostrealism.collect.computations.CollectionQuotientComputation;
-import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
 import org.almostrealism.collect.computations.EpsilonConstantComputation;
 import org.almostrealism.collect.computations.SingleConstantComputation;
 import org.almostrealism.io.Console;
@@ -45,6 +43,8 @@ import org.almostrealism.io.Console;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -135,12 +135,12 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 		if (operands.stream().allMatch(o -> Algebraic.getConstant(o).isPresent())) {
 			double value = operands.stream().mapToDouble(o -> Algebraic.getConstant(o).getAsDouble()).sum();
 
-			return CollectionFeatures.getInstance().compute((shape, args) -> new SingleConstantComputation(shape, value),
+			return compute((shape, args) -> new SingleConstantComputation(shape, value),
 					args -> String.join(" + ", CollectionFeatures.getInstance().applyParentheses(args)),
 					operands.toArray(new Producer[0]));
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) -> {
+		return compute((shape, args) -> {
 					Producer[] p = args.stream().filter(Predicate.not(Algebraic::isZero)).toArray(Producer[]::new);
 
 					if (p.length == 0) {
@@ -181,6 +181,26 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 */
 	default CollectionProducer subtract(Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		return add(a, minus(b));
+	}
+
+	/**
+	 * Interpolates linearly, element by element, from one collection towards another:
+	 * {@code (1 - weight) * from + weight * to}. A weight of 0 gives {@code from} and a weight
+	 * of 1 gives {@code to}, both exactly; a collection of weights blends each element by its own
+	 * weight (a crossfade, or a select under a hard 0/1 mask, for example).
+	 *
+	 * <p>The factored form {@code from + weight * (to - from)} is not used, because it does not
+	 * give {@code to} at a weight of 1 when the two differ by orders of magnitude: the smaller
+	 * one is rounded away in the difference.</p>
+	 *
+	 * @param from   the collection at weight 0
+	 * @param to     the collection at weight 1
+	 * @param weight the weight of {@code to}
+	 * @return a producer of the blend
+	 */
+	default CollectionProducer lerp(Producer<PackedCollection> from, Producer<PackedCollection> to,
+									Producer<PackedCollection> weight) {
+		return add(multiply(subtract(c(1.0), weight), from), multiply(weight, to));
 	}
 
 	/**
@@ -329,7 +349,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} that generates the element-wise product
 	 */
 	default CollectionProducer product(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute((shape, args) -> {
+		return compute((shape, args) -> {
 					if (args.stream().anyMatch(Algebraic::isZero)) {
 						// Mathematical optimization: anything * 0 = 0
 						// Returns CollectionZerosComputation to avoid unnecessary computation
@@ -418,7 +438,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			return zeros(outputShape(a, b));
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) ->
+		return compute((shape, args) ->
 						new CollectionQuotientComputation(shape, args.get(0), args.get(1)),
 				args -> String.join(" / ", CollectionFeatures.getInstance().applyParentheses(args)), a, b);
 	}
@@ -541,8 +561,8 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 			console.warn("Computing power of constants");
 		}
 
-		return CollectionFeatures.getInstance().compute((shape, args) ->
-						new CollectionExponentComputation(largestTotalSize(args), args.get(0), args.get(1)),
+		return compute((shape, args) ->
+						new CollectionExponentComputation(shape, args.get(0), args.get(1)),
 				args -> CollectionFeatures.getInstance().applyParentheses(args.get(0)) + " ^ " + CollectionFeatures.getInstance().applyParentheses(args.get(1)),
 				base, exp);
 	}
@@ -599,11 +619,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing the floor of each element
 	 */
 	default CollectionProducer floor(Producer<PackedCollection> value) {
-		TraversalPolicy shape = shape(value);
-		return new DefaultTraversableExpressionComputation(
-				"floor", shape,
-				args -> new UniformCollectionExpression("floor", shape, in -> Floor.of(in[0]), args[1]),
-				value);
+		return new CollectionFloorComputation(shape(value), value);
 	}
 
 	/**
@@ -617,10 +633,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer min(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("min",
-				shape -> args -> new UniformCollectionExpression("min", shape,
-								in -> Min.of(in[0], in[1]), args[1], args[2]),
-				a, b);
+		return extremum(false, a, b);
 	}
 
 	/**
@@ -634,22 +647,76 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 *         {@code a} and {@code b}
 	 */
 	default CollectionProducer max(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("max",
-				shape -> args -> new UniformCollectionExpression("max", shape,
-								in -> Max.of(in[0], in[1]), args[1], args[2]),
-				a, b);
+		return extremum(true, a, b);
+	}
+
+	/**
+	 * Computes the element-wise maximum or minimum of two collection producers in the shape the
+	 * aligned operands share, as every other element-wise operation does: {@code max(c(1.0), x)}
+	 * has the shape of {@code x}, as {@code max(x, c(1.0))} does.
+	 *
+	 * <p>An extremum with a constant does not depend on the order of its operands or on how the
+	 * constant is written. A constant first operand is taken as the second. A constant that
+	 * broadcasts into the other operand is replaced, before the operands are aligned, by the
+	 * constant of that operand's shape, and any other constant operand is held as the constant of
+	 * the result shape once aligned (when that shape has a fixed count). So {@code max(c(v), x)},
+	 * {@code max(x, c(v))} and {@code max(x, constant(shape(x), v))} build the same computation,
+	 * with the same signature and derivative, for zero as for every other value. The order of two
+	 * operands that both vary is part of the request, as it is for a sum: it decides which of two
+	 * equal operands is selected.</p>
+	 *
+	 * @param maximum true for the maximum, false for the minimum
+	 * @param a       the first collection producer
+	 * @param b       the second collection producer
+	 * @return the element-wise extremum of {@code a} and {@code b}
+	 */
+	private CollectionProducer extremum(boolean maximum, Producer<PackedCollection> a,
+										Producer<PackedCollection> b) {
+		boolean exchange = Algebraic.getConstant(a).isPresent() && Algebraic.getConstant(b).isEmpty();
+		Producer<PackedCollection> first = exchange ? b : a;
+		Producer<PackedCollection> second = exchange ? a : b;
+
+		TraversalPolicy target = shape(first);
+		TraversalPolicy source = shape(second);
+		if (source.getCountLong() <= target.getCountLong() &&
+				(source.getTotalSizeLong() == 1 || source.broadcastsInto(target))) {
+			second = extremumOperand(target, second);
+		}
+
+		return compute((shape, args) ->
+						new CollectionExtremumComputation(shape, maximum,
+								extremumOperand(shape, args.get(0)),
+								extremumOperand(shape, args.get(1))),
+				null, first, second);
+	}
+
+	/**
+	 * Returns the form in which an operand of an {@link #max(Producer, Producer) extremum} is
+	 * held: the constant of the given shape for an operand that has one value at every position,
+	 * and otherwise the operand itself. A shape whose count is variable has no constant of a
+	 * definite size, so an operand is then held as given.
+	 *
+	 * @param shape   the shape to hold a constant operand in
+	 * @param operand the operand, which broadcasts into {@code shape}
+	 * @return the operand to compute with
+	 */
+	private Producer<PackedCollection> extremumOperand(TraversalPolicy shape,
+													   Producer<PackedCollection> operand) {
+		OptionalDouble value = Algebraic.getConstant(operand);
+		if (value.isEmpty() || !shape.isFixedCount()) return operand;
+		return value.getAsDouble() == 0.0 ? zeros(shape) : constant(shape, value.getAsDouble());
 	}
 
 	/**
 	 * Applies element-wise rectification (ReLU) to a collection producer, clamping all
-	 * negative values to zero and leaving non-negative values unchanged.
+	 * negative values to zero and leaving non-negative values unchanged. This is the
+	 * {@link #max(Producer, Producer) maximum} with zero, and builds that computation.
 	 *
 	 * @param a the collection producer to rectify
 	 * @return a {@link CollectionProducer} computing max(0, x) for each element of {@code a}
 	 */
 	default CollectionProducer rectify(Producer<PackedCollection> a) {
-		return CollectionFeatures.getInstance().compute("rectify", shape -> args ->
-						rectify(shape, args[1]), a);
+		return max(a, c(0.0));
 	}
 
 	/**
@@ -680,8 +747,9 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * @return a {@link CollectionProducer} computing {@code a mod b} element-wise
 	 */
 	default CollectionProducer mod(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		return CollectionFeatures.getInstance().compute("mod", shape -> args ->
-						mod(shape, args[1], args[2]), a, b);
+		return compute((shape, args) ->
+						new CollectionModuloComputation(shape, args.get(0), args.get(1)),
+				null, a, b);
 	}
 
 	/**
@@ -721,11 +789,7 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * }</pre>
 	 */
 	default CollectionProducer abs(Producer<PackedCollection> value) {
-		TraversalPolicy shape = shape(value);
-		return new DefaultTraversableExpressionComputation(
-				"abs", shape, true,
-				args -> new UniformCollectionExpression("abs", shape, in -> Absolute.of(in[0]), args[1]),
-				value);
+		return new CollectionAbsoluteComputation(shape(value), value);
 	}
 
 	/**
@@ -778,4 +842,18 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	default CollectionProducer sigmoid(Producer<PackedCollection> input) {
 		return divide(c(1.0), minus(input).exp().add(c(1.0)));
 	}
+
+	/**
+	 * Aligns the traversal axes of the arguments and builds the computation the processor
+	 * returns for the aligned shape. Arithmetic and comparison operations construct their
+	 * computations through this method; {@link CollectionFeatures} implements it.
+	 *
+	 * @param <P>         the specific computation type produced
+	 * @param processor   a function that takes the output shape and list of input producers and returns a computation
+	 * @param description an optional function for describing the operation (may be null)
+	 * @param arguments   the input producer arguments to the computation
+	 * @return a CollectionProducer wrapping the computation
+	 */
+	<P extends Producer<PackedCollection>> CollectionProducer compute(BiFunction<TraversalPolicy, List<Producer<PackedCollection>>, P> processor,
+																	  Function<List<String>, String> description, Producer<PackedCollection>... arguments);
 }

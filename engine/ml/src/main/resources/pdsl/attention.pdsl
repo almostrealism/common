@@ -26,7 +26,8 @@
  * token s's rotated key (or its value) as one head_size slice per query head. They are
  * caller-owned state that persists across forward passes: row `position` is rewritten on
  * every pass and every row up to `position` is read. Each attention layer of a model needs
- * caches of its own, which a model allocates with zeros([seq_len, dim]).
+ * caches of its own, which the caller of the model allocates, owns and releases: a model program
+ * takes them as arguments, such as one [layers, seq_len, dim] tensor sliced per layer by range(...).
  *
  * Decoding past seq_len: cache_write addresses row `position mod seq_len`, so the caches are
  * rings that hold the most recent seq_len keys and values, and causal_mask(position) masks no

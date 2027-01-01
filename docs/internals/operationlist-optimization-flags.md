@@ -102,7 +102,7 @@ Automatic optimization is disabled by default because:
 | **Double optimization** | Code that already calls `optimize()` explicitly will optimize twice | Audit call sites; `optimize()` is idempotent for most strategies but still wastes time |
 | **Changed execution semantics** | Operations that were compiled as one kernel may be split into multiple kernels, or vice versa | Run full test suite after enabling |
 | **Compilation time increase** | The optimization pass adds overhead to every `get()` call | Profile compilation time in critical paths |
-| **Isolation side effects** | Previously-non-isolated computations may become isolated, changing memory allocation patterns | Watch for `HardwareException: Memory max reached` or unexpected kernel count changes |
+| **Isolation side effects** | Previously-non-isolated computations may become isolated, changing memory allocation patterns | Watch for `HardwareException: Memory Max Reached` or unexpected kernel count changes |
 | **Global scope** | Affects all `OperationList` instances, including framework internals, not just user code | Cannot be scoped to specific pipelines |
 
 ### Risks of Disabling (When Currently Enabled)

@@ -150,6 +150,7 @@ public class PatchedPretransform implements LayerFeatures {
 		args.put("patch_size", patchSize);
 		args.put(sequenceKey, sequenceLen);
 
-		return new PdslLoader().buildLayer(PATCH_TRANSFORM_ASSET, layer, inputShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(PATCH_TRANSFORM_ASSET), layer, inputShape, args);
 	}
 }

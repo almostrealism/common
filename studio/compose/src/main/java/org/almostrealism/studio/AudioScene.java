@@ -815,6 +815,14 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	public List<String> getChannelNames() { return channelNames; }
 
 	/**
+	 * Returns the name of a channel, or {@code fallback} when the index names none: it is
+	 * negative ("no channel") or beyond this scene's {@link #getChannelNames() names}.
+	 */
+	public String getChannelName(int channel, String fallback) {
+		return channel >= 0 && channel < channelNames.size() ? channelNames.get(channel) : fallback;
+	}
+
+	/**
 	 * Returns the duration of a single beat in seconds at the current tempo.
 	 *
 	 * @return beat duration in seconds

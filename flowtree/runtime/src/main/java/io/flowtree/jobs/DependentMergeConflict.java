@@ -20,9 +20,9 @@ import java.util.List;
 
 /**
  * A dependent repository's base-branch synchronization that conflicted and was
- * left in progress for the agent to resolve, mirroring the primary repository's
- * {@link GitRepositorySetup#getConflictFiles()} and
- * {@link GitRepositorySetup#getMergeParent()}.
+ * left in progress for the agent to resolve: a value read from that
+ * repository's {@link BranchSynchronization#getConflictFiles()} and
+ * {@link BranchSynchronization#getMergeParent()} for the agent's prompt.
  *
  * <p>{@link GitRepositorySetup} records one of these when merging
  * {@code origin/<base>} into a dependent repository's target branch conflicts,
@@ -34,16 +34,20 @@ import java.util.List;
  * staging guardrails can tell the merge is the harness's own.</p>
  *
  * @param repoPath      the dependent repository's working directory
+ * @param remoteBase    the base merged in, such as {@code origin/main}, which need
+ *                      not have the name of the job's own base branch
  * @param conflictFiles the files left with conflict markers, in status order
  * @param mergeParent   the base-branch commit merged in (the merge's second parent)
  */
-public record DependentMergeConflict(String repoPath, List<String> conflictFiles, String mergeParent) {
+public record DependentMergeConflict(String repoPath, String remoteBase, List<String> conflictFiles,
+                                     String mergeParent) {
     /**
      * Makes the conflict record genuinely immutable by taking an unmodifiable
      * copy of the caller-supplied file list, so a caller cannot mutate it through
      * the accessor after construction. A {@code null} list is treated as empty.
      *
      * @param repoPath      the dependent repository's working directory
+     * @param remoteBase    the base merged in
      * @param conflictFiles the files left with conflict markers
      * @param mergeParent   the base-branch commit merged in
      */

@@ -156,6 +156,17 @@ public abstract class Constant<T> extends Expression<T> {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The shape of a constant is its kind alone, so constants of one kind holding
+	 * different values have the same shape.</p>
+	 */
+	@Override
+	protected int shapeHash() {
+		return getClass().getName().hashCode();
+	}
+
+	/**
 	 * Creates the appropriate constant expression subtype for the given value.
 	 *
 	 * <p>Dispatches to {@link IntegerConstant}, {@link LongConstant}, {@link DoubleConstant},

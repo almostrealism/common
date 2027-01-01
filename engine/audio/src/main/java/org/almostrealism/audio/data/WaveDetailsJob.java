@@ -101,6 +101,13 @@ public class WaveDetailsJob implements Runnable, ConsoleFeatures {
 		future.complete(details);
 	}
 
+	/**
+	 * Cancels the future of a job that will never run, so that whoever waits for its
+	 * details is told rather than left waiting. This is not a {@code null} result, which
+	 * would let work that follows a finished job go ahead as though this one had run.
+	 */
+	public void cancel() { future.cancel(false); }
+
 	public CompletableFuture<WaveDetails> getFuture() { return future; }
 
 	public void await() { future.join(); }

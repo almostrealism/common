@@ -31,6 +31,7 @@ import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.computations.CollectionConcatenateComputation;
 import org.almostrealism.collect.computations.CollectionRowGatherComputation;
+import org.almostrealism.collect.computations.CollectionSlotUpdateComputation;
 import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
 import org.almostrealism.collect.computations.DefaultTraversableExpressionComputation;
@@ -333,10 +334,16 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * which is what routing every position of a sequence to its own top-{@code k} members needs.
 	 *
 	 * <p>The marked positions of a row are the ones {@link #indicesOfMax(Producer, int)} chooses from
-	 * it, but they are found by rank rather than by its search: the rank of position {@code i} of a
-	 * row is the number of positions of the same row holding a larger value, or an equal value at an
-	 * earlier position, so ties go to the earlier position and exactly {@code k} positions of every
-	 * row are marked. The comparisons form a {@code [rows, size, size]} grid.</p>
+	 * it, found by the same {@link IndexOfMaxComputation} with one group per row. The last position
+	 * the search chooses holds the smallest marked value, so a position is marked when it holds a
+	 * larger value, or an equal value no later in the row. Ties therefore go to the earlier position,
+	 * exactly {@code k} positions of every row are marked, and the work grows with
+	 * {@code size * k}.</p>
+	 *
+	 * <p>The mask does not depend on whether the search is embedded in its kernel or isolated in its
+	 * own, but the embedded search grows exponentially with the size of a row, so the optimizer
+	 * isolates it when {@code k} is more than one. For all but the smallest rows, evaluate the mask
+	 * through an entry point that optimizes, as {@code evaluate()} does.</p>
 	 *
 	 * @param input the values to choose from, whose last axis holds each row
 	 * @param k     how many values of each row to mark, at least one and at most the row's size
@@ -351,20 +358,20 @@ public interface CollectionFeatures extends GradientFeatures {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
 		}
 
-		TraversalPolicy grid = shape(rows, size, size);
-		CollectionProducer values = c(input).reshape(shape(rows, size));
-		CollectionProducer other = repeat(size, values.traverse(1)).reshape(grid);
-		CollectionProducer own = repeat(size, values.reshape(shape(rows, size, 1)).traverse(2)).reshape(grid);
+		TraversalPolicy grid = shape(rows, size);
+		TraversalPolicy perRow = shape(rows, 1);
+		CollectionProducer values = c(input).reshape(grid);
+		CollectionProducer last = new IndexOfMaxComputation(values.traverse(1), k)
+				.reshape(shape(rows, k)).subset(perRow, 0, k - 1);
+		CollectionProducer smallest = c(perRow, values,
+				integers(0, rows).multiply(c(size)).reshape(perRow).add(last));
 
-		CollectionProducer otherPosition = repeat(size, integers(0, size).traverse(0)).traverse(0);
-		CollectionProducer earlier = repeat(rows,
-				greaterThan(otherPosition.transpose(), otherPosition, c(1.0), c(0.0)).traverse(0))
-				.reshape(grid);
-		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
-				.add(equals(other, own, earlier, c(0.0)));
-		CollectionProducer rank = beats.traverse(2).sum().reshape(shape(rows, size));
-		return greaterThan(rank, repeat(rows * size, c(k - 0.5)).reshape(shape(rows, size)),
-				c(0.0), c(1.0)).reshape(inputShape);
+		CollectionProducer lastPosition = repeat(size, last.traverse(1)).reshape(grid);
+		CollectionProducer threshold = repeat(size, smallest.traverse(1)).reshape(grid);
+		CollectionProducer position = repeat(rows, integers(0, size).traverse(0)).reshape(grid);
+		CollectionProducer tied = greaterThan(position, lastPosition, c(0.0), c(1.0));
+		return greaterThan(values, threshold, c(1.0),
+				equals(values, threshold, tied, c(0.0))).reshape(inputShape);
 	}
 
 	/**
@@ -453,6 +460,9 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * {@link #repeatItems(TraversalPolicy, Producer)}), so a shared value can be concatenated
 	 * with a batch of values.</p>
 	 *
+	 * <p>A single input that already has the output shape is its own concatenation and is
+	 * returned as it is.</p>
+	 *
 	 * @param shape the shape of the concatenated output
 	 * @param inputs the producers to concatenate
 	 * @return a producer computing the concatenation
@@ -489,7 +499,10 @@ public interface CollectionFeatures extends GradientFeatures {
 		}
 
 		if (axis < 0) {
-			throw new UnsupportedOperationException();
+			// Every input already has the output's shape: only a single input can fill it
+			if (producers.length == 1) return c(producers[0]);
+			throw new IllegalArgumentException("The inputs already have the output shape " + shape
+					+ ", so they cannot be concatenated into it");
 		}
 
 		int total = 0;
@@ -650,6 +663,40 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Returns {@code collection} with one whole row replaced: the write that pairs with
+	 * {@link #rows(TraversalPolicy, Producer, Producer)}. The collection is laid out as consecutive
+	 * rows of the size of {@code row}, and the row at position {@code rowIndex} is replaced by the
+	 * values of {@code row}; every other element passes through unchanged.
+	 *
+	 * <p>The row offset is formed on integers inside the kernel, from the row index and the row
+	 * length, so it is exact for collections with more elements than single precision can count.
+	 * Each output element reads only its own element of the collection, so the result may be
+	 * assigned back over the collection in the kernel that reads it, which is how a recording, a
+	 * ring buffer or a cache writes one row per step.</p>
+	 *
+	 * @param collection the collection to update, laid out as consecutive rows
+	 * @param rowIndex   the producer of the position of the row to replace, one value
+	 * @param row        the producer of the replacement row
+	 * @return a computation of the collection, in its shape, with the row replaced
+	 * @throws IllegalArgumentException if the collection does not hold a whole number of rows, or
+	 *                                  has more than {@link Integer#MAX_VALUE} elements
+	 */
+	default CollectionProducer withRow(Producer<PackedCollection> collection,
+									   Producer<PackedCollection> rowIndex,
+									   Producer<PackedCollection> row) {
+		TraversalPolicy shape = shape(collection).requireIntegerAddressable("withRow");
+		int total = shape.getTotalSize();
+		int width = shape(row).getTotalSize();
+		if (width <= 0 || total % width != 0) {
+			throw new IllegalArgumentException("A collection of shape " + shape
+					+ " does not hold whole rows of " + width + " values");
+		}
+
+		return new CollectionSlotUpdateComputation(shape, 1, total, width, width,
+				collection, row, rowIndex);
+	}
+
+	/**
 	 * Retrieves values from a collection at multi-dimensional positions.
 	 * Infers the collection shape from the producer itself.
 	 *
@@ -795,7 +842,7 @@ public interface CollectionFeatures extends GradientFeatures {
 			Function<List<String>, String> description,
 			Producer<PackedCollection>... arguments) {
 		return compute((shape, args) -> (Producer<PackedCollection>) new DefaultTraversableExpressionComputation(
-				name, largestTotalSize(args), true, expression.apply(shape),
+				name, shape, true, expression.apply(shape),
 				args.toArray(Producer[]::new)), description, arguments);
 	}
 

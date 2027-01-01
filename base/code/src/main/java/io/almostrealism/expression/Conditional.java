@@ -83,6 +83,14 @@ public class Conditional<T extends Number> extends Expression<T> {
 		return (Expression<Boolean>) getChildren().get(0);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Only the condition is always evaluated; which of the branches is depends on it.</p>
+	 */
+	@Override
+	public List<Expression<?>> getUnconditionalChildren() { return List.of(getCondition()); }
+
 	@Override
 	public String getExpression(LanguageOperations lang) {
 		return getCondition().getWrappedExpression(lang) + " ? " +

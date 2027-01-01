@@ -17,6 +17,7 @@
 package org.almostrealism.bioscience.connectome;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.relation.Producer;
@@ -311,12 +312,7 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 			this.block = stepBlock(synapseWeight, delaySteps, count);
 		} catch (RuntimeException | Error e) {
-			try {
-				destroy();
-			} catch (RuntimeException | Error releaseFailure) {
-				e.addSuppressed(releaseFailure);
-			}
-
+			Try.runAfterFailure(e, this::destroy);
 			throw e;
 		}
 	}
@@ -467,7 +463,8 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		args.put("poisson", poisson);
 		args.put("neurons", neurons);
 
-		Block layer = new PdslLoader().buildLayer(PDSL_RESOURCE, STEP_LAYER, shape(count), args);
+		PdslLoader loader = new PdslLoader();
+		Block layer = loader.buildLayer(loader.parseResource(PDSL_RESOURCE), STEP_LAYER, shape(count), args);
 		layer.getForward().setReceptor(spikes -> new OperationList("connectome-step-output"));
 		return layer;
 	}
@@ -740,13 +737,16 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	}
 
 	/**
-	 * Releases the runner, the neurons, the Poisson input and the network's own state. Only what
-	 * has been allocated is released, so the constructor calls this to release a network whose
-	 * construction failed part of the way.
+	 * Releases the runner, the step layer, the neurons, the Poisson input and the network's own
+	 * state. The step layer releases only what it built for itself: the neurons, the Poisson input
+	 * and the delay line it was given are released here, and the connectome's weights, which
+	 * belong to the caller, stay alive. Only what has been allocated is released, so the
+	 * constructor calls this to release a network whose construction failed part of the way.
 	 */
 	@Override
 	public void destroy() {
 		if (runner != null) runner.destroy();
+		if (block != null) block.destroy();
 		if (poisson != null) poisson.destroy();
 		if (neurons != null) neurons.destroy();
 		if (ring != null) ring.destroy();

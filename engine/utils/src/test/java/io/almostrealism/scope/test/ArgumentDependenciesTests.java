@@ -41,7 +41,8 @@ import java.util.stream.Collectors;
  * statements: each of the variables is {@link Expectation#WILL_EVALUATE evaluated} by the code,
  * and every variable it depends on, through any length of delegate chain, is
  * {@link Expectation#EVALUATE_AHEAD evaluated ahead} of it, in the order the chain is followed
- * and without an argument being repeated.
+ * and without an argument being repeated. Also verifies the order that
+ * {@link Argument#sort(List)} gives arguments by name.
  */
 public class ArgumentDependenciesTests extends TestSuiteBase {
 
@@ -192,6 +193,65 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Generated names are sorted in the order of their numbers, including where the number
+	 * gains a digit, so the order does not depend on how many names were generated before.
+	 */
+	@Test(timeout = 30000)
+	public void generatedNamesSortInCreationOrder() {
+		assertSortedNames(Arrays.asList("_v100", "_v10", "_v99", "_v101", "_v9"),
+				Arrays.asList("_v9", "_v10", "_v99", "_v100", "_v101"));
+	}
+
+	/**
+	 * Names with different text before their number are sorted by that text, and an empty name
+	 * is before every other.
+	 */
+	@Test(timeout = 30000)
+	public void otherNamesSortByText() {
+		assertSortedNames(Arrays.asList("b2", "output", "a10", "", "b", "a"),
+				Arrays.asList("", "a", "a10", "b", "b2", "output"));
+	}
+
+	/**
+	 * Among arguments with the sort hint of a null, the last one, an argument that is null or
+	 * has no name is sorted before every argument with a name, and the two are equal to each
+	 * other, so the order they are supplied in is kept.
+	 */
+	@Test(timeout = 30000)
+	public void nullAndUnnamedSortFirst() {
+		Argument<Double> named = new Argument<>(
+				new Variable<>("a", Double.class), Expectation.WILL_EVALUATE);
+		Argument<Double> unnamed = new Argument<>(
+				new Variable<>(null, Double.class), Expectation.WILL_EVALUATE);
+		named.getVariable().setSortHint(Integer.MAX_VALUE);
+		unnamed.getVariable().setSortHint(Integer.MAX_VALUE);
+
+		List<Argument<Double>> args = Arrays.asList(named, null, unnamed);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(null, unnamed, named), args);
+
+		args = Arrays.asList(unnamed, named, null);
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(Arrays.asList(unnamed, null, named), args);
+	}
+
+	/**
+	 * Asserts the order in which arguments with equal sort hints are sorted.
+	 *
+	 * @param names    the names of the arguments, in the order they are supplied
+	 * @param expected the names in the order they should be sorted
+	 */
+	private static void assertSortedNames(List<String> names, List<String> expected) {
+		List<Argument<?>> args = new ArrayList<>();
+		names.forEach(name -> args.add(new Argument<>(
+				new Variable<>(name, Double.class), Expectation.WILL_EVALUATE)));
+
+		Assert.assertTrue(Argument.sort(args));
+		Assert.assertEquals(expected,
+				args.stream().map(Argument::getName).collect(Collectors.toList()));
+	}
+
+	/**
 	 * Creates a variable that delegates to another.
 	 *
 	 * @param name     the name of the variable
@@ -202,5 +262,59 @@ public class ArgumentDependenciesTests extends TestSuiteBase {
 		Variable<Double, Variable<Double, ?>> variable = new Variable<>(name, Double.class);
 		variable.setDelegate(delegate);
 		return variable;
+	}
+
+	/**
+	 * Arguments named from one counter are sorted in the order they were numbered, reading the
+	 * numbers as numbers, so the order does not change when the counter crosses into another
+	 * digit count ({@code _v99} against {@code _v100}) and one computation keeps one argument order.
+	 */
+	@Test(timeout = 30000)
+	public void sortReadsNumbersInNames() {
+		for (int n : new int[] { 0, 7, 9, 95, 99, 998, 9999 }) {
+			List<Argument<?>> args = new ArrayList<>();
+			args.add(new Argument<>(new Variable<>("_v" + (n + 1), Double.class), Expectation.WILL_EVALUATE));
+			args.add(new Argument<>(new Variable<>("_v" + n, Double.class), Expectation.WILL_EVALUATE));
+			Argument.sort(args);
+
+			Assert.assertEquals(Arrays.asList("_v" + n, "_v" + (n + 1)),
+					args.stream().map(Argument::getName).collect(Collectors.toList()));
+		}
+
+		Assert.assertTrue(new Variable<>("a2b", Double.class).compareName(new Variable<>("a10b", Double.class)) < 0);
+		Assert.assertTrue(new Variable<>("a10", Double.class).compareName(new Variable<>("b1", Double.class)) < 0);
+		Assert.assertEquals(0, new Variable<>("x12", Double.class).compareName(new Variable<>("x12", Double.class)));
+	}
+
+	/**
+	 * Only ASCII digits are read as numbers in names. Digits of another script, such as the
+	 * Arabic-Indic three, compare as ordinary characters; reading them as numbers would make
+	 * {@code "z" < "\u0663"} and {@code "\u0663" < "15"} while {@code "15" < "z"}, a cycle that
+	 * breaks the contract of the sort.
+	 */
+	@Test(timeout = 30000)
+	public void compareNameReadsOnlyAsciiDigits() {
+		Variable<Double, ?> arabicThree = new Variable<>("\u0663", Double.class);
+		Variable<Double, ?> fifteen = new Variable<>("15", Double.class);
+		Variable<Double, ?> z = new Variable<>("z", Double.class);
+
+		Assert.assertTrue(fifteen.compareName(z) < 0);
+		Assert.assertTrue(z.compareName(arabicThree) < 0);
+		Assert.assertTrue(fifteen.compareName(arabicThree) < 0);
+		Assert.assertTrue(arabicThree.compareName(fifteen) > 0);
+
+		Assert.assertEquals(new Variable<>("x", Double.class).nameShapeHash(),
+				new Variable<>("x12", Double.class).nameShapeHash());
+		Assert.assertNotEquals(new Variable<>("x", Double.class).nameShapeHash(),
+				new Variable<>("x\u0663", Double.class).nameShapeHash());
+
+		List<Argument<?>> args = new ArrayList<>();
+		for (String name : new String[] { "z", "\u0663", "15", "\u0663\u0661", "2", "a\u0662" }) {
+			args.add(new Argument<>(new Variable<>(name, Double.class), Expectation.WILL_EVALUATE));
+		}
+
+		Argument.sort(args);
+		Assert.assertEquals(Arrays.asList("2", "15", "a\u0662", "z", "\u0663", "\u0663\u0661"),
+				args.stream().map(Argument::getName).collect(Collectors.toList()));
 	}
 }
