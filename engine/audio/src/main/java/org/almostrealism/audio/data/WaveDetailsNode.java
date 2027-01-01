@@ -100,7 +100,7 @@ import java.util.function.Predicate;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, ConsoleFeatures {
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, PathResource, Destroyable, ConsoleFeatures {
 	/** How many similar items a node lists under it unless a child limit is given. */
 	public static final int DEFAULT_CHILD_LIMIT = 20;
 
@@ -452,6 +452,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 *
 	 * @return the absolute or relative path to the audio file
 	 */
+	@Override
 	public String getResourcePath() { return resourcePath; }
 
 	/**

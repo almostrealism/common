@@ -5,6 +5,8 @@
 
 package org.almostrealism.spatial;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.util.List;
 
 /**
@@ -89,4 +91,22 @@ public interface SpatialTimeseries {
 	 * @return {@code true} if this timeseries is empty or has no meaningful data
 	 */
 	boolean isEmpty();
+
+	/**
+	 * Returns the sound this timeseries describes, which can be played.
+	 *
+	 * <p>By default this is the audio file named by the {@link #getKey() key};
+	 * a timeseries without a key describes no playable sound. A timeseries that
+	 * holds its sound overrides this to return it.</p>
+	 *
+	 * <p>The sound is derived from the timeseries, so it is not part of any
+	 * serialized form.</p>
+	 *
+	 * @return the sound, or {@code null} if this timeseries describes no playable sound
+	 */
+	@JsonIgnore
+	default SoundData getSoundData() {
+		String key = getKey();
+		return key == null ? null : new SoundData(key);
+	}
 }
