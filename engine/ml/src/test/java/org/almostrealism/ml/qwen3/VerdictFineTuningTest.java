@@ -28,7 +28,12 @@ import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.ml.InstructionCache;
+import org.almostrealism.ml.InstructionEvaluation;
+import org.almostrealism.ml.InstructionExample;
+import org.almostrealism.ml.InstructionTuning;
 import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.SequenceDecoderModel;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.ByteLevelEncoder;
 import org.almostrealism.model.CompiledModel;
@@ -65,9 +70,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
- * Instruction fine-tuning of an audio-to-text captioner through {@link InstructionTuning}, on a
+ * Instruction fine-tuning of an audio-to-text captioner through {@link Qwen3OmniInstructionTuning}, on a
  * small synthetic checkpoint: a {@link Qwen3OmniCaptioner} whose audio tower and mixture-of-experts
  * decoder have random weights and whose tokenizer holds each byte as a token, loaded through
  * {@link Qwen3OmniCaptioner#load(StateDictionary, JsonNode, Qwen3Tokenizer, String, double, int)}.
@@ -236,6 +242,47 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * The verdict accuracy counts the examples whose verdict the decoder ranks highest at the end of
+	 * the prompt. Of two examples with the same prompt, one is given as its verdict the token the
+	 * logits of the decoder rank highest there, and the other a different one, so half are counted.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void highestRankedVerdictIsCounted() {
+		int vocabSize = captioner().getConfig().vocabSize;
+		InstructionTuning tuning = tuning();
+		InstructionExample asked = example("loud", 440.0, 0.8, LOUD);
+		int last = captioner().prompt(QUESTION, captioner().rows(asked.getInputs())).length - 1;
+		InstructionCache prompted = tuning.cache(List.of(asked));
+		int highest;
+		try (CompiledModel upper = tuning.getUpperModel().compile(false)) {
+			double[] logits = upper.forward(prompted.iterator().next().getInput())
+					.toArray(last * vocabSize, vocabSize);
+			highest = IntStream.range(0, vocabSize).reduce((a, b) -> logits[b] > logits[a] ? b : a).orElseThrow();
+		} finally {
+			prompted.destroy();
+			tuning.destroy();
+		}
+
+		int other = (highest + 1) % vocabSize;
+		InstructionTuning answering = new Qwen3OmniInstructionTuning(captioner(), SEQ_LEN, ADAPTED,
+				adapters(), LEARNING_RATE) {
+			@Override
+			protected int[] answer(InstructionExample example) {
+				return new int[] { example.getName().equals("highest") ? highest : other };
+			}
+		};
+		InstructionCache examples = answering.cache(List.of(
+				example("highest", 440.0, 0.8, LOUD), example("other", 440.0, 0.8, LOUD)));
+		try {
+			Assert.assertEquals(List.of(highest, other), examples.getVerdictTokens());
+			Assert.assertEquals(0.5, answering.score(examples, examples).verdictAccuracy(), 0.0);
+		} finally {
+			examples.destroy();
+			answering.destroy();
+		}
+	}
+
+	/**
 	 * Trained adapters saved as a bundle record the checkpoint, the layers and the provenance, and
 	 * loaded into a fresh tuning give the trained matrices at the single precision a bundle stores, and
 	 * the figures the trained tuning gives with the stored matrices; merged into the
@@ -311,6 +358,10 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 				split, LAYERS, split, adapters());
 		full.setParameterUpdate(capture(fullGradients));
 		upper.setParameterUpdate(capture(upperGradients));
+		Assert.assertEquals("the adapters are the model's LoRA layers",
+				List.copyOf(upper.getAdapters().values()), upper.getLoraLayers());
+		Assert.assertEquals("and their matrices are all it trains",
+				upper.getAdapterWeights().size(), upper.getTrainableParameters().size());
 		upper.getAdapters().values().forEach(adapter -> fill(adapter.getLoraB(), 0.3));
 		full.loadAdapterWeights(new StateDictionary(upper.getAdapterWeights()));
 
@@ -364,8 +415,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	public void cachedLabelsMarkTheAnswer() {
 		InstructionTuning tuning = tuning();
 		InstructionExample example = example("loud", 440.0, 0.8, LOUD);
-		int[] rows = captioner().rows(example.getClips());
-		int[] tokens = captioner().exchange(QUESTION, LOUD, rows);
+		int[] rows = captioner().rows(example.getInputs());
+		int[] tokens = exchange(LOUD, rows);
 		int promptLength = captioner().prompt(QUESTION, rows).length;
 		InstructionCache cache = tuning.cache(List.of(example));
 		try {
@@ -434,7 +485,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	public void destroyReleasesAdapterUpdateState() {
 		Qwen3OmniCaptioner shared = captioner();
 		Set<NativeRef<?>> baseline = allocatedBlocks();
-		InstructionTuning tuning = new InstructionTuning(shared, SEQ_LEN, ADAPTED,
+		InstructionTuning tuning = new Qwen3OmniInstructionTuning(shared, SEQ_LEN, ADAPTED,
 				adapters().rank(5), LEARNING_RATE);
 		Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
 		int matrixCount = matrices.size();
@@ -580,7 +631,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the values of the encoding
 	 */
 	private double[] encodeOnce(Qwen3OmniCaptioner captioner, InstructionExample example) {
-		try (PackedCollection encoding = captioner.encode(example.getClips()).get(0)) {
+		try (PackedCollection encoding = captioner.encode(example.getInputs()).get(0)) {
 			return encoding.toArray();
 		}
 	}
@@ -707,7 +758,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @param cache  cached examples
 	 */
 	private void assertMergedOverlayMatches(InstructionTuning tuning, InstructionCache cache) {
-		Qwen3MoeSequenceModel adapted = tuning.getUpperModel();
+		SequenceDecoderModel adapted = tuning.getUpperModel();
 		StateDictionary merged = adapted.mergedProjections();
 		StateDictionary decoder = captioner().getDecoderWeights();
 		Qwen3MoeSequenceModel plain = new Qwen3MoeSequenceModel(captioner().getConfig(), decoder.overlay(merged),
@@ -740,7 +791,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the tuning
 	 */
 	private InstructionTuning tuning() {
-		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
+		return new Qwen3OmniInstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
 	}
 
 	/**
@@ -805,14 +856,26 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 */
 	private PackedCollection embedded(String name, double pitch, double amplitude, String answer) {
 		InstructionExample example = example(name, pitch, amplitude, answer);
-		List<PackedCollection> encodings = captioner().encode(example.getClips());
+		List<PackedCollection> encodings = captioner().encode(example.getInputs());
 		try {
-			int[] tokens = captioner().exchange(QUESTION, answer, captioner().rows(example.getClips()));
+			int[] tokens = exchange(answer, captioner().rows(example.getInputs()));
 			return captioner().embed(tokens, encodings, SEQ_LEN);
 		} finally {
 			encodings.forEach(PackedCollection::destroy);
 			example.destroy();
 		}
+	}
+
+	/**
+	 * Returns the sequence of a toy example: the prompt for the question, then the answer.
+	 *
+	 * @param answer the answer
+	 * @param rows   the number of rows of each clip's encoding
+	 * @return the sequence's token ids
+	 */
+	private int[] exchange(String answer, int... rows) {
+		return IntStream.concat(IntStream.of(captioner().prompt(QUESTION, rows)),
+				IntStream.of(captioner().answer(answer))).toArray();
 	}
 
 	/**

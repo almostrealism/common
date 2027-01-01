@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.uml.Nameable;
 import org.almostrealism.CodeFeatures;
@@ -30,6 +31,7 @@ import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemorySharingRegime;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -76,10 +78,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/**
 	 * The collections allocated for this layer, which it releases when it is destroyed: those of
-	 * its {@link #weights}, and any other state the layer alone writes and reads, such as the
-	 * record of an auxiliary input. It borrows every other weight from whoever supplied it, and
+	 * its {@link #weights}, the record of its {@link #input}, and any other state the layer alone
+	 * writes and reads, such as the record of an auxiliary input. It borrows every other weight from whoever supplied it, and
 	 * that weight outlives the layer.
 	 */
+	// TODO(review): filled from a constructor argument; confirm the exception Owned now makes for this
+	@Owned
 	private List<PackedCollection> owned;
 
 	/** The entry cell that optionally records input and forwards it. */
@@ -103,7 +107,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/** Whether the entry cell records forward-pass inputs for use during backpropagation. */
 	private boolean inputTrackingEnabled;
 
-	/** The recorded forward-pass input (when input tracking is enabled). */
+	/** The recorded forward-pass input (when input tracking is enabled), one of the {@link #owned} collections. */
 	private PackedCollection input;
 
 	/**
@@ -111,8 +115,10 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * by {@link #init}: by the first push of this layer's cells, or by {@link #getOutput()}.
 	 * Unless it is {@link #retainOutput() retained} it is
 	 * {@link PackedCollection#setTransient(boolean) transient}, so that a
-	 * {@link MemorySharingRegime} may share its memory with other transient memory.
+	 * {@link MemorySharingRegime} may share its memory with other transient memory. An output that
+	 * does share memory belongs to that regime, so {@link #destroy()} lets go of it.
 	 */
+	@Owned
 	private PackedCollection output;
 
 	/**
@@ -218,8 +224,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * @param weights     the learnable parameter collections for this layer
 	 * @param owned       the collections that were allocated for this layer, among its weights or
 	 *                    other state it alone uses, which it releases when it is destroyed; the
-	 *                    other weights belong to whoever supplied them, such as a
-	 *                    {@code StateDictionary}, and outlive the layer
+	 *                    other weights belong to whoever supplied them, and outlive the layer
 	 * @param setup       the setup operation to run before the first forward pass
 	 */
 	public DefaultCellularLayer(String name,
@@ -230,7 +235,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 								List<PackedCollection> owned,
 								Supplier<Runnable> setup) {
 		setName(name);
-		this.owned = owned;
+		this.owned = new ArrayList<>(owned);
 		this.outputShape = outputShape;
 		this.setup = setup;
 		this.forward = forward;
@@ -281,7 +286,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		}
 
 		this.inputTrackingEnabled = inputTracking;
-		this.input = inputTracking ? new PackedCollection(inputShape) : null;
+		this.input = inputTracking ? inputRecord() : null;
 		this.outputTracking = outputTracking;
 
 		this.entry = new EntryCell();
@@ -289,6 +294,17 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 		this.exit = new ExitCell();
 		this.forward.setReceptor(exit);
+	}
+
+	/**
+	 * Creates a buffer for the record of the forward-pass input, among the {@link #owned} collections.
+	 *
+	 * @return the buffer
+	 */
+	private PackedCollection inputRecord() {
+		PackedCollection buffer = new PackedCollection(inputShape);
+		owned.add(buffer);
+		return buffer;
 	}
 
 	/**
@@ -378,8 +394,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		this.inputTrackingEnabled = inputTracking;
 
 		if (inputTracking && this.input == null) {
-			this.input = new PackedCollection(this.inputShape);
+			this.input = inputRecord();
 		} else if (!inputTracking && this.input != null) {
+			this.owned.removeIf(collection -> collection == input);
 			this.input.destroy();
 			this.input = null;
 		}
@@ -619,19 +636,16 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	public void destroy() {
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
-		Destroyable.destroy(input);
-		if (!isOutputShared()) Destroyable.destroy(output);
 		Destroyable.destroy(setup);
-
-		owned.forEach(PackedCollection::destroy);
-		owned = Collections.emptyList();
-		weights = null;
+		if (isOutputShared()) output = null;
 
 		forward = null;
 		backward = null;
+		weights = null;
 		input = null;
-		output = null;
 		entry = null;
+
+		CellularLayer.super.destroy();
 	}
 
 	/**

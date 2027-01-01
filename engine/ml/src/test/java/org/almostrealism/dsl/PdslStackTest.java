@@ -236,28 +236,31 @@ public class PdslStackTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@code stack group as name, index} binds {@code index} to the position of each member, so the
-	 * body can select the member's slice of a collection the caller passes in. Each block here adds
-	 * row {@code index} of {@code biases} after scaling, and only the rows taken in member order give
-	 * {@code 6x + 150}: the same row for every member would give {@code 6x + 100}.
+	 * A tensor the caller adds to each member with {@link StateDictionary#extend} is read by name
+	 * like the member's weights, so each repetition gets its own part of a collection the caller
+	 * keeps. Each block here adds its row of {@code biases} after scaling, and only the rows taken
+	 * in member order give {@code 6x + 150}: the same row for every member would give
+	 * {@code 6x + 100}.
 	 */
 	@Test(timeout = 120000)
-	public void stackBindsMemberIndex() {
-		String source = "model shifted(weights: checkpoint, biases: weight) {\n"
-				+ "    stack weights.blocks as block, i {\n"
-				+ "        dense(block.weight, range(biases, [4], i * 4))\n"
+	public void stackReadsStateAddedToEachMember() {
+		String source = "model shifted(weights: checkpoint) {\n"
+				+ "    stack weights.blocks as block {\n"
+				+ "        dense(block.weight, block.shift)\n"
 				+ "    }\n"
 				+ "}\n";
 
 		try (PackedCollection biases = new PackedCollection(shape(3, DIM));
 			 PackedCollection input = new PackedCollection(shape(1, DIM))) {
 			biases.fill(10, 10, 10, 10, 20, 20, 20, 20, 30, 30, 30, 30);
-			Map<String, Object> extraArgs = new HashMap<>();
-			extraArgs.put("biases", biases);
+			Map<String, PackedCollection> shifts = new HashMap<>();
+			for (int i = 0; i < 3; i++) {
+				shifts.put("blocks." + i + ".shift", biases.range(shape(DIM), i * DIM));
+			}
 
 			PdslLoader loader = new PdslLoader();
-			Model model = loader.buildModel(loader.parse(source), "shifted",
-					new TraversalPolicy(1, DIM), scaledIdentities(1.0, 2.0, 3.0), extraArgs);
+			Model model = loader.buildModel(loader.parse(source), "shifted", new TraversalPolicy(1, DIM),
+					scaledIdentities(1.0, 2.0, 3.0).extend(new StateDictionary(shifts)), new HashMap<>());
 			CompiledModel compiled = model.compile(false);
 			input.fill(1.0, 2.0, 3.0, 4.0);
 
@@ -269,6 +272,23 @@ public class PdslStackTest extends TestSuiteBase {
 			compiled.destroy();
 			model.destroy();
 			Assert.assertFalse("the caller's biases were released", biases.isDestroyed());
+		}
+	}
+
+	/** A stack names its member and nothing else: there is no index for the body to compute with. */
+	@Test(timeout = 60000)
+	public void stackHasNoIndex() {
+		String source = "model shifted(weights: checkpoint, biases: weight) {\n"
+				+ "    stack weights.blocks as block, i {\n"
+				+ "        dense(block.weight, range(biases, [4], i * 4))\n"
+				+ "    }\n"
+				+ "}\n";
+
+		try {
+			new PdslLoader().parse(source);
+			Assert.fail("A stack that names an index should be rejected");
+		} catch (PdslParseException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("LBRACE"));
 		}
 	}
 

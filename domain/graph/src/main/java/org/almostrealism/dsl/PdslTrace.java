@@ -32,6 +32,7 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * An ordered, passive record of one PDSL processing run: how a {@code .pdsl} document became a
@@ -379,7 +380,7 @@ public class PdslTrace {
 			item.put("id", "def/" + def.getKind() + "/" + def.getName());
 			item.put("kind", def.getKind());
 			item.put("label", def.getName());
-			if (def.getNode() != null) item.put("span", spanOf(def.getNode()));
+			item.put("span", spanOf(def.getNode()));
 			interpItems.add(item);
 		}
 		for (BindingRecord binding : bindings) {
@@ -417,7 +418,6 @@ public class PdslTrace {
 	 */
 	private PdslNode.Parameter parameterNamed(String name) {
 		for (DefinitionRecord def : definitions) {
-			if (def.getNode() == null) continue;
 			for (PdslNode.Parameter param : def.getNode().getParameterNodes()) {
 				if (param.getName().equals(name)) return param;
 			}
@@ -788,31 +788,23 @@ public class PdslTrace {
 		public int getEndColumn() { return endColumn; }
 	}
 
-	/** One sorted definition: its kind, name and defining node. */
+	/** One sorted definition: its defining node, which gives its kind and name. */
 	public static final class DefinitionRecord {
-		/** The definition kind: {@code layer}, {@code model}, {@code config}, {@code data} or {@code state}. */
-		private final String kind;
-		/** The definition name. */
-		private final String name;
 		/** The defining parse node. */
 		private final PdslNode.Definition node;
 
 		/**
-		 * @param kind the definition kind
-		 * @param name the definition name
 		 * @param node the defining parse node
 		 */
-		public DefinitionRecord(String kind, String name, PdslNode.Definition node) {
-			this.kind = kind;
-			this.name = name;
-			this.node = node;
+		public DefinitionRecord(PdslNode.Definition node) {
+			this.node = Objects.requireNonNull(node);
 		}
 
-		/** Returns the definition kind. */
-		public String getKind() { return kind; }
+		/** Returns the keyword that introduces the definition, as it is written in source. */
+		public String getKind() { return node.getKeyword().getKeyword(); }
 
 		/** Returns the definition name. */
-		public String getName() { return name; }
+		public String getName() { return node.getName(); }
 
 		/** Returns the defining parse node. */
 		public PdslNode.Definition getNode() { return node; }

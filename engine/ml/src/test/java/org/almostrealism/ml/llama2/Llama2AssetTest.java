@@ -298,8 +298,6 @@ public class Llama2AssetTest extends TestSuiteBase implements AttentionFeatures 
 			this.rmsFinal = draw(0.6, 1.4, DIM);
 			this.freqCis = RotationFeatures.computeRopeFreqs(THETA, HEAD_SIZE, SEQ_LEN).evaluate();
 			this.wcls = draw(-0.4, 0.4, VOCAB, DIM);
-			keyCaches.clear();
-			valueCaches.clear();
 		}
 
 		/**

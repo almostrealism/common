@@ -55,6 +55,10 @@ import java.lang.ref.Reference;
  * {@link Location#DELEGATE}) are no longer honored — a provider configured with any of them
  * allocates device memory and logs a warning. See {@link Location}.</p>
  *
+ * <p>A new allocation reads as zeros, as it does from every other provider. OpenCL leaves the
+ * contents of a buffer it creates undefined, so the provider {@linkplain #buffer(long) zeroes}
+ * each one before any code can read it.</p>
+ *
  * <h2>Memory Tracking</h2>
  *
  * <pre>{@code
@@ -240,14 +244,28 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	}
 
 	/**
-	 * Creates a device-resident OpenCL buffer.
+	 * Creates a device-resident OpenCL buffer whose contents are zero. The device fills the buffer,
+	 * so no host memory of its size is involved, and the fill has completed when this method
+	 * returns: kernels run on other queues, which would not otherwise be ordered after it.
 	 *
-	 * @param bytes the size of the buffer in bytes
+	 * @param bytes the size of the buffer in bytes, a multiple of the {@link #getNumberSize() number size}
 	 * @return the created OpenCL buffer object
+	 * @throws CLException if the buffer cannot be created or filled, in which case none is retained
 	 */
 	protected cl_mem buffer(long bytes) {
-		return CL.clCreateBuffer(getContext().getClContext(),
+		cl_mem buffer = CL.clCreateBuffer(getContext().getClContext(),
 				CL.CL_MEM_READ_WRITE, bytes, null, null);
+
+		try {
+			cl_event event = new cl_event();
+			CL.clEnqueueFillBuffer(queue, buffer, Pointer.to(new byte[getNumberSize()]),
+					getNumberSize(), 0, bytes, 0, null, event);
+			processEvent(event);
+			return buffer;
+		} catch (RuntimeException e) {
+			CL.clReleaseMemObject(buffer);
+			throw e;
+		}
 	}
 
 	/** {@inheritDoc} */

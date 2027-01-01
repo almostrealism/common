@@ -57,8 +57,11 @@ import java.lang.annotation.Target;
  *       it. Leaving such a field unannotated is what keeps it alive when the borrower is
  *       destroyed; nothing unannotated is ever released by {@code destroy()}.</li>
  *   <li><strong>Ownership is declared, never handed over.</strong> There is no method through
- *       which another object can give this one something to own. A field that accepts values
- *       from outside (a setter, a constructor argument) must not be annotated.</li>
+ *       which another object can give this one something to own, so a field that a setter or a
+ *       constructor argument fills with a caller's value must not be annotated. The one
+ *       constructor argument that may be annotated is a part created solely to construct this
+ *       object, by the factory that constructs it: the factory keeps no reference to it, and the
+ *       documentation of that argument says that this object releases it.</li>
  * </ul>
  *
  * <h2>Supported fields</h2>

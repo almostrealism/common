@@ -230,8 +230,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
 		position = new PackedCollection(1);
-		keyCaches = keyValueCache(config.keyValueCacheShape());
-		valueCaches = keyValueCache(config.keyValueCacheShape());
+		keyCaches = new PackedCollection(config.keyValueCacheShape());
+		valueCaches = new PackedCollection(config.keyValueCacheShape());
 
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());

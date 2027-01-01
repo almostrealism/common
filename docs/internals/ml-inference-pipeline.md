@@ -58,7 +58,7 @@ softmax, weighted values and the output projection. (The language these assets a
 in, including what each built-in they call computes, is described in the
 [PDSL Language Reference](pdsl-language.md).) The Java side,
 `AttentionFeatures.attention(...)`, is a thin loader: `attentionArguments` binds the
-arguments (allocating and clearing the caches unless the caller supplies its own),
+arguments (allocating the caches unless the caller supplies its own),
 `attentionLayer` parses the asset and builds the requested layer through
 `PdslLoader.buildLayer`. The caches are state that every attention layer of the asset takes
 as its last two parameters, so a model gives each of its layers a pair of its own:
@@ -79,8 +79,6 @@ per query head.
 // AttentionFeatures.attentionArguments — the self-allocating overload
 PackedCollection keyCache = new PackedCollection(shape(seqLen, dim));
 PackedCollection valueCache = new PackedCollection(shape(seqLen, dim));
-keyCache.clear();
-valueCache.clear();
 return attentionArguments(heads, kvHeads, rmsAttWeight, wk, wv, wq, wo,
         seqLen, position, epsilon, keyCache, valueCache);
 ```
@@ -106,21 +104,17 @@ For a Qwen3-4B model (32 query heads, 8 KV heads, headSize=112, seqLen=131072):
 
 ### Unwritten Positions
 
-A cache starts cleared to zeros, so the rows of positions that have not been
+A cache starts at zero, as every new `PackedCollection` does, so the rows of positions that have not been
 generated yet contribute zero to the dot product with the query. That alone is not
 enough — a zero score is not a negligible one after softmax — so the causal mask adds
 `-10000` to every column after the current position, and softmax assigns those
 positions ~0 probability. Both mechanisms are visible as stages of the asset
 (`causal_mask(position)` followed by `softmax()`).
 
-The caches are cleared explicitly rather than relying on allocation: zero-initialization of a
-freshly allocated `PackedCollection` is a property of the active `MemoryProvider`, not of
-`PackedCollection` itself (`JVMMemoryProvider` backs each allocation with a `new double[len]`,
-which the JVM zero-fills, but the mechanism is provider-specific). The self-allocating
-`attentionArguments` overload calls `clear()` on both caches it allocates, and a caller that
-supplies its own caches is responsible for clearing them — `CausalLanguageModel.decodeModel`
-clears the caches it allocates, and `KeyValueCacheAutoregressiveModel.reset()` clears them
-again at every sequence boundary.
+Nothing clears a cache it has just allocated: every `MemoryProvider` zeroes a new allocation (see
+[Memory initialization guarantees](packed-collection-examples.md#memory-initialization-guarantees)).
+A cache is cleared only to use it for another sequence, which is what
+`KeyValueCacheAutoregressiveModel.reset()` does at every sequence boundary.
 
 ### GQA Expansion Strategy: Expand at Write Time
 

@@ -509,7 +509,6 @@ public interface TestFeatures extends CodeFeatures, TensorTestFeatures, ProgramT
 		PackedCollection original = new PackedCollection(flat);
 		original.setFrom(0, values);
 		PackedCollection position = new PackedCollection(1);
-		position.clear();
 
 		List<Runnable> compiled = new ArrayList<>();
 

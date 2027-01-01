@@ -14,7 +14,7 @@
  *  limitations under the License.
  */
 
-package org.almostrealism.ml.qwen3;
+package org.almostrealism.ml;
 
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
@@ -22,23 +22,24 @@ import org.almostrealism.collect.PackedCollection;
 import java.util.List;
 
 /**
- * One instruction example for an audio-to-text model: one or more clips, a question about them and
- * the answer the model should give. The clips are mono samples at the rate of the
- * {@link Qwen3OmniCaptioner captioner} that hears them; the example owns them and releases them
- * when {@link #destroy() destroyed}.
+ * One instruction example for a language model: a question, the answer the model should give, and
+ * whatever the question is about besides its text, such as the clips of audio a model hears before
+ * it. A question of text alone has no such inputs. What an input holds is a matter for the
+ * {@link InstructionTuning tuning} the example is given to; the example owns its inputs and releases
+ * them when {@link #destroy() destroyed}.
  *
  * <p>The answer's first token is the example's <em>verdict</em>: an instruction set whose answers
  * open with a short judgement ({@code yes}, {@code no}, the name of a choice) and go on to explain
- * it is scored on whether the model, having heard the clips and the question, would open its answer
- * with the right one.</p>
+ * it is scored on whether the model, given the question, would open its answer with the right
+ * one.</p>
  */
 public class InstructionExample implements Destroyable {
 
 	/** A name for the example in messages, such as its identifier in the dataset. */
 	private final String name;
 
-	/** The clips the question is about, in the order they are heard. */
-	private final List<PackedCollection> clips;
+	/** What the question is about besides its text, in the order the model is given it. */
+	private final List<PackedCollection> inputs;
 
 	/** The question's text. */
 	private final String question;
@@ -50,20 +51,19 @@ public class InstructionExample implements Destroyable {
 	 * Creates an example.
 	 *
 	 * @param name     a name for the example in messages
-	 * @param clips    the clips, at least one, in the order they are heard; owned by the example
+	 * @param inputs   what the question is about besides its text, in the order the model is given it,
+	 *                 possibly nothing; owned by the example
 	 * @param question the question's text
 	 * @param answer   the answer's text, not empty
-	 * @throws IllegalArgumentException if there is no clip or the answer is empty
+	 * @throws IllegalArgumentException if the answer is empty
 	 */
-	public InstructionExample(String name, List<PackedCollection> clips, String question, String answer) {
-		if (clips.isEmpty()) {
-			throw new IllegalArgumentException("Example " + name + " has no clip");
-		} else if (answer == null || answer.isEmpty()) {
+	public InstructionExample(String name, List<PackedCollection> inputs, String question, String answer) {
+		if (answer == null || answer.isEmpty()) {
 			throw new IllegalArgumentException("Example " + name + " has no answer");
 		}
 
 		this.name = name;
-		this.clips = List.copyOf(clips);
+		this.inputs = List.copyOf(inputs);
 		this.question = question;
 		this.answer = answer;
 	}
@@ -76,11 +76,11 @@ public class InstructionExample implements Destroyable {
 	public String getName() { return name; }
 
 	/**
-	 * Returns the clips, in the order they are heard.
+	 * Returns what the question is about besides its text, in the order the model is given it.
 	 *
-	 * @return an unmodifiable list of the clips
+	 * @return an unmodifiable list of the inputs, possibly empty
 	 */
-	public List<PackedCollection> getClips() { return clips; }
+	public List<PackedCollection> getInputs() { return inputs; }
 
 	/**
 	 * Returns the question's text.
@@ -96,9 +96,9 @@ public class InstructionExample implements Destroyable {
 	 */
 	public String getAnswer() { return answer; }
 
-	/** Releases the clips. */
+	/** Releases the inputs. */
 	@Override
 	public void destroy() {
-		Destroyable.destroy(clips);
+		Destroyable.destroy(inputs);
 	}
 }

@@ -9,20 +9,18 @@
  *
  * Arguments:
  *   settings  dim, layers, heads, kv_heads, seq_len and rope_theta of the checkpoint
- *   weights   the checkpoint
+ *   weights   the checkpoint, and beside each layer's attention weights its key_cache and
+ *             value_cache, zero-filled, [seq_len, dim] each, which the caller allocates, owns
+ *             and releases
  *   position  the index of the current token in the sequence
- *   key_caches, value_caches
- *             the zero-filled attention caches of every layer, [layers, seq_len, dim],
- *             which the caller allocates, owns and releases
  */
 
 import "/pdsl/transformer.pdsl"
 
-model qwen3(settings: model_settings, weights: checkpoint, position: scalar,
-            key_caches: weight, value_caches: weight) {
+model qwen3(settings: model_settings, weights: checkpoint, position: scalar) {
     let rope = rope_freqs(settings.rope_theta, settings.dim / settings.heads, settings.seq_len)
 
-    stack weights.model.layers as block, i {
+    stack weights.model.layers as block {
         transformer_qk_norm(settings.heads, settings.kv_heads, settings.dim / settings.heads,
                             block.input_layernorm.weight,
                             block.self_attn.q_proj.weight,
@@ -38,8 +36,7 @@ model qwen3(settings: model_settings, weights: checkpoint, position: scalar,
                             block.mlp.down_proj.weight,
                             block.mlp.up_proj.weight,
                             1e-6,
-                            range(key_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim),
-                            range(value_caches, [settings.seq_len, settings.dim], i * settings.seq_len * settings.dim))
+                            block.self_attn.key_cache, block.self_attn.value_cache)
     }
 
     rmsnorm(weights.model.norm.weight, 1e-6)

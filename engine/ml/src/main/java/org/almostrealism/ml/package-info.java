@@ -36,6 +36,10 @@
  *       generates noisy training samples for diffusion model training</li>
  *   <li>{@link org.almostrealism.ml.ModelBundle} - Container combining a
  *       {@link org.almostrealism.ml.StateDictionary} with model metadata</li>
+ *   <li>{@link org.almostrealism.ml.SequenceDecoderModel} - A run of a decoder's layers over a
+ *       whole sequence, with low-rank adapters on the upper ones, for training</li>
+ *   <li>{@link org.almostrealism.ml.InstructionTuning} - Fine-tunes such adapters on question and
+ *       answer examples; extended for each model that is tuned</li>
  * </ul>
  *
  * <h2>Subpackages</h2>

@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.function.Supplier;
 
 /**
@@ -111,10 +112,9 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	}
 
 	/**
-	 * The greedy selection a generator keeps compiled agrees with the host argmax: the
+	 * The greedy selection of a generator agrees with the host argmax: the
 	 * unique maximum, the first of tied maxima, and only the first {@code vocabSize} logits
-	 * considered. The operation compiled by the first call is reused by the later ones, and a
-	 * positive temperature without a source of randomness is still greedy. Destroying a generator
+	 * considered. A positive temperature without a source of randomness is still greedy. Destroying a generator
 	 * a second time is harmless.
 	 */
 	@Test(timeout = 60000)
@@ -165,6 +165,44 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 		Assert.assertTrue("first greedy selection compiled no kernel", cold.getKernels() > 0);
 		Assert.assertEquals(0, warm.getKernels());
 		Assert.assertEquals(List.of(2, 2), tokens);
+	}
+
+	/**
+	 * A generator holds no compiled selection, and needs none: once a token has been selected
+	 * greedily and another drawn, selecting either way again compiles nothing, whatever the logits
+	 * and the temperature, and neither does a second generator that has selected nothing yet.
+	 */
+	@Test(timeout = 60000)
+	public void generatorSelectionReusesKernels() {
+		try (PackedCollection position = new PackedCollection(1);
+			 PackedCollection temperature = new PackedCollection(1);
+			 AutoregressiveModel<Integer> first =
+					 new AutoregressiveModel<>(position, null, null, null, temperature);
+			 AutoregressiveModel<Integer> second =
+					 new AutoregressiveModel<>(position, null, null, null, temperature)) {
+			Random random = new Random(7);
+			first.sampleToken(distinct(), SIZE, null);
+			first.setTemperature(1.0);
+			first.sampleToken(distinct(), SIZE, random);
+
+			for (AutoregressiveModel<Integer> model : List.of(first, second)) {
+				CompilationMeasurement greedy = measureWarmCompilation("generatorGreedy/warm", () -> {
+					PackedCollection logits = tied();
+					Assert.assertEquals(1, model.sampleToken(logits, SIZE, null));
+					return logits;
+				});
+				CompilationMeasurement drawn = measureWarmCompilation("generatorDrawn/warm", () -> {
+					PackedCollection logits = tied();
+					model.setTemperature(0.01);
+					int token = model.sampleToken(logits, SIZE, random);
+					Assert.assertTrue("token " + token, token == 1 || token == 3);
+					return logits;
+				});
+
+				Assert.assertEquals(0, greedy.getKernels());
+				Assert.assertEquals(0, drawn.getKernels());
+			}
+		}
 	}
 
 	/**

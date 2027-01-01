@@ -136,7 +136,6 @@ public class SlidingWindowAutoregressiveModel extends AutoregressiveModel<Intege
 		}
 
 		this.inference = compiled;
-		input.clear();
 	}
 
 	/**

@@ -47,6 +47,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Interprets a parsed PDSL program to construct {@link Block} and {@link Model}
@@ -311,19 +313,15 @@ public class PdslInterpreter {
 
 	/**
 	 * Builds the interpreted-stage definition records for the trace: one per layer, model, config,
-	 * data and state definition the interpreter sorted from the program, each naming the definition
-	 * and its defining parse node.
+	 * data and state definition the interpreter sorted from the program.
 	 *
 	 * @return the definition records, in a stable order by kind
 	 */
 	private List<PdslTrace.DefinitionRecord> definitionRecords() {
-		List<PdslTrace.DefinitionRecord> records = new ArrayList<>();
-		layerDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("layer", name, def)));
-		modelDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("model", name, def)));
-		configDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("config", name, def)));
-		dataDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("data", name, def)));
-		stateDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("state", name, def)));
-		return records;
+		return Stream.of(layerDefs, modelDefs, configDefs, dataDefs, stateDefs)
+				.flatMap(defs -> defs.values().stream())
+				.map(PdslTrace.DefinitionRecord::new)
+				.collect(Collectors.toList());
 	}
 
 	/**
@@ -368,7 +366,7 @@ public class PdslInterpreter {
 				throw new PdslParseException(
 						"Missing argument '" + param.getName() + "' for layer '" + def.getName() + "'");
 			}
-			if ("producer".equals(param.getTypeName())) {
+			if (param.getType() == PdslToken.Type.PRODUCER) {
 				value = bindProducerParameter(param, value, env);
 			}
 			env.set(param.getName(), value);
@@ -482,7 +480,7 @@ public class PdslInterpreter {
 			Map<String, Object> args = new HashMap<>(extraArgs);
 			boolean bound = false;
 			for (PdslNode.Parameter param : requireModel(name).getParameters()) {
-				if ("checkpoint".equals(param.getTypeName())) {
+				if (param.isCheckpoint()) {
 					args.put(param.getName(), stateDict);
 					bound = true;
 				}
@@ -778,8 +776,7 @@ public class PdslInterpreter {
 	/**
 	 * Evaluates the weight group of a {@code stack} statement and returns one scope per member,
 	 * in the group's {@link WeightGroup#members() order}, each binding the statement's name
-	 * to that member's weights and, when the statement names one, its index to the member's
-	 * zero-based position in that order. The body is interpreted once in each scope.
+	 * to that member's weights. The body is interpreted once in each scope.
 	 *
 	 * @param stack The stack statement
 	 * @param env   The scope the statement appears in
@@ -802,12 +799,9 @@ public class PdslInterpreter {
 		}
 
 		List<PdslEnvironment> scopes = new ArrayList<>();
-		for (int i = 0; i < members.size(); i++) {
+		for (String member : members) {
 			PdslEnvironment memberEnv = new PdslEnvironment(env);
-			memberEnv.set(stack.getName(), weights.group(members.get(i)));
-			if (stack.getIndex() != null) {
-				memberEnv.set(stack.getIndex(), i);
-			}
+			memberEnv.set(stack.getName(), weights.group(member));
 			scopes.add(memberEnv);
 		}
 		return scopes;
@@ -1051,11 +1045,11 @@ public class PdslInterpreter {
 				// Vectorized for-each: the subscript covers every channel at once, so the
 				// whole per-channel bank is handed to the primitive (wrapped, so only
 				// bank-aware primitives can accept it).
-				return new PdslChannelBank(obj, toInt(env.get("channels")));
+				return new PdslChannelBank(obj, toInt(env.get(PdslEnvironment.CHANNELS)));
 			}
 			if (obj instanceof PackedCollection) {
 				PackedCollection coll = (PackedCollection) obj;
-				int channels = toInt(env.get("channels"));
+				int channels = toInt(env.get(PdslEnvironment.CHANNELS));
 				int totalSize = coll.getShape().getTotalSize();
 				if (totalSize < channels) {
 					// Scalar/sub-channel broadcast, as for a producer below.
@@ -1067,7 +1061,7 @@ public class PdslInterpreter {
 			}
 			if (obj instanceof CollectionProducer) {
 				CollectionProducer producer = (CollectionProducer) obj;
-				int channels = toInt(env.get("channels"));
+				int channels = toInt(env.get(PdslEnvironment.CHANNELS));
 				int totalSize = producer.getShape().getTotalSize();
 				if (totalSize < channels) {
 					// Scalar/sub-channel broadcast: a size-1 producer is shared
@@ -1199,10 +1193,10 @@ public class PdslInterpreter {
 		double l = toDouble(left);
 		double r = toDouble(right);
 		switch (op.getOperator()) {
-			case "+": return l + r;
-			case "-": return l - r;
-			case "*": return l * r;
-			case "/": return l / r;
+			case PLUS: return l + r;
+			case MINUS: return l - r;
+			case STAR: return l * r;
+			case SLASH: return l / r;
 			default:
 				throw new PdslParseException("Unknown operator: " + op.getOperator());
 		}
@@ -1217,7 +1211,7 @@ public class PdslInterpreter {
 	 */
 	private Object evaluateUnaryOp(PdslNode.UnaryOp op, PdslEnvironment env) {
 		Object operand = evaluateExpression(op.getOperand(), env);
-		if ("-".equals(op.getOperator())) {
+		if (op.getOperator() == PdslToken.Type.MINUS) {
 			return -toDouble(operand);
 		}
 		throw new PdslParseException("Unknown unary operator: " + op.getOperator());
@@ -1309,7 +1303,7 @@ public class PdslInterpreter {
 					"`for each channel` requires a PdslMultiChannelDispatcher to be registered "
 							+ "via PdslInterpreter.setMultiChannelDispatcher(...)");
 		}
-		int channels = toInt(env.get("channels"));
+		int channels = toInt(env.get(PdslEnvironment.CHANNELS));
 		TraversalPolicy currentShape = block.getOutputShape();
 		int signalSize = currentShape.getDimensions() >= 2
 				? currentShape.length(currentShape.getDimensions() - 1)
@@ -1329,7 +1323,7 @@ public class PdslInterpreter {
 			int tracedRecords = trace == null ? 0 : trace.recordCount();
 			try {
 				PdslEnvironment bankEnv = new PdslEnvironment(env);
-				bankEnv.set("channel", ALL_CHANNELS);
+				bankEnv.set(PdslEnvironment.CHANNEL, ALL_CHANNELS);
 				Try.initialize(bodyBlock(stmt.getBody(), new TraversalPolicy(channels, signalSize), bankEnv),
 						bankBlock -> block.add(bankBlock));
 				Console.root().features(PdslInterpreter.class)
@@ -1351,7 +1345,7 @@ public class PdslInterpreter {
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
 		Try.<Block>initialize(channels, i -> {
 			PdslEnvironment channelEnv = new PdslEnvironment(env);
-			channelEnv.set("channel", i);
+			channelEnv.set(PdslEnvironment.CHANNEL, i);
 			return bodyBlock(stmt.getBody(), singleChannelShape, channelEnv);
 		}, channelBlocks -> Try.initialize(
 				multiChannelDispatcher.perChannel(channelBlocks, channels, signalSize), block::add));
@@ -1463,7 +1457,7 @@ public class PdslInterpreter {
 	 * Converts a generic object to a {@link Block}, applying factory functions if needed.
 	 * The block is placed inside the block being built, which releases it when destroyed, so a
 	 * block the caller supplied as an argument of the build is returned inside a
-	 * {@link SequentialBlock} that {@link SequentialBlock#borrow(Block) borrows} it. What a factory
+	 * {@link SequentialBlock} that {@link SequentialBlock#add(Block, boolean) borrows} it. What a factory
 	 * returns belongs to the build, also when the factory is an argument ({@link PdslLoader#owned}).
 	 * Until the returned block is placed nothing else holds it, so whoever places it destroys it
 	 * if placing it fails.
@@ -1476,7 +1470,7 @@ public class PdslInterpreter {
 	private Block objectToBlock(Object result, TraversalPolicy inputShape, PdslEnvironment env) {
 		if (env.programScope().isArgumentBlock(result)) {
 			SequentialBlock borrowing = new SequentialBlock(inputShape);
-			borrowing.borrow((Block) result);
+			borrowing.add((Block) result, false);
 			return borrowing;
 		}
 

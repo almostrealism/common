@@ -155,7 +155,6 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks implements All
 			 PackedCollection onsets = new PackedCollection(shape(replicas * connectome.getNeuronCount()))) {
 			int n = connectome.getNeuronCount();
 			ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, 4.0, replicas, 150.0, 5, 0, 1, 2);
-			onsets.clear();
 			network.stimulateReplicas(connectome.mask(perReplica).multiply(c(150.0))
 					.traverse(0).repeat(replicas).reshape(shape(replicas * n)), cp(onsets));
 			SimulationRunner runner = network.getRunner();

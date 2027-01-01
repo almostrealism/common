@@ -25,6 +25,13 @@ import java.util.Objects;
  * scope of every chain is the {@link PdslProgramScope} of the build the scope belongs to.
  */
 class PdslEnvironment {
+	/** The name a program or its arguments give the number of channels of a multi-channel signal. */
+	static final String CHANNELS = "channels";
+	/** The name the body of a {@code for each channel} reads the channel it is applied to through. */
+	static final String CHANNEL = PdslToken.ContextualWord.CHANNEL.getWord();
+	/** The name a program or its arguments give the number of samples per channel of a signal. */
+	static final String SIGNAL_SIZE = "signal_size";
+
 	/** Variable bindings in the current scope. */
 	private final Map<String, Object> bindings = new HashMap<>();
 	/** Enclosing scope, or {@code null} for a {@link PdslProgramScope}, which has none. */

@@ -238,53 +238,35 @@ public class PdslParser {
 	 * @return The parsed parameter node
 	 */
 	private PdslNode.Parameter parseParameterAfterColon(PdslToken nameTok) {
-		String typeName;
+		PdslToken typeTok = peek();
 		PdslNode.Expression shape = null;
 
-		PdslToken typeTok = peek();
 		switch (typeTok.getType()) {
-			case WEIGHT:
-				consume(PdslToken.Type.WEIGHT);
-				typeName = "weight";
-				if (check(PdslToken.Type.LBRACKET)) {
-					shape = parseShapeLiteral();
-				}
+			case LBRACKET:
+				shape = parseShapeLiteral();
 				break;
-			case SCALAR:
-				consume(PdslToken.Type.SCALAR);
-				typeName = "scalar";
+			case WEIGHT:
+				advance();
+				if (check(PdslToken.Type.LBRACKET)) shape = parseShapeLiteral();
 				break;
 			case PRODUCER:
-				consume(PdslToken.Type.PRODUCER);
-				typeName = "producer";
+				advance();
 				consume(PdslToken.Type.LPAREN);
 				shape = parseShapeLiteral();
 				consume(PdslToken.Type.RPAREN);
 				break;
+			case SCALAR:
 			case INT_TYPE:
-				consume(PdslToken.Type.INT_TYPE);
-				typeName = "int";
-				break;
 			case FLOAT_TYPE:
-				consume(PdslToken.Type.FLOAT_TYPE);
-				typeName = "float";
-				break;
 			case BOOL_TYPE:
-				consume(PdslToken.Type.BOOL_TYPE);
-				typeName = "bool";
-				break;
 			case IDENTIFIER:
-				typeName = consume(PdslToken.Type.IDENTIFIER).getValue();
-				break;
-			case LBRACKET:
-				typeName = "shape";
-				shape = parseShapeLiteral();
+				advance();
 				break;
 			default:
 				throw error("Expected type in parameter declaration but found " + typeTok);
 		}
 
-		return span(new PdslNode.Parameter(nameTok.getValue(), typeName, shape,
+		return span(new PdslNode.Parameter(nameTok.getValue(), typeTok, shape,
 				nameTok.getLine(), nameTok.getColumn()));
 	}
 
@@ -405,7 +387,7 @@ public class PdslParser {
 		consume(PdslToken.Type.AS);
 		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
 		PdslToken by = consume(PdslToken.Type.IDENTIFIER);
-		if (!"by".equals(by.getValue())) {
+		if (!by.is(PdslToken.ContextualWord.BY)) {
 			throw new PdslParseException("Expected 'by' and a router after 'mixture ... as "
 					+ name + "', found '" + by.getValue() + "' at line " + by.getLine());
 		}
@@ -417,8 +399,7 @@ public class PdslParser {
 	}
 
 	/**
-	 * Parses a {@code stack group as name { body }} statement, or
-	 * {@code stack group as name, index { body }}, which also names the position of each member.
+	 * Parses a {@code stack group as name { body }} statement.
 	 *
 	 * @return The parsed stack statement node
 	 */
@@ -427,15 +408,10 @@ public class PdslParser {
 		PdslNode.Expression group = parseExpression();
 		consume(PdslToken.Type.AS);
 		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
-		String index = null;
-		if (check(PdslToken.Type.COMMA)) {
-			consume(PdslToken.Type.COMMA);
-			index = consume(PdslToken.Type.IDENTIFIER).getValue();
-		}
 		consume(PdslToken.Type.LBRACE);
 		List<PdslNode.Statement> body = parseBody();
 		consume(PdslToken.Type.RBRACE);
-		return span(new PdslNode.StackStatement(group, name, index, body, kw.getLine(), kw.getColumn()));
+		return span(new PdslNode.StackStatement(group, name, body, kw.getLine(), kw.getColumn()));
 	}
 
 	/**
@@ -607,10 +583,10 @@ public class PdslParser {
 	private PdslNode.Statement parseForStatement() {
 		PdslToken kw = consume(PdslToken.Type.FOR);
 		// Detect "for each channel { body }"
-		if (check(PdslToken.Type.IDENTIFIER) && "each".equals(peek().getValue())) {
+		if (peek().is(PdslToken.ContextualWord.EACH)) {
 			advance(); // consume "each"
 			PdslToken channelTok = consume(PdslToken.Type.IDENTIFIER);
-			if (!"channel".equals(channelTok.getValue())) {
+			if (!channelTok.is(PdslToken.ContextualWord.CHANNEL)) {
 				throw error("Expected 'channel' after 'each' but found " + channelTok);
 			}
 			consume(PdslToken.Type.LBRACE);
@@ -662,7 +638,7 @@ public class PdslParser {
 		while (check(PdslToken.Type.PLUS) || check(PdslToken.Type.MINUS)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseMultiplication();
-			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+			left = span(new PdslNode.BinaryOp(left, op, right,
 					left.getLine(), left.getColumn()));
 		}
 		return span(left);
@@ -678,7 +654,7 @@ public class PdslParser {
 		while (check(PdslToken.Type.STAR) || check(PdslToken.Type.SLASH)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseUnary();
-			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+			left = span(new PdslNode.BinaryOp(left, op, right,
 					left.getLine(), left.getColumn()));
 		}
 		return span(left);
@@ -693,7 +669,7 @@ public class PdslParser {
 		if (check(PdslToken.Type.MINUS)) {
 			PdslToken op = advance();
 			PdslNode.Expression operand = parseUnary();
-			return span(new PdslNode.UnaryOp(op.getValue(), operand,
+			return span(new PdslNode.UnaryOp(op, operand,
 					op.getLine(), op.getColumn()));
 		}
 		return parsePostfix();
@@ -794,7 +770,7 @@ public class PdslParser {
 					return span(new PdslNode.WeightRef(key,
 							token.getLine(), token.getColumn()));
 				}
-				return span(new PdslNode.Identifier("weight",
+				return span(new PdslNode.Identifier(token.getValue(),
 						token.getLine(), token.getColumn()));
 
 			case IDENTIFIER:

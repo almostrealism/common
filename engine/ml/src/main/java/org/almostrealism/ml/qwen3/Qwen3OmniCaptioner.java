@@ -598,21 +598,15 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Returns the tokens of one exchange as a training example lays it out: the {@link #prompt prompt}
-	 * for clips with the given numbers of rows and a question, then the answer's tokens and the end of
-	 * the message, which is what the decoder would generate in answering. The prompt is tokenized as
-	 * it is at inference, so the first {@code prompt(question, rows).length} tokens are the prompt.
+	 * Returns the tokens the decoder would generate in giving an answer after a
+	 * {@link #prompt prompt}: the answer's own, and the end of the message.
 	 *
-	 * @param question the question's text, or null for none
-	 * @param answer   the answer's text
-	 * @param rows     the number of rows of each clip's encoding, at least one clip
-	 * @return the exchange's token ids
-	 * @throws IllegalArgumentException if there is no clip
+	 * @param answer the answer's text
+	 * @return the answer's token ids
 	 */
-	public int[] exchange(String question, String answer, int... rows) {
-		return IntStream.concat(IntStream.concat(IntStream.of(prompt(question, rows)),
-						IntStream.of(getTokenizer().encode(answer, false, false))), IntStream.of(endToken))
-				.toArray();
+	public int[] answer(String answer) {
+		return IntStream.concat(IntStream.of(getTokenizer().encode(answer, false, false)),
+				IntStream.of(endToken)).toArray();
 	}
 
 	/**

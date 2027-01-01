@@ -126,7 +126,6 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 
 		try (PackedCollection input = sin(integers(0, SIZE)).evaluate();
 			 PackedCollection zeros = new PackedCollection(shape(SIZE))) {
-			zeros.clear();
 			PackedCollection earlierOutput = earlier.forward(zeros);
 			PackedCollection laterOutput = later.forward(input);
 			Assert.assertNotEquals(0.0, laterOutput.toDouble(0), 0.0);
@@ -165,7 +164,6 @@ public class ModelReleaseTest extends TestSuiteBase implements AllocationTestFea
 		try (PackedCollection input = sin(integers(0, SIZE)).evaluate();
 			 PackedCollection ones = new PackedCollection(shape(SIZE)).fill(1.0);
 			 PackedCollection zeros = new PackedCollection(shape(SIZE))) {
-			zeros.clear();
 			earlier.forward(input);
 			PackedCollection earlierGradient = earlier.backward(zeros);
 			Assert.assertEquals(0.0, earlierGradient.toDouble(0), 0.0);

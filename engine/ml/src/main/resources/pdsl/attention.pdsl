@@ -27,7 +27,7 @@
  * caller-owned state that persists across forward passes: row `position` is rewritten on
  * every pass and every row up to `position` is read. Each attention layer of a model needs
  * caches of its own, which the caller of the model allocates, owns and releases: a model program
- * takes them as arguments, such as one [layers, seq_len, dim] tensor sliced per layer by range(...).
+ * reads them beside the weights of the layer they belong to, as qwen3.pdsl does.
  *
  * Decoding past seq_len: cache_write addresses row `position mod seq_len`, so the caches are
  * rings that hold the most recent seq_len keys and values, and causal_mask(position) masks no

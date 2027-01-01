@@ -102,7 +102,7 @@ import java.util.function.Supplier;
  * }</pre>
  *
  * <h2>Lifecycle</h2>
- * <p>{@link #destroy()} releases the position and selection operations this class compiles. The
+ * <p>{@link #destroy()} releases the position operations this class compiles. The
  * position, temperature and generation steps passed to the constructor are not released,
  * because they may be shared with other parts of the computation graph. A generator that
  * allocates resources of its own, such as its input buffers or a compiled model, is a subclass
@@ -178,28 +178,6 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/** The model output produced by the most recent forward pass; used to sample the next token. */
 	private PackedCollection cachedOutput;
-
-	/**
-	 * Finds the position of the largest logit; compiled by the first greedy
-	 * {@link #sampleToken(PackedCollection, int, Random)} and reused for every later one.
-	 */
-	private Evaluable<PackedCollection> indexOfMax;
-
-	/** The single-element collection {@link #indexOfMax} writes the selected token into. */
-	private PackedCollection selected;
-
-	/**
-	 * Computes the probability of every token from the logits and the {@link #temperature}; compiled
-	 * by the first {@link #sampleToken(PackedCollection, int, Random)} that is not greedy and reused
-	 * for every later one.
-	 */
-	private Evaluable<PackedCollection> distribution;
-
-	/** The collection {@link #distribution} writes the probabilities into. */
-	private PackedCollection probabilities;
-
-	/** The number of logits {@link #indexOfMax} and {@link #distribution} are compiled to consider. */
-	private int selectionSize;
 
 	/**
 	 * Creates a new autoregressive model with the specified components.
@@ -285,7 +263,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Releases the compiled position and selection operations this class creates; every
+	 * Releases the compiled position operations this class creates; every
 	 * release is attempted even when one fails. The position, temperature and generation steps
 	 * passed to the constructor are not released. A subclass that allocates resources of its own overrides
 	 * this method to release them, releasing its compiled operations before the memory they
@@ -296,11 +274,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	public void destroy() {
 		Try.runAll(List.<Runnable>of(
 				() -> Destroyable.destroy(resetPosition),
-				() -> Destroyable.destroy(advancePosition),
-				() -> Destroyable.destroy(indexOfMax),
-				() -> Destroyable.destroy(selected),
-				() -> Destroyable.destroy(distribution),
-				() -> Destroyable.destroy(probabilities)));
+				() -> Destroyable.destroy(advancePosition)));
 	}
 
 	/**
@@ -533,50 +507,17 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 	/**
 	 * Samples a token at this generator's {@link #getTemperature() temperature} and
-	 * {@link #getTopP() top-p} threshold.
-	 *
-	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
-	 * the largest logit on the device and reads back only its position. Any other selection computes
-	 * the probability of every token on the device, reads the probabilities back and
-	 * {@link #draw(PackedCollection, double, Random) draws} the token. Each operation is compiled by
-	 * the first selection that needs it and, with the collection it writes into, reused for every
-	 * later one until {@link #destroy()}.</p>
+	 * {@link #getTopP() top-p} threshold, as
+	 * {@link #sampleToken(PackedCollection, int, double, double, Random)} does.
 	 *
 	 * @param logits    logit collection, whose first {@code vocabSize} entries are considered
-	 * @param vocabSize number of entries to consider, the same for every call on this generator
+	 * @param vocabSize number of entries to consider
 	 * @param random    random number generator (null = greedy)
 	 * @return selected token index, or {@code -1} when there are no entries to consider
-	 * @throws IllegalArgumentException if a different number of entries is considered than by the
-	 *                                  first selection, for which the operations are compiled
 	 * @throws IllegalStateException if sampling finds no entry with a positive probability
 	 */
 	protected int sampleToken(PackedCollection logits, int vocabSize, Random random) {
-		if (vocabSize == 0) return -1;
-
-		if (selectionSize == 0) {
-			selectionSize = vocabSize;
-		} else if (vocabSize != selectionSize) {
-			throw new IllegalArgumentException("Token selection was compiled for " + selectionSize
-					+ " entries, not " + vocabSize);
-		}
-
-		PackedCollection considered = logits.range(new TraversalPolicy(vocabSize), 0);
-
-		if (isGreedy(getTemperature(), random)) {
-			if (indexOfMax == null) {
-				selected = new PackedCollection(1);
-				indexOfMax = greedySelection(vocabSize);
-			}
-
-			return (int) indexOfMax.into(selected).evaluate(considered).toDouble(0);
-		}
-
-		if (distribution == null) {
-			probabilities = new PackedCollection(vocabSize);
-			distribution = distribution(vocabSize);
-		}
-
-		return draw(distribution.into(probabilities.each()).evaluate(considered, temperature), getTopP(), random);
+		return sampleToken(logits, vocabSize, getTemperature(), getTopP(), random);
 	}
 
 	/**
@@ -591,7 +532,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Compiles the greedy selection both forms of {@code sampleToken} run: the position of the
+	 * Compiles the greedy selection of {@code sampleToken}: the position of the
 	 * largest of {@code vocabSize} logits, the first of any that tie. The selection is optimized
 	 * before it is compiled, so {@link Process#optimize()} decides its kernels.
 	 *
@@ -603,7 +544,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Compiles the distribution both forms of {@code sampleToken} draw from: the softmax of
+	 * Compiles the distribution {@code sampleToken} draws from: the softmax of
 	 * {@code vocabSize} logits divided by the temperature. The temperature is an argument, so one
 	 * kernel serves every temperature.
 	 *
@@ -666,16 +607,17 @@ public class AutoregressiveModel<T> implements Destroyable {
 	}
 
 	/**
-	 * Sample a token from logits using temperature scaling and nucleus (top-p) filtering, for a
-	 * caller that has no generator.
+	 * Samples a token from logits using temperature scaling and nucleus (top-p) filtering.
 	 *
-	 * <p>The token is selected by the same device operations as
-	 * {@link #sampleToken(PackedCollection, int, Random)}: greedily when temperature is 0 or random is
-	 * null, and otherwise by a draw from the distribution at the temperature. Each call builds its
-	 * operation anew and releases it before returning, but the shared instruction cache matches it by
-	 * signature to the kernel the first call compiled, and releasing an operation leaves shared
-	 * instructions in place, so a caller choosing one token per step (such as a GRU decode loop)
-	 * compiles the selection only once.</p>
+	 * <p>Greedy selection (a temperature that is not positive, or no source of randomness) finds
+	 * the largest logit on the device and reads back only its position. Any other selection computes
+	 * the probability of every token on the device, reads the probabilities back and
+	 * {@link #draw(PackedCollection, double, Random) draws} the token.</p>
+	 *
+	 * <p>Each call builds its operation anew and releases it before returning. The shared
+	 * instruction cache matches the operation by signature to the kernel the first call compiled,
+	 * and releasing an operation leaves shared instructions in place, so a caller choosing one token
+	 * per step compiles the selection only once, without holding on to it.</p>
 	 *
 	 * @param logits      logit collection of shape (vocabSize)
 	 * @param vocabSize   number of entries to consider
@@ -772,7 +714,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	 *       (top-p) filtering</li>
 	 * </ul>
 	 *
-	 * <p>The returned model owns the input buffer, temperature and sampling operations created
+	 * <p>The returned model owns the input buffer and temperature created
 	 * here, so {@link #destroy()} releases them; {@code model}, {@code position} and the
 	 * embeddings returned by {@code tokenEmbed} remain the caller's.</p>
 	 *

@@ -416,7 +416,7 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * Creates a factory for the exact GELU activation, {@code x * Phi(x)} with {@code Phi} the
 	 * standard normal distribution function: f(x) = 0.5 * x * (1 + erf(x / sqrt(2))). This is
 	 * PyTorch's default {@code GELU()}, and Hugging Face's {@code "gelu"} activation, which models
-	 * trained with it (Whisper-style audio encoders among them) expect; {@link #gelu} is the tanh
+	 * trained with it expect; {@link #gelu} is the tanh
 	 * approximation, PyTorch's {@code GELU(approximate="tanh")}.
 	 *
 	 * @param requirements optional compute requirements
@@ -544,7 +544,7 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * Creates a learnable Snake activation layer factory with per-channel alpha and beta parameters.
 	 * Snake activation is defined as: f(x) = x + (1/beta) * sin^2(alpha * x)
 	 *
-	 * <p>This variant is used by Stable Audio Open / DAC autoencoders where alpha and beta
+	 * <p>In this variant alpha and beta
 	 * are learned parameters stored per-channel.</p>
 	 *
 	 * @param alpha Per-channel frequency parameter, shape (channels,)

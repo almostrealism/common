@@ -21,7 +21,7 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.ml.qwen3.InstructionExample;
+import org.almostrealism.ml.InstructionExample;
 import org.almostrealism.ml.qwen3.Qwen3OmniCaptioner;
 
 import java.io.File;

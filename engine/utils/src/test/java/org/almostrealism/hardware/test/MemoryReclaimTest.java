@@ -209,7 +209,7 @@ public class MemoryReclaimTest extends TestSuiteBase {
 		CLDataContext context = dataContext(ComputeRequirement.CL, CLDataContext.class);
 		Assume.assumeTrue("requires the OpenCL backend", context != null);
 
-		CLMemoryProvider provider = new CLMemoryProvider(context, null, 4, CEILING,
+		CLMemoryProvider provider = new CLMemoryProvider(context, context.getMemoryQueue(), 4, CEILING,
 				CLMemoryProvider.Location.DEVICE) {
 			@Override
 			protected cl_mem buffer(long bytes) {
@@ -453,14 +453,14 @@ public class MemoryReclaimTest extends TestSuiteBase {
 
 	/**
 	 * Creates an OpenCL memory provider with the test ceiling, skipping the test when no OpenCL
-	 * backend is available. Only allocation is exercised, so no command queue is needed.
+	 * backend is available. It zeroes its buffers on the memory queue of that backend.
 	 *
 	 * @return the provider
 	 */
 	private CLMemoryProvider clProvider() {
 		CLDataContext context = dataContext(ComputeRequirement.CL, CLDataContext.class);
 		Assume.assumeTrue("requires the OpenCL backend", context != null);
-		return new CLMemoryProvider(context, null, 4, CEILING, CLMemoryProvider.Location.DEVICE);
+		return new CLMemoryProvider(context, context.getMemoryQueue(), 4, CEILING, CLMemoryProvider.Location.DEVICE);
 	}
 
 	/**

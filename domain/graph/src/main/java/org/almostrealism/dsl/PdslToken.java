@@ -220,6 +220,40 @@ public class PdslToken {
 		}
 	}
 
+	/**
+	 * The words that have a meaning in one position of the grammar and are ordinary identifiers
+	 * everywhere else, so that a program may use them as names. {@link #is(ContextualWord)} asks
+	 * for one in the position it belongs to.
+	 */
+	public enum ContextualWord {
+		/** {@code by}, before the router of a {@code mixture group as name by router}. */
+		BY("by"),
+		/** {@code each}, in {@code for each channel}. */
+		EACH("each"),
+		/** {@code channel}, in {@code for each channel}. */
+		CHANNEL("channel"),
+		/**
+		 * {@code checkpoint}, as the type of a model parameter: the parameter the
+		 * {@link org.almostrealism.model.WeightGroup} the model reads its weights from is bound to.
+		 */
+		CHECKPOINT("checkpoint");
+
+		/** The word as it is written in source. */
+		private final String word;
+
+		/**
+		 * @param word the word as it is written in source
+		 */
+		ContextualWord(String word) { this.word = word; }
+
+		/**
+		 * Returns this word as it is written in source.
+		 *
+		 * @return the word
+		 */
+		public String getWord() { return word; }
+	}
+
 	/** The type of this token. */
 	private final Type type;
 
@@ -302,6 +336,16 @@ public class PdslToken {
 	 */
 	public boolean isWord() {
 		return type == Type.IDENTIFIER || type.isKeyword();
+	}
+
+	/**
+	 * Returns whether this token is an identifier spelled as a contextual word.
+	 *
+	 * @param word the contextual word
+	 * @return true if this token is that word
+	 */
+	public boolean is(ContextualWord word) {
+		return type == Type.IDENTIFIER && word.word.equals(value);
 	}
 
 	@Override

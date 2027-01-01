@@ -19,7 +19,6 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.WeightedBlock;
 
@@ -120,7 +119,7 @@ final class PdslProgramScope extends PdslEnvironment {
 					+ " which then owns it");
 		}
 
-		return root.weight(shape, storage -> new OperationList());
+		return root.weight(shape);
 	}
 
 	/**

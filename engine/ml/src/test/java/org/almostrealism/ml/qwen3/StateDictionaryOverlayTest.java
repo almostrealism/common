@@ -192,6 +192,36 @@ public class StateDictionaryOverlayTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link StateDictionary#extend} holds the base's own tensors and the added ones by name, puts an
+	 * addition in the group its name places it in, refuses a name the base has, and releases nothing
+	 * of either when destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void extensionAddsTensorsBesideTheBases() {
+		PackedCollection weight = new PackedCollection(shape(2, 3));
+		PackedCollection state = new PackedCollection(shape(3));
+		try (StateDictionary base = new StateDictionary(new HashMap<>(Map.of("layers.0.w", weight)));
+			 StateDictionary additions = new StateDictionary(new HashMap<>(Map.of("layers.0.state", state)))) {
+			StateDictionary extended = base.extend(additions);
+			Assert.assertEquals(2, extended.size());
+			Assert.assertSame(weight, extended.group("layers.0").get("w"));
+			Assert.assertSame(state, extended.group("layers.0").get("state"));
+			Assert.assertFalse("the base was modified", base.containsKey("layers.0.state"));
+
+			try {
+				extended.extend(additions);
+				Assert.fail("An addition was accepted under a name already in use");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("layers.0.state"));
+			}
+
+			extended.destroy();
+			Assert.assertFalse("the base's tensor was released", weight.isDestroyed());
+			Assert.assertFalse("the added tensor was released", state.isDestroyed());
+		}
+	}
+
+	/**
 	 * Asserts that overlaying one replacement on a base is refused with a message containing the
 	 * given text.
 	 *
