@@ -153,6 +153,28 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A seed draws the weights in the order the configuration declares them, not in alphabetical
+	 * order of their names: the weights it gives are those of one pass over
+	 * {@link MaskedDiffusionConfig#getWeightShapes()}. More than ten blocks are declared, since their
+	 * numeric and alphabetical orders differ.
+	 */
+	@Test(timeout = 120000)
+	public void createdWeightsAreDrawnInDeclaredOrder() {
+		MaskedDiffusionConfig config = new MaskedDiffusionConfig(12, 11, 6, 8, 2, 11, 4, 1, false);
+		Random random = new Random(3);
+
+		try (StateDictionary created = config.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3))) {
+			config.getWeightShapes().forEach((key, shape) -> {
+				if (key.contains("norm") || key.equals(MaskedDiffusionConfig.INV_FREQ_KEY)) return;
+
+				try (PackedCollection expected = randn(shape, 0.0, 0.1, random).evaluate()) {
+					Assert.assertArrayEquals(key, expected.toArray(), created.get(key).toArray(), 1e-6);
+				}
+			});
+		}
+	}
+
+	/**
 	 * A checkpoint missing any one tensor, or holding a tensor of the wrong shape, is rejected when
 	 * the model is created, with a message naming the tensor.
 	 */

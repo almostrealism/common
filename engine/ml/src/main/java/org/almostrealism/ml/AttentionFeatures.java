@@ -1139,7 +1139,8 @@ public interface AttentionFeatures extends SequenceAttentionFeatures {
 
 		int dim = ((PackedCollection) args.get("rms_att_weight")).getShape().length(0);
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(TRANSFORMER_ASSET), layer, shape(1, dim), args, requirements);
+		return loader.buildLayer(loader.parseResource(TRANSFORMER_ASSET),
+				layer, shape(1, dim), args, requirements);
 	}
 
 	/**

@@ -474,8 +474,7 @@ public class PdslLoaderTest extends TestSuiteBase {
 	 * A merged program is cached the same way whichever entry point asks for it: an asset that
 	 * imports others ({@code transformer.pdsl}) requested through {@link PdslLoader#parseResource}
 	 * or through {@link PdslLoader#parseResources} with that one root yields one shared instance,
-	 * and repeating a multi-root {@link PdslLoader#parseResources} request, in any order of its
-	 * roots, does not merge again. The
+	 * and repeating a multi-root {@link PdslLoader#parseResources} request does not merge again. The
 	 * same holds for an asset that imports nothing ({@code attention.pdsl}).
 	 */
 	@Test(timeout = 60000)
@@ -495,10 +494,34 @@ public class PdslLoaderTest extends TestSuiteBase {
 		PdslNode.Program combined = new PdslLoader().parseResources("/pdsl/attention.pdsl", "/pdsl/feed_forward.pdsl");
 		Assert.assertSame("parseResources() should reuse the merged program for the same roots",
 				combined, new PdslLoader().parseResources("/pdsl/attention.pdsl", "/pdsl/feed_forward.pdsl"));
-		Assert.assertSame("the same roots named in another order should share the merged program",
-				combined, new PdslLoader().parseResources("/pdsl/feed_forward.pdsl", "/pdsl/attention.pdsl"));
+		Assert.assertSame("naming a root again should not change the merged program", combined,
+				new PdslLoader().parseResources("/pdsl/attention.pdsl", "/pdsl/feed_forward.pdsl", "/pdsl/attention.pdsl"));
 		Assert.assertNotSame("different roots must merge to different programs",
 				combined, new PdslLoader().parseResources("/pdsl/attention.pdsl", "/pdsl/transformer.pdsl"));
+	}
+
+	/**
+	 * The roots of {@link PdslLoader#parseResources} are merged in the order they are named, whatever
+	 * their alphabetical order or the order an earlier request named them in. {@code data} blocks are
+	 * evaluated in definition order, so the block of {@code derived_data.pdsl}, which reads an entry of
+	 * the block of {@code source_data.pdsl}, resolves only when {@code source_data.pdsl} is named first.
+	 */
+	@Test(timeout = 60000)
+	public void testRootsAreMergedInTheOrderNamed() {
+		String source = "/pdsl/imports/source_data.pdsl";
+		String derived = "/pdsl/imports/derived_data.pdsl";
+		Map<String, Object> args = new HashMap<>();
+		args.put("source_weights", new PackedCollection(shape(32)).fill(1.0));
+		args.put("derived_size", 4);
+
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program reversed = loader.parseResources(derived, source);
+		Assert.assertThrows(PdslParseException.class,
+				() -> loader.buildLayer(reversed, "derived_layer", shape(1, 4), args));
+
+		PdslNode.Program ordered = loader.parseResources(source, derived);
+		Assert.assertEquals("source_data", ordered.getDefinitions().get(0).getName());
+		Assert.assertNotNull(loader.buildLayer(ordered, "derived_layer", shape(1, 4), args));
 	}
 
 	/**

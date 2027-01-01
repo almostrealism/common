@@ -26,7 +26,6 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
-import java.util.TreeMap;
 
 /**
  * Base configuration class for transformer language models.
@@ -295,7 +294,11 @@ public class TransformerConfig implements RotationFeatures {
 	 * that knows its models' weights overrides this; the others, whose weights are read from a
 	 * checkpoint as they are, do not declare them.
 	 *
-	 * @return the weight shapes, by key
+	 * <p>{@link #createWeights(double, double, Random)} draws the weights in the iteration order of
+	 * this map, so an override returns a map whose order is defined (a {@link java.util.LinkedHashMap}
+	 * or a {@link java.util.TreeMap}); otherwise a seed would not determine the weights.</p>
+	 *
+	 * @return the weight shapes, by key, in initialization order
 	 * @throws UnsupportedOperationException if this configuration does not declare its weights
 	 */
 	public Map<String, TraversalPolicy> getWeightShapes() {
@@ -353,8 +356,8 @@ public class TransformerConfig implements RotationFeatures {
 	}
 
 	/**
-	 * Creates freshly initialized weights for this configuration. In key order, each weight of
-	 * {@link #getWeightShapes()} is the rotary inverse frequencies of base {@code ropeBase} if it is
+	 * Creates freshly initialized weights for this configuration. In the order
+	 * {@link #getWeightShapes()} declares them, each weight is the rotary inverse frequencies of base {@code ropeBase} if it is
 	 * {@link #getInvFreqKey() that key}, ones if it is a {@link #isScaleWeight(String) normalization
 	 * scale}, and otherwise drawn from a normal distribution with mean 0 and standard deviation
 	 * {@code std} using {@code random}. Only the drawn weights consume values of {@code random}, so
@@ -373,7 +376,7 @@ public class TransformerConfig implements RotationFeatures {
 		CollectionProducer invFreqValues = invFreqKey == null ? null : computeInvFreq(headSize, ropeBase);
 		StateDictionary weights = new StateDictionary(new HashMap<>());
 
-		new TreeMap<>(getWeightShapes()).forEach((key, shape) -> {
+		getWeightShapes().forEach((key, shape) -> {
 			PackedCollection weight = new PackedCollection(shape);
 			if (key.equals(invFreqKey)) {
 				Destroyable.runOnce(a(cp(weight.each()), invFreqValues.each()).get());

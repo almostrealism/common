@@ -89,13 +89,17 @@ public interface WeightGroup extends CollectionFeatures {
 	/**
 	 * Returns the shape of the weight with the given name, whichever form the group holds it in.
 	 * Asking for a shape does not use the weight's values, so a group that records which of its
-	 * weights were read does not count it as a read.
+	 * weights were read does not count it as a read. This default takes the shape from
+	 * {@link #require(String)}, which suits a group that holds every weight as a collection and keeps
+	 * no such record; any other group overrides it.
 	 *
 	 * @param key the weight's name within this group
 	 * @return the weight's shape
 	 * @throws IllegalArgumentException if this group holds no weight named {@code key}
 	 */
-	TraversalPolicy shapeOf(String key);
+	default TraversalPolicy shapeOf(String key) {
+		return require(key).getShape();
+	}
 
 	/**
 	 * Checks that this group holds every weight named in {@code shapes}, each stored with exactly

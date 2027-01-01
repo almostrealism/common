@@ -39,7 +39,8 @@ public class DiffusionTransformerWeightLoadingTest extends TestSuiteBase {
 
 	/** Summary of the output for {@link #config()} on {@link #run}'s input; see {@link OutputSummary}. */
 	private static final double[] EXPECTED_OUTPUT = {
-			0.010764659382402897, 0.013185576031548372, 0.0400770828127861, -0.021477654576301575, -0.019208844751119614
+			0.010764659382402897, 0.013185576031548372, 0.0400770828127861, -0.021477654576301575, -0.019208844751119614,
+			-0.06838459461351244
 	};
 
 	/** Number of latent channels of the small transformer. */

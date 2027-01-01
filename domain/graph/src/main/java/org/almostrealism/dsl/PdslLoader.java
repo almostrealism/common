@@ -35,10 +35,10 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -87,13 +87,14 @@ public class PdslLoader {
 
 	/**
 	 * Programs resolved by {@link #mergeResources} from one or more root resources and everything they
-	 * import, keyed by the set of the roots' canonical paths. A merge is a pure function of the cached
-	 * programs it reads, and the interpreter indexes a program's definitions by kind and name, so the
-	 * order the roots are named in does not change the program: each set of roots is merged at most
-	 * once per JVM, whether it is requested through {@link #parseResource(String)} or
-	 * {@link #parseResources(String...)}, and in whatever order. Unlike {@link #RESOURCE_CACHE}, which
-	 * holds each resource's own program with its imports unresolved (the form a merge reads), this
-	 * holds resolved programs. A traced load neither reads nor populates this cache, for the reason it
+	 * import, keyed by the roots' canonical paths in the order they were named. The order is part of
+	 * the key because it is part of the program: the interpreter evaluates a program's {@code data} and
+	 * {@code state} blocks in the order its definitions are listed, each seeing the entries of those
+	 * before it. A merge is a pure function of its roots and the cached programs it reads, so each list
+	 * of roots is merged at most once per JVM, whether it is requested through
+	 * {@link #parseResource(String)} or {@link #parseResources(String...)}. Unlike
+	 * {@link #RESOURCE_CACHE}, which holds each resource's own program with its imports unresolved
+	 * (the form a merge reads), this holds resolved programs. A traced load neither reads nor populates this cache, for the reason it
 	 * bypasses {@link #RESOURCE_CACHE}.
 	 */
 	private static final Map<String, PdslNode.Program> MERGED_CACHE = new ConcurrentHashMap<>();
@@ -395,9 +396,11 @@ public class PdslLoader {
 	 * depends on another; this method remains the way to assemble genuinely unrelated assets
 	 * into one program. Each resource is parsed on its own (so a parse error reports its line
 	 * within that resource) together with everything it imports, and the definitions are
-	 * gathered imported dependencies before the resource that imports them. The program is
-	 * memoized in {@link #MERGED_CACHE}, except during a traced load, so naming the same resources
-	 * again, in any order, returns the same instance.
+	 * gathered in the order given, imported dependencies before the resource that imports them, so a
+	 * {@code data} or {@code state} block can read the entries of a block of the same kind in a
+	 * resource named before its own. A resource named again is gathered once, at its first position.
+	 * The program is memoized in {@link #MERGED_CACHE}, except during a traced load, so naming the
+	 * same resources again in the same order returns the same instance.
 	 *
 	 * @param classpathResources absolute classpath paths of the .pdsl resources
 	 * @return the program holding every definition of every resource and its imports
@@ -407,7 +410,7 @@ public class PdslLoader {
 	 *                               leave all but one of the definitions silently unreachable
 	 */
 	public PdslNode.Program parseResources(String... classpathResources) {
-		Set<String> roots = new TreeSet<>();
+		Set<String> roots = new LinkedHashSet<>();
 		for (String resource : classpathResources) {
 			roots.add(normalizeResource(resource));
 		}

@@ -23,10 +23,13 @@ import org.almostrealism.model.CompiledModel;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * Pins how a {@link CausalLanguageModelConfig} creates and checks the weights of a
@@ -39,12 +42,14 @@ public class CausalLanguageModelWeightLoadingTest extends TestSuiteBase {
 
 	/** Summary of every created weight, concatenated in key order; see {@link OutputSummary}. */
 	private static final double[] EXPECTED_WEIGHTS = {
-			48.95472268827962, 50.45296204972424, 1.0, -0.01869305409491062, -0.008986951783299446
+			48.95472268827962, 50.45296204972424, 1.0, -0.01869305409491062, -0.008986951783299446,
+			0.5036230161423959
 	};
 
 	/** Summary of the model output on the fixed input; see {@link OutputSummary}. */
 	private static final double[] EXPECTED_OUTPUT = {
-			-887.8957262039185, 3080.8532589858323, -3.432997941970825, -3.5434749126434326, -3.397897958755493
+			-887.8957262039185, 3080.8532589858323, -3.432997941970825, -3.5434749126434326, -3.397897958755493,
+			-445.70927339098404
 	};
 
 	/** Rotary embedding base of the weights. */
@@ -79,6 +84,18 @@ public class CausalLanguageModelWeightLoadingTest extends TestSuiteBase {
 		StateDictionary weights = config().createWeights(ROPE_BASE, new Random(5));
 		assertEquals(config().getWeightShapes().keySet(), weights.keySet());
 		new OutputSummary(concatenated(weights)).assertMatches(EXPECTED_WEIGHTS);
+	}
+
+	/** Exactly the normalization scales are created as ones, in every block and at the output. */
+	@Test(timeout = 60000)
+	public void onlyNormalizationScalesAreOnes() {
+		CausalLanguageModelConfig config = new CausalLanguageModelConfig(32, 8, 16, 2, 2, 32);
+		Set<String> ones = config.createWeights(ROPE_BASE, new Random(5)).getAllWeights().entrySet().stream()
+				.filter(entry -> Arrays.stream(entry.getValue().toArray()).allMatch(v -> v == 1.0))
+				.map(Map.Entry::getKey).collect(Collectors.toSet());
+		assertEquals(Set.of(CausalLanguageModel.FINAL_NORM_KEY,
+				config.layerKey(0, "attention_norm"), config.layerKey(0, "ffn_norm"),
+				config.layerKey(1, "attention_norm"), config.layerKey(1, "ffn_norm")), ones);
 	}
 
 	/** The output of a model over the created weights, on a fixed input, is what it was before the change. */

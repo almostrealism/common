@@ -18,9 +18,9 @@ package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 
 /**
  * The architecture of a {@link CausalLanguageModel}: a decoder-only transformer with full
@@ -166,13 +166,25 @@ public class CausalLanguageModelConfig extends TransformerConfig {
 	 * Returns the shape of every weight of this configuration, by key: the trainable weights
 	 * and the rotary inverse frequencies.
 	 *
-	 * @return the weight shapes, by key
+	 * @return the weight shapes, by key, in alphabetical order of the keys
 	 */
 	@Override
 	public Map<String, TraversalPolicy> getWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>(getNormalWeightShapes());
-		shapes.putAll(getScaleWeightShapes());
+		Map<String, TraversalPolicy> shapes = new TreeMap<>();
+		shapes.put(CausalLanguageModel.EMBEDDING_KEY, new TraversalPolicy(vocabSize, dim));
+		shapes.put(CausalLanguageModel.FINAL_NORM_KEY, new TraversalPolicy(dim));
+		shapes.put(CausalLanguageModel.OUTPUT_KEY, new TraversalPolicy(vocabSize, dim));
 		shapes.put(getInvFreqKey(), getInvFreqShape());
+
+		for (int i = 0; i < layerCount; i++) {
+			shapes.put(layerKey(i, "attention_norm"), new TraversalPolicy(dim));
+			shapes.put(layerKey(i, "qkv"), new TraversalPolicy(3 * dim, dim));
+			shapes.put(layerKey(i, "wo"), new TraversalPolicy(dim, dim));
+			shapes.put(layerKey(i, "ffn_norm"), new TraversalPolicy(dim));
+			shapes.put(layerKey(i, "w1"), new TraversalPolicy(2 * hiddenDim, dim));
+			shapes.put(layerKey(i, "w2"), new TraversalPolicy(dim, hiddenDim));
+		}
+
 		return shapes;
 	}
 
@@ -185,7 +197,8 @@ public class CausalLanguageModelConfig extends TransformerConfig {
 	 */
 	@Override
 	protected boolean isScaleWeight(String key) {
-		return getScaleWeightShapes().containsKey(key);
+		return key.equals(CausalLanguageModel.FINAL_NORM_KEY)
+				|| key.endsWith(".attention_norm") || key.endsWith(".ffn_norm");
 	}
 
 	/**
@@ -196,44 +209,6 @@ public class CausalLanguageModelConfig extends TransformerConfig {
 	@Override
 	protected String getInvFreqKey() {
 		return CausalLanguageModel.INV_FREQ_KEY;
-	}
-
-	/**
-	 * Returns the shapes of the embedding and projection weights, which are initialized from a
-	 * normal distribution.
-	 *
-	 * @return the shapes, by key
-	 */
-	private Map<String, TraversalPolicy> getNormalWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>();
-		shapes.put(CausalLanguageModel.EMBEDDING_KEY, new TraversalPolicy(vocabSize, dim));
-		shapes.put(CausalLanguageModel.OUTPUT_KEY, new TraversalPolicy(vocabSize, dim));
-
-		for (int i = 0; i < layerCount; i++) {
-			shapes.put(layerKey(i, "qkv"), new TraversalPolicy(3 * dim, dim));
-			shapes.put(layerKey(i, "wo"), new TraversalPolicy(dim, dim));
-			shapes.put(layerKey(i, "w1"), new TraversalPolicy(2 * hiddenDim, dim));
-			shapes.put(layerKey(i, "w2"), new TraversalPolicy(dim, hiddenDim));
-		}
-
-		return shapes;
-	}
-
-	/**
-	 * Returns the shapes of the normalization scales, which are initialized to ones.
-	 *
-	 * @return the shapes, by key
-	 */
-	private Map<String, TraversalPolicy> getScaleWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>();
-		shapes.put(CausalLanguageModel.FINAL_NORM_KEY, new TraversalPolicy(dim));
-
-		for (int i = 0; i < layerCount; i++) {
-			shapes.put(layerKey(i, "attention_norm"), new TraversalPolicy(dim));
-			shapes.put(layerKey(i, "ffn_norm"), new TraversalPolicy(dim));
-		}
-
-		return shapes;
 	}
 
 	/**

@@ -35,7 +35,8 @@ public class T5GemmaEncoderWeightLoadingTest extends TestSuiteBase {
 
 	/** Summary of the encoder output on {@link #PROMPT}; see {@link OutputSummary}. */
 	private static final double[] EXPECTED_OUTPUT = {
-			-14.616761840647087, 127.99997782621475, 1.3835934400558472, 1.8972811698913574, -1.720993995666504
+			-14.616761840647087, 127.99997782621475, 1.3835934400558472, 1.8972811698913574, -1.720993995666504,
+			-9.88553778179237
 	};
 
 	/** The fixed prompt. */

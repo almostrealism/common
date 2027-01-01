@@ -1,0 +1,10 @@
+// Merge-order test: a data block that reads source_half, an entry of the block of source_data.pdsl.
+data derived_data {
+    derived_size: int
+
+    derived_projection = range(source_half, [derived_size, derived_size], 0)
+}
+
+layer derived_layer() -> [1, 4] {
+    dense(derived_projection)
+}

@@ -238,7 +238,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 		}
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), "t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
+		return loader.buildLayer(loader.parseResource(ENCODER_ASSET),
+				"t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
 	}
 
 	/**
@@ -278,7 +279,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 		arguments.put("embed_tokens", table);
 		arguments.put("hidden", config.getHiddenSize());
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), "t5gemma_token_embedding", shape(BATCH, config.getMaxLength()), arguments);
+		return loader.buildLayer(loader.parseResource(ENCODER_ASSET),
+				"t5gemma_token_embedding", shape(BATCH, config.getMaxLength()), arguments);
 	}
 
 	/**
@@ -294,7 +296,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 */
 	Block attentionBranch(TraversalPolicy blockShape, String prefix, PackedCollection invFreq) {
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), "t5gemma_self_attention" + attentionLogits(), blockShape,
+		return loader.buildLayer(loader.parseResource(ENCODER_ASSET),
+				"t5gemma_self_attention" + attentionLogits(), blockShape,
 				selfAttentionArguments(blockShape, prefix, invFreq));
 	}
 
@@ -309,7 +312,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 */
 	Block feedForwardBranch(TraversalPolicy blockShape, String prefix) {
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), "t5gemma_feed_forward", blockShape, feedForwardArguments(blockShape, prefix));
+		return loader.buildLayer(loader.parseResource(ENCODER_ASSET),
+				"t5gemma_feed_forward", blockShape, feedForwardArguments(blockShape, prefix));
 	}
 
 	/**

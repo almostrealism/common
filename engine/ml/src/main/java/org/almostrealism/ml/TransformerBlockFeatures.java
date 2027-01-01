@@ -953,6 +953,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("epsilon", epsilon);
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SEQUENCE_TRANSFORMER_ASSET), "sequence_transformer_qk_norm_mixture", stream, args);
+		return loader.buildLayer(loader.parseResource(SEQUENCE_TRANSFORMER_ASSET),
+				"sequence_transformer_qk_norm_mixture", stream, args);
 	}
 }

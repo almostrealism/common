@@ -19,6 +19,7 @@ package org.almostrealism.ml.test;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.WeightGroup;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -26,6 +27,7 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 
@@ -162,6 +164,26 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The view {@link WeightGroup#require(String, TraversalPolicy)} returns reads the values of the
+	 * weight itself when that weight is a region of a larger collection, or is stored through a
+	 * {@link io.almostrealism.collect.TraversalOrdering} of its own (here a repeated row).
+	 */
+	@Test(timeout = 60000)
+	public void viewByShapeReadsTheWeightsValues() {
+		PackedCollection values = integers(0, 12).evaluate();
+		PackedCollection region = values.range(shape(2, 3), 5);
+		PackedCollection repeated = values.range(shape(3), 4).repeat(2);
+		Assert.assertNotNull(repeated.getMemOrdering());
+
+		StateDictionary weights = new StateDictionary(new HashMap<>(Map.of("region", region, "repeated", repeated)));
+		TraversalPolicy expected = shape(2, 3, 1);
+		Assert.assertArrayEquals(new double[] { 5, 6, 7, 8, 9, 10 },
+				cp(weights.require("region", expected)).multiply(1.0).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(new double[] { 4, 5, 6, 4, 5, 6 },
+				cp(weights.require("repeated", expected)).multiply(1.0).evaluate().toArray(), 0.0);
+	}
+
+	/**
 	 * The exact-shape check accepts a weight stored in the expected shape and rejects one whose
 	 * stored shape differs even by a trailing dimension of size one, with the same message as
 	 * {@link StateDictionary#require(String, TraversalPolicy)}.
@@ -188,6 +210,42 @@ public class StateDictionaryReadTrackingTest extends TestSuiteBase {
 		weights.require("layer.a");
 		Assert.assertEquals(Arrays.asList("layer.b", "norm"), weights.unreadKeys());
 		Assert.assertThrows(IllegalStateException.class, () -> weights.requireAllRead("the model"));
+	}
+
+	/**
+	 * A {@link WeightGroup} that only implements the lookups answers {@link WeightGroup#shapeOf} and
+	 * {@link WeightGroup#requireShapes} from the collections it holds.
+	 */
+	@Test(timeout = 30000)
+	public void shapesOfAPlainGroup() {
+		Map<String, PackedCollection> held = Map.of("a", new PackedCollection(shape(2, 3)));
+		WeightGroup group = new WeightGroup() {
+			@Override
+			public PackedCollection get(String key) { return held.get(key); }
+
+			@Override
+			public PackedCollection require(String key) {
+				if (!held.containsKey(key)) throw new IllegalArgumentException("No weight named " + key);
+				return held.get(key);
+			}
+
+			@Override
+			public WeightGroup group(String name) { throw new UnsupportedOperationException(); }
+
+			@Override
+			public List<String> members() { return List.copyOf(held.keySet()); }
+
+			@Override
+			public boolean containsKey(String key) { return held.containsKey(key); }
+
+			@Override
+			public int size() { return held.size(); }
+		};
+
+		Assert.assertEquals(shape(2, 3), group.shapeOf("a"));
+		group.requireShapes(Map.of("a", shape(2, 3)));
+		assertShapeRejected(() -> group.requireShapes(Map.of("a", shape(3, 2))), "a", shape(3, 2), shape(2, 3));
+		Assert.assertThrows(IllegalArgumentException.class, () -> group.shapeOf("absent"));
 	}
 
 	/**

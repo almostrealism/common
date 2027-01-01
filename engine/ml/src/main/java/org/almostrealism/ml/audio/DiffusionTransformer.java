@@ -602,7 +602,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		}
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, shape(batchSize, ioChannels, audioSeqLen), args);
+		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET),
+				layer, shape(batchSize, ioChannels, audioSeqLen), args);
 	}
 
 	/**
@@ -628,7 +629,8 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		args.put("post_transformer", postTransformerState);
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), prefix > 0 ? "dit_output_prefixed" : "dit_output",
+		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET),
+				prefix > 0 ? "dit_output_prefixed" : "dit_output",
 				shape(batchSize, seqLen, embedDim), args);
 	}
 
