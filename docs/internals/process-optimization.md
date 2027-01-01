@@ -388,7 +388,8 @@ merged.
   result to every reader that needs it in the same form. It releases the result after the last of
   them, and keeps nothing for the next evaluation. The instructions of every kernel the pass reads
   stay retained until the pass ends, so an eviction cannot replace a kernel's argument bindings
-  between the time its arguments are prepared and the time it is dispatched. An evaluation that
+  between the time its arguments are prepared and the time it is dispatched, and each kernel is
+  given the arguments its snapshot captured even if its factory is reset meanwhile. An evaluation that
   begins on an executor thread of a `ComputeContext` performs the same pass on one thread of its
   own, since a pass waits for each kernel to be issued and an executor thread must not.
 

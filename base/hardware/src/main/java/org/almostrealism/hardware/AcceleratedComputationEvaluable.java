@@ -31,6 +31,7 @@ import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
 
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /**
  * {@link Evaluable} implementation that executes {@link ProducerComputation} instances on hardware accelerators.
@@ -484,15 +485,15 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 *
 	 * @param dependsOn completion that must fire before the dispatch reads memory, or
 	 *                  {@code null} to begin a chain
-	 * @return the completion of the dispatch
+	 * @return the completion of the dispatch, and of the validation of its output if there is any
 	 */
 	@Override
 	public Semaphore submit(Semaphore dependsOn) {
 		confirmLoad();
 
 		AcceleratedProcessDetails process = dispatch(dependsOn);
-		monitorOutput(process);
-		return process.getSemaphore();
+		return monitorOutput(process, () ->
+				postProcessOutput(process.getOutputArgument(), process.getOutputOffset()));
 	}
 
 	/**
@@ -502,13 +503,21 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * an {@link EvaluationPass} sharing the result among its readers) calls this, so no dispatch
 	 * escapes the monitoring that evaluating the kernel would perform.
 	 *
+	 * <p>Validation reads the output, so whatever overwrites or releases that memory has to follow
+	 * the returned completion rather than that of the dispatch alone.</p>
+	 *
 	 * @param process the invocation, already issued
+	 * @param result  provides the result of the invocation in the form its reader receives, which is
+	 *                the destination itself when the kernel was given one
+	 * @return the completion of the validation, or of the invocation if there is none to perform
 	 */
-	void monitorOutput(AcceleratedProcessDetails process) {
-		if (!outputMonitoring) return;
+	Semaphore monitorOutput(AcceleratedProcessDetails process, Supplier<T> result) {
+		if (!outputMonitoring) return process.getSemaphore();
 
-		process.getSemaphore().onComplete(() ->
-				validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
+		return process.getSemaphore().then(() -> {
+			validate(result.get());
+			return null;
+		});
 	}
 
 	/**

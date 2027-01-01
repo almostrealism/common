@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
 
 /**
  * The kernels that are evaluated to provide the arguments of one kernel, each of them once.
@@ -57,7 +58,8 @@ import java.util.Map;
  * reads it has completed. So that the last reader is known when it is reached, the readers of
  * every kernel are counted before anything is evaluated. A kernel for which
  * {@link Evaluable#createDestinationFor(Object...)} provides no destination allocates its own
- * output, as it does when it is evaluated by itself, and that output is shared all the same.</p>
+ * output, as it does when it is evaluated by itself. That output is shared all the same, and the
+ * {@link SharedResult} owns it from then on.</p>
  *
  * <h2>Instructions</h2>
  * <p>The factory of every kernel beneath the root is read while the readers are counted and used
@@ -65,6 +67,11 @@ import java.util.Map;
  * {@link AcceleratedOperation#retainInstructions() retained} from the moment it is read until the
  * pass is {@link #close() closed}, so an eviction during the pass is deferred and every kernel is
  * constructed by the factory that prepared its arguments.</p>
+ *
+ * <p>The arguments of each kernel that is issued are those its {@link PreparedArguments snapshot}
+ * captured. If a factory was reset after its readers were counted, they may include kernels that
+ * were not counted. The factory of such a kernel is read when the kernel is reached, and its result
+ * is kept until the pass is closed.</p>
  *
  * <h2>What is not part of a pass</h2>
  * <p>An argument that is not the result of a compiled kernel is left to the kernel that reads it,
@@ -152,22 +159,49 @@ class EvaluationPass implements AutoCloseable {
 	 */
 	private void countReaders() {
 		Deque<ProcessDetailsFactory<?>> pending = new ArrayDeque<>();
-		pending.push(root.getFactory());
+		countReaders(root.getFactory(), root::getKernel, pending);
 
 		while (!pending.isEmpty()) {
 			ProcessDetailsFactory<?> factory = pending.pop();
-
-			for (int i = 0; i < factory.getArgumentCount(); i++) {
-				AcceleratedComputationEvaluable<?> kernel = factory.getArgumentKernel(i);
-				if (kernel == null || readers.merge(kernel, 1, Integer::sum) > 1) continue;
-
-				kernel.confirmLoad();
-				retained.add(kernel.retainInstructions());
-				ProcessDetailsFactory<?> provider = kernel.getDetailsFactory();
-				factories.put(kernel, provider);
-				pending.push(provider);
-			}
+			countReaders(factory, factory::getArgumentKernel, pending);
 		}
+	}
+
+	/**
+	 * Counts the arguments of one kernel that read other kernels.
+	 *
+	 * @param factory the factory of the kernel
+	 * @param kernels provides the kernel each argument reads, or null, by position
+	 * @param pending receives the factory of each kernel that had not been reached before
+	 */
+	private void countReaders(ProcessDetailsFactory<?> factory,
+							  IntFunction<AcceleratedComputationEvaluable<?>> kernels,
+							  Deque<ProcessDetailsFactory<?>> pending) {
+		for (int i = 0; i < factory.getArgumentCount(); i++) {
+			AcceleratedComputationEvaluable<?> kernel = kernels.apply(i);
+			if (kernel == null || readers.merge(kernel, 1, Integer::sum) > 1) continue;
+			pending.push(getFactory(kernel));
+		}
+	}
+
+	/**
+	 * Returns the factory of a kernel, which is read once, when it is first needed, with its
+	 * instructions retained until the pass is closed.
+	 *
+	 * @param kernel the kernel
+	 * @return the factory for every invocation of the kernel in this pass
+	 */
+	private ProcessDetailsFactory<?> getFactory(AcceleratedComputationEvaluable<?> kernel) {
+		ProcessDetailsFactory<?> factory = factories.get(kernel);
+
+		if (factory == null) {
+			kernel.confirmLoad();
+			retained.add(kernel.retainInstructions());
+			factory = kernel.getDetailsFactory();
+			factories.put(kernel, factory);
+		}
+
+		return factory;
 	}
 
 	/**
@@ -231,14 +265,24 @@ class EvaluationPass implements AutoCloseable {
 			AcceleratedComputationEvaluable<?> source = prepared.getKernel(index);
 			if (source == null) return null;
 
-			Evaluable<?> evaluable = factory.getComputedArgument(index);
+			Evaluable<?> evaluable = prepared.getEvaluable(index);
 			int size = evaluable.isSizedByReader() ? prepared.getKernelSize() : -1;
 			Map<Integer, SharedResult> sizes = found.computeIfAbsent(evaluable, e -> new HashMap<>());
 			if (use(index, evaluable, sizes.get(size))) return null;
 
-			SharedResult provided = new SharedResult(factory, index, size, root.getArguments(),
-					readers.getOrDefault(source, Integer.MAX_VALUE));
 			List<SharedResult> forms = results.computeIfAbsent(source, e -> new ArrayList<>());
+
+			if (size < 0) {
+				for (SharedResult form : forms) {
+					if (form.isFormOf(evaluable, root.getArguments()) && use(index, evaluable, form)) {
+						sizes.put(size, form);
+						return null;
+					}
+				}
+			}
+
+			SharedResult provided = new SharedResult(factory, index, evaluable, size, root.getArguments(),
+					readers.getOrDefault(source, Integer.MAX_VALUE));
 
 			for (SharedResult form : forms) {
 				if (form.isSameForm(provided) && use(index, evaluable, form)) {
@@ -252,7 +296,7 @@ class EvaluationPass implements AutoCloseable {
 			sizes.put(size, provided);
 			use(index, evaluable, provided);
 
-			return new Kernel(provided.prepare(factories.get(source), root.getArguments()), source, provided);
+			return new Kernel(provided.prepare(getFactory(source), root.getArguments()), source, provided);
 		}
 
 		/**
@@ -322,17 +366,20 @@ class EvaluationPass implements AutoCloseable {
 
 	/**
 	 * The result of one kernel, which owns the memory that holds it until its last reader is done.
-	 * The memory is allocated by this object and destroyed with it, unless it belongs to the reuse
-	 * slot of an argument, in which case it is returned to that slot instead.
+	 * The memory is allocated by this object, or by the kernel if there was no destination to give
+	 * it, and destroyed with this object, unless it belongs to the reuse slot of an argument, in
+	 * which case it is returned to that slot instead.
 	 */
 	private static class SharedResult implements Destroyable {
-		/** The memory allocated for the result, or null if there is none or it belongs to a slot. */
+		/** The memory allocated for the result, or null if there is none yet or it belongs to a slot. */
 		@Owned
 		private MemoryData memory;
 		/** Returns the memory to the slot it was leased from, or null if it was not leased. */
 		private Runnable lease;
 		/** The memory in the form the kernel receives it, or null if the kernel allocates its own. */
 		private final MemoryBank<?> destination;
+		/** True if the evaluable of the argument determined the size of the memory, not its reader. */
+		private final boolean selfSized;
 		/** The number of arguments that may retain this result. */
 		private final int expected;
 
@@ -354,17 +401,18 @@ class EvaluationPass implements AutoCloseable {
 		 * Creates a result that has not been evaluated, along with the memory for it. The memory
 		 * comes from the reuse slot of the argument when there is one and it is free.
 		 *
-		 * @param reader   the factory for the first kernel that reads the result
-		 * @param index    the position of the result among the arguments of that kernel
-		 * @param size     the size of the memory, or a negative number to let the evaluable of the
-		 *                 argument determine it
-		 * @param args     the positional arguments of the evaluation
-		 * @param expected the number of arguments that may retain this result
+		 * @param reader    the factory for the first kernel that reads the result
+		 * @param index     the position of the result among the arguments of that kernel
+		 * @param evaluable the evaluable of that argument
+		 * @param size      the size of the memory, or a negative number to let the evaluable of the
+		 *                  argument determine it
+		 * @param args      the positional arguments of the evaluation
+		 * @param expected  the number of arguments that may retain this result
 		 */
-		private SharedResult(ProcessDetailsFactory<?> reader, int index, int size, Object[] args, int expected) {
-			Evaluable<?> evaluable = reader.getComputedArgument(index);
+		private SharedResult(ProcessDetailsFactory<?> reader, int index, Evaluable<?> evaluable,
+							 int size, Object[] args, int expected) {
 			MemoryData provided = size < 0 ? null :
-					reader.leaseDestination(index, size, release -> this.lease = release);
+					reader.leaseDestination(index, size, evaluable, release -> this.lease = release);
 
 			if (provided == null) {
 				this.memory = (MemoryData) (size < 0 ?
@@ -373,7 +421,26 @@ class EvaluationPass implements AutoCloseable {
 			}
 
 			this.destination = provided == null ? null : (MemoryBank<?>) evaluable.viewDestination(provided);
+			this.selfSized = size < 0;
 			this.expected = expected;
+		}
+
+		/**
+		 * Returns whether this result has the form that another evaluable of the same kernel would
+		 * give it, for an evaluable that is not sized by its reader. Such an evaluable obtains its
+		 * destination from the kernel, which provides the same one to all of them, so the memory of
+		 * this result stands in for the memory it would allocate. A negative answer is not final:
+		 * nothing is known about a result whose memory was sized by a reader or allocated by the
+		 * kernel, and {@link #isSameForm(SharedResult)} compares those.
+		 *
+		 * @param evaluable the other evaluable
+		 * @param args      the positional arguments of the evaluation
+		 * @return true if the kernel would receive memory of the same form from the evaluable
+		 */
+		private synchronized boolean isFormOf(Evaluable<?> evaluable, Object[] args) {
+			return !destroyed && selfSized && memory != null && destination != null
+					&& evaluable.acceptsDestination(memory, args)
+					&& isSameForm(destination, (MemoryBank<?>) evaluable.viewDestination(memory));
 		}
 
 		/**
@@ -387,12 +454,21 @@ class EvaluationPass implements AutoCloseable {
 		 */
 		private boolean isSameForm(SharedResult other) {
 			if (destination == null || other.destination == null) return destination == other.destination;
+			return isSameForm(destination, other.destination);
+		}
 
-			return destination.getMemLength() == other.destination.getMemLength()
-					&& destination.getCountLong() == other.destination.getCountLong()
-					&& destination instanceof Shape == other.destination instanceof Shape
-					&& (!(destination instanceof Shape)
-						|| ((Shape<?>) destination).getShape().equals(((Shape<?>) other.destination).getShape()));
+		/**
+		 * Returns whether two destinations have the same length, count and shape.
+		 *
+		 * @param a a destination
+		 * @param b the destination to compare it with
+		 * @return true if a kernel does the same work for both
+		 */
+		private static boolean isSameForm(MemoryBank<?> a, MemoryBank<?> b) {
+			return a.getMemLength() == b.getMemLength()
+					&& a.getCountLong() == b.getCountLong()
+					&& a instanceof Shape == b instanceof Shape
+					&& (!(a instanceof Shape) || ((Shape<?>) a).getShape().equals(((Shape<?>) b).getShape()));
 		}
 
 		/**
@@ -407,7 +483,9 @@ class EvaluationPass implements AutoCloseable {
 		}
 
 		/**
-		 * Issues the kernel that provides this result, without waiting for it to complete.
+		 * Issues the kernel that provides this result, without waiting for it to complete. If the
+		 * kernel allocates its own output, this result owns that memory from then on. The readers,
+		 * and the release of the memory, follow the validation of the output when it is monitored.
 		 *
 		 * @param kernel    the kernel
 		 * @param prepared  the arguments {@link #prepare prepared} for the invocation
@@ -417,11 +495,11 @@ class EvaluationPass implements AutoCloseable {
 							  Semaphore dependsOn) {
 			AcceleratedProcessDetails details = kernel.apply(prepared, dependsOn);
 			details.awaitReady();
-			kernel.monitorOutput(details);
 
+			if (destination == null) this.memory = details.getCreatedOutput();
 			this.value = destination != null ? destination :
 					kernel.postProcessOutput(details.getOutputArgument(), details.getOutputOffset());
-			this.completion = details.getSemaphore();
+			this.completion = ((AcceleratedComputationEvaluable) kernel).monitorOutput(details, () -> value);
 		}
 
 		/**

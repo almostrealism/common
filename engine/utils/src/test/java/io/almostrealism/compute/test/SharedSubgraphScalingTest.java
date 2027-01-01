@@ -25,14 +25,19 @@ import io.almostrealism.compute.test.TraversalCounts.Visit;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.streams.StreamingEvaluable;
+import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.KernelBindingListener;
+import org.almostrealism.hardware.ProcessDetailsFactory;
+import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -76,6 +81,9 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	/** The number of kernels dispatched since the last {@link #measure}. */
 	private int dispatches;
 
+	/** The number of those that were dispatched from an executor thread of a compute context. */
+	private int executorDispatches;
+
 	/** The height of the call stack at the highest dispatch since the last {@link #measure}. */
 	private int stackHeight;
 
@@ -98,6 +106,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	@Override
 	public synchronized void dispatched(OperationMetadata metadata, boolean aggregating) {
 		dispatches++;
+		if (AbstractComputeContext.isAnyExecutorThread()) executorDispatches++;
 		stackHeight = Math.max(stackHeight, Thread.currentThread().getStackTrace().length);
 
 		Runnable action = atNextDispatch;
@@ -136,6 +145,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	private <T> T measure(String description, TraversalCounts counts, Supplier<T> operation) {
 		counts.reset();
 		dispatches = 0;
+		executorDispatches = 0;
 		stackHeight = 0;
 
 		long start = System.nanoTime();
@@ -476,10 +486,13 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 
 	/**
 	 * An evaluation that begins on an executor thread of a compute context dispatches the same
-	 * kernels as one that begins on any other thread, each of them once.
+	 * kernels as one that begins on any other thread, each of them once. None of the kernels
+	 * beneath the root is dispatched from the executor thread, which must not wait for them.
 	 */
 	@Test(timeout = 120000)
 	public void evaluationOnExecutorThreadDispatchesEachKernelOnce() throws Exception {
+		Assert.assertTrue(Hardware.getLocalHardware().isAsync());
+
 		for (int depth : new int[] {4, 8, 16}) {
 			TraversalCounts counts = new TraversalCounts();
 			Evaluable<PackedCollection> evaluable =
@@ -490,8 +503,10 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 					measure("executor depth=" + depth, counts, () -> requestOnExecutor(evaluable));
 
 			assertElements(Math.pow(2, depth), delivered.get(60, TimeUnit.SECONDS));
-			log("executor depth=" + depth + " dispatches=" + dispatches);
+			log("executor depth=" + depth + " dispatches=" + dispatches + " executorDispatches=" + executorDispatches);
 			Assert.assertEquals(depth, dispatches);
+			Assert.assertTrue(executorDispatches + " kernels were dispatched from an executor thread",
+					executorDispatches <= 1);
 		}
 	}
 
@@ -542,16 +557,163 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 			refuse[0] = false;
 
 			Assert.assertEquals(3, destinations.size());
-			long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-			while (!destinations.stream().allMatch(PackedCollection::isDestroyed) && System.nanoTime() < limit) {
-				Thread.sleep(10);
-			}
-
-			Assert.assertEquals("Results outlived the evaluation that failed, executor=" + executor,
-					0, destinations.stream().filter(d -> !d.isDestroyed()).count());
+			assertDestroyed("Results outlived the evaluation that failed, executor=" + executor, destinations);
 		}
 
 		assertElements(6.0, evaluable.evaluate());
+	}
+
+	/**
+	 * Requires that every value is destroyed, allowing time for the completion that does so.
+	 *
+	 * @param message describes the failure
+	 * @param values  the values
+	 */
+	private void assertDestroyed(String message, Set<PackedCollection> values) throws InterruptedException {
+		long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+		while (!values.stream().allMatch(PackedCollection::isDestroyed) && System.nanoTime() < limit) {
+			Thread.sleep(10);
+		}
+
+		Assert.assertEquals(message, 0, values.stream().filter(d -> !d.isDestroyed()).count());
+	}
+
+	/**
+	 * A kernel that provides no destination, here because the arguments of the evaluation carry a
+	 * batch that it does not run over when it allocates its own output, has that output shared by
+	 * its readers and destroyed once they are done, like any other result.
+	 */
+	@Test(timeout = 120000)
+	public void outputAllocatedByKernelIsReleasedAfterItsReaders() throws Exception {
+		PackedCollection batch = new PackedCollection(shape(2 * SIZE)).fill(1.0);
+		Producer<PackedCollection> total = cv(shape(SIZE), 0).sum();
+		Assert.assertNull("The kernel provides a destination", total.get().createDestinationFor(batch));
+
+		Set<PackedCollection> outputs =
+				Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+		Producer<PackedCollection> reader = new KernelReader(shape(1), total, evaluable ->
+				evaluable.setResultProcessor(result -> {
+					outputs.add(result);
+					return result;
+				}));
+		Evaluable<PackedCollection> evaluable =
+				new CountedAddComputation(new TraversalCounts(), true, shape(1), reader, reader).get();
+
+		PackedCollection result = measure("self allocated output", new TraversalCounts(),
+				() -> evaluable.evaluate(batch));
+		Assert.assertEquals(2.0 * SIZE, result.toDouble(0), 0.0);
+		Assert.assertEquals(2, dispatches);
+		Assert.assertFalse("No result was presented", outputs.isEmpty());
+		assertDestroyed("The output outlived its readers", outputs);
+		Assert.assertFalse("The result of the evaluation was destroyed", result.isDestroyed());
+		Assert.assertFalse("The argument of the evaluation was destroyed", batch.isDestroyed());
+	}
+
+	/**
+	 * The factory of the outermost kernel is given another evaluator, which resets it, while the
+	 * first of its arguments is dispatched. The evaluation in progress keeps the evaluables its
+	 * snapshot captured; only the next one uses those of the new evaluator.
+	 */
+	@Test(timeout = 120000)
+	public void resetDuringEvaluationDoesNotChangeItsArguments() {
+		Producer<PackedCollection> outer = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(constantKernel(1.0), null), readThrough(constantKernel(2.0), null));
+
+		ProcessDetailsFactory<?> factory = detailsFactory(outer);
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+
+		try {
+			PackedCollection result = evaluateWhileReplacing(factory, constantKernel(50.0), outer.get());
+			assertElements(6.0, result);
+			Assert.assertEquals(3, dispatches);
+
+			assertElements(200.0, outer.get().evaluate());
+		} finally {
+			factory.setEvaluator(original);
+		}
+	}
+
+	/**
+	 * A kernel beneath the outermost one has its arguments replaced after the pass counted its
+	 * readers and before it is prepared. The kernel that now provides both of its arguments was not
+	 * counted, and is still evaluated once and delivered to each of them.
+	 */
+	@Test(timeout = 120000)
+	public void kernelReachedOnlyAfterResetIsEvaluatedOnce() {
+		Producer<PackedCollection> inner = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(constantKernel(1.0), null), readThrough(constantKernel(1.0), null));
+		Producer<PackedCollection> outer = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(constantKernel(3.0), null), readThrough(inner, null));
+
+		assertElements(10.0, outer.get().evaluate());
+
+		ProcessDetailsFactory<?> factory = detailsFactory(inner);
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+
+		try {
+			// The first argument provides 6, and the replacement provides 100 to each argument of the other
+			PackedCollection result = evaluateWhileReplacing(factory, constantKernel(50.0), outer.get());
+			assertElements(206.0, result);
+			Assert.assertEquals(4, dispatches);
+		} finally {
+			factory.setEvaluator(original);
+		}
+	}
+
+	/**
+	 * Returns a new kernel that adds a value to itself.
+	 *
+	 * @param value half of every element of the result
+	 * @return the producer of the kernel
+	 */
+	private Producer<PackedCollection> constantKernel(double value) {
+		PackedCollection half = new PackedCollection(shape(SIZE)).fill(value);
+		return new CountedAddComputation(new TraversalCounts(), true, shape(SIZE), cp(half), cp(half));
+	}
+
+	/**
+	 * Returns the factory that prepares the arguments of a kernel.
+	 *
+	 * @param kernel the producer of the kernel
+	 * @return the factory
+	 */
+	private ProcessDetailsFactory<?> detailsFactory(Producer<PackedCollection> kernel) {
+		return ((AcceleratedOperation<?>) kernel.get().getDestinationOperation()).getDetailsFactory();
+	}
+
+	/**
+	 * Evaluates a graph and, at its first dispatch, has a factory obtain every argument that is the
+	 * result of a kernel from another kernel instead.
+	 *
+	 * @param factory     the factory, whose evaluator the caller restores
+	 * @param replacement the producer of the other kernel
+	 * @param evaluable   the graph
+	 * @return the result of the evaluation
+	 */
+	private PackedCollection evaluateWhileReplacing(ProcessDetailsFactory<?> factory,
+													Producer<PackedCollection> replacement,
+													Evaluable<? extends PackedCollection> evaluable) {
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		ProcessArgumentEvaluator replaced = new ProcessArgumentEvaluator() {
+			@Override
+			public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+				Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+				return evaluable.getDestinationOperation() instanceof AcceleratedOperation ?
+						(Evaluable) replacement.get() : evaluable;
+			}
+		};
+
+		replacement.get();
+		atNextDispatch = () -> factory.setEvaluator(replaced);
+
+		try {
+			PackedCollection result =
+					measure("replace arguments", new TraversalCounts(), () -> evaluable.evaluate());
+			Assert.assertSame("No kernel was dispatched", replaced, factory.getEvaluator());
+			return result;
+		} finally {
+			atNextDispatch = null;
+		}
 	}
 
 	/**
@@ -725,6 +887,32 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 				readThrough(shared, shape(2, 2)), readThrough(shared, shape(2, 2)));
 		assertEquals(pack(4.0, 8.0, 12.0, 16.0), measure("same form", counts, sum::evaluateExplicit));
 		Assert.assertEquals(2, dispatches);
+	}
+
+	/**
+	 * Evaluables that are not sized by their reader and hand a kernel the same form of destination
+	 * are all given the memory allocated for the first of them, rather than each allocating memory
+	 * that is only compared with it.
+	 */
+	@Test(timeout = 60000)
+	public void readersOfTheSameFormAllocateOneDestination() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+		Set<Object> destinations = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+
+		Producer<PackedCollection>[] readers = new Producer[4];
+		Arrays.setAll(readers, i -> new KernelReader(shape(SIZE), shared,
+				evaluable -> evaluable.setDestinationProcessor(destination -> {
+					destinations.add(destination);
+					return destination;
+				})));
+
+		Producer<PackedCollection> sum = new CountedAddComputation(counts, true, shape(SIZE), readers);
+		assertEquals(pack(8.0, 16.0, 24.0, 32.0), measure("one destination", counts, sum::evaluateExplicit));
+		Assert.assertEquals(2, dispatches);
+		Assert.assertEquals(1, destinations.size());
 	}
 
 	/**

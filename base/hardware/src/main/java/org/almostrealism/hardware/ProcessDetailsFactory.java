@@ -433,8 +433,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	public synchronized void prepareEvaluables() {
 		for (int i = 0; i < arguments.size(); i++) {
-			ArrayVariable<? extends T> argument = arguments.get(i);
-			if (argument == null || argument.getProducerArgumentReference() != null) continue;
+			if (!isEvaluated(i)) continue;
 
 			// The kernel of a computation is created on first use otherwise, at every level
 			// of wrapping
@@ -682,12 +681,34 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the evaluable, or null if the argument is bound rather than computed
 	 */
 	Evaluable<?> getComputedArgument(int index) {
-		ArrayVariable<? extends T> argument = arguments.get(index);
-		if (argument == null || argument.getProducerArgumentReference() != null) return null;
+		if (!isEvaluated(index)) return null;
 
 		Evaluable<?> evaluable = resolveEvaluable(index);
-		return evaluable == null || evaluable instanceof FixedEvaluable
-				|| evaluable instanceof MemoryDataDestination || evaluable.isConstant() ? null : evaluable;
+		return isComputed(evaluable) ? evaluable : null;
+	}
+
+	/**
+	 * Returns whether the value of an argument comes from an {@link Evaluable} of its own, rather
+	 * than from an argument of the invocation.
+	 *
+	 * @param index the argument index
+	 * @return true if there is an argument at the position and it refers to no invocation argument
+	 */
+	private boolean isEvaluated(int index) {
+		ArrayVariable<? extends T> argument = arguments.get(index);
+		return argument != null && argument.getProducerArgumentReference() == null;
+	}
+
+	/**
+	 * Returns whether an argument with the given evaluable is computed for each invocation rather
+	 * than bound, as {@link #hasComputedArguments()} describes.
+	 *
+	 * @param evaluable the evaluable of an argument, or null
+	 * @return true if the argument is computed
+	 */
+	private static boolean isComputed(Evaluable<?> evaluable) {
+		return evaluable != null && !(evaluable instanceof FixedEvaluable)
+				&& !(evaluable instanceof MemoryDataDestination) && !evaluable.isConstant();
 	}
 
 	/**
@@ -698,10 +719,23 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the kernel, or null if the argument is the output or is not simply the result of one
 	 */
 	AcceleratedComputationEvaluable<?> getArgumentKernel(int index) {
-		if (index == outputArgIndex) return null;
+		return getArgumentKernel(index, isEvaluated(index) ? resolveEvaluable(index) : null);
+	}
 
-		Evaluable<?> evaluable = getComputedArgument(index);
-		Evaluable<?> kernel = evaluable == null ? null : evaluable.getDestinationOperation();
+	/**
+	 * Returns the kernel {@link #getArgumentKernel(int)} describes for an argument whose evaluable
+	 * has already been obtained. What this factory holds for the argument is not consulted, so the
+	 * answer for a {@link PreparedArguments snapshot} does not change when this factory is
+	 * {@link #reset()} or is given another evaluator.
+	 *
+	 * @param index     the argument index
+	 * @param evaluable the evaluable of the argument, or null
+	 * @return the kernel, or null if the argument is the output or is not simply the result of one
+	 */
+	AcceleratedComputationEvaluable<?> getArgumentKernel(int index, Evaluable<?> evaluable) {
+		if (index == outputArgIndex || !isEvaluated(index) || !isComputed(evaluable)) return null;
+
+		Evaluable<?> kernel = evaluable.getDestinationOperation();
 		return kernel instanceof AcceleratedComputationEvaluable ?
 				(AcceleratedComputationEvaluable<?>) kernel : null;
 	}
@@ -1050,11 +1084,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (kernelArgs[i] != null || asyncEvaluables[i] != null || provided[i]) continue;
 
 			MemoryData result = i == outputArgIndex && outputEscapes ? null :
-					leaseDestination(i, size, details::addDestinationLease);
+					leaseDestination(i, size, prepared.getEvaluable(i), details::addDestinationLease);
 
 			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
-				result = Heap.addCreatedMemory((MemoryData) prepared.getEvaluable(i).createDestination(size));
+				result = Heap.addCreatedMemory(details.createOutput(prepared.getEvaluable(i), size));
 			} else if (result == null) {
 				result = details.createTemporaryDestination(prepared.getEvaluable(i), size);
 			}
@@ -1304,19 +1338,19 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * Leases the destination for an argument from its {@link #destinationSlot(int) reuse slot}.
 	 *
-	 * @param index the argument index
-	 * @param size  the size of the destination
-	 * @param lease receives the action that returns the destination to the slot it was leased from,
-	 *              to be run once nothing reads or writes it; not used when nothing is leased
+	 * @param index     the argument index
+	 * @param size      the size of the destination
+	 * @param evaluable the evaluable of the argument, which allocates the destination for the slot
+	 * @param lease     receives the action that returns the destination to the slot it was leased from,
+	 *                  to be run once nothing reads or writes it; not used when nothing is leased
 	 * @return the destination, or null if there is no slot or its memory is already leased, in which
 	 *         case the caller allocates one of its own
 	 */
-	MemoryData leaseDestination(int index, int size, Consumer<Runnable> lease) {
+	MemoryData leaseDestination(int index, int size, Evaluable<?> evaluable, Consumer<Runnable> lease) {
 		DestinationSlot slot = destinationSlot(index);
 		if (slot == null) return null;
 
-		MemoryData destination =
-				slot.acquire(size, s -> (MemoryData) resolveEvaluable(index).createDestination(s));
+		MemoryData destination = slot.acquire(size, s -> (MemoryData) evaluable.createDestination(s));
 		if (destination != null) lease.accept(slot::release);
 		return destination;
 	}

@@ -136,14 +136,15 @@ public class PreparedArguments implements Destroyable {
 
 	/**
 	 * Returns the compiled kernel an {@link EvaluationPass} evaluates to provide an argument slot:
-	 * the {@link ProcessDetailsFactory#getArgumentKernel(int) kernel} of the argument, unless the
-	 * slot was resolved when this snapshot was prepared.
+	 * the {@link ProcessDetailsFactory#getArgumentKernel(int, Evaluable) kernel} of the evaluable
+	 * captured for it, unless the slot was resolved when this snapshot was prepared. The factory may
+	 * have been reset since; the answer for this snapshot stays the same.
 	 *
 	 * @param index the argument slot
 	 * @return the kernel, or null if a pass does not provide the slot
 	 */
 	AcceleratedComputationEvaluable<?> getKernel(int index) {
-		return kernelArgs[index] == null ? factory.getArgumentKernel(index) : null;
+		return kernelArgs[index] == null ? factory.getArgumentKernel(index, getEvaluable(index)) : null;
 	}
 
 	/** Returns whether this snapshot carries the arguments an {@link EvaluationPass} evaluated. */
