@@ -30,7 +30,7 @@
  *             dynamic_tanh(pre_norm)          tanh-squashed, scaled, shifted
  *             dense(to_qkv)                   Q1 K1 V Q2 K2 side by side  [chunks, chunk_len, 5 * dim]
  *             reshape                         one dim-wide section each   [chunks, chunk_len, 5, dim]
- *             differential_maps               lambda = 1: the second map is subtracted whole
+ *             differential_maps               scale(1), lambda = 1: the second map is subtracted whole
  *               attention_map_qk_dyt(Q1 = 0, K1 = 1, V = 2, window)       [chunks, heads, chunk_len, head_dim]
  *               attention_map_qk_dyt(Q2 = 3, K2 = 4, V = 2, window)       [chunks, heads, chunk_len, head_dim]
  *               merge_heads                   map1 - map2, heads joined   [chunks, chunk_len, dim]
@@ -84,7 +84,8 @@ layer resampling_transformer_layer(chunks: int, chunk_len: int, heads: int, head
                                  self_attn.q_norm.alpha, self_attn.q_norm.gamma, self_attn.q_norm.beta,
                                  self_attn.k_norm.alpha, self_attn.k_norm.gamma, self_attn.k_norm.beta,
                                  weights.rope.inv_freq, every_position, every_position, window),
-            dense(self_attn.to_out.weight), 1, null, null, null, null
+            scale(1),
+            dense(self_attn.to_out.weight)
         )
     }
 

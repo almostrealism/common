@@ -29,17 +29,19 @@
  *       accum_blocks:
  *         attention_map(Q1 = 0, K1 = 1, V = 3)        [batch, heads, seq_len, head_dim]
  *         attention_map(Q2 = 4, K2 = 2, V = 3)        [batch, heads, seq_len, head_dim]
- *           scale(lambda, 1, λq1, λk1, λq2, λk2)      each head's map times its own λ (its vectors its weights)
+ *           lambda_scale = scale(lambda, 1, λq1, λk1, λq2, λk2)
+ *                                                     each head's map times its own λ (its vectors its weights)
  *           scale(-1)                                 negated, so that summing it subtracts it
  *       merge_heads                                   map1 − λ ⊙ map2, heads joined [batch, seq_len, dim]
  *       out_projection                                [batch, seq_len, dim]
  *
  * differential_maps is the one definition of that combination: every form of differential attention
- * gives it two maps, and only the maps differ. Its accum_blocks applies both maps to the projected
- * sequence and sums their outputs; because the second map is scaled by −λ, the sum is map1 − λ ⊙ map2. Its backward pass carries the gradient into both
- * maps — into the query and key sections of each, and into the value section they share — so the layer
- * trains. Inside each map the keys and values are branches, the second operands of the score and
- * context products, exactly as in sequence_attention.pdsl.
+ * gives it two maps and the stage that weights the second by λ, and only those differ. Its accum_blocks
+ * applies both maps to the projected sequence and sums their outputs; because the second map is scaled
+ * by −λ, the sum is map1 − λ ⊙ map2. Its backward pass carries the gradient into both maps — into the
+ * query and key sections of each, and into the value section they share — so the layer trains.
+ * Inside each map the keys and values are branches, the second operands of the score and context
+ * products, exactly as in sequence_attention.pdsl.
  *
  * The projections. qkv_projection and out_projection are layers the caller builds from its weights and
  * binds like a weight: plain dense layers, or adapter-wrapped ones when the model is being fine-tuned.
@@ -57,10 +59,11 @@
  * factor, and the four vectors it is built from (lambda = exp(lambda_q1 · lambda_k1) −
  * exp(lambda_q2 · lambda_k2) + lambda_init, as DifferentialAttentionFeatures.differentialLambda computes
  * it) are registered as the stage's weights, so a backward pass differentiates lambda with respect to
- * them and a learned re-parameterization trains. A caller that applies a fixed lambda binds the four
- * weight arguments null; the stage then scales by lambda without registering any weight, and the
- * forward pass is the same either way. A fixed lambda of one scales nothing: the stage is then a
- * pass-through.
+ * them and a learned re-parameterization trains. A host that builds a self-attention layer with a fixed
+ * lambda binds the four weight arguments null; the stage then scales by lambda without registering any
+ * weight, and the forward pass is the same either way. A layer whose lambda is always fixed names no
+ * vectors: it gives differential_maps the stage scale(lambda, 1), or scale(1) for a lambda of one. A
+ * lambda of one scales nothing, so the stage is then a pass-through.
  *
  * The forms. The query/key normalization is optional and comes in three families; each form is its
  * own layer, so a reader sees exactly the stages a model runs:
@@ -81,7 +84,7 @@
  * normalization weights. LayerNorm and RMSNorm use an epsilon of 1e-6; DynamicTanh computes no
  * statistic and takes none. The DynamicTanh map has no differential attention layer in this file: its
  * caller, the learned-resampling transformer layer, reads its tensors from a group of its checkpoint
- * and gives its two maps to differential_maps with a lambda of one.
+ * and gives its two maps to differential_maps with scale(1), a lambda of one.
  */
 
 import "/pdsl/sequence_attention.pdsl"
@@ -223,30 +226,30 @@ layer attention_map_qk_dyt(batch: int, seq_len: int, heads: int, head_dim: int,
 
 /**
  * The combination of two attention maps every differential attention ends with. map1 and map2 are the
- * layers of the two maps, applied to the same input, each to [batch, heads, seq_len, head_dim]; the
- * output is [batch, seq_len, dim].
+ * layers of the two maps, applied to the same input, each to [batch, heads, seq_len, head_dim], and
+ * lambda_scale is the stage that multiplies the second map by λ; the output is [batch, seq_len, dim].
  *
  *   accum_blocks:
  *     map1                         the first map                           [batch, heads, seq_len, head_dim]
  *     map2                         the second map                          [batch, heads, seq_len, head_dim]
- *       scale(lambda, 1, ...)      each head's map times its λ (axis 1 is the head; its vectors its weights)
+ *       lambda_scale               the second map times λ                  [batch, heads, seq_len, head_dim]
  *       scale(-1)                  negated
  *   merge_heads                    the first map minus λ times the second,   [batch, seq_len, dim]
  *                                  the heads of each position joined
  *   out_projection                 the output projection                     [batch, seq_len, dim]
  *
- * The four lambda vectors are null when lambda is fixed.
+ * The caller writes lambda_scale for the lambda it has: scale(lambda, 1, vectors...) for one λ per head
+ * (axis 1 is the head) that trains through the vectors it is built from, scale(lambda, 1) for a fixed
+ * λ per head, and scale(1) for a λ of one.
  */
 layer differential_maps(batch: int, seq_len: int, heads: int, head_dim: int,
-                        map1: block, map2: block, out_projection: projection,
-                        lambda: producer([batch, heads]),
-                        lambda_q1: weight, lambda_k1: weight,
-                        lambda_q2: weight, lambda_k2: weight) {
+                        map1: block, map2: block, lambda_scale: block,
+                        out_projection: projection) {
     accum_blocks(
         map1,
         {
             map2
-            scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2)
+            lambda_scale
             scale(-1)
         }
     )
@@ -287,7 +290,8 @@ layer differential_attention(batch: int, seq_len: int, heads: int, head_dim: int
         batch, seq_len, heads, head_dim,
         attention_map(batch, seq_len, heads, head_dim, q1, k1, value, inv_freq, padding_mask, key_mask),
         attention_map(batch, seq_len, heads, head_dim, q2, k2, value, inv_freq, padding_mask, key_mask),
-        out_projection, lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2
+        scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2),
+        out_projection
     )
 }
 
@@ -316,7 +320,8 @@ layer differential_attention_qk_layernorm(batch: int, seq_len: int, heads: int, 
         attention_map_qk_layernorm(batch, seq_len, heads, head_dim, q2, k2, value,
                                    q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                    inv_freq, padding_mask, key_mask),
-        out_projection, lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2
+        scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2),
+        out_projection
     )
 }
 
@@ -347,7 +352,8 @@ layer differential_attention_qk_rmsnorm(batch: int, seq_len: int, heads: int, he
         attention_map_qk_rmsnorm(batch, seq_len, heads, head_dim, q2, k2, value,
                                  q_norm_weight, q_norm_bias, k_norm_weight, k_norm_bias,
                                  inv_freq, padding_mask, key_mask),
-        out_projection, lambda, lambda_q1, lambda_k1, lambda_q2, lambda_k2
+        scale(lambda, 1, lambda_q1, lambda_k1, lambda_q2, lambda_k2),
+        out_projection
     )
 }
 
@@ -393,6 +399,7 @@ layer differential_cross_attention(batch: int, query_len: int, heads: int, head_
         batch, query_len, heads, head_dim,
         query_section_map(batch, query_len, heads * head_dim, 0, map1),
         query_section_map(batch, query_len, heads * head_dim, 1, map2),
-        out_projection, lambda, null, null, null, null
+        scale(lambda, 1),
+        out_projection
     )
 }

@@ -985,9 +985,9 @@ with `AttentionVariant.DIFFERENTIAL`) is a layer of `engine/ml/src/main/resource
 its fused projection holds five sections, `Q1 K1 K2 V Q2`; an `attention_map` layer forms each of
 the two attention maps from its query, key and value sections with the same `sdpa.pdsl` halves; and
 the `differential_maps` layer, which every form of differential attention shares, sums the two maps
-with `accum_blocks`, the second weighted by each head's lambda (and negated) so the sum subtracts it,
-then merges the heads and projects them. `differentialSequenceAttention` binds the
-same arguments as `sequenceAttention` (`sequenceAttentionArguments`) plus the lambda.
+with `accum_blocks`, the second weighted by the `scale` stage its caller gives it (each head's lambda,
+or `scale(1)` for a lambda of one) and negated so the sum subtracts it, then merges
+the heads and projects them. `differentialSequenceAttention` binds the same arguments as `sequenceAttention` (`sequenceAttentionArguments`) plus the lambda.
 
 The T5Gemma text encoder calls these layers from an asset of its own,
 `engine/ml/src/main/resources/pdsl/t5gemma_encoder.pdsl`: each encoder layer is an `accum` around

@@ -20,6 +20,7 @@ import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -40,10 +41,13 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Tests of {@link AttentionVariant#PAIRED_DIFFERENTIAL}, the differential attention of the Stable
@@ -654,6 +658,40 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 
 		Assert.assertNotSame(map, forwarded(scale(maps, one), map));
 		Assert.assertNotSame(map, forwarded(scale(maps, c(1.0), List.of(one)), map));
+	}
+
+	/**
+	 * A scale by one constant builds the same operations whether the constant is given once or for
+	 * every position of an axis, so the choice of entry point does not change the kernels.
+	 */
+	@Test(timeout = 60000)
+	public void constantScaleBuildsTheSameOperationsFromEveryEntryPoint() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		Producer<PackedCollection> map = cp(new PackedCollection(maps));
+
+		List<String> single = signatures(scale(maps, 0.5).getForward().push(map));
+		assertFalse(single.isEmpty());
+		single.forEach(Assert::assertNotNull);
+
+		Assert.assertEquals(single, signatures(
+				scale(maps, 1, constant(shape(1, 2), 0.5)).getForward().push(map)));
+		Assert.assertNotEquals(single, signatures(
+				scale(maps, 1, constant(shape(1, 2), 0.25)).getForward().push(map)));
+	}
+
+	/**
+	 * The signatures of the operations nested in {@code operation}, in the order they run.
+	 *
+	 * @param operation an operation, which may be a list of others
+	 * @return the signature of each operation that is not itself a list
+	 */
+	private List<String> signatures(Supplier<Runnable> operation) {
+		if (!(operation instanceof OperationList)) {
+			return Collections.singletonList(Signature.of(operation));
+		}
+
+		return ((OperationList) operation).stream()
+				.flatMap(nested -> signatures(nested).stream()).collect(Collectors.toList());
 	}
 
 	/**

@@ -1301,7 +1301,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * parameters. Without weights, a factor {@link Algebraic#getConstant(Object) known to be the
 	 * constant} one changes nothing, so the result is a pass-through that builds no operation of its
 	 * own. The per-axis form {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)}
-	 * broadcasts its factors to the input and builds its layer here.
+	 * broadcasts its factors to the input and builds its layer here. The product is taken over each
+	 * element of the input whatever the size of the factor, so a constant compiles to the same kernel
+	 * whether it is given once or for every position of an axis.
 	 *
 	 * @param shape        the input and output shape
 	 * @param factor       the factor, a producer of a single value or of one value per input element
@@ -1324,11 +1326,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			return passThrough(shape);
 		}
 
-		if (size == 1) {
-			return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
-		}
-
-		return layer("scale", shape, shape, input -> c(input).multiply(factor), weights, requirements);
+		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
 	}
 
 	/**
