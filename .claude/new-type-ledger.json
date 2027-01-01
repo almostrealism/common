@@ -1,40 +1,4 @@
 {
   "about": "Justifications for new Java types that the new-type hook (.claude/hooks/warn-new-type-placement.py) found to duplicate existing types. Each entry covers every blocking candidate the hook listed: why the candidate cannot be extended, why the signature that seemed to need a new type cannot change, why an interface the candidate implements would not work, and a test, in the repository's test sources and referring to the new type, that demonstrates the distinction. The harness's type audit (DeduplicationRule) treats each entry as a claim to verify and records its own verdict under \"audit\". Schema: .claude/hooks/lib/type_equivalence.py.",
-  "types": [
-    {
-      "type": "org.almostrealism.studio.persistence.PatternLayers",
-      "test": "PatternLayersTest#patternRenderingAndVariationsRoundTrip",
-      "candidates": {
-        "org.almostrealism.music.pattern.PatternLayer": {
-          "cannot_extend": "PatternLayer is the in-memory music-model layer (choice, elements, child link) in ar-music; PatternLayers builds and indexes protobuf Audio.AudioLayer records (GENERATE/RENDER transforms, derived_from, audio_ref) in ar-compose. ar-music has no dependency on the protobuf types.",
-          "cannot_change_signature": "No signature required the new type; its only callers are PatternLayersTest and docs on this branch, and it takes and returns protobuf Audio.AudioLayer records.",
-          "interface_would_not_work": "No shared interface exists: the candidate is not a persistence record and PatternLayers is not a music-model object."
-        },
-        "org.almostrealism.music.notes.PatternNoteLayer": {
-          "cannot_extend": "PatternNoteLayer wraps a PatternNoteAudio with a NoteAudioFilter for synthesis; unrelated to persisted derivation provenance.",
-          "cannot_change_signature": "No signature required the new type; its only callers are PatternLayersTest and docs on this branch, and it takes and returns protobuf Audio.AudioLayer records.",
-          "interface_would_not_work": "No shared interface exists: the candidate is not a persistence record and PatternLayers is not a music-model object."
-        },
-        "org.almostrealism.audio.BatchedPatternRenderer": {
-          "cannot_extend": "A renderer that produces audio; PatternLayers records provenance of renders and never renders.",
-          "cannot_change_signature": "No signature required the new type; its only callers are PatternLayersTest and docs on this branch, and it takes and returns protobuf Audio.AudioLayer records.",
-          "interface_would_not_work": "No shared interface exists: the candidate is not a persistence record and PatternLayers is not a music-model object."
-        },
-        "org.almostrealism.music.pattern.PatternLayerManager": {
-          "cannot_extend": "Manages live pattern layers for an arrangement; PatternLayers is stateless builders plus a read-only index over a stored group.",
-          "cannot_change_signature": "No signature required the new type; its only callers are PatternLayersTest and docs on this branch, and it takes and returns protobuf Audio.AudioLayer records.",
-          "interface_would_not_work": "No shared interface exists: the candidate is not a persistence record and PatternLayers is not a music-model object."
-        },
-        "org.almostrealism.music.pattern.PatternLayerSeeds": {
-          "cannot_extend": "Generates seed in-memory PatternLayers; PatternLayers persists/indexes stored layers.",
-          "cannot_change_signature": "No signature required the new type; its only callers are PatternLayersTest and docs on this branch, and it takes and returns protobuf Audio.AudioLayer records.",
-          "interface_would_not_work": "No shared interface exists: the candidate is not a persistence record and PatternLayers is not a music-model object."
-        }
-      },
-      "audit": {
-        "verdict": "kept",
-        "reason": "Read all five candidates. PatternLayer, PatternLayerManager, PatternLayerSeeds and PatternNoteLayer are in-memory music-model or synthesis types in ar-music; BatchedPatternRenderer renders audio. None builds or indexes protobuf Audio.AudioLayer records (GENERATE/RENDER transforms, derived_from forest, audio_ref). Name overlap only; the concept is stored provenance of patterns and renders. The only callers are the test and docs on this branch, and the candidates cannot take protobuf types without ar-music depending on persistence. PatternLayersTest exists and round-trips pattern, rendering and variation layers."
-      }
-    }
-  ]
+  "types": []
 }

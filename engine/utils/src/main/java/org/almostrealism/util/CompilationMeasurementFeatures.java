@@ -80,11 +80,17 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 	 * evaluation returns is never released: a producer that presents an existing collection, such
 	 * as {@code cp(x)} or a reshape of it, returns memory its caller owns.</p>
 	 *
+	 * <p>Evaluating into a destination can take another path than evaluating without one (it
+	 * bypasses a short-circuit, for example), and the time would then describe a program other
+	 * than the one whose kernels were recorded. The timed runs must therefore compile nothing
+	 * and leave exactly the first run's output in the destination; otherwise this fails.</p>
+	 *
 	 * @param label    name of the program, carried into the measurement
 	 * @param producer the producer whose program is measured; it is optimized before compiling
 	 * @param runs     how many timed runs follow the first, at least one
 	 * @return the measurement of the first run, whose output is the producer's value
 	 * @throws IllegalArgumentException if {@code runs} is less than one
+	 * @throws AssertionError if the timed runs are not runs of the program that was measured
 	 */
 	default CompilationMeasurement measureProgram(String label, Producer<PackedCollection> producer, int runs) {
 		if (runs < 1) {
@@ -99,12 +105,19 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 
 		long[] nanos = new long[runs];
 		try (PackedCollection destination = new PackedCollection(measurement.getOutput().getShape())) {
-			Evaluable<? extends PackedCollection> program = compiled.get().into(destination);
-			for (int i = 0; i < runs; i++) {
-				long start = System.nanoTime();
-				program.evaluate();
-				nanos[i] = System.nanoTime() - start;
-			}
+			CompilationMeasurement timed = measureWarmCompilation(label + "/timed", () -> {
+				Evaluable<? extends PackedCollection> program = compiled.get().into(destination);
+				for (int i = 0; i < runs; i++) {
+					long start = System.nanoTime();
+					program.evaluate();
+					nanos[i] = System.nanoTime() - start;
+				}
+				return destination;
+			});
+
+			Assert.assertEquals("Timed runs of " + label + " compiled another program", 0, timed.getKernels());
+			Assert.assertArrayEquals("Timed runs of " + label + " gave another output",
+					measurement.getOutput().toArray(), destination.toArray(), 0.0);
 		}
 
 		Arrays.sort(nanos);
