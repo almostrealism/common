@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Tree;
 import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.AudioLibrary;
@@ -31,13 +32,14 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /**
  * A tree node representing an audio sample ({@link WaveDetails}) with navigable
@@ -74,10 +76,15 @@ import java.util.stream.Collectors;
  * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}) give a tree whose first
  * level is the library's items that sound most like that clip, with the clip's
  * own file (if any) as the root's resource path. Such a root has no identifier,
- * so no score against it is stored on the library's items. A root made by
- * {@link #forClip} owns the clip's details, and {@link #destroy() destroying} it
- * releases them; destroying any other node releases nothing, since its details
- * belong to the library.
+ * so no score against it is stored on the library's items.
+ * <p>
+ * A node owns the details it obtains itself, and {@link #destroy() destroying} it
+ * releases them: those it reads from the library (every child, and a node made from
+ * a file's path) are {@link AudioLibrary#release(WaveDetails) released to the library},
+ * which releases a store-backed library's snapshot and keeps an in-memory library's
+ * shared record, and those {@link #forClip} describes are released whole. Details a
+ * caller passes to a constructor remain the caller's. A node also owns its children,
+ * so destroying a root releases everything read for the tree below it.
  * <p>
  * Example usage:
  * <pre>
@@ -168,16 +175,19 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 
 	/**
 	 * List of child nodes representing similar audio samples. Null until
-	 * {@link #prepareChildren()} or {@link #getChildren()} is called.
+	 * {@link #prepareChildren()} or {@link #getChildren()} is called. This node created
+	 * them, and {@link #destroy() destroying} it destroys them.
 	 */
+	@Owned
 	private List<WaveDetailsNode> children;
 
 	/**
-	 * Whether this node created its {@link #details} ({@link #forClip}) and is the only
-	 * holder of them, so {@link #destroy()} releases their native feature memory. The
-	 * details of every other node are the library's own and are never released here.
+	 * How {@link #destroy()} gives back the {@link #details} this node obtained itself:
+	 * {@link AudioLibrary#release(WaveDetails)} for details read from the library, and
+	 * {@link WaveDetails#releaseFeatureData()} for a clip {@link #forClip} described.
+	 * {@code null} when the details were passed in by a caller, who keeps them.
 	 */
-	private boolean ownsDetails;
+	private Consumer<WaveDetails> detailsRelease;
 
 	/**
 	 * Content identifier of the sound this node represents: its details' identifier, or, for a
@@ -227,6 +237,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 */
 	public WaveDetailsNode(AudioLibrary library, String key, Predicate<File> listable) {
 		this(library, analysed(library, key), key, DEFAULT_CHILD_LIMIT, Collections.emptySet(), listable);
+		this.detailsRelease = library::release;
 	}
 
 	/**
@@ -332,10 +343,10 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * from the caller.
 	 * <p>
 	 * The described details hold native feature memory that only the returned root
-	 * refers to, so the root owns them: {@link #destroy() destroying} the root once it
-	 * is no longer needed releases them (its children are the library's own items and
-	 * are not released). If computing the first level fails, the root is destroyed
-	 * here before the failure is rethrown, since it is never returned.
+	 * refers to, so the root owns them, as it owns its children and the details each
+	 * child read from the library: {@link #destroy() destroying} the root once it is no
+	 * longer needed releases all of them. If computing the first level fails, the root
+	 * is destroyed here before the failure is rethrown, since it is never returned.
 	 *
 	 * @param library      the library whose items become the root's children
 	 * @param provider     the audio of the clip
@@ -360,7 +371,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 		WaveDetailsNode root = new WaveDetailsNode(library, query, resourcePath,
 				childLimit, identifier == null ? Collections.emptySet() : Set.of(identifier));
 		root.contentIdentifier = identifier;
-		root.ownsDetails = true;
+		root.detailsRelease = WaveDetails::releaseFeatureData;
 
 		try {
 			root.prepareChildren();
@@ -372,15 +383,24 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	}
 
 	/**
-	 * Releases the native feature memory of this node's details when this node owns
-	 * them (a root made by {@link #forClip}); for any other node, whose details are the
-	 * library's own, nothing is released. The children are never released, and a
-	 * destroyed root's children must not be {@link #refreshChildren() refreshed}.
+	 * Destroys this node's children, and gives back its details when this node obtained
+	 * them itself ({@link #detailsRelease}); details a caller passed in are left to the
+	 * caller. Destroying a node twice releases nothing further. A destroyed node must not
+	 * be used again.
 	 */
 	@Override
 	public void destroy() {
-		if (ownsDetails) details.releaseFeatureData();
-		Destroyable.super.destroy();
+		Consumer<WaveDetails> release;
+		synchronized (this) {
+			release = detailsRelease;
+			detailsRelease = null;
+		}
+
+		try {
+			Destroyable.super.destroy();
+		} finally {
+			if (release != null) release.accept(details);
+		}
 	}
 
 	/**
@@ -452,37 +472,62 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * A node's own file is never one of its children.
 	 * <p>
 	 * This method can be called multiple times to update the children based on
-	 * changes to the library's similarity data.
+	 * changes to the library's similarity data; the children it replaces are destroyed.
+	 * <p>
+	 * Each item's details are read from the library at most once per refresh. The
+	 * details of the items that become children pass to those children, which release
+	 * them when destroyed; the details of every other item read are released here, on
+	 * every path, including when the refresh fails.
 	 */
 	protected void refreshChildren() {
 		Set<String> excluded = excludedIdentifiers == null ? Collections.emptySet() : excludedIdentifiers;
 		Map<String, Double> similarities = new HashMap<>();
 		Set<String> considered = new HashSet<>(excluded);
 		PathResolver paths = new PathResolver();
+		Map<String, WaveDetails> read = new HashMap<>();
+		Set<WaveDetails> handedOn = Collections.newSetFromMap(new IdentityHashMap<>());
 		int candidates = candidateCount(childLimit);
 
-		List<WaveDetailsNode> nodes;
-		Map<String, Double> scored;
-		do {
-			scored = library.getNearestSimilarities(details, candidates, considered);
-			similarities.putAll(scored);
-			considered.addAll(scored.keySet());
-			nodes = selectChildren(similarities, paths);
-			candidates *= 2;
-		} while (!scored.isEmpty() && nodes.size() < childLimit);
+		try {
+			List<Candidate> selected;
+			Map<String, Double> scored;
+			do {
+				scored = library.getNearestSimilarities(details, candidates, considered);
+				similarities.putAll(scored);
+				considered.addAll(scored.keySet());
+				selected = selectChildren(similarities, paths, read);
+				candidates *= 2;
+			} while (!scored.isEmpty() && selected.size() < childLimit);
 
-		// Build exclusion set for children: everything this node excludes (its
-		// ancestors and their siblings), this node, and all of its children, so
-		// that a deeper column never repeats a sound already shown to its left
-		Set<String> childExclusions = new HashSet<>(excluded);
-		if (contentIdentifier != null) childExclusions.add(contentIdentifier);
-		nodes.stream()
-				.map(WaveDetailsNode::getDetails)
-				.map(WaveDetails::getIdentifier)
-				.forEach(childExclusions::add);
-		this.children = nodes.stream()
-				.map(node -> new WaveDetailsNode(node, childExclusions))
-				.collect(Collectors.toList());
+			// Build exclusion set for children: everything this node excludes (its
+			// ancestors and their siblings), this node, and all of its children, so
+			// that a deeper column never repeats a sound already shown to its left
+			Set<String> childExclusions = new HashSet<>(excluded);
+			if (contentIdentifier != null) childExclusions.add(contentIdentifier);
+			selected.stream()
+					.map(Candidate::details)
+					.map(WaveDetails::getIdentifier)
+					.forEach(childExclusions::add);
+
+			List<WaveDetailsNode> nodes = new ArrayList<>();
+			for (Candidate candidate : selected) {
+				WaveDetailsNode child = new WaveDetailsNode(library, candidate.details(), candidate.path(),
+						childLimit, childExclusions, listable);
+				child.detailsRelease = library::release;
+				handedOn.add(candidate.details());
+				nodes.add(child);
+			}
+
+			List<WaveDetailsNode> previous;
+			synchronized (this) {
+				previous = children;
+				children = nodes;
+			}
+
+			if (previous != null) previous.forEach(WaveDetailsNode::destroy);
+		} finally {
+			read.values().stream().filter(d -> !handedOn.contains(d)).forEach(library::release);
+		}
 	}
 
 	/**
@@ -491,11 +536,17 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 * ({@link #listable}), files already listed, and other copies of a sound already
 	 * listed (or of this node's own file).
 	 *
+	 * <p>An item's details are read from the library only the first time any selection of
+	 * one refresh reaches it, and are kept in {@code read}, whose entries the refresh
+	 * releases unless they become children.</p>
+	 *
 	 * @param similarities the score of each item, by identifier, none of them excluded
 	 * @param paths        resolves an item to its file
-	 * @return the children, most similar first, with no exclusions of their own yet
+	 * @param read         the details read from the library so far in this refresh, by identifier
+	 * @return the children, most similar first
 	 */
-	private List<WaveDetailsNode> selectChildren(Map<String, Double> similarities, PathResolver paths) {
+	private List<Candidate> selectChildren(Map<String, Double> similarities, PathResolver paths,
+										   Map<String, WaveDetails> read) {
 		Set<String> listedPaths = new HashSet<>();
 		List<ListedSound> listedSounds = new ArrayList<>();
 		if (resourcePath != null) {
@@ -503,7 +554,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 			listedSounds.add(ListedSound.of(contentIdentifier, resourcePath, 1.0));
 		}
 
-		List<WaveDetailsNode> nodes = new ArrayList<>();
+		List<Candidate> nodes = new ArrayList<>();
 		for (WaveDetailsStore.NeighborResult entry : SimilaritySearch.mostSimilarFirst(similarities)) {
 			if (nodes.size() >= childLimit) break;
 
@@ -526,7 +577,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 				continue;
 			}
 
-			WaveDetails d = library.get(entry.identifier());
+			WaveDetails d = read.computeIfAbsent(entry.identifier(), library::get);
 			if (d == null) {
 				logCandidate("Dropped (no details)", entry.identifier(), path, entry.similarity());
 				continue;
@@ -538,11 +589,20 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 			}
 
 			listedSounds.add(sound);
-			nodes.add(new WaveDetailsNode(library, d, path, childLimit, null, listable));
+			nodes.add(new Candidate(d, path));
 		}
 
 		return nodes;
 	}
+
+	/**
+	 * An item selected to become a child: its details, read from the library, and the
+	 * file it is listed from.
+	 *
+	 * @param details the item's details
+	 * @param path    the file path the item is listed from
+	 */
+	private record Candidate(WaveDetails details, String path) { }
 
 	/**
 	 * Resolves content identifiers to file paths through the library's

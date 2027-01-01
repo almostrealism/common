@@ -45,7 +45,7 @@
  *     new FileWaveDataProvider(path), path, WaveDetailsNode.DEFAULT_CHILD_LIMIT);
  * if (root != null) {
  *     root.getChildren(); // the library's closest sounds, most similar first
- *     root.destroy();     // releases the described clip
+ *     root.destroy();     // releases the described clip and everything read for the tree
  * }
  * }</pre>
  *

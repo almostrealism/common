@@ -214,9 +214,24 @@ public class CollectionConcatenateComputation extends TransitiveDeltaExpressionC
 
 		ParallelProcessContext consumer = ParallelProcessContext.of(context);
 		long copies = consumer.getExpansionWidth();
-		if (copies < isolationCopyCount || copies < isolationReadCount / inputShapes.length) return false;
+		if (copies < isolationCopyCount || copies < ceilingQuotient(isolationReadCount, inputShapes.length)) {
+			return false;
+		}
 
-		return consumer.getCountLong() >= getShape().getTotalSizeLong() / copies;
+		return consumer.getCountLong() >= ceilingQuotient(getShape().getTotalSizeLong(), copies);
+	}
+
+	/**
+	 * Returns the smallest whole number that, multiplied by {@code divisor}, is at least
+	 * {@code dividend}, so that {@code x >= ceilingQuotient(n, d)} holds exactly when
+	 * {@code x * d >= n}, without forming a product that could overflow.
+	 *
+	 * @param dividend a value that is not negative
+	 * @param divisor  a positive value
+	 * @return the quotient rounded up
+	 */
+	private static long ceilingQuotient(long dividend, long divisor) {
+		return dividend / divisor + (dividend % divisor == 0 ? 0 : 1);
 	}
 
 	/**

@@ -486,6 +486,75 @@ public class CollectionConcatenateTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Joins {@code count} inputs of {@code rows} rows of {@code columns} values along the first
+	 * axis, input {@code e} holding the value {@code e + 1} everywhere.
+	 *
+	 * @param count   the number of inputs
+	 * @param rows    the number of rows of each input
+	 * @param columns the number of values in each row
+	 * @return the concatenation
+	 */
+	private CollectionProducer numberedConcatenation(int count, int rows, int columns) {
+		Producer[] producers = new Producer[count];
+		for (int e = 0; e < count; e++) {
+			producers[e] = cp(new PackedCollection(shape(rows, columns)).fill(e + 1.0));
+		}
+
+		return concat(0, producers);
+	}
+
+	/**
+	 * Asserts whether a concatenation is isolated inside a consumer and that the consumer,
+	 * optimized, computes the expected values either way.
+	 *
+	 * @param message  what the case is
+	 * @param isolated whether the concatenation is expected to be isolated
+	 * @param consumer the computation reading the concatenation
+	 * @param concat   the concatenation
+	 * @param expected the values the consumer computes
+	 */
+	private static void assertIsolation(String message, boolean isolated, CollectionProducer consumer,
+										CollectionProducer concat, double... expected) {
+		Assert.assertEquals(message, isolated, isIsolatedBy(consumer, concat));
+		Assert.assertArrayEquals(message, expected,
+				Process.optimized(consumer).get().evaluate().toArray(), 0.0);
+	}
+
+	/**
+	 * The isolation condition holds exactly at its bounds, with no rounding: a reduction over
+	 * {@code w} values of a concatenation of {@code n} inputs isolates it only when
+	 * {@code n * w} reaches {@link CollectionConcatenateComputation#isolationReadCount}, and
+	 * only when it reads every element of the concatenation. Four inputs read 32 at a time
+	 * reach the read count, and five read 25 at a time (125 reads) do not. A reduction that
+	 * reads 32 of a concatenation of 40 reads less than the concatenation has, while one that
+	 * reads all 32 of a concatenation of 32 does not. Where the concatenation is placed never
+	 * changes the values computed.
+	 */
+	@Test(timeout = 120000)
+	public void isolationBoundsAreExact() {
+		CollectionProducer four = numberedConcatenation(4, 1, 32);
+		assertIsolation("4 inputs, 32 reads each", true,
+				four.multiply(cp(new PackedCollection(shape(4, 32)).fill(1.0))).sum(1), four,
+				32.0, 64.0, 96.0, 128.0);
+
+		CollectionProducer five = numberedConcatenation(5, 1, 25);
+		assertIsolation("5 inputs, 25 reads each", false,
+				five.multiply(cp(new PackedCollection(shape(5, 25)).fill(1.0))).sum(1), five,
+				25.0, 50.0, 75.0, 100.0, 125.0);
+
+		CollectionProducer whole = numberedConcatenation(4, 1, 8);
+		assertIsolation("32 of 32 elements read", true,
+				whole.reshape(1, 32).multiply(cp(new PackedCollection(shape(1, 32)).fill(1.0))).sum(1), whole,
+				80.0);
+
+		CollectionProducer partial = numberedConcatenation(4, 1, 10);
+		assertIsolation("32 of 40 elements read", false,
+				subset(shape(1, 32), partial.reshape(1, 40), 0, 0)
+						.multiply(cp(new PackedCollection(shape(1, 32)).fill(1.0))).sum(1), partial,
+				68.0);
+	}
+
+	/**
 	 * Returns whether a concatenation is an isolation target at the position directly inside the
 	 * given consumer.
 	 *

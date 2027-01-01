@@ -237,6 +237,81 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 		}
 
 		Assert.assertEquals("each search reads every stored sound once", 6, store.snapshots.size());
+		assertAllReleased(store, stored);
+		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
+	}
+
+	/**
+	 * A store-backed library hands each child of a root a snapshot that the tree alone owns, so
+	 * destroying the root releases every snapshot read for it, the children's included, while
+	 * the records the store holds are kept. When computing the first level fails after the
+	 * snapshots were read, they are released before the failure reaches the caller.
+	 *
+	 * @throws IOException if the files cannot be written
+	 */
+	@Test(timeout = 120000)
+	public void clipRootReleasesTheSnapshotsReadForItsTree() throws IOException {
+		Path samples = Files.createDirectories(tempDir.resolve("stored"));
+		WaveDetailsFactory describer = new WaveDetailsFactory(SAMPLE_RATE);
+		describer.setFeatureProvider(new SpectralFeatureProvider());
+
+		Map<String, WaveDetails> stored = new LinkedHashMap<>();
+		List<File> files = new ArrayList<>();
+		for (double frequency : new double[] { 220.0, 880.0, 3520.0 }) {
+			File file = write(samples.resolve("Tone" + (int) frequency + ".wav"), tone(frequency));
+			files.add(file);
+			stored.put(FileWaveDataProvider.computeIdentifier(file),
+					described(describer.forClip(clip(tone(frequency)))));
+		}
+
+		SnapshotStore store = new SnapshotStore(stored);
+		boolean[] failSecondRanking = { false };
+		int[] rankings = { 0 };
+		library = new AudioLibrary(new FileWaveDataProviderNode(samples.toFile()), SAMPLE_RATE, store) {
+			@Override
+			public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates,
+															  Set<String> excluded) {
+				if (failSecondRanking[0] && ++rankings[0] > 1) throw new IllegalStateException("ranking failed");
+				return super.getNearestSimilarities(details, candidates, excluded);
+			}
+		};
+		library.getWaveDetailsFactory().setFeatureProvider(new SpectralFeatureProvider());
+		files.forEach(library::indexFile);
+
+		File query = write(tempDir.resolve("outside/Query.wav"), tone(233.0));
+		WaveDetailsNode root = WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 3);
+		Assert.assertEquals("every stored sound is a child", 3, root.getChildren().size());
+
+		List<WaveDetails> childDetails = root.getChildren().stream().map(WaveDetailsNode::getDetails).toList();
+		for (WaveDetails child : childDetails) {
+			Assert.assertTrue("a child holds a snapshot of the store",
+					store.snapshots.stream().anyMatch(snapshot -> snapshot == child));
+			Assert.assertFalse("a child's snapshot is live while the root is",
+					child.getFeatures(MODEL).getFeatureData().isDestroyed());
+		}
+
+		root.destroy();
+		assertAllReleased(store, stored);
+
+		// Three sounds for four places: the first level is ranked again, which fails
+		failSecondRanking[0] = true;
+		store.snapshots.clear();
+		assertRejects(IllegalStateException.class, () -> WaveDetailsNode.forClip(library,
+				new FileWaveDataProvider(query.getPath()), query.getPath(), 4));
+		Assert.assertEquals("the failed root ranked twice", 2, rankings[0]);
+		Assert.assertFalse("the failed root read snapshots", store.snapshots.isEmpty());
+		assertAllReleased(store, stored);
+	}
+
+	/**
+	 * Asserts that every snapshot the store handed out has been released and that every record
+	 * the store holds has not.
+	 *
+	 * @param store  the store
+	 * @param stored the records the store holds
+	 */
+	private static void assertAllReleased(SnapshotStore store, Map<String, WaveDetails> stored) {
 		for (WaveDetails snapshot : store.snapshots) {
 			Assert.assertTrue(snapshot.getIdentifier() + " snapshot's features are released",
 					snapshot.getFeatures(MODEL).getFeatureData().isDestroyed());
@@ -246,8 +321,6 @@ public class ClipSimilaritySearchTest extends TestSuiteBase {
 			Assert.assertFalse("the stored features of " + record.getKey() + " are kept",
 					record.getValue().getFeatures(MODEL).getFeatureData().isDestroyed());
 		}
-
-		Assert.assertNotNull("the query's own features are untouched", query.getFeatureData());
 	}
 
 	/**

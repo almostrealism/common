@@ -52,7 +52,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
@@ -767,38 +766,63 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	}
 
 	/**
-	 * Describes which of the provided memory leaves of a process tree are views of the same
-	 * memory, for inclusion in the signature of a kernel compiled from the tree.
+	 * Describes how the occurrences of the nodes of a process tree repeat, and which of its
+	 * provided memory leaves are views of the same memory, for inclusion in the signature of a
+	 * kernel compiled from the tree.
 	 *
 	 * <p>A map resolves every view of one {@link Memory} to a single kernel argument (see
-	 * {@link #get(Supplier)}), so how the provided leaves of a computation share memory decides
-	 * how many arguments its kernel declares and, when they are folded, the positions of the
-	 * aggregate the kernel reads. A provider's own signature describes only its offset, length
-	 * and shape, so {@code a * a} and {@code a * b} over two views of equal layout would
+	 * {@link #get(Supplier)}), and every occurrence of one node to the arguments of its first
+	 * occurrence, so where the tree repeats a node, and how its provided leaves share memory,
+	 * decide which argument each position of the compiled kernel reads, how many arguments it
+	 * declares and, when they are folded, the positions of the aggregate it reads. A provider's
+	 * own signature describes only its offset, length and shape, and a computation's only its
+	 * structure, so {@code a * a} and {@code a * b} over two views of equal layout, or
+	 * {@code (s + s) * t} and {@code (s + t) * t} over subtrees of equal structure, would
 	 * otherwise share a signature while compiling to different kernels.</p>
 	 *
-	 * <p>The leaves are visited depth first in child order, each node object once, and every
-	 * {@link Provider#valueOf(Supplier, Class) provided} {@link MemoryData} is numbered by the
-	 * first leaf that reached its memory. Nothing is evaluated or compiled.</p>
+	 * <p>The tree is walked depth first in child order, descending into each node object only
+	 * the first time it is reached, and every position reached contributes one entry: a later
+	 * occurrence of a node is {@code #} followed by the number of the node's first occurrence in
+	 * the walk, a {@link Provider#valueOf(Supplier, Class) provided} {@link MemoryData} is the
+	 * number of its memory in order of first appearance, and any other node is {@code -}. The
+	 * walk together with the structure the rest of the signature describes determines the
+	 * argument read at every position of the expanded tree, so two trees of the same structure
+	 * share a description only when every position reads the same argument. Nothing is
+	 * evaluated or compiled.</p>
 	 *
 	 * @param process the root of the tree
-	 * @return an empty string when no two provided leaves share memory, otherwise
-	 *         {@code &sharedMemory=} followed by the number of each leaf's memory
+	 * @return an empty string when no node occurs twice and no two provided leaves share
+	 *         memory, otherwise {@code &sharedMemory=} followed by the entries of the walk
 	 */
 	public static String describeSharedMemory(Process<?, ?> process) {
-		Set<Process<?, ?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Map<Process<?, ?>, Integer> visited = new IdentityHashMap<>();
 		Map<Memory, Integer> memories = new IdentityHashMap<>();
-		List<Integer> numbers = new ArrayList<>();
+		List<String> entries = new ArrayList<>();
 		Deque<Process<?, ?>> pending = new ArrayDeque<>();
 		pending.push(process);
+		boolean repeated = false;
 
 		while (!pending.isEmpty()) {
 			Process<?, ?> node = pending.pop();
-			if (node == null || !visited.add(node)) continue;
+			if (node == null) continue;
+
+			Integer first = visited.get(node);
+			if (first != null) {
+				entries.add("#" + first);
+				repeated = true;
+				continue;
+			}
+
+			visited.put(node, visited.size());
 
 			MemoryData value = Provider.valueOf(node, MemoryData.class);
 			if (value != null && value.getMem() != null) {
-				numbers.add(memories.computeIfAbsent(value.getMem(), m -> memories.size()));
+				int known = memories.size();
+				int number = memories.computeIfAbsent(value.getMem(), m -> known);
+				repeated |= number < known;
+				entries.add(String.valueOf(number));
+			} else {
+				entries.add("-");
 			}
 
 			List<Process<?, ?>> children = new ArrayList<>(node.getChildren());
@@ -806,8 +830,8 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 			children.forEach(pending::push);
 		}
 
-		if (memories.size() == numbers.size()) return "";
-		return "&sharedMemory=" + numbers.stream().map(String::valueOf).collect(Collectors.joining(","));
+		if (!repeated) return "";
+		return "&sharedMemory=" + String.join(",", entries);
 	}
 
 	/**
