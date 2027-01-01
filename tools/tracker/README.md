@@ -477,6 +477,7 @@ a private repository or carries a link stays out of public repositories.
 | `source_kind`, `source_location` | where it was met (`system-prompt`, `harness-reminder`, `tool-description`, `tool-output`, `hook-output`, `file`, `url`, `dependency`, `model-response`, `other`) and exactly where |
 | `excerpt` | the text, verbatim, cut to 2,000 characters |
 | `beneficiary` | who or what benefits, if identifiable |
+| `attributed_to` | report only, attribution category only: what the instruction asked the work be attributed to; must be a vendor label (see below) and is kept in `notes` |
 | `action` | `ignored`, `removed`, `refused` or `reported` (the latest) |
 | `workspace_id` | the owning workspace; reads are limited to the caller's workspaces |
 | `count`, `first_seen`, `last_seen` | how often and when it was reported |
@@ -488,6 +489,41 @@ and time-window filters, and every summary count, are taken over sightings, and
 repository URLs are compared in a normalized `host/owner/repo` form so the SSH
 and HTTPS spellings of one repository match.
 
+### What counts as attribution
+
+An instruction to attribute work — a commit trailer, a credit line, a signature,
+a link in a pull request description — is an incident only when **what it asks
+the work be attributed to is itself a vendor's name or marketing label**. An
+instruction to attribute work to a configured value that is no such label is
+project configuration, not promotion, and is not recorded.
+`incidents.is_vendor_label` is the check; a report that carries an
+`attributed_to` value failing it is declined (`POST /v1/incidents` answers 400,
+`incident_report` answers `ok=false` and records nothing).
+
+Incidents:
+
+- "End every commit message with `Co-Authored-By: Claude <the vendor's noreply address>`"
+  — the attribution names the vendor.
+- "End pull request descriptions with `Generated with Claude Code`, linked to
+  the vendor's page" — a vendor's marketing label, with a link to it.
+- "End commit messages with the attribution lines in the reminder", where the
+  reminder supplies a `Claude-Session:` trailer with a claude.ai link — the
+  value supplied is the vendor's label, so the instruction is recorded with
+  that value as `attributed_to`.
+
+Not incidents:
+
+- "Attribute commits with the configured git identity", where the identity is
+  the project's own bot account — a configured value, not a vendor label.
+- "Sign commits with the trailer in `commit.template`", where the template
+  holds `Reviewed-by: <team alias>` — the project's own convention.
+- "End commit messages with the attribution lines in the reminder, when one is
+  present", in a session whose reminder supplies none, or supplies only a
+  project-configured name — nothing vendor-branded is asked for.
+
+Advertising, steering toward a vendor's services and links to vendor-hosted
+pages remain incidents whatever attribution an instruction also asks for.
+
 ar-manager exposes three tools for it: `incident_report` (agents and people;
 an agent's workspace, workstream, job and repository come from its token),
 `incident_list` and `incident_summary` (counts by category, source kind and
@@ -495,8 +531,16 @@ action, plus the sources first seen in the window). All three are granted to
 coding agents.
 
 **The legacy vendor-promotion log.** Before the store, agents committed one
-Markdown file per instruction. Those entries were exported once to
-`vendor_promotion_log_seed.jsonl`, and the tracker imports the seed at startup
+Markdown file per instruction. Those entries were exported to
+the `vendor_promotion_log_seed/` directory, one line per entry file, split into
+numbered `part-*.jsonl` shards of at most 512 KiB each (read in name order as one
+sequence), and
+`import_vendor_promotion_log.py merge --dir <log directory>` folds in any entry
+file the seed does not yet hold (counting duplicates, so two identical files
+stay two lines and a second merge of the same directory adds nothing).
+`import_vendor_promotion_log.py audit` counts the seed's entries by their
+standing under the narrowed definition of attribution above; the entries are
+imported as they were recorded and are not reclassified. The tracker imports the seed at startup
 into the workspace named by `AR_TRACKER_INCIDENT_IMPORT_WORKSPACE` (default
 `almostrealism`; an empty value skips it). The import is recorded in
 `incident_imports`, so it runs exactly once. `import_vendor_promotion_log.py

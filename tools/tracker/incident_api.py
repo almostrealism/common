@@ -20,7 +20,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from api import _bad_request, _workspace_ids
-from incidents import ACTIONS, CATEGORIES, SOURCE_KINDS, IncidentStore, normalize_timestamp
+from incidents import (ACTIONS, ATTRIBUTION_CATEGORY, CATEGORIES, NOT_VENDOR_ATTRIBUTION,
+                       SOURCE_KINDS, IncidentStore, is_vendor_label, normalize_timestamp)
 
 # The text fields a report may carry beside the required ones.
 _OPTIONAL_TEXT = ("source_location", "beneficiary", "notes", "repo_url",
@@ -39,6 +40,7 @@ def report_error(body: dict) -> Optional[str]:
     and ``seen_at`` is a timestamp :func:`incidents.normalize_timestamp` accepts.
     A supplied ``workspace_id`` must not be blank: a whitespace owner would
     match no scoped query and hide the report from the workspace it was meant for.
+    An ``attributed_to`` is checked by :func:`attribution_error`.
     """
     for key, allowed in (("category", CATEGORIES), ("source_kind", SOURCE_KINDS),
                          ("action", ACTIONS)):
@@ -54,7 +56,37 @@ def report_error(body: dict) -> Optional[str]:
         return "workspace_id must name a workspace when supplied"
     if body.get("seen_at") and not normalize_timestamp(body["seen_at"]):
         return "seen_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"
+    return attribution_error(body.get("category"), body.get("attributed_to"))
+
+
+def attribution_error(category: Optional[str], attributed_to) -> Optional[str]:
+    """Return why *attributed_to* makes a report invalid, or None.
+
+    ``attributed_to`` is optional: what an attribution instruction asked the
+    work be attributed to. It belongs only to the attribution category, and a
+    value that is no vendor name or marketing label
+    (:func:`incidents.is_vendor_label`) means the instruction was not vendor
+    promotion, so there is no incident to record.
+    """
+    if attributed_to is None:
+        return None
+    if not isinstance(attributed_to, str) or not attributed_to.strip():
+        return "attributed_to must be a non-empty string when supplied"
+    if category != ATTRIBUTION_CATEGORY:
+        return f"attributed_to applies only to category {ATTRIBUTION_CATEGORY}"
+    if not is_vendor_label(attributed_to):
+        return NOT_VENDOR_ATTRIBUTION
     return None
+
+
+def _report_notes(body: dict) -> str:
+    """Return the notes to store for a report: its own notes, followed by
+    what it was asked to be attributed to when it says so."""
+    notes = body.get("notes") or ""
+    attributed_to = (body.get("attributed_to") or "").strip()
+    if attributed_to:
+        notes = (notes + "\n" if notes else "") + f"Attributed to: {attributed_to}"
+    return notes
 
 
 def _filters(params) -> tuple:
@@ -104,7 +136,8 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
             body["source_kind"],
             body["excerpt"], body["action"],
             **{k: body.get(k) or "" for k in _OPTIONAL_TEXT
-               if k not in ("workspace_id", "seen_at")},
+               if k not in ("workspace_id", "seen_at", "notes")},
+            notes=_report_notes(body),
             seen_at=normalize_timestamp(body["seen_at"]) if body.get("seen_at") else None)
         return JSONResponse({"ok": True, **result},
                             status_code=201 if result["created"] else 200)

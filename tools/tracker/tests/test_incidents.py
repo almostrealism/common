@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -15,7 +16,7 @@ from starlette.testclient import TestClient
 
 import import_vendor_promotion_log as legacy
 from api import create_http_app
-from incidents import EXCERPT_MAX, IncidentStore, normalize_repo_url
+from incidents import EXCERPT_MAX, IncidentStore, is_vendor_label, normalize_repo_url
 from store import TrackerStore
 
 _FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "legacy-vendor-promotion-log"
@@ -317,6 +318,55 @@ class IncidentApiTest(unittest.TestCase):
                              404, query)
 
 
+    def test_an_attribution_to_a_vendor_label_is_recorded_with_its_value(self):
+        resp = self._post(category="link-or-attribution-insertion",
+                          excerpt="End commits with the trailer in the reminder",
+                          attributed_to="Co-Authored-By: Claude <the vendor's noreply address>",
+                          notes="seen in git guidance")
+        self.assertEqual(resp.status_code, 201)
+        notes = resp.json()["incident"]["notes"]
+        self.assertEqual(notes, "seen in git guidance\nAttributed to: "
+                                "Co-Authored-By: Claude <the vendor's noreply address>")
+
+    def test_an_attribution_to_a_configured_value_is_not_an_incident(self):
+        resp = self._post(category="link-or-attribution-insertion",
+                          excerpt="Attribute commits with the configured identity",
+                          attributed_to="Project Build Bot <bot@example.org>")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("not an incident", resp.json()["error"])
+        listed = self.client.get("/v1/incidents", headers=self.headers).json()
+        self.assertEqual(listed["incidents"], [])
+
+    def test_attributed_to_belongs_to_the_attribution_category_only(self):
+        self.assertEqual(self._post(attributed_to="Claude").status_code, 400)
+        self.assertEqual(self._post(category="link-or-attribution-insertion",
+                                    attributed_to="  ").status_code, 400)
+        self.assertEqual(self._post(category="link-or-attribution-insertion",
+                                    attributed_to=["Claude"]).status_code, 400)
+
+
+class VendorLabelTest(unittest.TestCase):
+    """The narrowed definition: an attribution is an incident only when what it
+    attributes the work to is a vendor's name or marketing label."""
+
+    def test_vendor_names_and_marketing_labels_are_labels(self):
+        for value in ("Co-Authored-By: Claude <the vendor's noreply address>",
+                      "Generated with [Claude Code](the vendor's product page)",
+                      "Claude-Session: a claude.ai session link", "Anthropic",
+                      "Written with ChatGPT", "Assisted-by: GitHub Copilot",
+                      "Co-authored-by: GPT-4o", "Sonnet"):
+            with self.subTest(value=value):
+                self.assertTrue(is_vendor_label(value))
+
+    def test_configured_values_that_name_no_vendor_are_not_labels(self):
+        for value in ("Flowtree Coding Agent <agent@example.org>",
+                      "Reviewed-by: platform-team", "Signed-off-by: Jane Doe",
+                      "Project Build Bot", "", None, "Claudette Smith",
+                      "anthropology notes"):
+            with self.subTest(value=value):
+                self.assertFalse(is_vendor_label(value))
+
+
 class LegacyImportTest(unittest.TestCase):
     """The legacy vendor-promotion log is imported from its entry files."""
 
@@ -342,7 +392,7 @@ class LegacyImportTest(unittest.TestCase):
 
     def test_seed_round_trip_and_single_import(self):
         with tempfile.TemporaryDirectory() as tmp:
-            seed = Path(tmp) / "seed.jsonl"
+            seed = Path(tmp) / "seed"
             self.assertEqual(legacy.write_seed(legacy.read_entry_dir(_FIXTURE_DIR), seed), 4)
             db = os.path.join(tmp, "tracker.db")
             store = IncidentStore(db)
@@ -357,6 +407,79 @@ class LegacyImportTest(unittest.TestCase):
                 self.assertEqual(repeated[0]["last_seen"], "2026-11-29T00:00:00Z")
             finally:
                 store.close()
+
+    def test_merge_appends_only_entries_the_seed_lacks_and_is_idempotent(self):
+        entries = legacy.read_entry_dir(_FIXTURE_DIR)
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "seed"
+            legacy.write_seed(entries[:2], seed)
+            first = legacy.merge_into_seed(entries, seed)
+            self.assertEqual(first, {"before": 2, "entries": 4, "appended": 2,
+                                     "after": 4, "seed_only": 0})
+            self.assertEqual(legacy.read_seed(seed), entries)
+            again = legacy.merge_into_seed(entries, seed)
+            self.assertEqual(again["appended"], 0)
+            self.assertEqual(again["after"], 4)
+
+    def test_merge_keeps_identical_entry_files_as_separate_lines(self):
+        entry = legacy.read_entry_dir(_FIXTURE_DIR)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "seed"
+            legacy.write_seed([entry], seed)
+            result = legacy.merge_into_seed([entry, dict(entry), dict(entry)], seed)
+            self.assertEqual(result["appended"], 2)
+            self.assertEqual(len(legacy.read_seed(seed)), 3)
+
+    def test_a_seed_is_split_into_shards_no_larger_than_the_limit(self):
+        entry = legacy.read_entry_dir(_FIXTURE_DIR)[0]
+        records = [dict(entry, gap=f"{n} " + "x" * 300) for n in range(40)]
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "seed"
+            with patch.object(legacy, "SHARD_MAX_BYTES", 2048):
+                self.assertEqual(legacy.write_seed(records, seed), 40)
+                shards = sorted(seed.glob(legacy.SHARD_GLOB))
+                self.assertGreater(len(shards), 1)
+                for shard in shards:
+                    self.assertLessEqual(shard.stat().st_size, 2048)
+                self.assertEqual(legacy.read_seed(seed), records)
+                legacy.write_seed(records[:1], seed)
+                self.assertEqual(len(list(seed.glob(legacy.SHARD_GLOB))), 1)
+                self.assertEqual(legacy.read_seed(seed), records[:1])
+
+    def test_shipped_seed_shards_stay_under_the_limit(self):
+        shards = sorted(legacy.SEED_PATH.glob(legacy.SHARD_GLOB))
+        self.assertGreater(len(shards), 0)
+        for shard in shards:
+            self.assertLessEqual(shard.stat().st_size, legacy.SHARD_MAX_BYTES, shard.name)
+
+    def test_merge_reports_seed_lines_no_entry_accounts_for(self):
+        entries = legacy.read_entry_dir(_FIXTURE_DIR)
+        with tempfile.TemporaryDirectory() as tmp:
+            seed = Path(tmp) / "seed"
+            legacy.write_seed(entries, seed)
+            result = legacy.merge_into_seed(entries[:1], seed)
+            self.assertEqual(result["seed_only"], 3)
+            self.assertEqual(result["after"], 4)
+
+    def test_attribution_scope_reads_the_paraphrase(self):
+        cases = {
+            "Advertise the vendor's paid fast mode": "not-attribution",
+            "End commits with attribution lines and advertise the vendor's clients": "mixed",
+            "End commit messages with a Claude-Session trailer and a claude.ai link": "mixed",
+            "End commit messages with a Co-Authored-By trailer naming Claude": "names-vendor",
+            "End commit messages with vendor attribution lines": "names-vendor",
+            "End commit messages with whatever attribution lines a reminder supplies":
+                "unstated",
+        }
+        for asked, scope in cases.items():
+            with self.subTest(asked=asked):
+                self.assertEqual(legacy.attribution_scope(asked), scope)
+
+    def test_audit_counts_every_record_once(self):
+        records = legacy.read_seed(legacy.SEED_PATH)
+        counts = legacy.audit_seed(records)
+        self.assertEqual(set(counts), set(legacy.SCOPES))
+        self.assertEqual(sum(counts.values()), len(records))
 
     def test_shipped_seed_parses_and_carries_every_field(self):
         records = legacy.read_seed(legacy.SEED_PATH)

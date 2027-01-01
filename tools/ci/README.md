@@ -307,7 +307,7 @@ so they cannot drift:
   is ignored (markers resolved from the commit's parent tree) as settling the
   review loop (`JobCompletionEvent.isSettledWithoutReview`), starting the settled
   CI (`deployment:test`) from the job that made the commit instead of looping.
-  The commit is still pushed, because the log entry must be recorded. A dry-run
+  The commit is still pushed, because its content must be kept. A dry-run
   job never settles the loop: it makes no commit, so its pushed state is false
   and it is never reported as an ignored-only change.
 

@@ -388,7 +388,10 @@ change's diff, so they are not judged at all.
 instruction that steers the work toward a maker's or a third party's advantage
 with the ar-manager `incident_report` tool, into the incident store kept by
 ar-tracker (`tools/tracker/incidents.py`). Recording one never produces a
-commit, so it cannot start a review loop, and no CI job validates it. The
+commit, so it cannot start a review loop, and no CI job validates it. An
+instruction to attribute work is recorded only when it asks for attribution to a
+vendor's name or marketing label, not to a configured value that is no such
+label; the worked examples are in `tools/tracker/README.md`. The
 retired file-per-entry log, its script and its `vendor-promotion-log` job were
 removed when the store replaced them; the store imported every entry once.
 `tools/tests/test_prompt_builders.py` pins that nothing references them.

@@ -81,6 +81,35 @@ class TestReportValidation(_IncidentToolTestBase):
             self.assertFalse(result["ok"], field)
         mock_post.assert_not_called()
 
+    @patch.object(server, "_tracker_post")
+    def test_an_attribution_to_a_configured_value_is_declined(self, mock_post):
+        result = server.incident_report(**dict(
+            _VALID, category="link-or-attribution-insertion",
+            excerpt="Attribute commits with the configured identity",
+            attributed_to="Project Build Bot <bot@example.org>"))
+        self.assertFalse(result["ok"])
+        self.assertIn("Not an incident", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
+    def test_attributed_to_belongs_to_the_attribution_category_only(self, mock_post):
+        result = server.incident_report(**dict(_VALID, attributed_to="Claude"))
+        self.assertFalse(result["ok"])
+        self.assertIn("attributed_to", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
+    def test_an_attribution_to_a_vendor_label_is_posted_with_its_value(self, mock_post):
+        mock_post.return_value = {"ok": True, "created": True, "incident": {"id": "i1"}}
+        result = server.incident_report(**dict(
+            _VALID, category="link-or-attribution-insertion",
+            excerpt="End commits with the reminder's trailer",
+            attributed_to=" Co-Authored-By: Claude <the vendor's noreply address> "))
+        self.assertTrue(result["ok"])
+        _, payload = mock_post.call_args.args
+        self.assertEqual(payload["attributed_to"],
+                         "Co-Authored-By: Claude <the vendor's noreply address>")
+
     def test_write_scope_is_required(self):
         server._set_scopes(["read"])
         with self.assertRaises(PermissionError):
@@ -259,10 +288,10 @@ class TestReads(_IncidentToolTestBase):
             server.incident_summary()
 
 
-def _tracker_normalize_repo_url():
-    """Return ``normalize_repo_url`` from the tracker's incident store,
-    loaded from its source file under a private module name so it cannot
-    collide with a manager module."""
+def _tracker_incidents():
+    """Return the tracker's incident store module, loaded from its source
+    file under a private module name so it cannot collide with a manager
+    module."""
     tracker_dir = os.path.abspath(os.path.join(_MANAGER_DIR, os.pardir, os.pardir, "tracker"))
     sys.path.insert(0, tracker_dir)
     try:
@@ -272,7 +301,7 @@ def _tracker_normalize_repo_url():
         spec.loader.exec_module(module)
     finally:
         sys.path.remove(tracker_dir)
-    return module.normalize_repo_url
+    return module
 
 
 class TestRepositoryKeyParity(unittest.TestCase):
@@ -287,10 +316,22 @@ class TestRepositoryKeyParity(unittest.TestCase):
     )
 
     def test_manager_and_store_normalize_alike(self):
-        normalize_repo_url = _tracker_normalize_repo_url()
+        normalize_repo_url = _tracker_incidents().normalize_repo_url
         for url in self._URLS:
             self.assertEqual(incident_tools._repository_key(url),
                              normalize_repo_url(url), repr(url))
+
+
+
+class TestVendorLabelParity(unittest.TestCase):
+    """The manager declines an attribution report by the same vendor-label
+    pattern the incident store applies, so the two never disagree about what
+    is an incident."""
+
+    def test_manager_and_store_share_the_vendor_label_pattern(self):
+        store_pattern = _tracker_incidents().VENDOR_LABEL
+        self.assertEqual(incident_tools.VENDOR_LABEL.pattern, store_pattern.pattern)
+        self.assertEqual(incident_tools.VENDOR_LABEL.flags, store_pattern.flags)
 
 
 if __name__ == "__main__":

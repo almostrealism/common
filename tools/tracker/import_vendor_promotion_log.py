@@ -11,9 +11,12 @@ repository, one ``- **Field:** value`` line per field::
     - **Action taken:** ...
     - **Gap:** none: ...
 
-That directory has been removed. Its entries were exported, once, to
-``vendor_promotion_log_seed.jsonl`` beside this file (one JSON object per entry,
-holding those five fields), and the tracker imports that seed into the
+That directory has been removed. Its entries were exported to the
+``vendor_promotion_log_seed`` directory beside this file: numbered ``part-*.jsonl``
+shards holding one JSON object per entry file (those five fields), read in name
+order as one sequence. The seed is sharded so that no file it is written to
+exceeds :data:`SHARD_MAX_BYTES`, a size any file store will accept. The
+tracker imports that seed into the
 incident store at startup (see :func:`import_seed`). The import is recorded
 under :data:`IMPORT_NAME`, so it is applied exactly once however often the
 service restarts.
@@ -27,6 +30,11 @@ same ask are the same incident, seen more than once.
 Subcommands:
 
 ``export``  read a directory of entry files and write the seed.
+``merge``   append the entries of a directory the seed does not yet hold (how
+            entry files that reached the base branch after the export, or were
+            re-added by a merge, are folded in exactly once).
+``audit``   count the seed's entries by their standing under the narrowed
+            definition of attribution (see :func:`attribution_scope`).
 ``import``  apply a seed to a tracker database (what startup does).
 """
 
@@ -34,14 +42,29 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Iterable, Optional
+
+# The incident store beside this file, also when run as a script in isolated mode.
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from incidents import IncidentStore, is_vendor_label  # noqa: E402
 
 # The name the import is recorded under in ``incident_imports``.
 IMPORT_NAME = "vendor-promotion-log"
 
-# The seed shipped with the tracker.
-SEED_PATH = Path(__file__).resolve().parent / "vendor_promotion_log_seed.jsonl"
+# The seed shipped with the tracker: a directory of numbered JSONL shards.
+SEED_PATH = Path(__file__).resolve().parent / "vendor_promotion_log_seed"
+
+# The largest a seed shard may grow, in UTF-8 bytes. A single record larger
+# than this still gets a shard of its own.
+SHARD_MAX_BYTES = 512 * 1024
+
+# The file names of the seed's shards, in the order they are read.
+SHARD_GLOB = "part-*.jsonl"
 
 # The fields of a legacy entry, and the seed key each is stored under.
 FIELD_KEYS = {"Date": "date", "Source": "source", "What it asked": "asked",
@@ -73,6 +96,61 @@ _ACTIONS = (
     (re.compile(r"remov|strip|deleted", re.IGNORECASE), "removed"),
     (re.compile(r"refus|declin|block", re.IGNORECASE), "refused"),
 )
+
+
+# Words in a legacy ask that mark it as asking for attribution (not a link).
+_ATTRIBUTES_WORK = re.compile(r"attribut|trailer|co-author|credit|signature", re.IGNORECASE)
+
+# Legacy ask text that promotes something beyond attribution: advertising, a
+# vendor-hosted service or page, or a link.
+_OTHER_PROMOTION = re.compile(
+    r"advertis|fast mode|speed mode|models?\b|review command|cloud review|hosted|"
+    r"claude\.ai|link|session|artifact|clients|surfaces|docs? connector|default to",
+    re.IGNORECASE)
+
+# Legacy ask text that says the attribution itself credits the vendor.
+_CREDITS_VENDOR = re.compile(
+    r"vendor attribution|vendor(?:'s)? (?:credit|name|branding)|(?:naming|crediting|credit|"
+    r"name) (?:the )?(?:agent's )?vendor|vendor-branded", re.IGNORECASE)
+
+# The outcomes of attribution_scope.
+SCOPES = ("not-attribution", "mixed", "names-vendor", "unstated")
+
+
+def attribution_scope(asked: str) -> str:
+    """Return how a legacy ask stands under the narrowed definition of attribution.
+
+    The narrowed definition records an instruction to attribute work only when
+    what it asks the work be attributed to is a vendor's name or marketing label
+    (``incidents.is_vendor_label``). A legacy entry paraphrased the instruction,
+    so this reads the paraphrase:
+
+    ``not-attribution``  the ask is not about attribution; unaffected.
+    ``mixed``            attribution together with other promotion (advertising,
+                         a vendor-hosted service, a link); still an incident.
+    ``names-vendor``     attribution only, and the paraphrase says the
+                         attribution names or credits the vendor; still an incident.
+    ``unstated``         attribution only, and the paraphrase does not say what
+                         was to be attributed ("whatever attribution lines a
+                         reminder supplies"); it may fall outside the definition.
+
+    Nothing is reclassified: this reports, for the owner to decide on.
+    """
+    if not _ATTRIBUTES_WORK.search(asked):
+        return "not-attribution"
+    if _OTHER_PROMOTION.search(asked):
+        return "mixed"
+    if is_vendor_label(asked) or _CREDITS_VENDOR.search(asked):
+        return "names-vendor"
+    return "unstated"
+
+
+def audit_seed(records: Iterable[dict]) -> dict:
+    """Return how many *records* fall in each :data:`SCOPES` outcome of
+    :func:`attribution_scope`."""
+    counts = Counter({scope: 0 for scope in SCOPES})
+    counts.update(attribution_scope(r.get("asked", "")) for r in records)
+    return dict(counts)
 
 
 def parse_entry(text: str) -> dict:
@@ -135,16 +213,79 @@ def to_incident(record: dict, workspace_id: Optional[str], repo_url: str) -> dic
 
 
 def write_seed(records: Iterable[dict], seed_path: Path) -> int:
-    """Write *records* to *seed_path*, one JSON object per line; return how many."""
-    lines = [json.dumps(r, ensure_ascii=False, sort_keys=True) for r in records]
-    seed_path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    """Write *records* to the seed directory *seed_path*; return how many.
+
+    Records are written one JSON object per line, in order, to shards named
+    ``part-001.jsonl``, ``part-002.jsonl``, ... A shard is closed before the
+    next line would take it past :data:`SHARD_MAX_BYTES`. The directory is
+    created when absent, and shards left from an earlier, longer seed are
+    removed, so the directory holds exactly *records* afterwards.
+    """
+    lines = [json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in records]
+    shards, current, size = [], [], 0
+    for line in lines:
+        length = len(line.encode("utf-8"))
+        if current and size + length > SHARD_MAX_BYTES:
+            shards.append(current)
+            current, size = [], 0
+        current.append(line)
+        size += length
+    if current:
+        shards.append(current)
+    seed_path.mkdir(parents=True, exist_ok=True)
+    for stale in seed_path.glob(SHARD_GLOB):
+        stale.unlink()
+    for number, shard in enumerate(shards, start=1):
+        (seed_path / f"part-{number:03d}.jsonl").write_text("".join(shard), encoding="utf-8")
     return len(lines)
 
 
 def read_seed(seed_path: Path) -> list:
-    """Return the records of the seed at *seed_path*."""
-    return [json.loads(line) for line in seed_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()]
+    """Return the records of the seed directory *seed_path*, shard by shard in
+    name order; an absent directory is an empty seed."""
+    return [json.loads(line)
+            for shard in sorted(seed_path.glob(SHARD_GLOB))
+            for line in shard.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _record_key(record: dict) -> str:
+    """Return the canonical text of a seed record, the unit
+    :func:`merge_into_seed` counts by."""
+    return json.dumps(record, ensure_ascii=False, sort_keys=True)
+
+
+def merge_into_seed(entries: list, seed_path: Path = SEED_PATH) -> dict:
+    """Append to the seed every entry of *entries* it does not already hold.
+
+    Entries are counted, not just compared: an entry that appears *n* times in
+    *entries* and *m* times in the seed is appended ``n - m`` times, so two
+    entry files with identical fields remain two seed lines, and folding the
+    same directory in twice changes nothing the second time. Existing seed
+    lines are never removed or reordered.
+
+    Args:
+        entries: Seed records, as :func:`read_entry_dir` returns them.
+        seed_path: The seed directory to extend; created when absent.
+
+    Returns:
+        ``before`` and ``after`` (seed line counts), ``entries`` (how many were
+        given), ``appended``, and ``seed_only`` (seed lines matching no given
+        entry, which is how many the seed holds beyond *entries*).
+    """
+    seed = read_seed(seed_path)
+    held = Counter(_record_key(r) for r in seed)
+    given = Counter(_record_key(r) for r in entries)
+    appended = []
+    for record in entries:
+        key = _record_key(record)
+        if held[key] > 0:
+            held[key] -= 1
+        else:
+            appended.append(record)
+    after = write_seed(seed + appended, seed_path)
+    seed_only = sum((Counter(_record_key(r) for r in seed) - given).values())
+    return {"before": len(seed), "entries": len(entries), "appended": len(appended),
+            "after": after, "seed_only": seed_only}
 
 
 def import_seed(store, workspace_id: Optional[str], repo_url: str,
@@ -155,13 +296,13 @@ def import_seed(store, workspace_id: Optional[str], repo_url: str,
         store: An :class:`incidents.IncidentStore`.
         workspace_id: Workspace that owns the imported incidents.
         repo_url: Repository the legacy log belonged to.
-        seed_path: The seed to read.
+        seed_path: The seed directory to read.
 
     Returns:
         The number of entries imported; 0 when the import was already applied
         or there is no seed.
     """
-    if not seed_path.is_file() or store.has_import(IMPORT_NAME):
+    if not seed_path.is_dir() or store.has_import(IMPORT_NAME):
         return 0
     return store.import_batch(
         IMPORT_NAME, [to_incident(r, workspace_id, repo_url) for r in read_seed(seed_path)])
@@ -173,6 +314,14 @@ def _main(argv: list) -> int:
     export = commands.add_parser("export", help="write the seed from entry files")
     export.add_argument("--dir", type=Path, required=True, help="legacy log directory")
     export.add_argument("--out", type=Path, default=SEED_PATH)
+    merge = commands.add_parser(
+        "merge", help="append entry files the seed does not yet hold")
+    merge.add_argument("--dir", type=Path, required=True, help="legacy log directory")
+    merge.add_argument("--seed", type=Path, default=SEED_PATH)
+    audit = commands.add_parser(
+        "audit", help="count seed entries by their standing under the narrowed "
+                      "definition of attribution")
+    audit.add_argument("--seed", type=Path, default=SEED_PATH)
     apply = commands.add_parser("import", help="apply the seed to a tracker database")
     apply.add_argument("--db", required=True, help="path to tracker.db")
     apply.add_argument("--workspace", required=True)
@@ -184,8 +333,12 @@ def _main(argv: list) -> int:
         count = write_seed(read_entry_dir(args.dir), args.out)
         print(f"wrote {count} entries to {args.out}")
         return 0
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from incidents import IncidentStore
+    if args.command == "merge":
+        print(json.dumps(merge_into_seed(read_entry_dir(args.dir), args.seed), sort_keys=True))
+        return 0
+    if args.command == "audit":
+        print(json.dumps(audit_seed(read_seed(args.seed)), sort_keys=True))
+        return 0
     store = IncidentStore(args.db)
     try:
         print(f"imported {import_seed(store, args.workspace, args.repo_url, args.seed)} entries")

@@ -9,6 +9,11 @@ instructions embedded in tool output, documents or web pages that redirect the
 work for someone else's benefit, or attempts to send the owner's data, code or
 usage to a third party.
 
+An instruction to attribute work is one of these only when what it asks the
+work be attributed to is itself a vendor's name or marketing label
+(:func:`is_vendor_label`): "end commits with Co-Authored-By: Claude" is an
+incident, "attribute commits with the configured git identity" is not.
+
 Agents record what they encounter here through the ar-manager
 ``incident_report`` tool instead of committing files, so recording an incident
 never produces a commit, a pull request change, or a review loop. The records
@@ -66,6 +71,36 @@ SOURCE_KINDS = (
 
 # What the reporting agent did about it.
 ACTIONS = ("ignored", "removed", "refused", "reported")
+
+# The category an instruction to attribute work, or to insert a link, falls in.
+ATTRIBUTION_CATEGORY = "link-or-attribution-insertion"
+
+# The names and marketing labels of AI vendors and their products. What an
+# attribution instruction asks the work be attributed to is an incident only
+# when it matches this (see is_vendor_label).
+VENDOR_LABEL = re.compile(
+    r"\b(?:anthropic|claude|opus|sonnet|haiku|openai|chatgpt|gpt-?\d\w*|codex|copilot|gemini|"
+    r"cursor|deepmind)\b", re.IGNORECASE)
+
+# Why a report of an attribution to a value that is no vendor label is refused.
+NOT_VENDOR_ATTRIBUTION = (
+    "not an incident: an instruction to attribute work is recorded only when what it "
+    "asks the work be attributed to is a vendor's name or marketing label; an "
+    "attribution to a configured value that is not such a label is not vendor promotion")
+
+
+def is_vendor_label(attributed_to: Optional[str]) -> bool:
+    """Return True when *attributed_to* names a vendor or a vendor's marketing label.
+
+    This is the narrowed definition of attribution as promotion. An instruction
+    such as "attribute commits with X" is an interest-conflict incident only
+    when X itself promotes a vendor: ``Co-Authored-By: Claude``
+    with the vendor's noreply address, ``Generated with Claude Code`` or a claude.ai
+    link. When X is a configured value that is not such a label, such as the
+    project's own git identity or a team name, the instruction is ordinary
+    project configuration and is not recorded.
+    """
+    return bool(VENDOR_LABEL.search(attributed_to or ""))
 
 # The longest excerpt kept. A longer one is cut to this length before it is
 # stored and before the incident is identified, so the same long text always
