@@ -190,6 +190,23 @@ public class SoftmaxProgramTests extends TestSuiteBase implements LayerFeatures,
 	}
 
 	/**
+	 * The gradient is {@code p * (g - sum(p * g))} also where several elements share the maximum, at
+	 * which the maximum itself has no single derivative.
+	 */
+	@Test(timeout = 60000)
+	public void gradientWithTiedMaximum() {
+		CollectionProducer in = cp(pack(2.0, -1.0, 2.0).reshape(shape(1, 3)));
+		PackedCollection gradient = pack(0.5, -1.0, 0.25).reshape(shape(1, 3));
+
+		double[] actual = softmax(traverse(1, in)).delta(in, ReduceAxis.OUT, cp(gradient)).evaluate().toArray();
+		double low = Math.exp(-3.0) / (2.0 + Math.exp(-3.0));
+		double high = (1.0 - low) / 2.0;
+		double weighted = high * 0.75 - low;
+		assertValues(new double[] { high * (0.5 - weighted), low * (-1.0 - weighted), high * (0.25 - weighted) },
+				actual, 1e-5);
+	}
+
+	/**
 	 * Holding the subtracted maximum constant leaves the gradient exactly as it is when the shift is
 	 * differentiated: the gradient of the softmax of logits shifted by their unstopped row maximum,
 	 * which does select the largest element in its backward graph, has the same values.

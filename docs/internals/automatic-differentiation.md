@@ -102,7 +102,7 @@ consumer skips it as an input that `cannotMatch` the target — no zero-valued t
 
 It is for a value whose dependence on the variables does not contribute to the derivative being
 taken. `CollectionFeatures.softmax` (and with it every softmax layer, the PDSL `softmax()` built-in,
-the top-k routers and the cross-entropy gradient) and `CollectionFeatures.logSoftmax` (and with it
+the top-k routers, token sampling and the cross-entropy gradient) and `CollectionFeatures.logSoftmax` (and with it
 the log-softmax layers and the cross-entropy loss) shift their logits by the same private step, which
 holds the maximum it subtracts constant: both functions are invariant to that shift, so the
 derivative through the maximum is exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
@@ -362,7 +362,8 @@ The layer system turns these deltas into a trainable backward pass.
   value's `CapturedGradientCell`. A layer that needs part of the value selects it from the producer. A
   layer that reads the captured memory through a separate view, or whose computation hides the memory
   it reads, is refused when the model is compiled for training, because its gradient would be
-  incomplete. A block
+  incomplete; so is a model whose layers read the output of a captured block that propagates no gradient
+  (`isGradientPropagated()`), because it, or the last block of its chain, has no backward cell. A block
   that only writes its output with `andThen(into(buffer))` receives no gradient from its readers.
 - **`CompiledModel.backward(gradient)`** stages the loss gradient and runs the compiled backward
   operation — the composed chain of layer backward cells and parameter updates — optionally

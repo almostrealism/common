@@ -90,4 +90,14 @@ public interface CellularPropagation<T> {
 	 * @return the backward propagation cell
 	 */
 	Cell<T> getBackward();
+
+	/**
+	 * Returns whether a gradient pushed into the {@link #getBackward() backward cell} is propagated.
+	 * It is not when there is no such cell, or when the cell belongs to a composite that ends in a
+	 * component without one and so discards every gradient. Whatever depends on a gradient being
+	 * delivered asks this, rather than whether a backward cell exists.
+	 *
+	 * @return {@code false} if every gradient pushed into this component would be discarded
+	 */
+	default boolean isGradientPropagated() { return getBackward() != null; }
 }

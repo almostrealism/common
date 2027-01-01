@@ -135,8 +135,7 @@ public interface ParameterUpdate<T extends PackedCollection> extends Destroyable
 				MemoryRegionList regions = MemoryRegionList.providers(Process.asProcess(weights));
 				List<MemoryData> kept = frozen.stream()
 						.filter(f -> !f.isReadOnly())
-						.filter(f -> !regions.isComplete()
-								|| regions.getRegions().stream().anyMatch(f::overlaps))
+						.filter(regions::mayTouch)
 						.collect(Collectors.toList());
 
 				Supplier<Runnable> apply = update.apply(name, weights, gradient);

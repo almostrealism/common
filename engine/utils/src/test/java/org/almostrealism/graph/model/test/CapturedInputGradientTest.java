@@ -19,7 +19,10 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Cell;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
@@ -235,6 +238,68 @@ public class CapturedInputGradientTest extends TestSuiteBase implements ModelTes
 				time.range(shape(1), 0), 0, new RepeatTraversalOrdering(1));
 		main().add(layer("repeated", shape(SIZE), shape(SIZE), in -> c(in).multiply(cp(repeated))));
 		Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+	}
+
+	/**
+	 * A captured block with no backward cell cannot receive the gradients of the layers that read its
+	 * output, so the model is refused for training instead of discarding them. It still runs forward.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void capturedBlockWithoutBackwardCellIsRefused() {
+		CollectionProducer value = model.captureInput(new DefaultBlock(shape(SIZE), shape(SIZE),
+				Cell.of((in, next) -> next.push(in)), null));
+		model.add(scale(value));
+
+		UnsupportedOperationException refused =
+				Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("no backward cell"));
+
+		try (CompiledModel inference = model.compile(false)) {
+			Assert.assertArrayEquals(new double[] { 2.0, -3.0, 8.0 },
+					inference.forward(pack(1.0, 3.0, 2.0), pack(2.0, -1.0, 4.0)).toArray(), 1e-6);
+		}
+	}
+
+	/**
+	 * A chain has a backward cell even when its last block has none, and then discards every gradient
+	 * pushed into it, so capturing one is refused for training just as capturing that block itself is.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void capturedChainThatDiscardsGradientsIsRefused() {
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.add(dense(weight("discarded", SIZE, SIZE)));
+		chain.add(forwardOnlyChain());
+		Assert.assertNotNull(chain.getBackward());
+
+		model.add(scale(model.captureInput(chain)));
+		UnsupportedOperationException refused =
+				Assert.assertThrows(UnsupportedOperationException.class, () -> model.compile(true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("no backward cell"));
+	}
+
+	/**
+	 * A composite propagates a gradient when the child the gradient enters does: the last of a chain, or
+	 * any of a parallel block. An empty chain passes the gradient on.
+	 */
+	@Test(timeout = 60000)
+	public void compositeReportsWhetherItPropagates() {
+		SequentialBlock trainable = forwardOnlyChain();
+		trainable.add(dense(weight("trained", SIZE, SIZE)));
+
+		Assert.assertFalse(forwardOnlyChain().isGradientPropagated());
+		Assert.assertTrue(trainable.isGradientPropagated());
+		Assert.assertTrue(new SequentialBlock(shape(SIZE)).isGradientPropagated());
+		Assert.assertFalse(accumBlocks(shape(SIZE),
+				List.of(forwardOnlyChain(), forwardOnlyChain())).isGradientPropagated());
+		Assert.assertTrue(accumBlocks(shape(SIZE),
+				List.of(forwardOnlyChain(), trainable)).isGradientPropagated());
+	}
+
+	/** {@return a chain of one block that has no backward cell} */
+	private SequentialBlock forwardOnlyChain() {
+		SequentialBlock chain = new SequentialBlock(shape(SIZE));
+		chain.add(new DefaultBlock(shape(SIZE), shape(SIZE), Cell.of((in, next) -> next.push(in)), null));
+		return chain;
 	}
 
 	/**

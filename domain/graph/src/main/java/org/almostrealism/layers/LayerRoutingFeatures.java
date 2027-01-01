@@ -432,7 +432,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * runs, and the same one the backward pass reads, so that model must run before this layer's.
 	 * The backward pass is wired identically in both cases and still pushes the auxiliary gradient
 	 * into the branch's backward cell. The record exists only while
-	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error.</p>
+	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error, and
+	 * so is pushing a gradient into the layer, which would have no record of its operands to
+	 * differentiate the operator at.</p>
 	 *
 	 * <p>The auxiliary record is a kernel assignment that may be compiled into the same kernel as the
 	 * operator, so a reached branch hands the operator the branch's output itself rather than the
@@ -520,6 +522,11 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
+				if (auxInput == null) {
+					throw new IllegalStateException(name + " cannot propagate a gradient: AR_GRAPH_IO_TRACKING"
+							+ " is disabled, so no record of its operands exists");
+				}
+
 				return BackwardPass.join(name + " pass", pass -> backward.push(input));
 			}
 

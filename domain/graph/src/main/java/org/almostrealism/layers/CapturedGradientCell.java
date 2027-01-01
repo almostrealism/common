@@ -25,6 +25,8 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 
+import java.util.function.Supplier;
+
 /**
  * The {@link GradientAccumulationCell} of a value that layers read from the memory it was captured in,
  * rather than receive from a cell.
@@ -97,5 +99,24 @@ public class CapturedGradientCell extends GradientAccumulationCell {
 		}
 
 		return read;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The layers that read the value depend on this cell to train whatever produced it, so a sum
+	 * that nothing would receive is refused rather than discarded.</p>
+	 *
+	 * @throws UnsupportedOperationException if this cell has no receptor
+	 */
+	@Override
+	public Supplier<Runnable> tick() {
+		if (getReceptor() == null) {
+			throw new UnsupportedOperationException("The gradient of " + getName()
+					+ " cannot be delivered, because the block that produces it, or the last block"
+					+ " of its chain, has no backward cell");
+		}
+
+		return super.tick();
 	}
 }

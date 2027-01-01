@@ -385,8 +385,11 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * <p>Layers compute with the returned producer, and select any elements of it they need within that
 	 * computation. A layer that reads the memory through a separate view, or whose computation hides the
 	 * memory it reads, is refused when the model is compiled for training, since its gradient would be
-	 * incomplete. Other auxiliary inputs must not read the value, since they may run before the block.
-	 * The memory belongs to the model and is released by {@link #destroy()}.</p>
+	 * incomplete. So is a model whose layers read the output of a block that does not
+	 * {@link Block#isGradientPropagated() propagate} a gradient, such as one with no backward cell or a
+	 * chain that ends in one; it can still be compiled for inference. Other auxiliary inputs must not
+	 * read the value, since they may run before the block. The memory belongs to the model and is
+	 * released by {@link #destroy()}.</p>
 	 *
 	 * @param b the auxiliary input block, complete, with no receptor for its output
 	 * @return a producer of the block's output, as captured in the current forward pass
@@ -397,7 +400,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 		CapturedGradientCell capture =
 				new CapturedGradientCell("captured input " + inputs.size(), b.getOutputShape());
 		captures.add(capture);
-		capture.setReceptor(b.getBackward());
+		if (b.isGradientPropagated()) capture.setReceptor(b.getBackward());
 		CollectionProducer value = capture.getValue();
 		Receptor<PackedCollection> write = output -> into(capture.getName(), output, value, false);
 		b.andThen(write);

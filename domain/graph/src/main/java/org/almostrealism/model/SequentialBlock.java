@@ -794,6 +794,18 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>A chain always has a backward cell, which pushes into that of its last child, so a gradient is
+	 * propagated exactly when the last child propagates one. An empty chain passes it upstream.</p>
+	 */
+	@Override
+	public boolean isGradientPropagated() {
+		Block last = lastBlock();
+		return last == null || last.isGradientPropagated();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Destroys every child block except the {@link #borrow(Block) borrowed} ones, which
 	 * belong to whoever supplied them, nulls the internal list, and releases the {@link Owned}
 	 * fields of subclasses. The receptors attached to this block's own cells are dropped, and
