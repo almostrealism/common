@@ -428,6 +428,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
 	 *                               this captioner was loaded from
 	 */
+public synchronized String getCheckpointHash() {
+		return getCheckpointHash(() -> false);
+	}
+
 	public synchronized String getCheckpointHash(BooleanSupplier cancellation) {
 		if (checkpointHash == null) {
 			checkpointHash = contentHash(directory, fingerprint, cancellation);
