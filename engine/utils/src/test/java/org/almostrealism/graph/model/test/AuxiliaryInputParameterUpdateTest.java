@@ -208,6 +208,51 @@ public class AuxiliaryInputParameterUpdateTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * An {@link AccumulationBlock} on the main path of a {@link BranchBlock} delivers its sum before the
+	 * branch sends its own upstream: for {@code y = W x} and {@code out = (y + y) * y}, the weight
+	 * receives {@code 4 g[i] y[i] x[j]}, which only the sum of both contributions to the branch gives.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void parallelBlockWithinBranchDeliversItsGradient() {
+		TraversalPolicy shape = shape(SIZE);
+		Random random = new Random(85);
+		PackedCollection weights = randn(shape(SIZE, SIZE), 0.0, 1.0, random).evaluate();
+		PackedCollection x = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection g = randn(shape, 0.0, 1.0, random).evaluate();
+
+		SequentialBlock body = new SequentialBlock(shape);
+		Block factor = body.branch();
+		body.add(new AccumulationBlock(shape, List.of(new SequentialBlock(shape), new SequentialBlock(shape))));
+		body.add(compose("product", factor, (in, other) -> multiply(in, other)));
+
+		List<PackedCollection> captured = new ArrayList<>();
+		Model model = new Model(shape, gradientRecorder(captured));
+		model.add(dense(weights));
+		model.add(body);
+
+		CompiledModel compiled = model.compile(true, true);
+		try {
+			compiled.forward(x);
+			compiled.backward(g);
+
+			Assert.assertEquals("recorded gradients", 1, captured.size());
+			for (int i = 0; i < SIZE; i++) {
+				double y = 0.0;
+				for (int j = 0; j < SIZE; j++) {
+					y += weights.toDouble(i * SIZE + j) * x.toDouble(j);
+				}
+				for (int j = 0; j < SIZE; j++) {
+					Assert.assertEquals("dL/dW[" + i + "][" + j + "]",
+							4 * g.toDouble(i) * y * x.toDouble(j),
+							captured.get(0).toDouble(i * SIZE + j), TOLERANCE);
+				}
+			}
+		} finally {
+			compiled.destroy();
+		}
+	}
+
+	/**
 	 * The accumulators of an {@link AccumulationBlock} and of a {@link BranchBlock} within it are
 	 * cleared once they have sent their sums upstream, so a second backward step with the same output
 	 * gradient records the same weight gradient as the first rather than the sum of the two.
