@@ -251,16 +251,14 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	 */
 	protected double[] responseRates(SimulationRunner runner, RatePopulation population,
 									 int[] driven, int steps) {
-		population.getRates().clear();
-
-		int types = population.getInput().getMemLength();
-		CollectionProducer drive = zeros(shape(types));
-		for (int i : IntStream.of(driven).distinct().toArray()) drive = drive.add(oneHot(types, i));
-		a(cp(population.getInput()), drive.multiply(DRIVE)).get().run();
+		population.getState().clear();
+		CollectionProducer drive = zeros(shape(population.getDrive()));
+		for (int i : driven) drive = max(drive, oneHot(population.getCount(), i).multiply(DRIVE));
+		a(cp(population.getDrive()), drive).get().run();
 
 		runner.reset();
 		runner.run(steps);
-		return population.getRates().toArray();
+		return population.getState().toArray();
 	}
 
 	/**

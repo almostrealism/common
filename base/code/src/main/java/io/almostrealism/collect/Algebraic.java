@@ -199,12 +199,14 @@ public interface Algebraic extends Computable {
 	 * Returns the constant scalar value of this transformation if it uniformly scales
 	 * all components by the same amount, or empty if no such scalar exists.
 	 *
-	 * <p>The default implementation returns {@link OptionalDouble#empty()}.</p>
+	 * <p>The default implementation returns {@code 0.0} for a {@link #isZero() zero}
+	 * transformation, whose value is known to be zero everywhere, and otherwise
+	 * {@link OptionalDouble#empty()}.</p>
 	 *
 	 * @return the constant scalar value, or empty if not a scalar transformation
 	 */
 	default OptionalDouble getConstant() {
-		return OptionalDouble.empty();
+		return isZero() ? OptionalDouble.of(0.0) : OptionalDouble.empty();
 	}
 
 	/**

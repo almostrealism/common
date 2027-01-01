@@ -114,14 +114,14 @@ public abstract class LarvalConnectomeChecks extends NeuronConnectomeChecks {
 					RATE_GAIN, RATE_DT, RATE_TAU, RATE_MAX);
 			SimulationRunner runner = new SimulationRunner(population, RATE_DT);
 			try {
-				a(cp(population.getInput()), connectome.mask(driven).multiply(RATE_DRIVE)).get().run();
+				a(cp(population.getDrive()), connectome.mask(driven).multiply(RATE_DRIVE)).get().run();
 				runner.run(warmup);
 				long start = System.nanoTime();
 				runner.run(steps);
 				logThroughput("rate", connectome, driven.length, steps,
 						(System.nanoTime() - start) / 1e9, steps * RATE_DT);
 
-				double[] rates = population.getRates().toArray();
+				double[] rates = population.getState().toArray();
 				Assert.assertTrue("a rate left [0, " + RATE_MAX + "]", DoubleStream.of(rates)
 						.allMatch(r -> Double.isFinite(r) && r >= 0.0 && r <= RATE_MAX));
 				for (int unit : driven) {

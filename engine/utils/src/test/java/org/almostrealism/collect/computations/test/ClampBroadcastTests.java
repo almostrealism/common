@@ -65,6 +65,20 @@ public class ClampBroadcastTests extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * The result has the axes of the larger operand in either operand order, not those of the
+	 * scalar repeated up to its size.
+	 */
+	@Test(timeout = 30000)
+	public void resultKeepsShapeOfLargerOperand() {
+		CollectionProducer x = cp(integers(0, 48).evaluate().reshape(8, 6));
+
+		for (CollectionProducer out : new CollectionProducer[] {
+				max(x, c(4.0)), max(c(4.0), x), min(x, c(4.0)), min(c(4.0), x) }) {
+			Assert.assertEquals(shape(x), shape(out));
+		}
+	}
+
 	/** Clamping a vector to scalar limits must clamp each element by those limits. */
 	@Test(timeout = 30000)
 	public void boundClampsEachElement() {
