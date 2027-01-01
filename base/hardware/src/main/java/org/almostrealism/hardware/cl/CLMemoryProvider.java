@@ -452,12 +452,16 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	}
 
 	/**
-	 * Waits for an OpenCL event to complete and releases it.
+	 * Waits for an OpenCL event to complete and releases it. The event is released
+	 * whether or not the wait succeeds, so a failed wait does not leak the event.
 	 *
 	 * @param event the OpenCL event to process
 	 */
 	private static void processEvent(cl_event event) {
-		CL.clWaitForEvents(1, new cl_event[] { event });
-		CL.clReleaseEvent(event);
+		try {
+			CL.clWaitForEvents(1, new cl_event[] { event });
+		} finally {
+			CL.clReleaseEvent(event);
+		}
 	}
 }

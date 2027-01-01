@@ -81,8 +81,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * its {@link #weights}, the record of its {@link #input}, and any other state the layer alone
 	 * writes and reads, such as the record of an auxiliary input. It borrows every other weight from whoever supplied it, and
 	 * that weight outlives the layer.
+	 *
+	 * <p>The field is filled from a constructor argument, which {@link Owned} permits only for a
+	 * part created solely to construct this layer: the factories in {@code LayerFeatures} and
+	 * {@code LayerRoutingFeatures} allocate these collections for the layer and keep no reference
+	 * to them, and the constructor copies the list so no caller can change it afterwards.</p>
 	 */
-	// TODO(review): filled from a constructor argument; confirm the exception Owned now makes for this
 	@Owned
 	private List<PackedCollection> owned;
 
