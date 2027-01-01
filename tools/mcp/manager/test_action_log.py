@@ -1,8 +1,9 @@
 """Tests for the server-side action log (``action_log`` / ``action_log_tools``).
 
-The log is installed on the tool registry, so these tests reach tools the way
-a client does — through the registered ``Tool.fn`` — rather than by calling
-the module-level function, which the decorator leaves unwrapped.
+The log is installed on the server as its call recorder, so these tests reach
+tools the way a client's call does — through ``SchemaBoundMCP.run_tool``, which
+runs every call, served or not — rather than by calling the module-level
+function, which the server leaves unwrapped.
 """
 
 import asyncio
@@ -20,7 +21,10 @@ _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
+from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
+
 from manager_test_support import server, _grant_all_scopes  # noqa: E402
+from schema_bound import SchemaBoundMCP  # noqa: E402
 import action_log  # noqa: E402
 import action_log_tools  # noqa: E402
 import startup  # noqa: E402
@@ -51,15 +55,24 @@ class ActionLogTestBase(unittest.TestCase):
 
     @staticmethod
     def registered(name):
-        """Return the function the server dispatches a client's call to."""
-        return server.mcp._tool_manager._tools[name].fn
+        """Return a callable that runs tool ``name`` the way the server runs a call.
+
+        The call goes through ``SchemaBoundMCP.run_tool`` with the call recorder;
+        a handler's own exception is re-raised in place of FastMCP's wrapping.
+        """
+        def call(**arguments):
+            try:
+                return asyncio.run(server.mcp.run_tool(name, arguments))
+            except ToolError as exc:
+                raise (exc.__cause__ or exc) from None
+        return call
 
 
 class TestRegistryWrapping(ActionLogTestBase):
-    """Every tool is registered through the logging wrapper."""
+    """Every tool call on the server goes through the action log's recorder."""
 
     def test_every_registered_tool_is_logged(self):
-        self.assertEqual(action_log.unlogged_tools(server.mcp._tool_manager._tools), [])
+        self.assertEqual(action_log.unlogged_tools(server.mcp), [])
 
     def test_wrapper_keeps_the_published_schema(self):
         tool = server.mcp._tool_manager._tools["workstream_submit_task"]
@@ -68,17 +81,15 @@ class TestRegistryWrapping(ActionLogTestBase):
 
     def test_startup_refuses_an_unwrapped_tool(self):
         def dummy_tool() -> dict:
-            """A tool added without the wrapper."""
+            """A tool on a server the action log was never installed on."""
             return {"ok": True}
-        original_add = type(server.mcp).add_tool
-        original_add(server.mcp, dummy_tool, "dummy_unlogged_tool")
-        try:
-            self.assertEqual(action_log.unlogged_tools(server.mcp._tool_manager._tools),
-                             ["dummy_unlogged_tool"])
+        unlogged = SchemaBoundMCP("unlogged")
+        unlogged.add_tool(dummy_tool, "dummy_unlogged_tool")
+        self.assertEqual(action_log.unlogged_tools(unlogged), ["dummy_unlogged_tool"])
+        with patch.object(startup, "mcp", unlogged):
             with self.assertRaises(SystemExit):
                 startup._verify_tool_surface()
-        finally:
-            del server.mcp._tool_manager._tools["dummy_unlogged_tool"]
+        self.assertFalse(unlogged.sealed)
 
 
 class TestRecords(ActionLogTestBase):
@@ -194,9 +205,11 @@ class TestRecords(ActionLogTestBase):
         async def ping(value: str = "") -> dict:
             """Async probe."""
             return {"ok": True}
-        wrapped = action_log.logged(ping, "ping")
-        self.assertTrue(inspect.iscoroutinefunction(wrapped))
-        self.assertEqual(asyncio.run(wrapped(value="v")), {"ok": True})
+        probe = SchemaBoundMCP("probe")
+        action_log.install(probe)
+        probe.add_tool(ping, "ping")
+        self.assertTrue(inspect.iscoroutinefunction(probe.handler("ping")))
+        self.assertEqual(asyncio.run(probe.run_tool("ping", {"value": "v"})), {"ok": True})
         (record,) = self.records()
         self.assertEqual((record["tool"], record["arguments"]), ("ping", {"value": "v"}))
 

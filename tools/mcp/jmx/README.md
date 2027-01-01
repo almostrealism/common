@@ -342,5 +342,5 @@ The tool uses `heap_analyzer.py` in `tools/mcp/jmx/`, which delegates to a Java-
 
 ## Dependencies
 
-- Python: `mcp>=1.0.0`
+- Python: `mcp>=1.23.0,<2` (see `tools/mcp/requirements.txt`)
 - JDK tools: `jcmd`, `jstat`, `jps`, `jfr`

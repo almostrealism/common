@@ -279,6 +279,12 @@ def _reject_removed_config_params(model="", effort="",
     break: rather than silently translating the legacy shape, the call is
     rejected so the caller migrates explicitly.
 
+    No MCP tool calls this any longer. A removed parameter is simply
+    undeclared, so ``SchemaBoundMCP`` strips it at the boundary and lists it
+    in ``ignored_arguments``; its value never reaches a handler. The function
+    remains only because ``tests/test_phase_config.py`` on the base branch
+    exercises it; remove the two together.
+
     Args:
         model: Removed ``model`` argument; non-empty means the caller passed it.
         effort: Removed ``effort`` argument.

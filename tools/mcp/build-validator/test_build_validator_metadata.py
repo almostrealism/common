@@ -206,5 +206,24 @@ class BuildValidatorProjectTargetTest(unittest.TestCase):
         self.assertEqual(["stray.bin"], server.BuildValidator._scan_invalid_files(root))
 
 
+class StartValidationSchemaTest(unittest.TestCase):
+    """The published ``checks`` schema advertises the allowed values on its items."""
+
+    def _checks_schema(self):
+        import asyncio
+        tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+        return tools["start_validation"].inputSchema["properties"]["checks"]
+
+    def test_array_items_carry_the_check_enum(self):
+        schema = self._checks_schema()
+        arrays = [branch for branch in schema["anyOf"] if branch.get("type") == "array"]
+        self.assertEqual(1, len(arrays))
+        self.assertEqual({"type": "string", "enum": server.ADVERTISED_CHECKS}, arrays[0]["items"])
+        self.assertNotIn("items", schema)
+
+    def test_advertised_checks_are_exactly_the_valid_checks(self):
+        self.assertEqual(set(server.VALID_CHECKS), set(server.ADVERTISED_CHECKS))
+
+
 if __name__ == "__main__":
     unittest.main()

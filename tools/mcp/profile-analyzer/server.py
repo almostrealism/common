@@ -11,11 +11,17 @@ Uses the Java ProfileAnalyzerCLI for efficient parsing of large profile XML file
 import json
 import os
 import subprocess
+import sys
 from glob import glob
 from pathlib import Path
 from typing import Optional
 
-from mcp.server.fastmcp import FastMCP
+# The schema-bound tool registration shared by every MCP server lives in
+# tools/mcp/common; imported as a top-level module like the other helpers there.
+_COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+from schema_bound import SchemaBoundMCP  # noqa: E402
 
 # Configuration — derive PROJECT_ROOT from this file's location
 # server.py lives at tools/mcp/profile-analyzer/server.py, so project root is 3 levels up
@@ -28,7 +34,7 @@ DEFAULT_PROFILE_DIR = os.environ.get("AR_PROFILE_DIR", "utils/results")
 TOOLS_DIR = os.environ.get("AR_TOOLS_DIR", str(Path(PROJECT_ROOT) / "tools"))
 
 # Initialize server
-mcp = FastMCP("ar-profile-analyzer")
+mcp = SchemaBoundMCP("ar-profile-analyzer")
 
 
 def run_java_cli(command: str, file_path: str, *args) -> dict:

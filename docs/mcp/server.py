@@ -17,11 +17,19 @@ Tools exposed:
 import json
 import os
 import re
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+import sys
 from pathlib import Path
-from typing import Optional, Set
+from typing import Annotated, Optional, Set
+
+from pydantic import Field
+
+# The schema-bound tool registration shared by every MCP server lives in
+# tools/mcp/common; imported as a top-level module like the other helpers there.
+_SCHEMA_BOUND_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "mcp", "common")
+if _SCHEMA_BOUND_DIR not in sys.path:
+    sys.path.insert(0, _SCHEMA_BOUND_DIR)
+from schema_bound import SchemaBoundMCP  # noqa: E402
 
 # Common synonyms for AR framework concepts
 SYNONYMS = {
@@ -118,9 +126,6 @@ def fuzzy_match(query: str, text: str) -> bool:
             return False
 
     return len(query_words) > 0
-
-# Initialize server
-server = Server("ar-docs")
 
 # Paths relative to this script
 SCRIPT_DIR = Path(__file__).parent
@@ -341,370 +346,319 @@ def search_in_file(path: Path, query: str, context_lines: int = 2, use_fuzzy: bo
     return results
 
 
-@server.list_tools()
-async def list_tools() -> list[Tool]:
-    """List available tools."""
-    return [
-        Tool(
-            name="search_ar_docs",
-            description="Search Almost Realism documentation for a keyword or phrase. Uses fuzzy matching with stemming and synonyms by default.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search term or phrase"
-                    },
-                    "module": {
-                        "type": "string",
-                        "description": "Optional: limit search to specific module (e.g., 'algebra', 'ml')"
-                    },
-                    "fuzzy": {
-                        "type": "boolean",
-                        "description": "Use fuzzy matching with stemming and synonyms (default: true)"
-                    }
-                },
-                "required": ["query"]
-            }
-        ),
-        Tool(
-            name="read_ar_module",
-            description="Read documentation for a specific Almost Realism module. Returns the module's detailed documentation.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "module": {
-                        "type": "string",
-                        "description": "Module name (e.g., 'algebra', 'ml', 'graph', 'hardware')"
-                    },
-                    "section": {
-                        "type": "string",
-                        "description": "Optional: specific section to read (e.g., 'overview', 'usage')"
-                    }
-                },
-                "required": ["module"]
-            }
-        ),
-        Tool(
-            name="list_ar_modules",
-            description="List all available Almost Realism modules with brief descriptions.",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
-        ),
-        Tool(
-            name="read_quick_reference",
-            description="Get the condensed API quick reference for Almost Realism. Contains essential patterns and syntax.",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
-        ),
-        Tool(
-            name="read_ar_guidelines",
-            description="Read the CLAUDE.md development guidelines for Almost Realism.",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
-        ),
-        Tool(
-            name="search_source_comments",
-            description="Search JavaDoc comments in Almost Realism source code. Use this for implementation-level details not in high-level docs.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The search term or phrase to find in JavaDoc comments"
-                    },
-                    "module": {
-                        "type": "string",
-                        "description": "Optional: limit search to specific module (e.g., 'hardware', 'collect')"
-                    },
-                    "include_tests": {
-                        "type": "boolean",
-                        "description": "Include test files in search (default: false)"
-                    }
-                },
-                "required": ["query"]
-            }
-        ),
-        Tool(
-            name="read_internals",
-            description="Read implementation notes from the internals directory. Topics: assignment-optimization, dynamic-indexing, expression-evaluation, kernel-count-propagation.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "Topic name (e.g., 'assignment-optimization', 'dynamic-indexing', 'expression-evaluation')"
-                    }
-                },
-                "required": ["topic"]
-            }
-        )
-    ]
+# Every tool is declared once, as the typed function below; its published
+# input schema is generated from that signature (schema_bound).
+mcp = SchemaBoundMCP("ar-docs", structured_output=False)
+
+SEARCH_AR_DOCS_DESCRIPTION = (
+    "Search Almost Realism documentation for a keyword or phrase. Uses fuzzy "
+    "matching with stemming and synonyms by default."
+)
 
 
-@server.call_tool()
-async def call_tool(name: str, arguments: dict) -> list[TextContent]:
-    """Handle tool calls."""
+@mcp.tool(description=SEARCH_AR_DOCS_DESCRIPTION)
+def search_ar_docs(
+    query: Annotated[str, Field(description="The search term or phrase")],
+    module: Annotated[Optional[str], Field(description=(
+        "Optional: limit search to specific module (e.g., 'algebra', 'ml')"))] = None,
+    fuzzy: Annotated[bool, Field(description=(
+        "Use fuzzy matching with stemming and synonyms (default: true)"))] = True,
+) -> str:
+    """Search the documentation for ``query``."""
 
-    if name == "search_ar_docs":
-        query = arguments.get("query", "")
-        module_filter = arguments.get("module")
-        use_fuzzy = arguments.get("fuzzy", True)
+    if not query:
+        return "Error: query is required"
 
-        if not query:
-            return [TextContent(type="text", text="Error: query is required")]
+    all_results = []
 
-        all_results = []
+    # Determine which files to search
+    files_to_search = []
 
-        # Determine which files to search
-        files_to_search = []
+    if module:
+        # Search specific module
+        module_html = MODULES_DIR / f"{module}.html"
+        module_readme = COMMON_DIR / module / "README.md"
+        if module_html.exists():
+            files_to_search.append(module_html)
+        if module_readme.exists():
+            files_to_search.append(module_readme)
+    else:
+        # Search all documentation
+        # HTML module pages
+        for html_file in MODULES_DIR.glob("*.html"):
+            files_to_search.append(html_file)
 
-        if module_filter:
-            # Search specific module
-            module_html = MODULES_DIR / f"{module_filter}.html"
-            module_readme = COMMON_DIR / module_filter / "README.md"
-            if module_html.exists():
-                files_to_search.append(module_html)
-            if module_readme.exists():
-                files_to_search.append(module_readme)
-        else:
-            # Search all documentation
-            # HTML module pages
-            for html_file in MODULES_DIR.glob("*.html"):
-                files_to_search.append(html_file)
-
-            # README files and module docs directories
-            for module in MODULES:
-                readme = COMMON_DIR / module / "README.md"
-                if readme.exists():
-                    files_to_search.append(readme)
-                # Also search docs subdirectory for each module (e.g., audio/docs/*.md)
-                module_docs_dir = COMMON_DIR / module / "docs"
-                if module_docs_dir.exists():
-                    for md_file in module_docs_dir.glob("*.md"):
-                        files_to_search.append(md_file)
-
-            # Quick reference
-            quick_ref = DOCS_DIR / "QUICK_REFERENCE.md"
-            if quick_ref.exists():
-                files_to_search.append(quick_ref)
-
-            # CLAUDE.md (root and submodules)
-            claude_md = COMMON_DIR / "CLAUDE.md"
-            if claude_md.exists():
-                files_to_search.append(claude_md)
-
-            # Submodule CLAUDE.md files
-            for module in MODULES:
-                module_claude = COMMON_DIR / module / "CLAUDE.md"
-                if module_claude.exists():
-                    files_to_search.append(module_claude)
-
-            # Standalone (non-layer) doc roots: flowtree, tools/mcp, etc.
-            files_to_search.extend(_expand_standalone_roots(STANDALONE_MD_ROOTS, ".md"))
-            files_to_search.extend(_expand_standalone_roots(STANDALONE_HTML_ROOTS, ".html"))
-
-            # Implementation notes (internals)
-            if INTERNALS_DIR.exists():
-                for md_file in INTERNALS_DIR.glob("*.md"):
+        # README files and module docs directories
+        for module_name in MODULES:
+            readme = COMMON_DIR / module_name / "README.md"
+            if readme.exists():
+                files_to_search.append(readme)
+            # Also search docs subdirectory for each module (e.g., audio/docs/*.md)
+            module_docs_dir = COMMON_DIR / module_name / "docs"
+            if module_docs_dir.exists():
+                for md_file in module_docs_dir.glob("*.md"):
                     files_to_search.append(md_file)
 
-        # Search files
-        for file_path in files_to_search:
-            results = search_in_file(file_path, query, use_fuzzy=use_fuzzy)
+        # Quick reference
+        quick_ref = DOCS_DIR / "QUICK_REFERENCE.md"
+        if quick_ref.exists():
+            files_to_search.append(quick_ref)
+
+        # CLAUDE.md (root and submodules)
+        claude_md = COMMON_DIR / "CLAUDE.md"
+        if claude_md.exists():
+            files_to_search.append(claude_md)
+
+        # Submodule CLAUDE.md files
+        for module_name in MODULES:
+            module_claude = COMMON_DIR / module_name / "CLAUDE.md"
+            if module_claude.exists():
+                files_to_search.append(module_claude)
+
+        # Standalone (non-layer) doc roots: flowtree, tools/mcp, etc.
+        files_to_search.extend(_expand_standalone_roots(STANDALONE_MD_ROOTS, ".md"))
+        files_to_search.extend(_expand_standalone_roots(STANDALONE_HTML_ROOTS, ".html"))
+
+        # Implementation notes (internals)
+        if INTERNALS_DIR.exists():
+            for md_file in INTERNALS_DIR.glob("*.md"):
+                files_to_search.append(md_file)
+
+    # Search files
+    for file_path in files_to_search:
+        results = search_in_file(file_path, query, use_fuzzy=fuzzy)
+        all_results.extend(results)
+
+        # Limit total results
+        if len(all_results) >= 20:
+            break
+
+    if not all_results:
+        return f"No results found for '{query}'"
+
+    # Format results
+    output = f"Found {len(all_results)} matches for '{query}':\n\n"
+    for r in all_results:
+        output += f"**{r['file']}** (line {r['line']}):\n```\n{r['context']}\n```\n\n"
+
+    return output
+
+
+READ_AR_MODULE_DESCRIPTION = (
+    "Read documentation for a specific Almost Realism module. Returns the "
+    "module's detailed documentation."
+)
+
+
+@mcp.tool(description=READ_AR_MODULE_DESCRIPTION)
+def read_ar_module(
+    module: Annotated[str, Field(description=(
+        "Module name (e.g., 'algebra', 'ml', 'graph', 'hardware')"))],
+    section: Annotated[Optional[str], Field(description=(
+        "Optional: specific section to read (e.g., 'overview', 'usage')"))] = None,
+) -> str:
+    """Return one module's documentation, or one section of it."""
+    module = module.lower()
+
+    if module not in MODULES:
+        available = ", ".join(sorted(MODULES.keys()))
+        return f"Unknown module '{module}'. Available: {available}"
+
+    # Try HTML first, then README, then docs directory
+    module_dir = MODULES[module].get("path", module)
+    module_html = MODULES_DIR / f"{module}.html"
+    module_readme = COMMON_DIR / module_dir / "README.md"
+    module_docs_dir = COMMON_DIR / module_dir / "docs"
+
+    content = ""
+    if module_html.exists():
+        html_content = read_file_safely(module_html)
+        content = extract_text_from_html(html_content)
+    elif module_readme.exists():
+        content = read_file_safely(module_readme)
+
+    # Also include docs from module's docs/ directory
+    if module_docs_dir.exists():
+        for md_file in sorted(module_docs_dir.glob("*.md")):
+            doc_content = read_file_safely(md_file, max_chars=20000)
+            if content:
+                content += f"\n\n---\n\n# {md_file.stem}\n\n{doc_content}"
+            else:
+                content = f"# {md_file.stem}\n\n{doc_content}"
+
+    if not content:
+        return f"No documentation found for module '{module}'"
+
+    # If section specified, try to extract it
+    if section:
+        section_lower = section.lower()
+        lines = content.split('\n')
+        in_section = False
+        section_content = []
+
+        for line in lines:
+            if line.startswith('#'):
+                if section_lower in line.lower():
+                    in_section = True
+                elif in_section and line.startswith('## '):
+                    break
+            if in_section:
+                section_content.append(line)
+
+        if section_content:
+            content = '\n'.join(section_content)
+        else:
+            content = f"Section '{section}' not found. Full content:\n\n" + content[:10000]
+
+    return content
+
+
+@mcp.tool(description="List all available Almost Realism modules with brief descriptions.")
+def list_ar_modules() -> str:
+    """Return the module list grouped by layer."""
+    output = "# Almost Realism Modules\n\n"
+
+    # Group by badge
+    by_badge = {}
+    for mod, info in MODULES.items():
+        badge = info["badge"]
+        if badge not in by_badge:
+            by_badge[badge] = []
+        by_badge[badge].append((mod, info["desc"]))
+
+    for badge in ["Foundation", "Core", "Data", "Math", "Domain", "Application"]:
+        if badge in by_badge:
+            output += f"## {badge}\n"
+            for mod, desc in sorted(by_badge[badge]):
+                output += f"- **{mod}**: {desc}\n"
+            output += "\n"
+
+    output += "\nUse `read_ar_module` to get detailed documentation for any module."
+
+    return output
+
+
+READ_QUICK_REFERENCE_DESCRIPTION = (
+    "Get the condensed API quick reference for Almost Realism. Contains "
+    "essential patterns and syntax."
+)
+
+
+@mcp.tool(description=READ_QUICK_REFERENCE_DESCRIPTION)
+def read_quick_reference() -> str:
+    """Return the quick reference."""
+    quick_ref = DOCS_DIR / "QUICK_REFERENCE.md"
+    content = read_file_safely(quick_ref)
+    return content
+
+
+@mcp.tool(description="Read the CLAUDE.md development guidelines for Almost Realism.")
+def read_ar_guidelines() -> str:
+    """Return the development guidelines."""
+    claude_md = COMMON_DIR / "CLAUDE.md"
+    content = read_file_safely(claude_md)
+    return content
+
+
+SEARCH_SOURCE_COMMENTS_DESCRIPTION = (
+    "Search JavaDoc comments in Almost Realism source code. Use this for "
+    "implementation-level details not in high-level docs."
+)
+
+
+@mcp.tool(description=SEARCH_SOURCE_COMMENTS_DESCRIPTION)
+def search_source_comments(
+    query: Annotated[str, Field(description=(
+        "The search term or phrase to find in JavaDoc comments"))],
+    module: Annotated[Optional[str], Field(description=(
+        "Optional: limit search to specific module (e.g., 'hardware', 'collect')"))] = None,
+    include_tests: Annotated[bool, Field(description=(
+        "Include test files in search (default: false)"))] = False,
+) -> str:
+    """Search JavaDoc comments for ``query``."""
+
+    if not query:
+        return "Error: query is required"
+
+    all_results = []
+
+    # Determine which directories to search
+    if module:
+        search_dirs = [COMMON_DIR / module / "src" / "main" / "java"]
+        if include_tests:
+            search_dirs.append(COMMON_DIR / module / "src" / "test" / "java")
+    else:
+        search_dirs = []
+        for module_name in MODULES:
+            src_dir = COMMON_DIR / module_name / "src" / "main" / "java"
+            if src_dir.exists():
+                search_dirs.append(src_dir)
+            if include_tests:
+                test_dir = COMMON_DIR / module_name / "src" / "test" / "java"
+                if test_dir.exists():
+                    search_dirs.append(test_dir)
+
+    # Search Java files
+    for src_dir in search_dirs:
+        if not src_dir.exists():
+            continue
+        for java_file in src_dir.rglob("*.java"):
+            results = search_javadoc(java_file, query)
+            for r in results:
+                # Make path relative to COMMON_DIR
+                try:
+                    r["file"] = str(Path(r["file"]).relative_to(COMMON_DIR))
+                except ValueError:
+                    pass
             all_results.extend(results)
 
-            # Limit total results
-            if len(all_results) >= 20:
-                break
-
-        if not all_results:
-            return [TextContent(type="text", text=f"No results found for '{query}'")]
-
-        # Format results
-        output = f"Found {len(all_results)} matches for '{query}':\n\n"
-        for r in all_results:
-            output += f"**{r['file']}** (line {r['line']}):\n```\n{r['context']}\n```\n\n"
-
-        return [TextContent(type="text", text=output)]
-
-    elif name == "read_ar_module":
-        module = arguments.get("module", "").lower()
-        section = arguments.get("section")
-
-        if module not in MODULES:
-            available = ", ".join(sorted(MODULES.keys()))
-            return [TextContent(type="text", text=f"Unknown module '{module}'. Available: {available}")]
-
-        # Try HTML first, then README, then docs directory
-        module_dir = MODULES[module].get("path", module)
-        module_html = MODULES_DIR / f"{module}.html"
-        module_readme = COMMON_DIR / module_dir / "README.md"
-        module_docs_dir = COMMON_DIR / module_dir / "docs"
-
-        content = ""
-        if module_html.exists():
-            html_content = read_file_safely(module_html)
-            content = extract_text_from_html(html_content)
-        elif module_readme.exists():
-            content = read_file_safely(module_readme)
-
-        # Also include docs from module's docs/ directory
-        if module_docs_dir.exists():
-            for md_file in sorted(module_docs_dir.glob("*.md")):
-                doc_content = read_file_safely(md_file, max_chars=20000)
-                if content:
-                    content += f"\n\n---\n\n# {md_file.stem}\n\n{doc_content}"
-                else:
-                    content = f"# {md_file.stem}\n\n{doc_content}"
-
-        if not content:
-            return [TextContent(type="text", text=f"No documentation found for module '{module}'")]
-
-        # If section specified, try to extract it
-        if section:
-            section_lower = section.lower()
-            lines = content.split('\n')
-            in_section = False
-            section_content = []
-
-            for line in lines:
-                if line.startswith('#'):
-                    if section_lower in line.lower():
-                        in_section = True
-                    elif in_section and line.startswith('## '):
-                        break
-                if in_section:
-                    section_content.append(line)
-
-            if section_content:
-                content = '\n'.join(section_content)
-            else:
-                content = f"Section '{section}' not found. Full content:\n\n" + content[:10000]
-
-        return [TextContent(type="text", text=content)]
-
-    elif name == "list_ar_modules":
-        output = "# Almost Realism Modules\n\n"
-
-        # Group by badge
-        by_badge = {}
-        for mod, info in MODULES.items():
-            badge = info["badge"]
-            if badge not in by_badge:
-                by_badge[badge] = []
-            by_badge[badge].append((mod, info["desc"]))
-
-        for badge in ["Foundation", "Core", "Data", "Math", "Domain", "Application"]:
-            if badge in by_badge:
-                output += f"## {badge}\n"
-                for mod, desc in sorted(by_badge[badge]):
-                    output += f"- **{mod}**: {desc}\n"
-                output += "\n"
-
-        output += "\nUse `read_ar_module` to get detailed documentation for any module."
-
-        return [TextContent(type="text", text=output)]
-
-    elif name == "read_quick_reference":
-        quick_ref = DOCS_DIR / "QUICK_REFERENCE.md"
-        content = read_file_safely(quick_ref)
-        return [TextContent(type="text", text=content)]
-
-    elif name == "read_ar_guidelines":
-        claude_md = COMMON_DIR / "CLAUDE.md"
-        content = read_file_safely(claude_md)
-        return [TextContent(type="text", text=content)]
-
-    elif name == "search_source_comments":
-        query = arguments.get("query", "")
-        module_filter = arguments.get("module")
-        include_tests = arguments.get("include_tests", False)
-
-        if not query:
-            return [TextContent(type="text", text="Error: query is required")]
-
-        all_results = []
-
-        # Determine which directories to search
-        if module_filter:
-            search_dirs = [COMMON_DIR / module_filter / "src" / "main" / "java"]
-            if include_tests:
-                search_dirs.append(COMMON_DIR / module_filter / "src" / "test" / "java")
-        else:
-            search_dirs = []
-            for module in MODULES:
-                src_dir = COMMON_DIR / module / "src" / "main" / "java"
-                if src_dir.exists():
-                    search_dirs.append(src_dir)
-                if include_tests:
-                    test_dir = COMMON_DIR / module / "src" / "test" / "java"
-                    if test_dir.exists():
-                        search_dirs.append(test_dir)
-
-        # Search Java files
-        for src_dir in search_dirs:
-            if not src_dir.exists():
-                continue
-            for java_file in src_dir.rglob("*.java"):
-                results = search_javadoc(java_file, query)
-                for r in results:
-                    # Make path relative to COMMON_DIR
-                    try:
-                        r["file"] = str(Path(r["file"]).relative_to(COMMON_DIR))
-                    except ValueError:
-                        pass
-                all_results.extend(results)
-
-                if len(all_results) >= 15:
-                    break
             if len(all_results) >= 15:
                 break
+        if len(all_results) >= 15:
+            break
 
-        if not all_results:
-            return [TextContent(type="text", text=f"No JavaDoc comments found matching '{query}'")]
+    if not all_results:
+        return f"No JavaDoc comments found matching '{query}'"
 
-        output = f"Found {len(all_results)} JavaDoc matches for '{query}':\n\n"
-        for r in all_results:
-            output += f"**{r['file']}** (line {r['line']}):\n```java\n{r['context']}\n```\n\n"
+    output = f"Found {len(all_results)} JavaDoc matches for '{query}':\n\n"
+    for r in all_results:
+        output += f"**{r['file']}** (line {r['line']}):\n```java\n{r['context']}\n```\n\n"
 
-        return [TextContent(type="text", text=output)]
-
-    elif name == "read_internals":
-        topic = arguments.get("topic", "").lower().replace(" ", "-")
-
-        if not topic:
-            # List available topics
-            topics = []
-            if INTERNALS_DIR.exists():
-                topics = [f.stem for f in INTERNALS_DIR.glob("*.md")]
-            return [TextContent(type="text", text=f"Available topics: {', '.join(topics)}")]
-
-        # Try to read the topic file
-        topic_file = INTERNALS_DIR / f"{topic}.md"
-        if not topic_file.exists():
-            topics = [f.stem for f in INTERNALS_DIR.glob("*.md")] if INTERNALS_DIR.exists() else []
-            return [TextContent(type="text", text=f"Topic '{topic}' not found. Available: {', '.join(topics)}")]
-
-        content = read_file_safely(topic_file)
-        return [TextContent(type="text", text=content)]
-
-    else:
-        return [TextContent(type="text", text=f"Unknown tool: {name}")]
+    return output
 
 
-async def main():
-    """Run the MCP server."""
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
+READ_INTERNALS_DESCRIPTION = (
+    "Read implementation notes from the internals directory. Topics: "
+    "assignment-optimization, dynamic-indexing, expression-evaluation, "
+    "kernel-count-propagation."
+)
+
+
+@mcp.tool(description=READ_INTERNALS_DESCRIPTION)
+def read_internals(
+    topic: Annotated[str, Field(description=(
+        "Topic name (e.g., 'assignment-optimization', 'dynamic-indexing', "
+        "'expression-evaluation')"))],
+) -> str:
+    """Return one internals note, or the list of topics."""
+    topic = topic.lower().replace(" ", "-")
+
+    if not topic:
+        # List available topics
+        topics = []
+        if INTERNALS_DIR.exists():
+            topics = [f.stem for f in INTERNALS_DIR.glob("*.md")]
+        return f"Available topics: {', '.join(topics)}"
+
+    # Try to read the topic file
+    topic_file = INTERNALS_DIR / f"{topic}.md"
+    if not topic_file.exists():
+        topics = [f.stem for f in INTERNALS_DIR.glob("*.md")] if INTERNALS_DIR.exists() else []
+        return f"Topic '{topic}' not found. Available: {', '.join(topics)}"
+
+    content = read_file_safely(topic_file)
+    return content
 
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.run(main())
+    mcp.run()

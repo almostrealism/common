@@ -18,10 +18,12 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
 )
+from schema_bound import IGNORED_ARGUMENTS_KEY  # noqa: E402
 from inference import Synthesis  # noqa: E402
 
 
@@ -592,46 +594,69 @@ class TestWorkstreamRegister(unittest.TestCase):
         steps_text = " ".join(result["next_steps"])
         self.assertIn("repo_url", steps_text)
 
-    def test_register_rejects_legacy_model(self):
-        """The dropped `model` param is rejected with a 400-style error."""
+    @patch.object(server, "_controller_post")
+    def test_register_rejects_legacy_model(self, mock_post):
+        """The dropped `model` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", model="sonnet")
-        self.assertFalse(result["ok"])
-        self.assertIn("model", result["error"])
-        self.assertIn("no longer supported", result["error"])
-        self.assertEqual(result["removed_parameters"], ["model"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("model", payload)
+        self.assertNotIn('sonnet', json.dumps(payload))
 
-    def test_register_rejects_legacy_effort(self):
-        """The dropped `effort` param is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_register_rejects_legacy_effort(self, mock_post):
+        """The dropped `effort` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", effort="medium")
-        self.assertFalse(result["ok"])
-        self.assertIn("effort", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["effort"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("effort", payload)
+        self.assertNotIn('medium', json.dumps(payload))
 
-    def test_register_rejects_legacy_runners(self):
-        """The dropped `runners` map is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_register_rejects_legacy_runners(self, mock_post):
+        """The dropped `runners` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             runners='{"primary":"opencode","deduplication":"opencode"}',
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("runners", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("runners", payload)
+        self.assertNotIn('deduplication', json.dumps(payload))
 
-    def test_register_rejects_legacy_default_runner(self):
-        """The dropped `default_runner` shortcut is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_register_rejects_legacy_default_runner(self, mock_post):
+        """The dropped `default_runner` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             default_runner="opencode",
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("default_runner", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["default_runner"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("default_runner", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
     @patch.object(server, "_controller_post")
     def test_register_runners_omitted_by_default(self, mock_post):
@@ -761,45 +786,71 @@ class TestWorkstreamUpdateConfig(unittest.TestCase):
         steps_text = " ".join(result["next_steps"])
         self.assertIn("pipeline", steps_text)
 
-    def test_update_rejects_legacy_model(self):
-        """The dropped `model` param is rejected with a 400-style error."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_model(self, mock_post):
+        """The dropped `model` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
-            workstream_id="ws-test", model="haiku")
-        self.assertFalse(result["ok"])
-        self.assertIn("model", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_update_config",
+            workstream_id="ws-test", default_branch="feature/updated", model="haiku")
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["model"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("model", payload)
+        self.assertNotIn('haiku', json.dumps(payload))
 
-    def test_update_rejects_legacy_effort(self):
-        """The dropped `effort` param is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_effort(self, mock_post):
+        """The dropped `effort` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
-            workstream_id="ws-test", effort="low")
-        self.assertFalse(result["ok"])
-        self.assertIn("effort", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_update_config",
+            workstream_id="ws-test", default_branch="feature/updated", effort="low")
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["effort"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("effort", payload)
+        self.assertNotIn('low', json.dumps(payload))
 
-    def test_update_rejects_legacy_runners(self):
-        """The dropped `runners` map is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_runners(self, mock_post):
+        """The dropped `runners` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test",
+            default_branch="feature/updated",
             runners='{"primary":"opencode"}',
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("runners", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("runners", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
-    def test_update_rejects_legacy_default_runner(self):
-        """The dropped `default_runner` shortcut is rejected."""
+    @patch.object(server, "_controller_post")
+    def test_update_rejects_legacy_default_runner(self, mock_post):
+        """The dropped `default_runner` param is not in the schema: the boundary strips
+        it and lists it in ignored_arguments, and its value never reaches
+        the controller."""
         _grant_all_scopes()
-        result = server.workstream_update_config(
+        mock_post.return_value = {"ok": True, "jobId": "job-legacy", "workstreamId": "ws-legacy"}
+        result = dispatch_tool("workstream_update_config",
             workstream_id="ws-test",
+            default_branch="feature/updated",
             default_runner="opencode",
         )
-        self.assertFalse(result["ok"])
-        self.assertIn("default_runner", result["error"])
-        self.assertIn("no longer supported", result["error"])
+        payload = mock_post.call_args[0][1]
+        self.assertTrue(result["ok"])
+        self.assertEqual(["default_runner"], result[IGNORED_ARGUMENTS_KEY])
+        self.assertNotIn("default_runner", payload)
+        self.assertNotIn('opencode', json.dumps(payload))
 
 class TestWorkstreamContextMemoryOptOut(unittest.TestCase):
     """Opting out of the memory payload, and the two names callers reach for.

@@ -20,10 +20,12 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
+    dispatch_tool,
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
     NEW_PROJECT_JUSTIFICATION,
 )
+from schema_bound import IGNORED_ARGUMENTS_KEY  # noqa: E402
 from inference import Synthesis  # noqa: E402
 from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
@@ -339,16 +341,16 @@ class TestPhaseConfigParameters(unittest.TestCase):
         """Dispatch ``tool`` (one of the four entry point names) with the
         smallest required positional args plus ``kwargs``. Hides the
         per-tool boilerplate so the test bodies focus on the new
-        parameters."""
+        parameters. Calls go through the MCP boundary, as a client's do."""
         if tool == "submit":
-            return server.workstream_submit_task(prompt="Task", **kwargs)
+            return dispatch_tool("workstream_submit_task", prompt="Task", **kwargs)
         if tool == "register":
-            return server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
+            return dispatch_tool("workstream_register", justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
         if tool == "update":
-            return server.workstream_update_config(workstream_id="ws-test", **kwargs)
+            return dispatch_tool("workstream_update_config", workstream_id="ws-test", **kwargs)
         if tool == "workspace":
-            return server.workspace_update_config(
-                workspace_id="almostrealism", **kwargs)
+            return dispatch_tool("workspace_update_config",
+                                 workspace_id="almostrealism", **kwargs)
         raise AssertionError("unknown tool: " + tool)
 
     def _payload(self, mock_post):
@@ -498,16 +500,17 @@ class TestPhaseConfigParameters(unittest.TestCase):
             self.assertFalse(result["ok"], "tool=" + tool)
             self.assertIn("bogus", result["error"], "tool=" + tool)
 
-    # ---- dropped legacy params are rejected, never translated -------------
+    # ---- dropped legacy params are ignored, never translated --------------
 
     @patch.object(server, "_controller_post")
     def test_dropped_legacy_params_rejected_for_all_tools(self, mock_post):
         """The legacy config params are no longer accepted on any entry point.
         Each of ``model`` / ``effort`` / ``default_runner`` / ``runners`` is
-        rejected with a 400-style error that names the parameter and points at
-        the per-phase replacement; the controller is never called and no
-        silent translation occurs. ``model`` / ``effort`` were never workspace
-        fields, so only ``default_runner`` / ``runners`` apply to that tool."""
+        absent from every schema, so the boundary strips it and names it in
+        ``ignored_arguments``; neither the name nor the value reaches the
+        controller and no silent translation occurs. ``model`` / ``effort``
+        were never workspace fields, so only ``default_runner`` / ``runners``
+        apply to that tool."""
         mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
         legacy = {
             "model": "opus",
@@ -522,16 +525,17 @@ class TestPhaseConfigParameters(unittest.TestCase):
                 mock_post.reset_mock()
                 label = "tool=" + tool + " param=" + param
                 result = self._invoke(tool, **{param: legacy[param]})
-                self.assertFalse(result["ok"], label)
-                self.assertIn(param, result["error"], label)
-                self.assertIn("no longer supported", result["error"], label)
-                self.assertEqual(result["removed_parameters"], [param], label)
-                mock_post.assert_not_called()
+                sent = json.dumps([call.args for call in mock_post.call_args_list])
+                self.assertEqual([param], result[IGNORED_ARGUMENTS_KEY], label)
+                self.assertNotIn("removed_parameters", result, label)
+                self.assertNotIn("no longer supported", json.dumps(result), label)
+                self.assertNotIn(json.dumps(param), sent, label)
+                self.assertNotIn(legacy[param], sent, label)
 
     @patch.object(server, "_controller_post")
     def test_dropped_legacy_param_rejected_even_with_new_shape(self, mock_post):
-        """A legacy param is rejected even when a valid new-shape param is
-        also supplied — the clean break takes priority over translation."""
+        """A legacy param is ignored, not translated, when a valid new-shape
+        param is also supplied: the new shape takes effect alone."""
         mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
         for tool in ("submit", "register", "update", "workspace"):
             mock_post.reset_mock()
@@ -539,9 +543,9 @@ class TestPhaseConfigParameters(unittest.TestCase):
                 tool,
                 default_phase_config='{"runner":"claude"}',
                 runners='{"review":"opencode"}')
-            self.assertFalse(result["ok"], "tool=" + tool)
-            self.assertIn("runners", result["error"], "tool=" + tool)
-            mock_post.assert_not_called()
+            self.assertTrue(result["ok"], "tool=" + tool)
+            self.assertEqual(["runners"], result[IGNORED_ARGUMENTS_KEY], "tool=" + tool)
+            self.assertNotIn("opencode", json.dumps(mock_post.call_args[0][1]), "tool=" + tool)
 
 class TestFallbackPhaseConfigParameters(unittest.TestCase):
     """Coverage of the per-job fallback parameters on ``workstream_submit_task``

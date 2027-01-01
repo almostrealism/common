@@ -44,11 +44,6 @@ def workspace_update_config(
     slack_workspace_id: str = "",
     syndication_daily_limit: int = -1,
     syndication_enabled: str = "",
-    # Removed legacy config parameters — see server._reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    default_runner="",
-    runners="",
 ) -> dict:
     """Update workspace-level configuration on a workspace entry.
 
@@ -102,7 +97,8 @@ def workspace_update_config(
             phase's override. Empty string leaves the per-phase map unchanged.
             Each named phase overrides ``default_phase_config`` field-by-field.
         default_runner: REMOVED. The legacy ``default_runner`` parameter is no
-            longer accepted; passing it fails with a 400-style error. Use
+            longer in the schema; a value passed for it is stripped and
+            named in ``ignored_arguments``. Use
             ``default_phase_config='{"runner": "..."}'``.
         runners: REMOVED. The legacy ``runners`` map is no longer accepted.
             Use ``phase_configs`` (per-phase) or ``default_phase_config``.
@@ -164,10 +160,6 @@ def workspace_update_config(
                 "Pass workspace_id (the operator-chosen workspace ID)",
             ],
         }
-    err = server._reject_removed_config_params(
-        default_runner=default_runner, runners=runners)
-    if err:
-        return err
     slack_team_id_provided = slack_team_id != server._WORKSPACE_UNSET
     if not slack_team_id_provided:
         slack_team_id = ""

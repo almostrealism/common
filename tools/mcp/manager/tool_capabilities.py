@@ -167,6 +167,21 @@ def unregistered(registered) -> list:
     return sorted((set(GRANTED_TOOLS) | set(EXCLUDED_TOOLS)) - set(registered))
 
 
+def unclassified(registered) -> list:
+    """Return the registered tool names that are neither granted nor excluded.
+
+    A tool in neither set is one the harness allowlist has not decided about,
+    so the server refuses to start with one rather than let it drift.
+
+    Args:
+        registered: Names of the tools an MCP server actually registered.
+
+    Returns:
+        The unclassified names, sorted. Empty when every tool is classified.
+    """
+    return sorted(set(registered) - set(GRANTED_TOOLS) - set(EXCLUDED_TOOLS))
+
+
 def allowlist_csv(dispatch_capable: bool) -> str:
     """Return the ``--allowedTools`` fragment for the ar-manager server.
 

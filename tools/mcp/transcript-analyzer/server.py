@@ -12,7 +12,12 @@ import os
 import sys
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+# The schema-bound tool registration shared by every MCP server lives in
+# tools/mcp/common; imported as a top-level module like the other helpers there.
+_COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common")
+if _COMMON_DIR not in sys.path:
+    sys.path.insert(0, _COMMON_DIR)
+from schema_bound import SchemaBoundMCP  # noqa: E402
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_TRANSCRIPT_DIR = os.environ.get(
@@ -20,7 +25,7 @@ DEFAULT_TRANSCRIPT_DIR = os.environ.get(
     "/tmp/opencode-transcripts"
 )
 
-mcp = FastMCP("ar-transcript-analyzer")
+mcp = SchemaBoundMCP("ar-transcript-analyzer")
 
 try:
     from transcript_parser import (

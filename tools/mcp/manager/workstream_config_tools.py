@@ -148,13 +148,6 @@ def workstream_register(
     settled_ci_trigger: str = "",
     confirmation_token: str = "",
     checked_workstreams: str = "",
-    # Removed legacy config parameters — see _reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
 ) -> dict:
     """Register a new workstream for a branch/repo combination.
 
@@ -381,8 +374,9 @@ def workstream_register(
             is not the home of this work. Recorded permanently and shown to the
             owner.
 
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.
@@ -423,10 +417,6 @@ def workstream_register(
                      "instead. Workspace identity is not Slack's — Slack is an "
                      "optional integration, not the source of truth.",
         }
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
-    if err:
-        return err
     # A workstream is a long-lived collection of work, so registering one is a
     # deliberate act the caller must justify. Enforced here, before any
     # controller round-trip, so a one-off change (a doc tweak, a one-file fix,
@@ -646,13 +636,6 @@ def workstream_update_config(
     max_wall_clock_hours: Optional[int] = None,
     kind: str = "",
     settled_ci_trigger: Optional[str] = None,
-    # Removed legacy config parameters — see _reject_removed_config_params.
-    # Untyped so they stay out of the declared tool schema while still being
-    # captured here for a clear rejection error.
-    model="",
-    effort="",
-    default_runner="",
-    runners="",
 ) -> dict:
     """Update configuration for an existing workstream.
 
@@ -747,8 +730,9 @@ def workstream_update_config(
             workflow. Started at most once per head commit. ``""`` clears
             it; omitted (``None``) leaves it unchanged. An unparseable value
             is rejected by the controller.
-        model: REMOVED. The legacy ``model`` parameter is no longer accepted;
-            passing it fails with a 400-style error. Use
+        model: REMOVED. The legacy ``model`` parameter is no longer in the schema;
+            a value passed for it is stripped and named in
+            ``ignored_arguments``. Use
             ``default_phase_config`` or ``phase_configs`` to set models.
         effort: REMOVED. The legacy ``effort`` parameter is no longer
             accepted. Use ``default_phase_config`` or ``phase_configs``.
@@ -768,10 +752,6 @@ def workstream_update_config(
     # for either harness. Admin / operator
     # callers (no caller workstream bound) are always permitted.
     server._require_dispatch_capable()
-    err = server._reject_removed_config_params(
-        model=model, effort=effort, default_runner=default_runner, runners=runners)
-    if err:
-        return err
     err = server._check_short_strings(
         workstream_id=workstream_id, default_branch=default_branch,
         base_branch=base_branch, repo_url=repo_url,

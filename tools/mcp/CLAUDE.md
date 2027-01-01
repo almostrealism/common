@@ -13,6 +13,61 @@ Before committing, verify all three requirements below. There is a test suite in
 
 ---
 
+## The Schema Is the Only Path: `SchemaBoundMCP`
+
+Every MCP server in this repository builds its tools on `SchemaBoundMCP`
+(`tools/mcp/common/schema_bound.py`). A tool's published input schema is the
+only way a value can reach it: a property that is not in the schema does not
+exist. The mechanism is structural, not a test:
+
+- **One declaration.** A tool is a typed Python function registered with
+  `@mcp.tool()` on a `SchemaBoundMCP` instance. Its `inputSchema` is generated
+  from the signature, so the two cannot disagree. Per-parameter descriptions
+  and constraints go in `Annotated[T, Field(description=..., ge=...)]` on the
+  parameter itself. There are no hand-written `inputSchema` dicts, no
+  `@server.list_tools()`/`@server.call_tool()` dispatch and no parallel lists of
+  parameter names. Resources, prompts and custom routes cannot be registered.
+- **Handlers run in another process.** `seal()` (which every `run`/app entry
+  point calls before serving) forks a handler process from the server as it
+  stands before its first request (`common/handler_process.py`).
+  `SchemaBoundMCP.call_tool`, the only dispatch, strips every property the
+  schema does not declare and sends the declared arguments to that process as
+  JSON. Request objects, the session, headers, the SDK request context and the
+  undeclared values exist only in the boundary process, so nothing a handler
+  does (frame walks, heap scans, aliased imports, helpers, context variables)
+  can reach them. The dropped names (never their values) come back as
+  `ignored_arguments`. A served handler's effects on in-process state happen in
+  the handler process, so a test that patches a tool's collaborators calls
+  `mcp.call_tool_in_this_process` (or the function itself) instead.
+- **Caller identity is declared.** What a handler needs from the transport is
+  computed in the boundary and declared as `caller_context`: ar-manager passes
+  `auth.CALLER_CONTEXT`, the scopes and token binding its auth middleware
+  derives from the `Authorization` header. Those values travel with each call;
+  the header does not.
+- **Startup refusal.** Registration and `seal()` raise `ToolRegistrationError`
+  and the server exits non-zero when a handler declares `*args`/`**kwargs`, a
+  positional-only, unannotated or `Context` parameter; when its parameters and
+  its schema differ; when its code names a raw-request channel or a reflective
+  route to one; when it reads a name that is neither a parameter nor a defined
+  global; when a tool was registered around `SchemaBoundMCP`; or when the
+  server's class is a subclass. These checks report mistakes early; isolation,
+  not these checks, is what keeps request data from handlers.
+- **Sealing is final.** Sealed state lives outside the instance, the tool
+  records are frozen, the dispatch attributes cannot be rebound, the tool
+  call/list protocol handlers are pinned (a write has no effect, replacing the
+  table raises), and a tool function swapped after sealing never runs.
+- **Launch gate.** `common/sitecustomize.py` makes any process started with
+  `tools/mcp/common` on `PYTHONPATH` refuse to serve a FastMCP server that is
+  not a sealed `SchemaBoundMCP`. `.mcp.json` sets that `PYTHONPATH` for every
+  server, `McpConfigBuilder` carries a server's `.mcp.json` `env` into the agent
+  session's MCP config, and the ar-manager image sets it for its own process.
+
+`ar-secrets` is not migrated yet: it lives under `tools/mcp/secrets/`, a path
+the job harness refuses to stage (`**/secrets/**`), and it is provisioned to
+agent hosts as a single downloaded `server.py`, so the shared modules would
+have to be delivered beside it. `EveryServerIsSchemaBoundTest` fails until it
+is.
+
 ## The Three Requirements
 
 ### Requirement 1: The `@mcp.tool()` Decorator
@@ -44,12 +99,12 @@ def github_request_copilot_review(pr_number: int = 0) -> dict:
 
 ### Requirement 2: Parameters in the Function Signature
 
-Every parameter the tool accepts **MUST** be declared in the function signature with a type hint
-and a default value. FastMCP generates the MCP JSON schema from the signature. If a parameter is
-consumed inside the function body (e.g., pulled from `**kwargs` or `locals()`) it will be absent
-from the schema and invisible to MCP clients.
+Every parameter the tool accepts **MUST** be declared in the function signature with a type hint.
+The schema is generated from the signature, and `SchemaBoundMCP` refuses to start a server whose
+handler takes `**kwargs`/`*args`, leaves a parameter unannotated, or reads a value any other way.
+A value a caller sends that the signature does not declare is stripped and reported back in
+`ignored_arguments`; it never reaches the handler.
 
-**Correct — parameter declared in signature:**
 ```python
 @mcp.tool()
 def workstream_register(
@@ -57,21 +112,8 @@ def workstream_register(
     justification: str,           # <-- required (no default), so it comes before defaulted params
     base_branch: str = "master",
     required_labels: str = "",    # <-- declared here, appears in MCP schema
-    dependent_repos: str = "",    # <-- declared here, appears in MCP schema
 ) -> dict:
     ...
-    labels = _parse_required_labels(required_labels)
-```
-
-**Wrong — parameter handled in body but not in signature (schema will omit it):**
-```python
-@mcp.tool()
-def workstream_register(
-    default_branch: str,
-    base_branch: str = "master",
-    **kwargs,                     # <-- required_labels/dependent_repos hidden here
-) -> dict:
-    required_labels = kwargs.get("required_labels", "")
 ```
 
 ### Requirement 3: A Complete Docstring
@@ -131,11 +173,11 @@ data through string-typed parameters that the tool then parses locally:
 These four parameters are **no longer accepted** on any of the four tools.
 They were job/workstream/workspace-level shortcuts that propagated as
 defaults and silently defeated per-phase overrides field-by-field, so they
-were a recurring source of surprising behaviour. A caller that passes any of
-them is rejected with a 400-style `{"ok": False, "error": "..."}` dict
-naming the offending parameter and pointing to its replacement (see
-`_reject_removed_config_params` in `tools/mcp/manager/phase_config.py`).
-This is a deliberate clean break — there is no silent translation. Migrate
+were a recurring source of surprising behaviour. They are not in any tool's
+schema, so like any other undeclared argument a value passed under one of
+these names is stripped at the boundary, never reaches a handler, and is
+named back to the caller in `ignored_arguments`. This is a deliberate clean
+break — there is no silent translation. Migrate
 callers as follows:
 
 | Removed parameter | Replacement |
@@ -347,19 +389,23 @@ Directories are under `tools/mcp/` unless a full path is given.
 
 | Directory | Server name | Tool registration pattern |
 |-----------|-------------|---------------------------|
-| `manager/` | ar-manager | `@mcp.tool()` decorator on each function, in `server.py` and the `*_tools.py` modules beside it |
-| `build-validator/` | ar-build-validator | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `commit/` | ar-commit | `@mcp.tool()` decorator on each function |
-| `jmx/` | ar-jmx | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `profile-analyzer/` | ar-profile-analyzer | `@mcp.tool()` decorator on each function |
-| `secrets/` | ar-secrets | `@mcp.tool()` decorator on each function |
-| `test-runner/` | ar-test-runner | `@server.list_tools()` handler returning `Tool(name=...)` entries |
-| `transcript-analyzer/` | ar-transcript-analyzer | `@mcp.tool()` decorator on each function |
-| `docs/mcp/` (repository root) | ar-docs | `@server.list_tools()` handler returning `Tool(name=...)` entries |
+| `manager/` | ar-manager | `@mcp.tool()` on a `SchemaBoundMCP`, in `server.py` and the `*_tools.py` modules beside it |
+| `build-validator/` | ar-build-validator | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `test-runner/` | ar-test-runner | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `jmx/` | ar-jmx | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `commit/` | ar-commit | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `profile-analyzer/` | ar-profile-analyzer | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `transcript-analyzer/` | ar-transcript-analyzer | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `../../docs/mcp/` | ar-docs | `@mcp.tool()` on a `SchemaBoundMCP` |
+| `secrets/` | ar-secrets | plain FastMCP `@mcp.tool()` (not yet migrated; see above) |
 
 Two directories under `tools/mcp/` are not MCP servers. `memory/` is the ar-memory REST
 service: its MCP transport has been removed, and agents reach memory only through ar-manager's
-memory tools. `common/` is a library of modules the servers share.
+memory tools (via `common/memory_http_client.py`). `common/` is a library of modules the
+servers share.
 
-`McpToolDiscovery.discoverToolNames()` recognises the two patterns above, and also a third,
-dynamic registration through `.tool()(fn)` calls, which no server currently uses.
+Keep `@mcp.tool()` immediately above the `def` (a `description=` argument must fit on that
+line; put long descriptions in a module constant). `McpToolDiscovery.discoverToolNames()` finds
+tools by that decorator line. It also recognises a `@server.list_tools()` handler returning
+`Tool(name=...)` entries and dynamic registration through `.tool()(fn)` calls, which no server
+currently uses.

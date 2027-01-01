@@ -1212,5 +1212,39 @@ class CompletionReportOrderingTest(unittest.TestCase):
         self.assertEqual(0, status["exit_code"])
 
 
+class StartTestRunContractTest(unittest.TestCase):
+    """The published ``start_test_run`` schema and its error result shape."""
+
+    def _dispatch(self, arguments):
+        result = asyncio.run(server.call_tool("start_test_run", arguments))
+        return json.loads(result[0].text)
+
+    def test_test_methods_items_describe_class_and_method(self):
+        tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
+        schema = tools["start_test_run"].inputSchema["properties"]["test_methods"]
+        arrays = [branch for branch in schema["anyOf"] if branch.get("type") == "array"]
+        self.assertEqual(1, len(arrays))
+        self.assertEqual(server.TEST_METHOD_ITEM_SCHEMA, arrays[0]["items"])
+        self.assertNotIn("items", schema)
+
+    def test_missing_project_is_reported_as_an_error_result(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(server.runner, "start_run") as mock_start:
+            response = self._dispatch({
+                "project": os.path.join(tmp, "absent"),
+                "test_classes": ["FooTest"],
+            })
+        mock_start.assert_not_called()
+        self.assertEqual({"error"}, set(response))
+        self.assertIn("absent", response["error"])
+
+    def test_project_without_reactor_pom_is_reported_as_an_error_result(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(server.runner, "start_run") as mock_start:
+            response = self._dispatch({"project": tmp, "test_classes": ["FooTest"]})
+        mock_start.assert_not_called()
+        self.assertIn("error", response)
+
+
 if __name__ == "__main__":
     unittest.main()
