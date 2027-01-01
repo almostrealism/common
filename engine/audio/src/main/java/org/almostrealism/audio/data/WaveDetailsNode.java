@@ -100,9 +100,16 @@ import java.util.function.Predicate;
  * @see WaveDetails
  * @see Tree
  */
-public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, ConsoleFeatures {
+public class WaveDetailsNode implements Tree<WaveDetailsNode>, PathResource, Destroyable, ConsoleFeatures {
 	/** How many similar items a node lists under it unless a child limit is given. */
 	public static final int DEFAULT_CHILD_LIMIT = 20;
+  
+	/**
+	 * Comparator for sorting similarity scores in descending order.
+	 * Higher similarity values appear first.
+	 */
+	private static final Comparator<Map.Entry<String, Double>> comparator =
+			Map.Entry.<String, Double>comparingByValue().reversed();
 
 	/** Fewest nearest items scored at first when computing a node's children. */
 	private static final int MIN_CANDIDATES = 100;
@@ -452,6 +459,7 @@ public class WaveDetailsNode implements Tree<WaveDetailsNode>, Destroyable, Cons
 	 *
 	 * @return the absolute or relative path to the audio file
 	 */
+	@Override
 	public String getResourcePath() { return resourcePath; }
 
 	/**

@@ -159,6 +159,28 @@ public class TraversalAxisAlignmentTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A value placed at the leading end of a shape that has a length-1 axis after it is traversed
+	 * to its own elements and never past its last axis: {@code (5)} is not repeated against
+	 * {@code (5, 1)}, and is repeated along the last axis of {@code (5, 1, 3)}. The single-element
+	 * value keeps the first case from being aligned by traversal alone.
+	 */
+	@Test(timeout = 10000)
+	public void leadingPlacementStaysWithinDimensions() {
+		ShapeAlignment unit = new ShapeAlignment(shape(5, 1), shape(5), shape(1));
+		List<TraversalPolicy> aligned = new ArrayList<>();
+		unit.align((shape, values) -> aligned.addAll(values));
+		assertEquals(List.of(5), unit.expansions);
+		assertEquals(1, aligned.get(1).getTraversalAxis());
+		assertEquals(5, aligned.get(1).getTotalSizeLong());
+
+		ShapeAlignment repeated = new ShapeAlignment(shape(5, 1, 3), shape(5));
+		aligned.clear();
+		repeated.align((shape, values) -> aligned.addAll(values));
+		assertEquals(List.of(3), repeated.expansions);
+		assertEquals(15, aligned.get(1).getTotalSizeLong());
+	}
+
+	/**
 	 * A value whose length-1 broadcast axes are separated by a longer axis cannot be reconciled
 	 * by a single contiguous repeat: {@code (1, 3, 1)} broadcasts into {@code (2, 3, 4)} by the
 	 * trailing-axis rule (every axis is equal or 1), but its broadcast axes are the non-adjacent

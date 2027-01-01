@@ -145,4 +145,15 @@ public class SoundDataTest extends TestSuiteBase {
 		Assert.assertEquals("/audio/round-trip.wav",
 				((FileWaveDataProvider) provider).getResourcePath());
 	}
+
+	/**
+	 * A sound known only by its key has no file, and {@link SoundData#toProvider()}
+	 * says so in the same way as {@link SoundData#getFile()}.
+	 */
+	@Test(timeout = 30000)
+	public void toProviderWithoutFile() {
+		SoundData sound = SoundData.create(null, "key-only", null);
+		Assert.assertNull(sound.getFile());
+		Assert.assertNull(sound.toProvider());
+	}
 }

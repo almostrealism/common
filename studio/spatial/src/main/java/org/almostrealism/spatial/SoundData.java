@@ -194,10 +194,11 @@ public class SoundData {
 	/**
 	 * Creates a {@link WaveDataProvider} for accessing this audio data.
 	 *
-	 * @return a file-based wave data provider
+	 * @return a provider of the {@link #getFile() file}, or {@code null} if this sound has none
 	 */
 	public WaveDataProvider toProvider() {
-		return new FileWaveDataProvider(getFile());
+		String path = getFile();
+		return path == null ? null : new FileWaveDataProvider(path);
 	}
 
 	/**
