@@ -17,10 +17,12 @@
 package org.almostrealism.layers.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.CompilationMeasurement;
@@ -30,6 +32,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Pins the one structure of a padded convolution: {@code convolution1d} and
@@ -98,29 +101,43 @@ public class PaddedConvolutionProgramTests extends TestSuiteBase
 	 * case by generated source size and by the time of a build and run: on the CPU backend both
 	 * compile two kernels, and the fused layer's are slightly smaller in total (the pad is
 	 * embedded in the convolution's reads rather than materialized by a layer of its own).
+	 * The outputs are copied out before the compiled models, the models and the collections the
+	 * test supplied to them are released; the layers borrow those collections rather than own them.
 	 */
 	@Test(timeout = 180000)
 	public void fusedPaddingMatchesAPadLayer() {
 		TraversalPolicy inputShape = shape(2, 3, 12, 12);
-		PackedCollection filters = values(shape(4, 3, 3, 3), 0.5);
-		PackedCollection biases = values(shape(4), 0.6);
-		PackedCollection input = values(inputShape, 0.7);
-
+		AtomicReference<CompiledModel> fusedCompiled = new AtomicReference<>();
+		AtomicReference<CompiledModel> separateCompiled = new AtomicReference<>();
 		Model fused = new Model(inputShape);
-		fused.add(convolution2d(inputShape, filters, biases, 1, 1));
 		Model separate = new Model(inputShape);
-		separate.add(padLayerThenConvolution(inputShape, filters, biases, 1));
 
-		CompilationMeasurement one = measureCompilation("padded-conv/fused",
-				() -> fused.compile(false).forward(input));
-		log(one.summary());
-		CompilationMeasurement two = measureCompilation("padded-conv/pad-layer",
-				() -> separate.compile(false).forward(input));
-		log(two.summary());
+		try (PackedCollection filters = values(shape(4, 3, 3, 3), 0.5);
+			 PackedCollection biases = values(shape(4), 0.6);
+			 PackedCollection input = values(inputShape, 0.7)) {
+			fused.add(convolution2d(inputShape, filters, biases, 1, 1));
+			separate.add(padLayerThenConvolution(inputShape, filters, biases, 1));
 
-		double[] expected = two.getOutput().toArray();
-		double[] actual = one.getOutput().toArray();
-		Assert.assertEquals(2 * 4 * 12 * 12, actual.length);
-		Assert.assertArrayEquals(expected, actual, 1e-5);
+			CompilationMeasurement one = measureCompilation("padded-conv/fused", () -> {
+				fusedCompiled.set(fused.compile(false));
+				return fusedCompiled.get().forward(input);
+			});
+			log(one.summary());
+			CompilationMeasurement two = measureCompilation("padded-conv/pad-layer", () -> {
+				separateCompiled.set(separate.compile(false));
+				return separateCompiled.get().forward(input);
+			});
+			log(two.summary());
+
+			double[] expected = two.getOutput().toArray();
+			double[] actual = one.getOutput().toArray();
+			Assert.assertEquals(2 * 4 * 12 * 12, actual.length);
+			Assert.assertArrayEquals(expected, actual, 1e-5);
+		} finally {
+			Destroyable.destroy(fusedCompiled.get());
+			Destroyable.destroy(separateCompiled.get());
+			fused.destroy();
+			separate.destroy();
+		}
 	}
 }
