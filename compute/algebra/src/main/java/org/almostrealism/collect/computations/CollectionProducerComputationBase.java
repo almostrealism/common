@@ -28,6 +28,7 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.LaneSum;
 import io.almostrealism.expression.StaticReference;
@@ -1343,15 +1344,16 @@ public abstract class CollectionProducerComputationBase
 	/**
 	 * Destroys this computation and frees associated resources.
 	 * The parent class cleanup destroys every input, including the destination
-	 * producer, and the cached {@link Evaluable} is then destroyed.
+	 * producer, and the cached {@link Evaluable} is then destroyed, even if the
+	 * cleanup of an input fails.
 	 *
 	 * <p>After calling this method, the computation should not be used again.</p>
 	 */
 	@Override
 	public void destroy() {
-		super.destroy();
-		Destroyable.destroy(evaluable);
+		HardwareEvaluable<?> cached = evaluable;
 		this.evaluable = null;
+		Try.runAll(List.<Runnable>of(super::destroy, () -> Destroyable.destroy(cached)));
 	}
 
 	/**

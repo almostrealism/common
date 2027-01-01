@@ -16,6 +16,7 @@
 
 package io.almostrealism.compute.test;
 
+import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
@@ -39,10 +40,14 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -297,6 +302,91 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
+	 * An input that fails to be destroyed does not prevent the other inputs, the arguments or the
+	 * cached evaluable of its reader from being released, since destroying the reader again does
+	 * nothing. The first failure is reported, with the later one attached to it.
+	 */
+	@Test(timeout = 60000)
+	public void destroyReleasesEverythingWhenInputsFail() {
+		TraversalCounts counts = new TraversalCounts();
+		Producer<PackedCollection> value = cp(new PackedCollection(shape(SIZE)).fill(1.0));
+		IllegalStateException first = new IllegalStateException("first");
+		IllegalStateException second = new IllegalStateException("second");
+		CountedAddComputation intact = new CountedAddComputation(counts, false, shape(SIZE), value, value);
+		CountedAddComputation reader = new CountedAddComputation(counts, false, shape(SIZE),
+				indestructible(value, first), intact, indestructible(value, second));
+		Evaluable<PackedCollection> evaluable = reader.get();
+		Assert.assertSame(evaluable, reader.get());
+
+		counts.reset();
+		IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, reader::destroy);
+		Assert.assertSame(first, failure);
+		Assert.assertArrayEquals(new Throwable[] {second}, failure.getSuppressed());
+		Assert.assertEquals("The reader and the intact input were not both destroyed",
+				2, counts.getCount(Visit.DESTROY));
+		Assert.assertTrue("The arguments of the intact input were not reset",
+				counts.getCount(Visit.RESET) >= 2);
+
+		counts.reset();
+		reader.destroy();
+		Assert.assertEquals(1, counts.getCount(Visit.DESTROY));
+
+		counts.reset();
+		reader.resetArguments();
+		Assert.assertEquals("A reset descended from a computation that was released",
+				1, counts.getCount(Visit.RESET));
+		Assert.assertNotSame("The cached evaluable was kept", evaluable, reader.get());
+	}
+
+	/**
+	 * A computation whose arguments could not be reset is not taken to have been released, so a
+	 * later reset still reaches the inputs beneath it.
+	 */
+	@Test(timeout = 60000)
+	public void resetReachesInputsAfterDestroyFailsToReset() {
+		TraversalCounts counts = new TraversalCounts();
+		Producer<PackedCollection> value = cp(new PackedCollection(shape(SIZE)).fill(1.0));
+		IllegalStateException refused = new IllegalStateException("refused");
+		boolean[] refuse = {true};
+
+		CountedAddComputation unreset =
+				new CountedAddComputation(new TraversalCounts(), false, shape(SIZE), value, value) {
+			@Override
+			public void resetArguments(Set<ScopeLifecycle> visited) {
+				if (refuse[0]) throw refused;
+				super.resetArguments(visited);
+			}
+
+			@Override
+			public void destroy() { }
+		};
+		CountedAddComputation last = new CountedAddComputation(counts, false, shape(SIZE), value, value);
+		CountedAddComputation reader =
+				new CountedAddComputation(new TraversalCounts(), false, shape(SIZE), unreset, last);
+
+		Assert.assertSame(refused, Assert.assertThrows(IllegalStateException.class, reader::destroy));
+
+		refuse[0] = false;
+		counts.reset();
+		reader.resetArguments();
+		Assert.assertEquals("The reset did not reach the inputs", 1, counts.getCount(Visit.RESET));
+	}
+
+	/**
+	 * Creates an addition that cannot be destroyed.
+	 *
+	 * @param value   both operands of the addition
+	 * @param failure thrown by every attempt to destroy the addition
+	 * @return the addition, whose visits are not counted with those of other nodes
+	 */
+	private CountedAddComputation indestructible(Producer<PackedCollection> value, RuntimeException failure) {
+		return new CountedAddComputation(new TraversalCounts(), false, shape(SIZE), value, value) {
+			@Override
+			public void destroy() { throw failure; }
+		};
+	}
+
+	/**
 	 * Every compiled instruction set is evicted while the first kernel of an evaluation is being
 	 * dispatched, after the arguments of the kernels above it were prepared with the factories of
 	 * those instructions. The pass holds the instructions of every kernel it reads until it ends,
@@ -422,6 +512,71 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		Assert.assertThrows(ExecutionException.class, () -> failed.get(60, TimeUnit.SECONDS));
 
 		assertElements(Math.pow(2, depth), requestOnExecutor(evaluable).get(60, TimeUnit.SECONDS));
+	}
+
+	/**
+	 * When one argument of a kernel cannot be presented to it, the kernel is never dispatched. The
+	 * failure is reported, every result delivered to the kernel before and after that argument is
+	 * destroyed, and the next evaluation is not affected.
+	 */
+	@Test(timeout = 120000)
+	public void failureDuringDeliveryReleasesEveryResult() throws Exception {
+		Set<PackedCollection> destinations =
+				Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+		boolean[] refuse = {false};
+		Evaluable<PackedCollection> evaluable = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), capturing(destinations, () -> false),
+				capturing(destinations, () -> refuse[0]), capturing(destinations, () -> false)).get();
+
+		for (boolean executor : new boolean[] {false, true}) {
+			assertElements(6.0, evaluable.evaluate());
+
+			destinations.clear();
+			refuse[0] = true;
+			if (executor) {
+				CompletableFuture<PackedCollection> failed = requestOnExecutor(evaluable);
+				Assert.assertThrows(ExecutionException.class, () -> failed.get(60, TimeUnit.SECONDS));
+			} else {
+				Assert.assertThrows(RuntimeException.class, evaluable::evaluate);
+			}
+			refuse[0] = false;
+
+			Assert.assertEquals(3, destinations.size());
+			long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+			while (!destinations.stream().allMatch(PackedCollection::isDestroyed) && System.nanoTime() < limit) {
+				Thread.sleep(10);
+			}
+
+			Assert.assertEquals("Results outlived the evaluation that failed, executor=" + executor,
+					0, destinations.stream().filter(d -> !d.isDestroyed()).count());
+		}
+
+		assertElements(6.0, evaluable.evaluate());
+	}
+
+	/**
+	 * Returns a reader of a new kernel, every element of which is two, that records the destination
+	 * the kernel is given and may refuse to present the result.
+	 *
+	 * @param destinations receives each destination the kernel is given
+	 * @param refuse       returns whether to refuse to present the result
+	 * @return the producer
+	 */
+	private Producer<PackedCollection> capturing(Set<PackedCollection> destinations, BooleanSupplier refuse) {
+		PackedCollection one = new PackedCollection(shape(SIZE)).fill(1.0);
+		Producer<PackedCollection> kernel =
+				new CountedAddComputation(new TraversalCounts(), true, shape(SIZE), cp(one), cp(one));
+
+		return new KernelReader(shape(SIZE), kernel, evaluable -> {
+			evaluable.setDestinationProcessor(destination -> {
+				destinations.add((PackedCollection) destination);
+				return destination;
+			});
+			evaluable.setResultProcessor(result -> {
+				if (refuse.getAsBoolean()) throw new IllegalStateException("Result refused");
+				return result;
+			});
+		});
 	}
 
 	/**
@@ -582,7 +737,11 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	 * @return the producer
 	 */
 	private Producer<PackedCollection> readThrough(Producer<PackedCollection> kernel, TraversalPolicy form) {
-		return new KernelReader(shape(SIZE), kernel, form);
+		return new KernelReader(shape(SIZE), kernel, evaluable -> {
+			if (form == null) return;
+			evaluable.setDestinationProcessor(destination -> ((PackedCollection) destination).reshape(form));
+			evaluable.setResultProcessor(result -> result.reshape(shape(SIZE)));
+		});
 	}
 
 	/**
@@ -594,20 +753,21 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		private final TraversalPolicy shape;
 		/** The producer of the kernel. */
 		private final Producer<PackedCollection> kernel;
-		/** The shape the kernel is given its destination in, or null to leave it as it is. */
-		private final TraversalPolicy form;
+		/** Configures each evaluable the kernel is read through. */
+		private final Consumer<HardwareEvaluable<PackedCollection>> configuration;
 
 		/**
 		 * Creates a reader of a kernel.
 		 *
-		 * @param shape  the shape of the result
-		 * @param kernel the producer of the kernel
-		 * @param form   the shape the kernel is given its destination in, or null
+		 * @param shape         the shape of the result
+		 * @param kernel        the producer of the kernel
+		 * @param configuration configures each evaluable the kernel is read through
 		 */
-		KernelReader(TraversalPolicy shape, Producer<PackedCollection> kernel, TraversalPolicy form) {
+		KernelReader(TraversalPolicy shape, Producer<PackedCollection> kernel,
+					 Consumer<HardwareEvaluable<PackedCollection>> configuration) {
 			this.shape = shape;
 			this.kernel = kernel;
-			this.form = form;
+			this.configuration = configuration;
 		}
 
 		@Override
@@ -626,12 +786,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		@Override
 		public Evaluable<PackedCollection> get() {
 			HardwareEvaluable<PackedCollection> evaluable = new HardwareEvaluable<>(kernel::get, null, null, false);
-
-			if (form != null) {
-				evaluable.setDestinationProcessor(destination -> ((PackedCollection) destination).reshape(form));
-				evaluable.setResultProcessor(result -> result.reshape(shape));
-			}
-
+			configuration.accept(evaluable);
 			return evaluable;
 		}
 	}

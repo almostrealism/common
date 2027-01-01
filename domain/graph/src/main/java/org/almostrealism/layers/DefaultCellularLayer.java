@@ -262,7 +262,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it.
 	 * When {@code inputTracking} is additionally true, the entry cell copies each incoming value
 	 * into an input buffer before forwarding it; that buffer, too, is created when it is first
-	 * needed. No buffer is allocated here.</p>
+	 * needed. No buffer is allocated here, and an input buffer created before this call is
+	 * destroyed, since it has the shape the layer was initialized with then.</p>
 	 *
 	 * <p>Inputs and outputs are recorded with kernel assignments. The input record is a
 	 * computation, and a list of computations with one count is compiled into a single kernel
@@ -286,7 +287,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		}
 
 		this.inputTrackingEnabled = inputTracking;
-		if (!inputTracking) releaseInput();
+		releaseInput();
 		this.outputTracking = outputTracking;
 
 		this.entry = new EntryCell();

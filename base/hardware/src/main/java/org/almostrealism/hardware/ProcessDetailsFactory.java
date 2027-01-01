@@ -1049,8 +1049,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		for (int i = 0; i < arguments.size(); i++) {
 			if (kernelArgs[i] != null || asyncEvaluables[i] != null || provided[i]) continue;
 
-			MemoryData result = i == outputArgIndex && outputEscapes ? null : leaseDestination(i, size);
-			if (result != null) details.addDestinationLease(destinationSlot(i)::release);
+			MemoryData result = i == outputArgIndex && outputEscapes ? null :
+					leaseDestination(i, size, details::addDestinationLease);
 
 			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
@@ -1302,18 +1302,23 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Leases the destination for an argument from its {@link #destinationSlot(int) reuse slot}, which
-	 * the caller {@link DestinationSlot#release() releases} once nothing reads the destination.
+	 * Leases the destination for an argument from its {@link #destinationSlot(int) reuse slot}.
 	 *
 	 * @param index the argument index
 	 * @param size  the size of the destination
+	 * @param lease receives the action that returns the destination to the slot it was leased from,
+	 *              to be run once nothing reads or writes it; not used when nothing is leased
 	 * @return the destination, or null if there is no slot or its memory is already leased, in which
 	 *         case the caller allocates one of its own
 	 */
-	MemoryData leaseDestination(int index, int size) {
+	MemoryData leaseDestination(int index, int size, Consumer<Runnable> lease) {
 		DestinationSlot slot = destinationSlot(index);
-		return slot == null ? null :
+		if (slot == null) return null;
+
+		MemoryData destination =
 				slot.acquire(size, s -> (MemoryData) resolveEvaluable(index).createDestination(s));
+		if (destination != null) lease.accept(slot::release);
+		return destination;
 	}
 
 	/**
@@ -1323,7 +1328,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param index the argument index
 	 * @return the slot for that argument, or null unless {@link #enableDestinationReuse} is set
 	 */
-	synchronized DestinationSlot destinationSlot(int index) {
+	private synchronized DestinationSlot destinationSlot(int index) {
 		if (!enableDestinationReuse) return null;
 
 		if (destinationSlots == null) {

@@ -17,6 +17,7 @@
 package io.almostrealism.code;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -110,8 +111,8 @@ public abstract class ComputableBase<I, T> implements
 	private boolean destroyed;
 
 	/**
-	 * Whether {@link #destroy()} has run to completion since this computation was last used, so
-	 * that neither it nor the inputs beneath it hold any arguments on its account.
+	 * Whether {@link #destroy()} has reset the arguments of this computation and of everything
+	 * beneath it since this computation was last used, so that none are held on its account.
 	 */
 	private boolean released;
 
@@ -312,6 +313,11 @@ public abstract class ComputableBase<I, T> implements
 	 * through it. Resetting the arguments does not repeat the work of the inputs either, since each
 	 * of them has been {@link #isReleased() released} by the time it is reached.</p>
 	 *
+	 * <p>Because a second call does nothing, everything is attempted by the first: an input that
+	 * cannot be destroyed does not prevent the other inputs from being destroyed or the arguments
+	 * from being reset. The failure is rethrown afterwards, as {@link Try#runAll(Iterable)}
+	 * describes.</p>
+	 *
 	 * <p>After calling this method, the computation should not be used without
 	 * re-initialization.
 	 */
@@ -322,21 +328,26 @@ public abstract class ComputableBase<I, T> implements
 			destroyed = true;
 		}
 
+		List<Runnable> releases = new ArrayList<>();
 		if (getInputs() != null) {
-			getInputs().stream().filter(Objects::nonNull).forEach(Producer::destroy);
+			getInputs().stream().filter(Objects::nonNull)
+					.forEach(input -> releases.add(input::destroy));
 		}
 
-		resetArguments();
-
-		synchronized (this) {
-			released = destroyed;
-		}
+		Try.runAll(releases, () -> {
+			resetArguments();
+			markReleased();
+		});
 	}
 
+	/** Records that {@link #destroy()} has reset the arguments, unless this computation is in use again. */
+	private synchronized void markReleased() { released = destroyed; }
+
 	/**
-	 * Returns whether this computation has been completely {@link #destroy() destroyed} and not
-	 * used since. Destroying it also destroyed its inputs and reset their arguments, so a reset
-	 * that reaches it has nothing to do beneath it.
+	 * Returns whether this computation has been {@link #destroy() destroyed}, and not used since,
+	 * with its arguments and those of everything beneath it reset, so that a reset that reaches it
+	 * has nothing to do beneath it. An input that could not be destroyed was still reset. If the
+	 * reset itself failed, this is false and a later reset descends again.
 	 *
 	 * @return true if nothing beneath this computation holds arguments on its account
 	 */

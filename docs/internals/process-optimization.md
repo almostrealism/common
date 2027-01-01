@@ -396,6 +396,10 @@ Some operations still repeat work for a node that is shared:
 
 - While a graph is optimized, every node asks for the depth beneath it. Each answer visits a node
   once, but the answers are not kept, so together they are quadratic in the depth of the graph.
+- When a kernel is first loaded, `ComputationScopeCompiler.signature()` and `ProcessArgumentMap`
+  visit every node beneath it, including those beneath the isolated kernels it reads. Each visit is
+  linear, but every kernel makes its own, so loading a chain of kernels is quadratic in its length.
+  Evaluating the kernels again does not repeat this.
 - An argument that is evaluated on the host, rather than being the result of a compiled kernel, is
   evaluated once by each kernel that reads it, along with any kernels beneath it. When that is
   repeated at every level of a graph, the evaluations grow with the number of paths.

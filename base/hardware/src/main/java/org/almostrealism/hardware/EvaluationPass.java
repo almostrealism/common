@@ -17,6 +17,7 @@
 package org.almostrealism.hardware;
 
 import io.almostrealism.collect.Shape;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Evaluable;
@@ -173,17 +174,15 @@ class EvaluationPass implements AutoCloseable {
 	 * Ends the pass. A result that no kernel will read any more, because the pass or the
 	 * construction it was performed for has failed, is destroyed once it is complete. The
 	 * instructions retained for the pass are released; each kernel that was issued retains its own
-	 * until it completes.
+	 * until it completes. Everything is released even if releasing some of it fails.
 	 */
 	@Override
 	public void close() {
-		try {
-			uses.forEach(Argument::abandon);
-			results.values().forEach(forms -> forms.forEach(SharedResult::seal));
-		} finally {
-			retained.forEach(InstructionSetManager::releaseAfterDispatch);
-			retained.clear();
-		}
+		List<Runnable> releases = new ArrayList<>();
+		uses.forEach(use -> releases.add(use::abandon));
+		results.values().forEach(forms -> forms.forEach(form -> releases.add(form::seal)));
+		retained.forEach(manager -> releases.add(manager::releaseAfterDispatch));
+		Try.runAll(releases, retained::clear);
 	}
 
 	/** A kernel whose arguments are being resolved. */
@@ -300,7 +299,8 @@ class EvaluationPass implements AutoCloseable {
 
 		/**
 		 * Delivers this argument to the invocation that reads it, which then keeps the result until
-		 * the invocation is destroyed.
+		 * the invocation is destroyed. An invocation whose arguments can never become ready is not
+		 * dispatched, so nothing destroys it; the result is then released once it is complete.
 		 *
 		 * @param index   the position of the argument
 		 * @param details the invocation
@@ -308,6 +308,7 @@ class EvaluationPass implements AutoCloseable {
 		void deliver(int index, AcceleratedProcessDetails details) {
 			taken = true;
 			details.addDestinationLease(result::release);
+			details.whenReadyFailed(failure -> result.releaseWhenSettled());
 			result.deliverTo(details, index, evaluable);
 		}
 
@@ -328,8 +329,8 @@ class EvaluationPass implements AutoCloseable {
 		/** The memory allocated for the result, or null if there is none or it belongs to a slot. */
 		@Owned
 		private MemoryData memory;
-		/** The slot the memory was leased from, or null if it was not leased. */
-		private DestinationSlot slot;
+		/** Returns the memory to the slot it was leased from, or null if it was not leased. */
+		private Runnable lease;
 		/** The memory in the form the kernel receives it, or null if the kernel allocates its own. */
 		private final MemoryBank<?> destination;
 		/** The number of arguments that may retain this result. */
@@ -362,8 +363,8 @@ class EvaluationPass implements AutoCloseable {
 		 */
 		private SharedResult(ProcessDetailsFactory<?> reader, int index, int size, Object[] args, int expected) {
 			Evaluable<?> evaluable = reader.getComputedArgument(index);
-			MemoryData provided = size < 0 ? null : reader.leaseDestination(index, size);
-			if (provided != null) this.slot = reader.destinationSlot(index);
+			MemoryData provided = size < 0 ? null :
+					reader.leaseDestination(index, size, release -> this.lease = release);
 
 			if (provided == null) {
 				this.memory = (MemoryData) (size < 0 ?
@@ -486,14 +487,14 @@ class EvaluationPass implements AutoCloseable {
 		/** Destroys the memory of this result, or returns it to the slot it was leased from. */
 		@Override
 		public void destroy() {
-			DestinationSlot leased;
+			Runnable release;
 
 			synchronized (this) {
-				leased = slot;
-				slot = null;
+				release = lease;
+				lease = null;
 			}
 
-			if (leased != null) leased.release();
+			if (release != null) release.run();
 			Destroyable.super.destroy();
 		}
 	}

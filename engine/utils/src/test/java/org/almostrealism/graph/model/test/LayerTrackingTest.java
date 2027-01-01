@@ -390,4 +390,22 @@ public class LayerTrackingTest extends TestSuiteBase {
 			layer.destroy();
 		}
 	}
+
+	/** Initializing a layer again for inputs of another shape records them in a buffer of that shape. */
+	@Test(timeout = 60000)
+	public void testInitializedAgainRecordsNewShape() {
+		DefaultCellularLayer layer = (DefaultCellularLayer) dense(4, 3).apply(shape(4));
+
+		try {
+			layer.init(shape(4), true, true);
+			PackedCollection previous = layer.getInput();
+			Assert.assertEquals(shape(4), previous.getShape());
+
+			layer.init(shape(2, 4), true, true);
+			Assert.assertEquals(shape(2, 4), layer.getInput().getShape());
+			Assert.assertTrue("The buffer of the previous shape was kept", previous.isDestroyed());
+		} finally {
+			layer.destroy();
+		}
+	}
 }

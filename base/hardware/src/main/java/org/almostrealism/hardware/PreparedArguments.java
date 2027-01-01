@@ -153,14 +153,17 @@ public class PreparedArguments implements Destroyable {
 	 * Delivers the arguments an {@link EvaluationPass} evaluated, if there are any, to the
 	 * invocation this snapshot was prepared for, in the order of their slots.
 	 *
+	 * <p>Each is delivered as a {@link AcceleratedProcessDetails#request(int, Runnable) request} for
+	 * its slot, so one that cannot be presented to the invocation settles it as failed, which
+	 * releases the results delivered before that one and each of those delivered after it.</p>
+	 *
 	 * @param details the invocation
 	 */
 	void deliverResults(AcceleratedProcessDetails details) {
 		if (results == null) return;
 
-		for (int i = 0; i < results.length; i++) {
-			if (results[i] != null) results[i].deliver(i, details);
-		}
+		IntStream.range(0, results.length).filter(i -> results[i] != null)
+				.forEach(i -> details.request(i, () -> results[i].deliver(i, details)));
 	}
 
 	/**

@@ -993,6 +993,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 			Semaphore inflight = null;
 
 			try {
+				// The kernels filling the arguments may still be writing memory this process releases.
+				List<Semaphore> pending = process.getArgumentCompletions();
+				pending.add(dependsOn);
+				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
+				inflight = arguments;
+
 				MemoryData input[] = process.getArguments(MemoryData[]::new);
 
 				// Prepare the operator
@@ -1006,10 +1012,6 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				if (bindingListener != null) bindingListener.dispatched(getMetadata(), aggregating);
 
 				// Each copy group follows only what it depends on, merged with no host wait (see javadoc).
-				List<Semaphore> pending = process.getArgumentCompletions();
-				pending.add(dependsOn);
-				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
-
 				List<Semaphore> prepared = new ArrayList<>(Collections.singletonList(arguments));
 				if (aggregating) {
 					// Tracked at once, so a failure submitting the staging copies still waits for this group.
