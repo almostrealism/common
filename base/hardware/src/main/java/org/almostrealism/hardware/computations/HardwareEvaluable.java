@@ -313,7 +313,14 @@ public class HardwareEvaluable<T> implements
 	/**
 	 * Sets a function to post-process the destination memory bank before kernel dispatch.
 	 *
-	 * @param destinationProcessor Function applied to the destination before dispatch
+	 * <p>The processor returns the view of the destination the kernel writes, or {@code null}
+	 * when the destination cannot hold the result. {@link #withDestination(MemoryBank)} then
+	 * fails with an exception naming the destination, and {@link #acceptsDestination} answers
+	 * {@code false}, so the question of whether a destination fits is answered by the processor
+	 * rather than by catching an exception it throws.</p>
+	 *
+	 * @param destinationProcessor Function applied to the destination before dispatch,
+	 *                             returning {@code null} for a destination it cannot view
 	 */
 	public void setDestinationProcessor(UnaryOperator<MemoryBank<?>> destinationProcessor) {
 		this.destinationProcessor = destinationProcessor;
@@ -362,12 +369,18 @@ public class HardwareEvaluable<T> implements
 	 * through instead of the calling thread. With neither set, the destination-based evaluable
 	 * is returned as is.</p>
 	 *
+	 * <p>Either way the result holds the destination-based evaluable from the start, rather than
+	 * once it is first evaluated, so {@link #destroy() destroying} the result releases the
+	 * underlying operation, and the memory it was loaded with, even if the result never ran.</p>
+	 *
 	 * @param destination Memory bank to write results into
 	 * @return Evaluable targeting the specified destination, dispatched through the same
 	 *         {@link #async(Executor) executor} as this evaluable when one is set
+	 * @throws IllegalArgumentException if {@code destination} is null, or if the
+	 *         {@link #setDestinationProcessor destination processor} has no view of it
 	 */
 	public Evaluable<T> withDestination(MemoryBank destination) {
-		MemoryBank view = processDestination(destination);
+		MemoryBank view = requireView(destination);
 
 		Evaluable ev = getKernel().getValue();
 		Evaluable<T> destinationEvaluable = ev instanceof HardwareEvaluable<?> ?
@@ -382,6 +395,9 @@ public class HardwareEvaluable<T> implements
 		if (resultProcessor != null) {
 			result.setResultProcessor(resultProcessor);
 		}
+
+		// Held from the start, so that destroying the result releases it even if it never ran
+		result.getKernel().getValue();
 		return result;
 	}
 
@@ -407,10 +423,11 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * @param destination the destination
 	 * @return the destination the operation writes into
+	 * @throws IllegalArgumentException if the destination processor has no view of the destination
 	 */
 	@Override
 	public Object viewDestination(Object destination) {
-		Object view = destination instanceof MemoryBank ? processDestination((MemoryBank<?>) destination) : destination;
+		Object view = destination instanceof MemoryBank ? requireView((MemoryBank<?>) destination) : destination;
 		return getKernel().getValue().viewDestination(view);
 	}
 
@@ -431,10 +448,34 @@ public class HardwareEvaluable<T> implements
 	 * Applies the {@link #getDestinationProcessor() destination processor} of this evaluable alone.
 	 *
 	 * @param destination the destination this evaluable was given
-	 * @return the destination its kernel is given
+	 * @return the destination its kernel is given, or null if the processor has no view of it
 	 */
 	private MemoryBank<?> processDestination(MemoryBank<?> destination) {
 		return destinationProcessor == null ? destination : destinationProcessor.apply(destination);
+	}
+
+	/**
+	 * Returns the destination the kernel is given for one that has to hold its result.
+	 *
+	 * @param destination the destination this evaluable was given
+	 * @return the destination its kernel is given
+	 * @throws IllegalArgumentException if {@code destination} is null, or if the
+	 *         {@link #setDestinationProcessor destination processor} has no view of it
+	 */
+	private MemoryBank<?> requireView(MemoryBank<?> destination) {
+		if (destination == null) {
+			throw new IllegalArgumentException("There is no destination to hold the result of "
+					+ getKernel().getValue());
+		}
+
+		MemoryBank<?> view = processDestination(destination);
+		if (view == null) {
+			throw new IllegalArgumentException("A destination " + destination
+					+ " of " + destination.getMemLength() + " values cannot hold the result of "
+					+ getKernel().getValue());
+		}
+
+		return view;
 	}
 
 	/**
@@ -479,14 +520,18 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * <p>The kernel decides, for the form of the destination that
 	 * {@link #withDestination(MemoryBank)} hands it: the destination as given, or its view under
-	 * the destination processor. A {@link #setShortCircuit(Evaluable) short-circuit} does not
-	 * evaluate into a destination, so none is accepted then.</p>
+	 * the destination processor. A destination the processor has no view of
+	 * ({@link #setDestinationProcessor it returns null}) is refused by
+	 * {@link #withDestination(MemoryBank)} too, so it is not accepted. A
+	 * {@link #setShortCircuit(Evaluable) short-circuit} does not evaluate into a destination,
+	 * so none is accepted then.</p>
 	 */
 	@Override
 	public boolean acceptsDestination(Object destination, Object... args) {
 		if (shortCircuit != null || !(destination instanceof MemoryBank)) return false;
 
-		return getKernel().getValue().acceptsDestination(processDestination((MemoryBank<?>) destination), args);
+		MemoryBank<?> view = processDestination((MemoryBank<?>) destination);
+		return view != null && getKernel().getValue().acceptsDestination(view, args);
 	}
 
 	@Override

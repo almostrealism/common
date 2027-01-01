@@ -369,9 +369,14 @@ nodes are told apart by identity: two nodes that are merely equal are both visit
 merged.
 
 - `TraversalMemo` holds what one traversal has found, on the thread that performs it, and
-  forgets it when the outermost call returns. Signatures (`Signature.of`), input matching
-  (`Producer.cannotMatch`) and `destroy()` use it. A signature is not kept on the node, because
+  forgets it when the outermost call returns. Signatures (`Signature.of`) and input matching
+  (`Producer.cannotMatch`) use it. A signature is not kept on the node, because
   the compute requirements and dependent lifecycles it reflects can change after construction.
+- `ComputableBase.destroy()` does nothing for a computation that is already destroyed, so a shared
+  input destroys its own inputs once. `ComputationBase.resetArguments(Set)` does not descend from
+  a computation that has been destroyed, whose inputs were reset along with it, so destroying a
+  graph resets each node a fixed number of times. Using the computation again, which sets its
+  arguments or creates its evaluable, makes the next `destroy()` take effect.
 - An answer that follows from the inputs alone (`isConstant()`, `isZero()`, `isDiagonal()`) is
   kept by the computation and dropped in `setInputs`. The answer depends on the whole graph
   beneath the computation, which is fixed when each computation is constructed, since inputs are

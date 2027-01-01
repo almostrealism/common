@@ -16,13 +16,20 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.Computation;
+import io.almostrealism.kernel.DefaultKernelStructureContext;
+import io.almostrealism.kernel.KernelStructureContext;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.hardware.computations.Periodic;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
@@ -162,5 +169,29 @@ public class PeriodicTest extends TestSuiteBase {
 			compiled.run();
 		}
 		assertEquals(2.0, target.toDouble(0), 0.001);
+	}
+
+	/**
+	 * Preparing a {@link Periodic} or a {@link Loop} again for the same kernel, as happens when
+	 * several computations refer to it, does not prepare its atom again.
+	 */
+	@Test(timeout = 30000)
+	public void atomIsPreparedOncePerKernel() {
+		AtomicInteger prepared = new AtomicInteger();
+		Computation<Void> atom = new Periodic(a(1, p(new PackedCollection(1)), c(1.0)), 2) {
+			@Override
+			public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
+				prepared.incrementAndGet();
+			}
+		};
+
+		for (Computation<Void> repeated : List.of(new Periodic(atom, 2), new Loop(atom, 2))) {
+			prepared.set(0);
+
+			ArgumentProvider arguments = MemoryDataArgumentMap.create(null, null);
+			repeated.prepareScope(arguments, new DefaultKernelStructureContext());
+			repeated.prepareScope(arguments, new DefaultKernelStructureContext());
+			Assert.assertEquals(1, prepared.get());
+		}
 	}
 }

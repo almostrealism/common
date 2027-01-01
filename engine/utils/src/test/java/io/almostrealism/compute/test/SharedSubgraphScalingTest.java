@@ -225,14 +225,14 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 				assertVisits(counts, Visit.CONSTANT, depth, 4);
 				assertVisits(counts, Visit.ZERO, depth, 4);
 
-				// Every node asks for the depth beneath it, which visits each node there once
-				assertVisits(counts, Visit.CHILDREN, depth, 8 + 2 * depth);
+				assertVisits(counts, Visit.CHILDREN, depth, 16);
 
 				measure("destroy boundary=" + boundary + " depth=" + depth, counts, () -> {
 					((Producer<?>) optimized).destroy();
 					return null;
 				});
-				assertVisits(counts, Visit.DESTROY, depth, 12);
+				assertVisits(counts, Visit.DESTROY, depth, 2);
+				assertVisits(counts, Visit.RESET, depth, 2);
 			}
 		}
 	}
@@ -259,7 +259,40 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 				chain.destroy();
 				return null;
 			});
-			assertVisits(counts, Visit.DESTROY, depth, 12);
+			assertVisits(counts, Visit.DESTROY, depth, 5);
+			assertVisits(counts, Visit.RESET, depth, 3);
+		}
+	}
+
+	/**
+	 * Destroying a graph that has been destroyed does not reach the nodes beneath it. If the graph
+	 * is evaluated again it holds resources again, so destroying it then reaches every node.
+	 */
+	@Test(timeout = 120000)
+	public void destroyIsRepeatable() {
+		for (boolean boundary : new boolean[] {false, true}) {
+			int depth = 8;
+			TraversalCounts counts = new TraversalCounts();
+			Producer<PackedCollection> chain =
+					(Producer<PackedCollection>) ((Process<?, ?>) chain(counts, boundary, depth)).optimize();
+			Supplier<Void> destroy = () -> {
+				chain.destroy();
+				return null;
+			};
+
+			for (int i = 0; i < 2; i++) {
+				assertElements(Math.pow(2, depth), chain.get().evaluate());
+
+				measure("destroy used boundary=" + boundary, counts, destroy);
+				Assert.assertTrue("Destroying the graph did not reach every node",
+						counts.getCount(Visit.DESTROY) >= depth);
+				assertVisits(counts, Visit.DESTROY, depth, 5);
+				assertVisits(counts, Visit.RESET, depth, 3);
+
+				measure("destroy again boundary=" + boundary, counts, destroy);
+				Assert.assertTrue("Destroying the graph again reached the nodes beneath it",
+						counts.getCount(Visit.DESTROY) <= 1);
+			}
 		}
 	}
 

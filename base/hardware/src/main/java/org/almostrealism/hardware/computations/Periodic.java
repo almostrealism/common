@@ -218,10 +218,14 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 		return op;
 	}
 
-
+	/**
+	 * Prepares the atom along with this computation.
+	 *
+	 * @param manager the scope input manager
+	 * @param context the kernel structure context
+	 */
 	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		super.prepareScope(manager, context);
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
 		atom.prepareScope(manager, context);
 	}
 

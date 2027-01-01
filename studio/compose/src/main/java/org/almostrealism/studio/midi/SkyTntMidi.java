@@ -16,7 +16,12 @@
 
 package org.almostrealism.studio.midi;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
@@ -39,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.almostrealism.music.midi.MidiNoteEvent;
 
@@ -93,6 +99,22 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * fixtures produced from the original Python model by
  * {@code engine/ml/src/main/python/reference_skytnt_logits.py}.</p>
  *
+ * <h2>Memory</h2>
+ * <p>An instance owns both transformers, compiled and uncompiled, with their key/value
+ * caches, the buffers and compiled operations of a generation step and, when it loaded them
+ * from a directory, its weights; {@link #destroy()} releases all of them. Weights supplied as
+ * a {@link StateDictionary} are borrowed and stay the caller's to release.</p>
+ *
+ * <h2>Generation</h2>
+ * <p>The event loop is an {@link AutoregressiveModel} whose token is a whole event. Everything
+ * a step computes is compiled before the first step, with the token IDs as an argument, so
+ * generation compiles nothing per token: the transformers and embeddings when the model is built,
+ * and the filter of the logits, which is built for one top-k limit and one set of event and track
+ * filters, when a generation starts. The validity mask, those filters and the top-k limit are
+ * applied on the device. A greedy token is selected there too, and only its ID is read back; at a
+ * positive temperature the probabilities of the tokens are computed there and read back once per
+ * token, which is then drawn on the host.</p>
+ *
  * <h2>PDSL Files</h2>
  * <ul>
  *   <li>{@code /pdsl/midi/skytnt_block.pdsl} — defines {@code skytnt_block} (shared
@@ -106,7 +128,7 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  * @see SkyTntTokenizerV2
  * @see MidiNoteEvent
  */
-public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
+public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures, Destroyable {
 
 	/** Default temperature for sampling (1.0 = no temperature scaling). */
 	public static final double DEFAULT_TEMPERATURE = 1.0;
@@ -126,36 +148,74 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	/** Tokenizer for converting between MIDI events and token sequences. */
 	private final SkyTntTokenizerV2 tokenizer;
 
-	/** Token embedding table for the main transformer (net). Shape: [vocabSize, hiddenSize]. */
-	private final PackedCollection netEmbedTokens;
+	/**
+	 * The weights this instance loaded from a directory; {@code null} when it was built over a
+	 * caller's {@link StateDictionary}, which stays the caller's to release. Released last,
+	 * after everything that reads it.
+	 */
+	@Owned(order = 3)
+	private StateDictionary loadedWeights;
 
-	/** Token embedding table for the token transformer (net_token). Shape: [vocabSize, hiddenSize]. */
-	private final PackedCollection netTokenEmbedTokens;
+	/**
+	 * Main transformer (net) that {@link #netCompiledModel} was compiled from. It borrows its
+	 * weights and the key/value caches of this instance.
+	 */
+	@Owned(order = 2)
+	private Model netModel;
+
+	/**
+	 * Token transformer (net_token) with LM head that {@link #netTokenCompiledModel} was
+	 * compiled from. It borrows its weights and the key/value caches of this instance.
+	 */
+	@Owned(order = 2)
+	private Model netTokenModel;
 
 	/**
 	 * Compiled main transformer (net).
 	 *
 	 * <p>Input: {@code [1, hiddenSize]} (summed token embeddings for one event position).
-	 * Output: {@code [1, hiddenSize]} (hidden state after N LLaMA blocks + final RMSNorm).</p>
+	 * Output: {@code [1, hiddenSize]} (hidden state after N LLaMA blocks + final RMSNorm).
+	 * Released before {@link #netModel}, whose cells it is attached to.</p>
 	 */
-	private final CompiledModel netCompiledModel;
+	@Owned(order = 1)
+	private CompiledModel netCompiledModel;
 
 	/**
 	 * Compiled token transformer (net_token) with LM head.
 	 *
 	 * <p>Input: {@code [1, hiddenSize]} (token embedding or hidden state from net).
-	 * Output: {@code [1, vocabSize]} (logits after N LLaMA blocks + final norm + lm_head).</p>
+	 * Output: {@code [1, vocabSize]} (logits after N LLaMA blocks + final norm + lm_head).
+	 * Released before {@link #netTokenModel}, whose cells it is attached to.</p>
 	 */
-	private final CompiledModel netTokenCompiledModel;
+	@Owned(order = 1)
+	private CompiledModel netTokenCompiledModel;
+
+	/** Embeds an event's token row into {@link #netInput}: the sum of its tokens' embeddings. */
+	@Owned
+	private AutoregressiveModel.TokenLoader<int[]> eventLoader;
+
+	/** Embeds one token of an event into {@link #netTokenInput}. */
+	@Owned
+	private AutoregressiveModel.TokenLoader<Integer> tokenLoader;
+
+	/** The input of {@link #netCompiledModel}, shape {@code [1, hiddenSize]}. */
+	@Owned(order = 2)
+	private PackedCollection netInput;
+
+	/** The input of {@link #netTokenCompiledModel} after the first step, shape {@code [1, hiddenSize]}. */
+	@Owned(order = 2)
+	private PackedCollection netTokenInput;
+
+	/** The logits a token is sampled from, shape {@code [vocabSize]}. */
+	@Owned(order = 2)
+	private PackedCollection permittedLogits;
 
 	/**
-	 * Scalar position for the main transformer KV cache.
-	 *
-	 * <p>Increments by one for each new event position processed by {@code net}.
-	 * Set via {@code netPosition.fill(pos)} before each {@link #netCompiledModel}
-	 * forward pass.</p>
+	 * Scalar position for the main transformer KV cache, which the {@link EventGenerator}
+	 * advances by one for each event {@code net} processes.
 	 */
-	private final PackedCollection netPosition;
+	@Owned(order = 2)
+	private PackedCollection netPosition;
 
 	/**
 	 * Scalar position for the token transformer KV cache.
@@ -164,7 +224,30 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * Reset to 0 at the start of every new event position (clears the logical KV cache
 	 * by overwriting positions 0..7 again on the next event).</p>
 	 */
-	private final PackedCollection netTokenPosition;
+	@Owned(order = 2)
+	private PackedCollection netTokenPosition;
+
+	/**
+	 * The key caches of every layer of {@link #netModel}, {@code [netLayers, maxEventSeqLen,
+	 * hiddenSize]}, which it writes and reads across forward passes.
+	 */
+	@Owned(order = 2)
+	private PackedCollection netKeyCaches;
+
+	/** The value caches of every layer of {@link #netModel}, laid out as {@link #netKeyCaches}. */
+	@Owned(order = 2)
+	private PackedCollection netValueCaches;
+
+	/**
+	 * The key caches of every layer of {@link #netTokenModel}, {@code [netTokenLayers,
+	 * maxEventSeqLen, hiddenSize]}.
+	 */
+	@Owned(order = 2)
+	private PackedCollection netTokenKeyCaches;
+
+	/** The value caches of every layer of {@link #netTokenModel}, laid out as {@link #netTokenKeyCaches}. */
+	@Owned(order = 2)
+	private PackedCollection netTokenValueCaches;
 
 	/** Random number generator for sampling. */
 	private final Random random;
@@ -189,6 +272,8 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	/**
 	 * Load a SkyTntMidi model with an explicit config and RNG.
 	 *
+	 * <p>The weights are loaded by this instance and are released by {@link #destroy()}.</p>
+	 *
 	 * @param weightsDirectory directory containing exported weight files
 	 * @param config           model hyperparameters
 	 * @param random           random number generator for sampling
@@ -196,17 +281,57 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 */
 	public SkyTntMidi(String weightsDirectory, SkyTntConfig config, Random random)
 			throws IOException {
+		this(config, random);
+		this.loadedWeights = new StateDictionary(weightsDirectory);
+		Try.initialize(this, model -> model.build(loadedWeights));
+	}
+
+	/**
+	 * Build a SkyTntMidi model over weights the caller holds.
+	 *
+	 * <p>Both transformers are built and compiled from {@code weights} according to
+	 * {@code config}, reading this instance's own position buffers. The weights are borrowed:
+	 * {@link #destroy()} releases everything this instance built, and the caller releases
+	 * {@code weights}, which must outlive this instance.</p>
+	 *
+	 * @param config  model hyperparameters
+	 * @param weights the model weights, keyed as exported by {@code extract_skytnt_weights.py}
+	 * @param random  random number generator for sampling
+	 */
+	public SkyTntMidi(SkyTntConfig config, StateDictionary weights, Random random) {
+		this(config, random);
+		Try.initialize(this, model -> model.build(weights));
+	}
+
+	/**
+	 * Creates an instance with no transformers, for {@link #build(StateDictionary)} to complete.
+	 *
+	 * @param config model hyperparameters
+	 * @param random random number generator for sampling
+	 */
+	private SkyTntMidi(SkyTntConfig config, Random random) {
 		this.config = config;
 		this.random = random;
 		this.tokenizer = new SkyTntTokenizerV2();
+	}
 
-		StateDictionary stateDict = new StateDictionary(weightsDirectory);
-
-		this.netEmbedTokens = stateDict.get("net.embed_tokens.weight");
-		this.netTokenEmbedTokens = stateDict.get("net_token.embed_tokens.weight");
-
+	/**
+	 * Builds both transformers from {@code weights}, and compiles everything a generation step
+	 * runs whatever the settings of a generation: the transformers and the embedding of an event and
+	 * of a token.
+	 *
+	 * @param weights the model weights, which are borrowed
+	 */
+	private void build(StateDictionary weights) {
 		this.netPosition = new PackedCollection(1);
 		this.netTokenPosition = new PackedCollection(1);
+		this.netInput = new PackedCollection(shape(1, config.hiddenSize));
+		this.netTokenInput = new PackedCollection(shape(1, config.hiddenSize));
+		this.permittedLogits = new PackedCollection(config.vocabSize);
+		this.netKeyCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
+		this.netValueCaches = keyValueCache(config.keyValueCacheShape(config.netLayers));
+		this.netTokenKeyCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
+		this.netTokenValueCaches = keyValueCache(config.keyValueCacheShape(config.netTokenLayers));
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
@@ -216,53 +341,36 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		CollectionProducer netTokenFreqCis = RotationFeatures.computeRopeFreqs(
 				config.ropeTheta, config.netTokenHeadSize, config.maxEventSeqLen);
 
-		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
-
 		log("Building net model (" + config.netLayers + " layers, hiddenSize=" +
 				config.hiddenSize + ", heads=" + config.netHeads + ")");
-		this.netCompiledModel = buildTransformerModel(
-				"net", stateDict, program,
-				config.netLayers, config.netHeads, netFreqCis, netPosition, false,
-				config.rmsNormEps, null);
+		this.netModel = buildTransformerModel(
+				"net", weights, program,
+				config.netLayers, config.netHeads, netFreqCis, netPosition,
+				netKeyCaches, netValueCaches, false, config.rmsNormEps, null);
+		this.netCompiledModel = netModel.compile(false);
 
 		log("Building net_token model (" + config.netTokenLayers + " layers, hiddenSize=" +
 				config.hiddenSize + ", heads=" + config.netTokenHeads + ")");
-		this.netTokenCompiledModel = buildTransformerModel(
-				"net_token", stateDict, program,
+		this.netTokenModel = buildTransformerModel(
+				"net_token", weights, program,
 				config.netTokenLayers, config.netTokenHeads, netTokenFreqCis, netTokenPosition,
-				true, config.rmsNormEps, lmHeadWeight);
+				netTokenKeyCaches, netTokenValueCaches, true, config.rmsNormEps,
+				weights.get("lm_head.weight"));
+		this.netTokenCompiledModel = netTokenModel.compile(false);
 
+		PackedCollection eventTable = weights.get("net.embed_tokens.weight");
+		PackedCollection tokenTable = weights.get("net_token.embed_tokens.weight");
+		this.eventLoader = AutoregressiveModel.tokenLoader(netInput, config.maxTokenSeq,
+				(row, ids) -> {
+					int type = row[0], time1 = row[1], time2 = row[2], track = row[3];
+					int param1 = row[4], param2 = row[5], param3 = row[6], param4 = row[7];
+					ids.fill(type, time1, time2, track, param1, param2, param3, param4);
+				},
+				ids -> embedEvent(eventTable, ids));
+		this.tokenLoader = AutoregressiveModel.tokenLoader(netTokenInput, 1,
+				(token, id) -> id.fill(token),
+				id -> rows(shape(1, config.hiddenSize), cp(tokenTable), id));
 		log("SkyTntMidi model loaded successfully");
-	}
-
-	/**
-	 * Create a SkyTntMidi instance with pre-built models for testing.
-	 *
-	 * <p>This constructor is intended for unit tests that verify output shapes and
-	 * generation loop correctness without requiring real model weights.</p>
-	 *
-	 * @param config                  model hyperparameters
-	 * @param netEmbedTokens          embedding table for net, shape [vocabSize, hiddenSize]
-	 * @param netTokenEmbedTokens     embedding table for net_token, shape [vocabSize, hiddenSize]
-	 * @param netCompiledModel        compiled main transformer (net)
-	 * @param netTokenCompiledModel   compiled token transformer (net_token)
-	 * @param random                  random number generator for sampling
-	 */
-	public SkyTntMidi(SkyTntConfig config,
-			   PackedCollection netEmbedTokens,
-			   PackedCollection netTokenEmbedTokens,
-			   CompiledModel netCompiledModel,
-			   CompiledModel netTokenCompiledModel,
-			   Random random) {
-		this.config = config;
-		this.random = random;
-		this.tokenizer = new SkyTntTokenizerV2();
-		this.netEmbedTokens = netEmbedTokens;
-		this.netTokenEmbedTokens = netTokenEmbedTokens;
-		this.netPosition = new PackedCollection(1);
-		this.netTokenPosition = new PackedCollection(1);
-		this.netCompiledModel = netCompiledModel;
-		this.netTokenCompiledModel = netTokenCompiledModel;
 	}
 
 	// -----------------------------------------------------------------------
@@ -347,7 +455,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 *                           {@code patch_change} events
 	 * @return full token array including prompt
 	 * @throws IllegalArgumentException if {@code allowedTrackIds} is a zero-length
-	 *         array or contains a value outside [0, 127]
+	 *         array or contains a value outside [0, 127], or {@code topP} is not in (0, 1]
 	 */
 	public int[][] generate(int[][] promptTokens, int maxNewEvents,
 							double temperature, double topP, int topK,
@@ -355,87 +463,196 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		Set<Integer> allowedTrackTokens = validateAndExpandTrackFilter(allowedTrackIds);
 		List<int[]> sequence = new ArrayList<>(Arrays.asList(promptTokens));
 
-		// Prefill: process all prompt positions to populate the net KV cache.
-		// The return value of the last call is the hidden state for the last prompt position.
-		PackedCollection lastHidden = null;
-		for (int pos = 0; pos < sequence.size(); pos++) {
-			netPosition.fill(pos);
-			lastHidden = netCompiledModel.forward(embedAndSumNet(sequence.get(pos)));
-		}
-
-		// Generation loop: one iteration = one MIDI event
-		for (int gen = 0; gen < maxNewEvents; gen++) {
-			if (lastHidden == null) {
-				break;
+		if (promptTokens.length > 0 && maxNewEvents > 0) {
+			try (PackedCollection samplingTemperature = new PackedCollection(1);
+				 EventGenerator events = new EventGenerator(samplingTemperature, topK,
+						 allowedTrackTokens, disablePatchChange)) {
+				events.setTemperature(temperature);
+				events.setTopP(topP);
+				events.generate(promptTokens, maxNewEvents, this::isEnd).stream()
+						.filter(row -> !isEnd(row)).forEach(sequence::add);
 			}
-
-			// ---- Inner loop: generate tokens for the new event ----
-			int[] newEventTokens = new int[config.maxTokenSeq];  // initialized to PAD_ID
-			netTokenPosition.clear();
-			int eventTypeId = -1;
-			boolean eosReached = false;
-
-			for (int step = 0; step < config.maxTokenSeq; step++) {
-				// At step 0: input = net's hidden state (initializes net_token KV cache)
-				// At step > 0: input = embedding of previously generated token
-				PackedCollection tokenInput = (step == 0)
-						? lastHidden
-						: embedNetToken(newEventTokens[step - 1]);
-
-				netTokenPosition.fill(step);
-				PackedCollection rawLogits = netTokenCompiledModel.forward(tokenInput);
-				if (tokenLogitsListener != null) {
-					tokenLogitsListener.tokenLogits(gen, step, rawLogits);
-				}
-
-				// Apply validity mask: zero out logits for tokens that are not valid
-				// at this step (given the event type chosen at step 0)
-				int[] validIds = tokenizer.getValidTokenIds(step, eventTypeId);
-				if (step == 0 && disablePatchChange) {
-					validIds = removeToken(validIds, SkyTntTokenizerV2.EVENT_PATCH_CHANGE);
-				}
-				if (step == 3 && allowedTrackTokens != null) {
-					validIds = intersectWithTokenSet(validIds, allowedTrackTokens);
-				}
-				PackedCollection maskedLogits = applyMask(rawLogits, validIds);
-
-				int sampledToken = sampleWithTopK(maskedLogits, temperature, topP, topK);
-
-				if (!containsToken(validIds, sampledToken)) {
-					// A masked-out sample can no longer be trusted; stop as if EOS was reached.
-					warn("Sampled token " + sampledToken + " at step " + step +
-							" is outside the validity mask; stopping generation");
-					eosReached = true;
-					break;
-				}
-
-				if (step == 0) {
-					if (sampledToken == config.eosId) {
-						eosReached = true;
-						break;
-					}
-					eventTypeId = sampledToken;
-				} else if (sampledToken == config.padId) {
-					// No more parameters for this event type; fill rest with PAD
-					break;
-				}
-
-				newEventTokens[step] = sampledToken;
-			}
-
-			if (eosReached) {
-				break;
-			}
-
-			sequence.add(newEventTokens);
-
-			// Advance net's KV cache to the newly generated event position
-			int newPos = sequence.size() - 1;
-			netPosition.fill(newPos);
-			lastHidden = netCompiledModel.forward(embedAndSumNet(newEventTokens));
 		}
 
 		return sequence.toArray(new int[0][]);
+	}
+
+	/**
+	 * Returns whether {@code row} is the row that ends a piece.
+	 *
+	 * @param row the token row of an event
+	 * @return true if its first token is EOS
+	 */
+	private boolean isEnd(int[] row) { return row[0] == config.eosId; }
+
+	/**
+	 * Compiles the operation that copies the most recent {@code net_token} logits into
+	 * {@link #permittedLogits}, suppressing those a step may not sample. It is given the token IDs
+	 * the step permits, of which it reads the first and the last (see {@link #candidates}).
+	 *
+	 * @param topK     the top-k limit (0 or negative for none)
+	 * @param excluded the IDs of the tokens the filters of the generation exclude from every event,
+	 *                 in ascending order, possibly none
+	 * @return the filter, which the caller owns
+	 */
+	private AutoregressiveModel.TokenLoader<int[]> logitsFilter(int topK, int[] excluded) {
+		boolean limited = topK > 0 && topK < config.vocabSize;
+		return AutoregressiveModel.tokenLoader(permittedLogits, 2,
+				(ids, limits) -> {
+					int first = ids[0], last = ids[ids.length - 1];
+					limits.fill(first, last);
+				},
+				limits -> limited ? largestCandidates(topK, limits, excluded) : candidates(limits, excluded));
+	}
+
+	/**
+	 * The outer autoregressive loop, whose token is a whole event. The main transformer
+	 * ({@code net}) is fed one event per step, and each new event is decoded from its hidden
+	 * state by the token transformer ({@code net_token}), one token at a time.
+	 */
+	private final class EventGenerator extends AutoregressiveModel<int[]> {
+		/**
+		 * The filter of the logits every token is sampled from, compiled for the top-k limit and
+		 * the token filters of this generation.
+		 */
+		private TokenLoader<int[]> logitsFilter;
+
+		/** The vocabulary positions of the permitted tracks, or {@code null} for every track. */
+		private final Set<Integer> allowedTrackTokens;
+
+		/** Whether {@code patch_change} events are forbidden. */
+		private final boolean disablePatchChange;
+
+		/** The number of events decoded so far. */
+		private int decoded;
+
+		/**
+		 * Creates a generator over the compiled transformers of the enclosing model.
+		 *
+		 * @param temperature        single-element collection holding the sampling temperature,
+		 *                           which must outlive this generator
+		 * @param topK               top-k limit (0 or negative for none)
+		 * @param allowedTrackTokens the vocabulary positions of the permitted tracks, or
+		 *                           {@code null} for every track
+		 * @param disablePatchChange whether {@code patch_change} events are forbidden
+		 */
+		private EventGenerator(PackedCollection temperature, int topK,
+							   Set<Integer> allowedTrackTokens, boolean disablePatchChange) {
+			super(netPosition, temperature);
+			this.allowedTrackTokens = allowedTrackTokens;
+			this.disablePatchChange = disablePatchChange;
+			Try.initialize(this, generator ->
+					generator.logitsFilter = logitsFilter(topK, generator.excludedTokens()));
+		}
+
+		/** Releases the logits filter, then the operations every generator compiles. */
+		@Override
+		public void destroy() {
+			Try.runAll(List.<Runnable>of(
+					() -> Destroyable.destroy(logitsFilter),
+					super::destroy));
+		}
+
+		/**
+		 * Returns the tokens that the tokenizer allows at some step and the filters of this
+		 * generation exclude. Only the event type and the track are filtered, and the tokenizer
+		 * allows the same track tokens for every event type, so those of a note stand for all of them.
+		 *
+		 * @return the IDs of the excluded tokens in ascending order, none for a generation without
+		 *         filters
+		 */
+		private int[] excludedTokens() {
+			return IntStream.concat(excludedTokens(0, -1),
+					excludedTokens(3, SkyTntTokenizerV2.EVENT_NOTE)).toArray();
+		}
+
+		/**
+		 * Returns the tokens that the tokenizer allows at one step and the filters of this generation
+		 * exclude, as {@link #validTokenIds(int, int)}, which alone applies the filters, reports them.
+		 *
+		 * @param step        the position within the event's token row
+		 * @param eventTypeId the event type chosen at step 0, ignored at that step
+		 * @return the IDs of the excluded tokens
+		 */
+		private IntStream excludedTokens(int step, int eventTypeId) {
+			int[] permitted = validTokenIds(step, eventTypeId);
+			return IntStream.of(tokenizer.getValidTokenIds(step, eventTypeId))
+					.filter(id -> !containsToken(permitted, id));
+		}
+
+		@Override
+		protected void load(int[] event) { eventLoader.accept(event); }
+
+		@Override
+		protected PackedCollection forward() { return netCompiledModel.forward(netInput); }
+
+		/**
+		 * Decodes the next event. The first step feeds {@code net}'s hidden state to
+		 * {@code net_token}, and every later step the token before it; decoding ends at the
+		 * first PAD. The result is the EOS row when the model ends the piece.
+		 *
+		 * @param hidden the hidden state of the previous event
+		 * @return the token row of the event
+		 * @throws IllegalStateException if the sampled token is not one the step permits, which
+		 *                               means the logits were invalid
+		 */
+		@Override
+		protected int[] sample(PackedCollection hidden) {
+			int[] end = new int[config.maxTokenSeq];
+			end[0] = config.eosId;
+
+			int event = decoded++;
+			int[] row = new int[config.maxTokenSeq];
+			int eventTypeId = -1;
+
+			for (int step = 0; step < config.maxTokenSeq; step++) {
+				if (step > 0) tokenLoader.accept(row[step - 1]);
+				netTokenPosition.fill(step);
+				PackedCollection logits = netTokenCompiledModel.forward(step == 0 ? hidden : netTokenInput);
+				if (tokenLogitsListener != null) {
+					tokenLogitsListener.tokenLogits(event, step, logits);
+				}
+
+				int[] validIds = validTokenIds(step, eventTypeId);
+				logitsFilter.accept(validIds);
+				int token = sampleToken(permittedLogits, config.vocabSize, random);
+
+				if (!containsToken(validIds, token)) {
+					throw new IllegalStateException("Sampled token " + token + " at step " + step
+							+ " of event " + event + " is not permitted there");
+				}
+
+				if (step == 0) {
+					if (token == config.eosId) return end;
+					eventTypeId = token;
+				} else if (token == config.padId) {
+					break;
+				}
+
+				row[step] = token;
+			}
+
+			return row;
+		}
+
+		/**
+		 * Returns the token IDs permitted at a step of the event being decoded: those the
+		 * tokenizer allows, less the ones the filters of this generator exclude.
+		 *
+		 * @param step        the position within the event's token row
+		 * @param eventTypeId the event type chosen at step 0, ignored at that step
+		 * @return the permitted token IDs
+		 */
+		private int[] validTokenIds(int step, int eventTypeId) {
+			int[] validIds = tokenizer.getValidTokenIds(step, eventTypeId);
+			if (step == 0 && disablePatchChange) {
+				return removeToken(validIds, SkyTntTokenizerV2.EVENT_PATCH_CHANGE);
+			}
+			if (step == 3 && allowedTrackTokens != null) {
+				return intersectWithTokenSet(validIds, allowedTrackTokens);
+			}
+			return validIds;
+		}
 	}
 
 	/**
@@ -592,7 +809,7 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	// -----------------------------------------------------------------------
 
 	/**
-	 * Build and compile a LLaMA-style transformer using PDSL block definitions.
+	 * Build a LLaMA-style transformer, for the caller to compile, using PDSL block definitions.
 	 *
 	 * <p>Each block is assembled via {@link PdslLoader#buildLayer} with layer-specific
 	 * weights from the {@link StateDictionary}.  All neural-network computation
@@ -604,11 +821,18 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * for its decomposed {@code attention} stage.</p>
 	 *
 	 * <p>That decomposed stage takes its key and value caches as the {@code key_cache} and
-	 * {@code value_cache} parameters of {@code skytnt_block}, so this method allocates one
-	 * cleared {@code [seqLen, hiddenSize]} pair per layer and binds them under those names.
-	 * They are caller-owned state that persists across forward passes — row {@code position}
-	 * is rewritten on every pass and every row up to {@code position} is read — replacing the
-	 * caches the {@code attention} built-in used to allocate internally.</p>
+	 * {@code value_cache} parameters of {@code skytnt_block}, so this method binds, for layer
+	 * {@code i}, the {@code [seqLen, hiddenSize]} row {@code i} of {@code keyCaches} and of
+	 * {@code valueCaches} under those names. They are state that persists across forward passes —
+	 * row {@code position} is rewritten on every pass and every row up to {@code position} is
+	 * read — and belong to the caller, who clears them for a new sequence and releases them after
+	 * the model.</p>
+	 *
+	 * <p>The weights, {@code lmHeadWeight}, {@code position} and the caches are borrowed:
+	 * destroying the returned model, or anything compiled from it, leaves them to their owners.
+	 * The caller owns the returned model, and destroys whatever it compiles from it before the
+	 * model. If the build fails, the layers built so far are released before the failure
+	 * propagates.</p>
 	 *
 	 * @param prefix        weight key prefix ({@code "net"} or {@code "net_token"})
 	 * @param stateDict     weight source
@@ -618,16 +842,21 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	 * @param numHeads      number of attention heads
 	 * @param freqCis       precomputed RoPE frequency table
 	 * @param position      scalar position reference for KV cache indexing
+	 * @param keyCaches     the key caches of every layer, {@code [numLayers, seqLen, hiddenSize]}
+	 * @param valueCaches   the value caches of every layer, shaped as {@code keyCaches}
 	 * @param withLmHead    if true, append an LM head after the final norm
 	 * @param epsilon       RMSNorm epsilon
 	 * @param lmHeadWeight  LM head weight (only used when withLmHead is true)
-	 * @return compiled model ready for inference
+	 * @return the transformer, ready to be compiled
+	 * @throws IllegalArgumentException if a cache is not {@code [numLayers, seqLen, hiddenSize]}
 	 */
-	public static CompiledModel buildTransformerModel(String prefix, StateDictionary stateDict,
+	public static Model buildTransformerModel(String prefix, StateDictionary stateDict,
 											   PdslNode.Program program,
 											   int numLayers, int numHeads,
 											   CollectionProducer freqCis,
 											   PackedCollection position,
+											   PackedCollection keyCaches,
+											   PackedCollection valueCaches,
 											   boolean withLmHead,
 											   double epsilon,
 											   PackedCollection lmHeadWeight) {
@@ -636,112 +865,138 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		int headSize = hiddenSize / numHeads;
 		int seqLen = freqCis.getShape().length(0);
 		TraversalPolicy inputShape = new TraversalPolicy(1, hiddenSize);
-		// NOTE: Model is intentionally not closed via try-with-resources here.
-		// CompiledModel.forward() depends on the blocks added to this Model;
-		// closing the Model would free those blocks and cause NullPointerExceptions
-		// during inference. Lifecycle management is the caller's responsibility.
-		Model model = new Model(inputShape);
+		TraversalPolicy cacheShape = new TraversalPolicy(seqLen, hiddenSize);
+		Shape.requireShape("keyCaches", keyCaches, cacheShape.prependDimension(numLayers));
+		Shape.requireShape("valueCaches", valueCaches, cacheShape.prependDimension(numLayers));
 
-		for (int i = 0; i < numLayers; i++) {
-			String layerKey = prefix + ".layers." + i;
+		return Try.initialize(new Model(inputShape), model -> {
+			for (int i = 0; i < numLayers; i++) {
+				String layerKey = prefix + ".layers." + i;
 
-			// One cleared [seqLen, hiddenSize] key/value cache pair per layer (see method javadoc).
-			PackedCollection keyCache = new PackedCollection(new TraversalPolicy(seqLen, hiddenSize));
-			PackedCollection valueCache = new PackedCollection(new TraversalPolicy(seqLen, hiddenSize));
-			keyCache.clear();
-			valueCache.clear();
+				PackedCollection keyCache = keyCaches.range(cacheShape, i * cacheShape.getTotalSize());
+				PackedCollection valueCache = valueCaches.range(cacheShape, i * cacheShape.getTotalSize());
 
-			Map<String, Object> args = new HashMap<>();
-			args.put("heads", numHeads);
-			args.put("head_size", headSize);
-			args.put("rms_att_weight", stateDict.get(layerKey + ".input_layernorm.weight"));
-			args.put("wq", stateDict.get(layerKey + ".self_attn.q_proj.weight"));
-			args.put("wk", stateDict.get(layerKey + ".self_attn.k_proj.weight"));
-			args.put("wv", stateDict.get(layerKey + ".self_attn.v_proj.weight"));
-			args.put("wo", stateDict.get(layerKey + ".self_attn.o_proj.weight"));
-			args.put("freq_cis", freqCis);
-			args.put("position", position);
-			args.put("key_cache", keyCache);
-			args.put("value_cache", valueCache);
-			args.put("rms_ffn_weight", stateDict.get(layerKey + ".post_attention_layernorm.weight"));
-			args.put("gate_proj", stateDict.get(layerKey + ".mlp.gate_proj.weight"));
-			args.put("up_proj", stateDict.get(layerKey + ".mlp.up_proj.weight"));
-			args.put("down_proj", stateDict.get(layerKey + ".mlp.down_proj.weight"));
-			args.put("epsilon", epsilon);
+				Map<String, Object> args = new HashMap<>();
+				args.put("heads", numHeads);
+				args.put("head_size", headSize);
+				args.put("rms_att_weight", stateDict.get(layerKey + ".input_layernorm.weight"));
+				args.put("wq", stateDict.get(layerKey + ".self_attn.q_proj.weight"));
+				args.put("wk", stateDict.get(layerKey + ".self_attn.k_proj.weight"));
+				args.put("wv", stateDict.get(layerKey + ".self_attn.v_proj.weight"));
+				args.put("wo", stateDict.get(layerKey + ".self_attn.o_proj.weight"));
+				args.put("freq_cis", freqCis);
+				args.put("position", position);
+				args.put("key_cache", keyCache);
+				args.put("value_cache", valueCache);
+				args.put("rms_ffn_weight", stateDict.get(layerKey + ".post_attention_layernorm.weight"));
+				args.put("gate_proj", stateDict.get(layerKey + ".mlp.gate_proj.weight"));
+				args.put("up_proj", stateDict.get(layerKey + ".mlp.up_proj.weight"));
+				args.put("down_proj", stateDict.get(layerKey + ".mlp.down_proj.weight"));
+				args.put("epsilon", epsilon);
 
-			Block block = loader.buildLayer(program, "skytnt_block", inputShape, args);
-			model.add(block);
-		}
+				Block block = loader.buildLayer(program, "skytnt_block", inputShape, args);
+				model.add(block);
+			}
 
-		PackedCollection normWeight = stateDict.get(prefix + ".norm.weight");
+			PackedCollection normWeight = stateDict.get(prefix + ".norm.weight");
 
-		if (withLmHead) {
-			Map<String, Object> headArgs = new HashMap<>();
-			headArgs.put("norm_weights", normWeight);
-			headArgs.put("lm_head_weight", lmHeadWeight);
-			headArgs.put("epsilon", epsilon);
+			if (withLmHead) {
+				Map<String, Object> headArgs = new HashMap<>();
+				headArgs.put("norm_weights", normWeight);
+				headArgs.put("lm_head_weight", lmHeadWeight);
+				headArgs.put("epsilon", epsilon);
 
-			Block lmHeadBlock = loader.buildLayer(program, "skytnt_lm_head",
-					inputShape, headArgs);
-			model.add(lmHeadBlock);
-		} else {
-			Map<String, Object> normArgs = new HashMap<>();
-			normArgs.put("norm_weights", normWeight);
-			normArgs.put("epsilon", epsilon);
+				Block lmHeadBlock = loader.buildLayer(program, "skytnt_lm_head",
+						inputShape, headArgs);
+				model.add(lmHeadBlock);
+			} else {
+				Map<String, Object> normArgs = new HashMap<>();
+				normArgs.put("norm_weights", normWeight);
+				normArgs.put("epsilon", epsilon);
 
-			Block normBlock = loader.buildLayer(program, "skytnt_norm",
-					inputShape, normArgs);
-			model.add(normBlock);
-		}
-
-		return model.compile(false);
+				Block normBlock = loader.buildLayer(program, "skytnt_norm",
+						inputShape, normArgs);
+				model.add(normBlock);
+			}
+		});
 	}
 
 	// -----------------------------------------------------------------------
-	//  Embedding helpers (orchestration -- not model computation)
+	//  Computations compiled once and run at every generation step
 	// -----------------------------------------------------------------------
 
 	/**
-	 * Compute the summed token embedding for one event row, used as input to net.
+	 * The embedding of one event: the sum of the embeddings of its non-PAD tokens, which is
+	 * the {@code embed_tokens(x).sum(dim=-2)} operation of the Python model.
 	 *
-	 * <p>Looks up the embedding vector for each non-PAD token in the event's
-	 * {@code maxTokenSeq} slots and sums them element-wise.  This is the
-	 * {@code embed_tokens(x).sum(dim=-2)} operation from the Python model.</p>
-	 *
-	 * <p>Builds a Producer DAG of per-token {@code subset} lookups into the
-	 * embedding table and materializes it with a single {@code .evaluate()} at
-	 * the step boundary (immediately before {@code netCompiledModel.forward}).
-	 * This is the sole pipeline-boundary evaluation in this class.</p>
-	 *
-	 * @param tokenRow array of {@code maxTokenSeq} token IDs
-	 * @return summed embedding, shape {@code [1, hiddenSize]}
+	 * @param table the embedding table of {@code net}, shape {@code [vocabSize, hiddenSize]}
+	 * @param ids   the event's token row, shape {@code [maxTokenSeq]}
+	 * @return the summed embedding, {@code hiddenSize} values
 	 */
-	private PackedCollection embedAndSumNet(int[] tokenRow) {
-		CollectionProducer sum = cp(netEmbedTokens)
-				.subset(shape(1, config.hiddenSize), tokenRow[0], 0)
-				.reshape(shape(config.hiddenSize));
+	private CollectionProducer embedEvent(PackedCollection table, Producer<PackedCollection> ids) {
+		CollectionProducer embeddings = rows(shape(config.maxTokenSeq, config.hiddenSize), cp(table), ids);
+		return matmul(embeddings.permute(1, 0), equals(ids, c(config.padId), c(0.0), c(1.0)));
+	}
 
-		for (int j = 1; j < config.maxTokenSeq; j++) {
-			if (tokenRow[j] != config.padId) {
-				sum = sum.add(cp(netEmbedTokens)
-						.subset(shape(1, config.hiddenSize), tokenRow[j], 0)
-						.reshape(shape(config.hiddenSize)));
+	/**
+	 * The most recent {@code net_token} logits, with a large negative value in place of every
+	 * logit that is not a candidate at a step. The tokenizer permits one contiguous range of
+	 * token IDs at each step, so a token is a candidate when its ID is in that range and the
+	 * filters of the generation do not exclude it (see {@link #permitting(int[])}).
+	 *
+	 * @param limits   the first and the last token ID of the range
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
+	 * @return the filtered logits, shape {@code [vocabSize]}
+	 */
+	private CollectionProducer candidates(Producer<PackedCollection> limits, int[] excluded) {
+		TraversalPolicy vocabulary = shape(config.vocabSize);
+		CollectionProducer ids = integers(0, config.vocabSize);
+		CollectionProducer logits = cp(netTokenCompiledModel.getOutput()).reshape(vocabulary);
+		CollectionProducer candidate = greaterThanOrEqual(ids, c(limits, 0))
+				.and(lessThanOrEqual(ids, c(limits, 1)))
+				.and(permitting(excluded));
+		return greaterThan(candidate, c(0.0), logits, c(-MASKED_LOGIT_PENALTY));
+	}
+
+	/**
+	 * The {@link #candidates}, with a large negative value in place of every one that is
+	 * not among the {@code k} largest, which {@link #largestMask(Producer, int)} marks.
+	 *
+	 * @param k        the number of candidates to keep
+	 * @param limits   the first and the last token ID of the range
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
+	 * @return the filtered logits, shape {@code [vocabSize]}
+	 */
+	private CollectionProducer largestCandidates(int k, Producer<PackedCollection> limits, int[] excluded) {
+		CollectionProducer candidates = candidates(limits, excluded);
+		return greaterThan(largestMask(candidates, k), c(0.0), candidates, c(-MASKED_LOGIT_PENALTY));
+	}
+
+	/**
+	 * One flag per vocabulary entry for the filters of a generation: zero for every excluded token
+	 * and one for every other. The flags are part of the graph of the {@link #logitsFilter filter}
+	 * that reads them, so whether they are computed once into a buffer or compared at every step
+	 * is the optimizer's decision. Consecutive excluded IDs are compared as one range, so the
+	 * computation has two comparisons for each run of them, however many tokens a run holds.
+	 *
+	 * @param excluded the IDs of the excluded tokens, in ascending order, possibly none
+	 * @return the flags, shape {@code [vocabSize]}
+	 */
+	private CollectionProducer permitting(int[] excluded) {
+		CollectionProducer ids = integers(0, config.vocabSize);
+		List<Producer<?>> memberships = new ArrayList<>();
+		memberships.add(zeros(shape(config.vocabSize)));
+
+		int first = 0;
+		for (int i = 1; i <= excluded.length; i++) {
+			if (i == excluded.length || excluded[i] != excluded[i - 1] + 1) {
+				memberships.add(greaterThanOrEqual(ids, c(excluded[first]))
+						.and(lessThanOrEqual(ids, c(excluded[i - 1]))));
+				first = i;
 			}
 		}
 
-		return sum.reshape(shape(1, config.hiddenSize)).evaluate();
-	}
-
-	/**
-	 * Look up the token embedding for a single token ID from the net_token embedding table.
-	 *
-	 * @param tokenId token index
-	 * @return token embedding, shape {@code [1, hiddenSize]}
-	 */
-	private PackedCollection embedNetToken(int tokenId) {
-		PackedCollection result = new PackedCollection(new TraversalPolicy(1, config.hiddenSize));
-		result.setFrom(0, netTokenEmbedTokens, tokenId * config.hiddenSize, config.hiddenSize);
-		return result;
+		return equals(add(memberships), c(0.0));
 	}
 
 	// -----------------------------------------------------------------------
@@ -831,13 +1086,11 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 	/**
 	 * Reports whether {@code token} is one of {@code validIds}.
 	 *
-	 * <p>Used to double-check every sampled token against the mask that produced
-	 * it. {@code applyMask} sets every disallowed position to a large negative
-	 * logit before sampling, so a properly masked sample should always be found
-	 * here; this is the safety net for the case where it is not, since an
-	 * event-type token outside {@code validIds} would otherwise be fed into
-	 * {@link SkyTntTokenizerV2#getValidTokenIds(int, int)} for the next step
-	 * and fail its own range check.</p>
+	 * <p>Used to check every sampled token against the mask that produced it.
+	 * {@link #candidates} sets every disallowed position to a large negative
+	 * logit before sampling, so a sample is found here unless the logits were invalid
+	 * (not a number, for example), in which case generation fails rather than
+	 * continuing from a token the event cannot hold.</p>
 	 *
 	 * @param validIds the token IDs the mask allowed at this step
 	 * @param token    the token that was actually sampled
@@ -851,68 +1104,4 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 		}
 		return false;
 	}
-
-	// -----------------------------------------------------------------------
-	//  Sampling helpers (orchestration -- double[] explicitly allowed here)
-	// -----------------------------------------------------------------------
-
-	/**
-	 * Apply a validity mask to logits by setting disallowed token positions to
-	 * a large negative value, leaving allowed positions unchanged.
-	 *
-	 * <p>This is pure Java orchestration over the logits output from the model;
-	 * it does not invoke any model computation primitives.</p>
-	 *
-	 * @param logits   raw logits from net_token, shape [1, vocabSize]
-	 * @param validIds token IDs that are allowed at this generation step
-	 * @return masked logits collection, shape [vocabSize]
-	 */
-	private PackedCollection applyMask(PackedCollection logits, int[] validIds) {
-		PackedCollection masked = new PackedCollection(config.vocabSize);
-		masked.fill(-1e9);
-
-		// Copy the permitted logits across without reading any of them back
-		for (int id : validIds) {
-			masked.setFrom(id, logits.range(shape(1), id));
-		}
-
-		return masked;
-	}
-
-	/**
-	 * Sample a token from masked logits, applying top-k filtering (if requested)
-	 * before top-p nucleus sampling.
-	 *
-	 * <p>Top-k is implemented by finding the k-th largest logit value and masking
-	 * all tokens below that threshold.  The result is then passed to
-	 * {@link AutoregressiveModel#sampleToken} which handles temperature scaling,
-	 * softmax, and top-p nucleus sampling.</p>
-	 *
-	 * <p>The only value read back to the host is the threshold itself, which comes
-	 * from a sort. Applying it is a comparison over the whole vocabulary and is
-	 * expressed as one computation rather than a loop.</p>
-	 *
-	 * @param maskedLogits logits after validity mask, shape [vocabSize]
-	 * @param temperature  sampling temperature (0 = greedy)
-	 * @param topP         nucleus sampling threshold
-	 * @param topK         top-k limit (0 or negative = disabled)
-	 * @return sampled token ID
-	 */
-	private int sampleWithTopK(PackedCollection maskedLogits, double temperature,
-							   double topP, int topK) {
-		if (topK > 0 && topK < config.vocabSize) {
-			double[] sorted = maskedLogits.toArray(0, config.vocabSize);
-			Arrays.sort(sorted);
-			double threshold = sorted[config.vocabSize - topK];
-
-			PackedCollection topKLogits = new PackedCollection(config.vocabSize);
-			a(cp(topKLogits), greaterThan(cp(maskedLogits), c(threshold),
-					cp(maskedLogits), c(-1e9), true)).get().run();
-			return AutoregressiveModel.sampleToken(topKLogits, config.vocabSize,
-					temperature, topP, random);
-		}
-		return AutoregressiveModel.sampleToken(maskedLogits, config.vocabSize,
-				temperature, topP, random);
-	}
-
 }

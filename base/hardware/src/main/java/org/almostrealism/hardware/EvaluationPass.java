@@ -237,7 +237,7 @@ class EvaluationPass implements AutoCloseable {
 			Map<Integer, SharedResult> sizes = found.computeIfAbsent(evaluable, e -> new HashMap<>());
 			if (use(index, evaluable, sizes.get(size))) return null;
 
-			SharedResult provided = new SharedResult(factory, index, size, root.getArgs(),
+			SharedResult provided = new SharedResult(factory, index, size, root.getArguments(),
 					readers.getOrDefault(source, Integer.MAX_VALUE));
 			List<SharedResult> forms = results.computeIfAbsent(source, e -> new ArrayList<>());
 
@@ -253,7 +253,7 @@ class EvaluationPass implements AutoCloseable {
 			sizes.put(size, provided);
 			use(index, evaluable, provided);
 
-			return new Kernel(provided.prepare(factories.get(source), root.getArgs()), source, provided);
+			return new Kernel(provided.prepare(factories.get(source), root.getArguments()), source, provided);
 		}
 
 		/**

@@ -590,7 +590,7 @@ is not writable. `AR_HARDWARE_LIBS` is auto-detected; do not set it manually.
 with slow I/O, compilation can take longer than expected. Check that the auto-detected
 library directory is on a fast filesystem.
 
-**`HardwareException: Memory max reached`** — The operation exceeds the configured
+**`HardwareException: Memory Max Reached`** — The operation exceeds the configured
 memory limit. Increase `AR_HARDWARE_MEMORY_SCALE` or optimize the process tree to
 reduce memory usage.
 

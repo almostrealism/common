@@ -408,6 +408,19 @@ public class ReshapeProducer
 		return producer.isConstant();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A reshape computes nothing, so the answer is that of the producer it reshapes. As for that
+	 * producer, {@code false} does not mean the reshape is not {@link #isConstant() constant}.</p>
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		return CollectionProducerParallelProcess.super.isMaterializableConstant() &&
+				(!(producer instanceof CollectionProducer) ||
+						((CollectionProducer) producer).isMaterializableConstant());
+	}
+
 	@Override
 	public boolean isProvider() { return producer.isProvider(); }
 

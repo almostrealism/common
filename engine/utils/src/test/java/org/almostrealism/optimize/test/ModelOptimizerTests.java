@@ -25,6 +25,7 @@ import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.TrainableModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.LossProvider;
@@ -43,6 +44,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.function.Supplier;
 
 /**
  * Tests for {@link ModelOptimizer} training functionality.
@@ -381,6 +383,41 @@ public class ModelOptimizerTests extends TestSuiteBase implements LayerFeatures 
 
 		PackedCollection trainedWeights = initialWeights();
 		ModelOptimizer optimizer = new ModelOptimizer(denseModel(trainedWeights), () -> Dataset.of(samples));
+		optimizer.setLossFunction(mse);
+		optimizer.setLogFrequency(0);
+		TrainingResult result = optimizer.optimize(1);
+
+		assertEquals(referenceLoss / samples.size(), result.getFinalTrainLoss(), 1e-6);
+		Assert.assertTrue("Training did not change the weights", compare(initialWeights(), referenceWeights) > 1e-4);
+		assertEquals(referenceWeights, trainedWeights);
+	}
+
+	/**
+	 * {@link ModelOptimizer} has one constructor family for a model it trains, taking a
+	 * {@link TrainableModel}: no overload takes a {@link CompiledModel}, so a compiled layer graph
+	 * reaches the same constructor as every other trainable model. An optimizer built through the
+	 * one-argument constructor from a {@link CompiledModel}, given its dataset afterwards, trains
+	 * the model exactly as the blocking reference does.
+	 *
+	 * @throws NoSuchMethodException if a {@link TrainableModel} constructor is missing
+	 */
+	@Test(timeout = 120000)
+	public void compiledModelTrainsThroughTrainableModelConstructor() throws NoSuchMethodException {
+		Assert.assertTrue(Arrays.stream(ModelOptimizer.class.getConstructors())
+				.flatMap(c -> Arrays.stream(c.getParameterTypes()))
+				.noneMatch(CompiledModel.class::equals));
+		Assert.assertNotNull(ModelOptimizer.class.getConstructor(TrainableModel.class));
+		Assert.assertNotNull(ModelOptimizer.class.getConstructor(TrainableModel.class, Supplier.class));
+
+		List<ValueTarget<PackedCollection>> samples = regressionSamples(6);
+		MeanSquaredError mse = new MeanSquaredError(shape(3).traverseEach());
+
+		PackedCollection referenceWeights = initialWeights();
+		double referenceLoss = blockingEpoch(denseModel(referenceWeights), mse, samples);
+
+		PackedCollection trainedWeights = initialWeights();
+		ModelOptimizer optimizer = new ModelOptimizer(denseModel(trainedWeights));
+		optimizer.setDataset(() -> Dataset.of(samples));
 		optimizer.setLossFunction(mse);
 		optimizer.setLogFrequency(0);
 		TrainingResult result = optimizer.optimize(1);

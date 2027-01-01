@@ -50,7 +50,9 @@ public class TraversalCounts {
 		/** The expression for an element of the node was requested. */
 		VALUE,
 		/** The node was destroyed. */
-		DESTROY
+		DESTROY,
+		/** The arguments of the node were reset. */
+		RESET
 	}
 
 	/** Number of calls of each kind. */

@@ -478,14 +478,14 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * <p>A value whose {@link Producer#getMatchRoot() match root} is {@link Isolated}, such as a
 	 * reshape of an isolated computation, is evaluated as its own dispatch whatever the
 	 * assignment does, so compiling the assignment would only add a kernel copying its result.
-	 * Its {@link HardwareEvaluable} may wrap others, so the operation it evaluates is found
-	 * through every level of wrapping ({@link HardwareEvaluable#getDestinationOperation()}).
+	 * Its {@link Evaluable} may wrap others, so the operation it evaluates is found
+	 * through every level of wrapping ({@link Evaluable#getDestinationOperation()}).
 	 * When that is an {@link AcceleratedOperation}, the value evaluates straight into the
-	 * destination through {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into
+	 * destination through {@link Evaluable#into(Object)} instead of into
 	 * memory of its own that a second kernel would then copy. Any other value wrapped more than
 	 * once, such as a traversal of a computation, is compiled with the assignment into one
 	 * operation, as it would be inlined anyway. The direct route is taken only when the kernel
-	 * {@link HardwareEvaluable#acceptsDestination(Object, Object...) accepts} the destination as
+	 * {@link Evaluable#acceptsDestination(Object, Object...) accepts} the destination as
 	 * its own output: a wrapper whose result processor re-views a smaller kernel result as a
 	 * larger one, as a repeat does, leaves elements of the destination that only the processed
 	 * view holds, so such a value is compiled with the assignment instead.</p>
@@ -544,10 +544,9 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		Evaluable<?> ev = in.get();
 
 		if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
-				ev instanceof HardwareEvaluable<?> &&
-				((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
-				((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
-			Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
+				ev.getDestinationOperation() instanceof AcceleratedOperation<?> &&
+				ev.acceptsDestination(destination)) {
+			Evaluable<?> target = ev.into(destination);
 			return target instanceof Runnable ? (Runnable) target : target::evaluate;
 		}
 

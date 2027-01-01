@@ -18,6 +18,7 @@ package io.almostrealism.compute.test;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
@@ -33,6 +34,7 @@ import org.almostrealism.collect.computations.CollectionAddComputation;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -122,6 +124,14 @@ public class CountedAddComputation extends CollectionAddComputation {
 	@Override
 	public Expression getValueAt(Expression index) {
 		return counts.record(Visit.VALUE, () -> super.getValueAt(index));
+	}
+
+	@Override
+	public void resetArguments(Set<ScopeLifecycle> visited) {
+		counts.record(Visit.RESET, () -> {
+			super.resetArguments(visited);
+			return null;
+		});
 	}
 
 	@Override

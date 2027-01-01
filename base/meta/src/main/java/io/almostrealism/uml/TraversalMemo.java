@@ -48,8 +48,9 @@ import java.util.function.Supplier;
  * <h2>When to use it</h2>
  * <p>A recursion that can pass its own state from step to step does so, with an identity map or set
  * as a parameter. This type is for a recursion whose step is a method without such a parameter that
- * many types override, such as the signature or the destruction of a node, where what has been
- * visited cannot reach the next step through the call.</p>
+ * many types override, such as the signature of a node, where what has been visited cannot reach
+ * the next step through the call. A step that changes the node, such as its destruction, needs no
+ * memo: it does nothing when the node has been changed already.</p>
  *
  * <pre>{@code
  * static final TraversalMemo<Node, Integer> depths = new TraversalMemo<>();

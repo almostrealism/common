@@ -297,13 +297,18 @@ public abstract class ComputationBase<I, O, T>
 	 *
 	 * <p>The single-node clear is performed by {@code super.resetArguments()}; the descent
 	 * threads {@code visited} through {@link ScopeLifecycle#resetArguments(java.util.stream.Stream, Set)}
-	 * so each shared input is reset at most once per pass.</p>
+	 * so each shared input is reset at most once per pass. There is no descent from a computation
+	 * that has been {@link #isReleased() released}, because its inputs were reset when it was
+	 * destroyed. Without that, destroying a graph, which resets every node of it in turn, would
+	 * walk the whole graph beneath each of them.</p>
 	 *
 	 * @param visited the nodes already reset on this pass
 	 */
 	@Override
 	public void resetArguments(Set<ScopeLifecycle> visited) {
 		super.resetArguments();
+		if (isReleased()) return;
+
 		ScopeLifecycle.resetArguments(getInputs().stream(), visited);
 	}
 

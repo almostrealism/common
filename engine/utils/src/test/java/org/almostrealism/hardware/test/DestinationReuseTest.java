@@ -19,6 +19,9 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.test.CountedAddComputation;
+import io.almostrealism.compute.test.TraversalCounts;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -169,6 +172,38 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 		}
 		log("liveBlockGrowth=" + (liveBlocks() - before)
 				+ " over " + ITERATIONS + " warm iterations");
+	}
+
+	/**
+	 * Evaluates a chain in which every level is a kernel that reads the one before it twice, so
+	 * that one leased destination serves several readers. Each of them must see the value of the
+	 * current evaluation, and a result already returned must not change when its buffers are
+	 * reused.
+	 */
+	@Test(timeout = 120000)
+	public void sharedKernelResultsRemainCorrectWithReuse() {
+		Assert.assertTrue(ProcessDetailsFactory.enableDestinationReuse);
+
+		int depth = 6;
+		PackedCollection values = new PackedCollection(shape(SIZE)).fill(1.0);
+		Producer<PackedCollection> level = cp(values);
+		for (int i = 0; i < depth; i++) {
+			level = new CountedAddComputation(new TraversalCounts(), true, shape(SIZE), level, level);
+		}
+
+		Evaluable<PackedCollection> ev =
+				((Producer<PackedCollection>) ((Process<?, ?>) level).optimize()).get();
+		Evaluable<PackedCollection> expected = cp(values).multiply(Math.pow(2, depth)).get();
+		PackedCollection first = ev.evaluate();
+		PackedCollection expectedFirst = expected.evaluate();
+
+		for (int iter = 0; iter < ITERATIONS; iter++) {
+			values.fill(2.0 + iter);
+			assertEquals(expected.evaluate(), ev.evaluate());
+		}
+
+		assertEquals(64.0, first.toDouble(0));
+		assertEquals(expectedFirst, first);
 	}
 
 	/**

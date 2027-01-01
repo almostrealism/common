@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.model.AccumulationBlock;
@@ -37,7 +38,8 @@ import java.util.Random;
  * {@link SequentialBlock#concat(List, io.almostrealism.compute.ComputeRequirement...)}.
  * Each applies its blocks to the sequential block's <em>current</em> output, so every test
  * first appends a bias-free dense layer that changes the shape, which proves the new step is
- * built over that output rather than over the sequential block's input.
+ * built over that output rather than over the sequential block's input. The attention value
+ * aggregation of {@link LayerRoutingFeatures#scaledDotProduct(Block, boolean)} is tested over a branch of the block.
  */
 public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerRoutingFeatures {
 	/** Input size of the sequential block. */
@@ -131,6 +133,83 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 				Assert.assertEquals("output " + (offset + i), expected[i], out.toDouble(offset + i), 1e-5);
 			}
 			offset += rows;
+		}
+	}
+
+	/**
+	 * {@code scaledDotProduct} aggregates a branched value block by the attention weights on the main
+	 * path: position {@code q} of a head holds, for each feature {@code d}, the sum over the keys
+	 * {@code k} of the weight {@code [q, k]} and the value {@code [d, k]}. The values here are the
+	 * first rows of each head's weights, fewer than the positions, so a transposed result fails.
+	 */
+	@Test(timeout = 120000)
+	public void weightedSumAggregatesValuesByAttention() {
+		int heads = 2;
+		int size = 3;
+		int features = 2;
+		TraversalPolicy weightShape = shape(1, heads, size, size);
+		PackedCollection input = randn(weightShape, 0.0, 1.0, new Random(23)).evaluate();
+
+		SequentialBlock block = new SequentialBlock(weightShape);
+		Block values = block.branch(subset(weightShape, shape(1, heads, features, size), 0, 0, 0, 0));
+		block.add(scaledDotProduct(values, true));
+		Assert.assertEquals(heads * size * features, block.getOutputShape().getTotalSize());
+
+		double[] weights = input.toArray();
+		double[] out = forward(block, input).toArray();
+		for (int h = 0; h < heads; h++) {
+			for (int q = 0; q < size; q++) {
+				for (int d = 0; d < features; d++) {
+					double expected = 0.0;
+					for (int k = 0; k < size; k++) {
+						expected += weights[(h * size + q) * size + k] * weights[(h * size + d) * size + k];
+					}
+					Assert.assertEquals("head " + h + " position " + q + " feature " + d,
+							expected, out[(h * size + q) * features + d], 1e-5);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The backward pass of {@code scaledDotProduct} gives the input the gradient that reaches it as the
+	 * attention weights and the one that reaches it as the values. The values are the first rows of
+	 * each head's weights, so those rows receive both.
+	 */
+	@Test(timeout = 120000)
+	public void weightedSumDifferentiatesWeightsAndValues() {
+		int heads = 2;
+		int size = 3;
+		int features = 2;
+		TraversalPolicy weightShape = shape(1, heads, size, size);
+		PackedCollection input = randn(weightShape, 0.0, 1.0, new Random(27)).evaluate();
+		PackedCollection gradient = randn(shape(1, heads, size, features), 0.0, 1.0, new Random(29)).evaluate();
+
+		SequentialBlock block = new SequentialBlock(weightShape);
+		Block values = block.branch(subset(weightShape, shape(1, heads, features, size), 0, 0, 0, 0));
+		block.add(scaledDotProduct(values, true));
+
+		Model model = new Model(weightShape);
+		model.add(block);
+
+		double[] w = input.toArray();
+		double[] g = gradient.toArray();
+		double[] expected = new double[w.length];
+		for (int h = 0; h < heads; h++) {
+			for (int q = 0; q < size; q++) {
+				for (int d = 0; d < features; d++) {
+					double out = g[(h * size + q) * features + d];
+					for (int k = 0; k < size; k++) {
+						expected[(h * size + q) * size + k] += out * w[(h * size + d) * size + k];
+						expected[(h * size + d) * size + k] += out * w[(h * size + q) * size + k];
+					}
+				}
+			}
+		}
+
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input);
+			Assert.assertArrayEquals(expected, compiled.backward(gradient).toArray(), 1e-5);
 		}
 	}
 

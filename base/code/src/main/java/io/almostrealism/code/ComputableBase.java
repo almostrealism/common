@@ -25,7 +25,6 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Argument;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Named;
-import io.almostrealism.uml.TraversalMemo;
 import io.almostrealism.util.DescribableParent;
 
 import java.util.ArrayList;
@@ -76,9 +75,6 @@ public abstract class ComputableBase<I, T> implements
 		DescribableParent<Process<?, ?>>,
 		Destroyable, OperationInfo, Named, NamedFunction {
 
-	/** The inputs already destroyed by the {@link #destroy()} in progress on the current thread. */
-	private static final TraversalMemo<Producer<?>, Boolean> destroyedInputs = new TraversalMemo<>();
-
 	/**
 	 * The name of the function that will be generated for this computation.
 	 * This is used as an identifier in generated code and for debugging purposes.
@@ -109,6 +105,15 @@ public abstract class ComputableBase<I, T> implements
 	 * This is used for debugging, logging, and performance analysis.
 	 */
 	private OperationMetadata metadata;
+
+	/** Whether this computation has been {@link #destroy() destroyed} since it was last used. */
+	private boolean destroyed;
+
+	/**
+	 * Whether {@link #destroy()} has run to completion since this computation was last used, so
+	 * that neither it nor the inputs beneath it hold any arguments on its account.
+	 */
+	private boolean released;
 
 	/**
 	 * Constructs a new {@link ComputableBase} with the specified input producers.
@@ -174,7 +179,10 @@ public abstract class ComputableBase<I, T> implements
 	 *
 	 * @param inputs the list of input producers
 	 */
-	protected void setInputs(List<Producer<I>> inputs) { this.inputs = inputs; }
+	protected void setInputs(List<Producer<I>> inputs) {
+		this.inputs = inputs;
+		markInUse();
+	}
 
 	/**
 	 * Returns the list of input producers for this computation.
@@ -191,6 +199,7 @@ public abstract class ComputableBase<I, T> implements
 	 */
 	protected void setArguments(List<Argument<? extends I>> arguments) {
 		this.arguments = arguments;
+		markInUse();
 	}
 
 	/**
@@ -295,25 +304,53 @@ public abstract class ComputableBase<I, T> implements
 	/**
 	 * Destroys this computation and releases associated resources.
 	 * This method recursively destroys all input producers and resets the arguments.
-	 * An input that several computations share is destroyed once.
+	 *
+	 * <p>It is safe to call any number of times: once this computation has been destroyed, it does
+	 * nothing until the computation is {@link #markInUse() used again}. An input that several
+	 * computations share therefore destroys its own inputs for the first of them only, and
+	 * destroying a graph takes time proportional to its size rather than to the number of paths
+	 * through it. Resetting the arguments does not repeat the work of the inputs either, since each
+	 * of them has been {@link #isReleased() released} by the time it is reached.</p>
 	 *
 	 * <p>After calling this method, the computation should not be used without
 	 * re-initialization.
 	 */
 	@Override
 	public void destroy() {
+		synchronized (this) {
+			if (destroyed) return;
+			destroyed = true;
+		}
+
 		if (getInputs() != null) {
-			destroyedInputs.during(() -> {
-				getInputs().stream().filter(Objects::nonNull)
-						.forEach(in -> destroyedInputs.visit(in, () -> {
-							in.destroy();
-							return true;
-						}));
-				return true;
-			});
+			getInputs().stream().filter(Objects::nonNull).forEach(Producer::destroy);
 		}
 
 		resetArguments();
+
+		synchronized (this) {
+			released = destroyed;
+		}
+	}
+
+	/**
+	 * Returns whether this computation has been completely {@link #destroy() destroyed} and not
+	 * used since. Destroying it also destroyed its inputs and reset their arguments, so a reset
+	 * that reaches it has nothing to do beneath it.
+	 *
+	 * @return true if nothing beneath this computation holds arguments on its account
+	 */
+	protected synchronized boolean isReleased() { return released; }
+
+	/**
+	 * Records that this computation has obtained something that {@link #destroy()} releases, so
+	 * that the next call to it takes effect even if this computation was destroyed before. This is
+	 * done when the inputs or the arguments are set; a subclass that obtains anything else calls
+	 * this when it does.
+	 */
+	protected synchronized void markInUse() {
+		destroyed = false;
+		released = false;
 	}
 
 	/**
