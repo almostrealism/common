@@ -82,16 +82,17 @@ public class SoundDataTimeseries extends FrequencyTimeseriesAdapter {
 	public String getKey() { return details.getKey(); }
 
 	/**
-	 * Returns the sound data for this timeseries.
+	 * Returns the sound data this timeseries was created with.
 	 *
 	 * @return the sound data containing the audio file reference
 	 */
+	@Override
 	public SoundData getSoundData() { return sound; }
 
 	/**
 	 * Returns a wave data provider for accessing the audio data.
 	 *
-	 * @return the wave data provider from the sound data
+	 * @return the {@link SoundData#toProvider() provider} of the sound, or {@code null} if it has no file
 	 */
 	public WaveDataProvider getProvider() {
 		return getSoundData().toProvider();
