@@ -88,8 +88,8 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	private static final int FRAMES = 100;
 
 	/**
-	 * Runs a full pairwise similarity comparison at scale, matching
-	 * the {@code WaveDetailsFactory.productSimilarity} code path.
+	 * Runs a full pairwise similarity comparison at scale, building the
+	 * computation for each pair.
 	 *
 	 * <p>This is the expensive test that should be run with JMX
 	 * monitoring enabled to profile allocation and timing hotspots.</p>
@@ -375,7 +375,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 
 	/**
 	 * Measures the optimized path using a single cached cosine similarity
-	 * evaluable, matching the Phase 1 optimization in {@code WaveDetailsFactory}.
+	 * evaluable, rather than building the computation for each comparison.
 	 */
 	@Test(timeout = 120_000)
 	public void cachedCosineSimilarity() {
@@ -440,7 +440,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Replicates the {@code WaveDetailsFactory.productSimilarity} computation:
+	 * Builds the cosine of each pair of frames:
 	 * {@code multiply(a, b).sum(1).divide(multiply(length(1, a), length(1, b)))}.
 	 */
 	private CollectionProducer buildSimilarityComputation(
@@ -450,7 +450,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Replicates the {@code WaveDetailsFactory.productSimilarity} computation
+	 * Builds and evaluates the cosine of each pair of frames
 	 * and extracts a scalar result with outlier trimming.
 	 */
 	private double productSimilarity(
@@ -759,7 +759,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 
 	/**
 	 * Computes trimmed mean of cosine similarity values, matching
-	 * the {@code WaveDetailsFactory.cachedProductSimilarity} approach.
+	 * the approach of {@code WaveDetailsFactory}.
 	 */
 	private static double trimmedMean(double[] values) {
 		if (values.length == 0) return -1.0;

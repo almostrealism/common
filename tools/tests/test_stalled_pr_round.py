@@ -422,7 +422,8 @@ class StalledPrPromptTests(unittest.TestCase):
     def test_it_never_comments_twice_or_changes_files(self):
         for phrase in ("for its fingerprint", "tag `stalled-pr`",
                        "This round changes no files and pushes nothing",
-                       "do **not** add a\nlog entry in this round"):
+                       "`incident_report` tool", "Recording writes no file",
+                       "never write a file for it"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.text)
 

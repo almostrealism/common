@@ -597,7 +597,8 @@ bounded: only verified defects, each with a `priority` set from its impact (the
 reason it holds the `planner` role), at most ten a sweep with the rest listed in
 its summary, and a summary that counts the candidates it rejected and why.
 Unverified candidates stay in its memory, never the tracker. It changes no files
-(not even a vendor-promotion log entry, which it reports in its summary instead),
+(an interest-conflict incident goes to the `incident_report` tool, which writes
+none, or into its summary when the tool is unavailable),
 so a run commits nothing and opens no pull request; it carries no
 `ENFORCE_CHANGES`. It pins `claude/opus` like the defect hunt, and names its
 tracker project through the `TRACKER_PROJECT` template-var, which the built-in
