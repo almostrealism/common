@@ -155,7 +155,7 @@ public class CorrectionSessionTest extends TestSuiteBase {
     public void executionStageNamesOnlyAFailedSession() {
         job.execution().enter("running the job's work");
         CorrectionSession.run(job, "correct it", "deduplication");
-        assertEquals("running the job's work", job.execution().stage());
+        assertEquals("The job ended while running the job's work.", job.execution().describeEnding());
 
         runner.failure = new IllegalStateException("runner exploded");
         try {
@@ -164,7 +164,7 @@ public class CorrectionSessionTest extends TestSuiteBase {
         } catch (IllegalStateException expected) {
             assertEquals("runner exploded", expected.getMessage());
         }
-        assertEquals("running the review session", job.execution().stage());
+        assertEquals("The job ended while running the review session.", job.execution().describeEnding());
     }
 
     /**
@@ -183,7 +183,8 @@ public class CorrectionSessionTest extends TestSuiteBase {
         } catch (IllegalStateException expected) {
             assertEquals("maven session exploded", expected.getMessage());
         }
-        assertEquals("running the maven-dependency-protection session", job.execution().stage());
+        assertEquals("The job ended while running the maven-dependency-protection session.",
+                job.execution().describeEnding());
 
         job.execution().enter("running the job's work");
         job.setCurrentActivity(null);
@@ -194,7 +195,7 @@ public class CorrectionSessionTest extends TestSuiteBase {
         } catch (IllegalStateException expected) {
             assertEquals("primary session exploded", expected.getMessage());
         }
-        assertEquals("running the primary session", job.execution().stage());
+        assertEquals("The job ended while running the primary session.", job.execution().describeEnding());
     }
 
     /** A runner that records each session and can write a commit message or throw. */

@@ -311,10 +311,12 @@ public class PodmanNodeTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void aFailedCommandIsReportedWithItsOutput() throws IOException {
 		PodmanCliContainerLauncher launcher = launcher(config("engine", "podman"));
-		Assert.assertEquals("in\n", launcher.execute(List.of("sh", "-c", "cat; echo"), "in"));
+		Assert.assertEquals("in\n", launcher.execute(List.of("sh", "-c", "cat; echo"), "in",
+				ProcessContainerLauncher.COMMAND_TIMEOUT));
 
 		IOException e = Assert.assertThrows(IOException.class,
-				() -> launcher.execute(List.of("sh", "-c", "echo reason >&2; exit 3"), ""));
+				() -> launcher.execute(List.of("sh", "-c", "echo reason >&2; exit 3"), "",
+						ProcessContainerLauncher.COMMAND_TIMEOUT));
 		Assert.assertTrue(e.getMessage(), e.getMessage().contains("exited with 3: reason"));
 	}
 

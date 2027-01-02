@@ -38,6 +38,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -224,8 +225,8 @@ public class OsProcessTreeTest {
 
     /**
      * A grouped command is given the executable it names by its absolute path,
-     * so the shell that runs it looks nothing up; a name is found on the
-     * builder's {@code PATH}, or on this JVM's when the builder has none.
+     * so the shell that runs it looks nothing up; a name is found on this
+     * JVM's {@code PATH}, whether or not the builder has one.
      */
     @Test(timeout = 30000)
     public void startGroupedRunsTheExecutableItFound() throws Exception {
@@ -240,6 +241,43 @@ public class OsProcessTreeTest {
                 assertTrue(shell + " is the executable", new File(shell).canExecute());
             }
         }
+    }
+
+    /**
+     * A grouped command runs the program {@link ProcessBuilder#start()} runs: a
+     * {@code PATH} given to the builder is for the command to see, and a program
+     * that is only there is found by neither.
+     */
+    @Test(timeout = 30000)
+    public void startGroupedFindsWhatStartFinds() throws Exception {
+        Path directory = Files.createTempDirectory("process-tree-");
+        Path program = directory.resolve("only-on-the-builders-path");
+        try {
+            Files.writeString(program, "#!/bin/sh\nexit 0\n");
+            assertTrue(program.toFile().setExecutable(true));
+            ProcessBuilder builder = new ProcessBuilder(program.getFileName().toString());
+            builder.environment().merge("PATH", directory.toString(), (path, added) -> added + ":" + path);
+
+            assertThrows(IOException.class, builder::start);
+            assertThrows(IOException.class, () -> OsProcessTree.startGrouped(builder));
+        } finally {
+            Files.deleteIfExists(program);
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    /**
+     * The directories of a {@code PATH} are searched in order; an empty entry is
+     * the working directory, and a relative one is relative to it.
+     */
+    @Test(timeout = 30000)
+    public void pathIsSearchedInOrder() {
+        Path working = Path.of("/work");
+        List<Path> programs = List.of(Path.of("/work/tool"), Path.of("/work/bin/tool"), Path.of("/opt/tool"));
+        assertEquals(programs.get(2), SystemUtils.findOnPath("tool", "/usr/bin:/opt:", working, programs::contains).get());
+        assertEquals(programs.get(0), SystemUtils.findOnPath("tool", "/usr/bin::/opt", working, programs::contains).get());
+        assertEquals(programs.get(1), SystemUtils.findOnPath("tool", "bin:/opt", working, programs::contains).get());
+        assertTrue(SystemUtils.findOnPath("tool", "/usr/bin", working, programs::contains).isEmpty());
     }
 
     /**

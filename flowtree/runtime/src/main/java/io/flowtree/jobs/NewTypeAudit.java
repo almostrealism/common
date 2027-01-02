@@ -320,8 +320,9 @@ class NewTypeAudit {
     /**
      * Runs the scanner and returns its standard output. The scanner is started
      * through {@link OsProcessTree#startGrouped(ProcessBuilder)} and its tree is
-     * ended however the run ends, so nothing it started outlives this method,
-     * including a background process it left before any observation saw it.
+     * ended however the run ends, including a background process it left in its
+     * group before any observation saw it. {@link OsProcessTree} states the one
+     * kind of process it cannot find.
      *
      * @param command the command line
      * @param root    the directory to run in

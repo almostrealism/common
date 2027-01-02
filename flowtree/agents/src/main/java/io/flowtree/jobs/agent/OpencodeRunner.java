@@ -532,7 +532,8 @@ public class OpencodeRunner implements AgentRunner {
      * launch — operators can still run jobs with an unknown version. The
      * binary is started through {@link OsProcessTree#startGrouped(ProcessBuilder)}
      * and its tree is ended before this returns, so a background process it
-     * started does not outlive the probe even when no observation saw it.
+     * left in its group does not outlive the probe even when no observation saw
+     * it. {@link OsProcessTree} states the one kind of process it cannot find.
      *
      * @param binary the resolved binary path
      * @return the version string or {@code null}

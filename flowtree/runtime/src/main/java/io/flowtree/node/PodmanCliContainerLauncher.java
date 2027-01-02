@@ -300,7 +300,7 @@ public class PodmanCliContainerLauncher extends DockerCliContainerLauncher {
 		String output;
 		prepare(request);
 		try {
-			output = execute(command, token);
+			output = execute(command, token, COMMAND_TIMEOUT);
 		} catch (IOException e) {
 			kill(request.name());
 			throw e;
@@ -360,12 +360,12 @@ public class PodmanCliContainerLauncher extends DockerCliContainerLauncher {
 		command.addAll(List.of("ps", "-a", "--filter", "label=" + NODE_LABEL + "=" + config.workerHostname(),
 				"--format", "{{.Names}} {{.Labels}}"));
 
-		for (String line : execute(command, "").lines().toList()) {
+		for (String line : execute(command, "", COMMAND_TIMEOUT).lines().toList()) {
 			Matcher server = SERVER_ID.matcher(line);
 			if (server.find() && !isRunning(Long.parseLong(server.group(1)), Long.parseLong(server.group(2)))) {
 				String name = line.substring(0, line.indexOf(' '));
 				log("Removing " + name + ", left by a server that is no longer running");
-				execute(killCommand(name), "");
+				execute(killCommand(name), "", COMMAND_TIMEOUT);
 			}
 		}
 	}

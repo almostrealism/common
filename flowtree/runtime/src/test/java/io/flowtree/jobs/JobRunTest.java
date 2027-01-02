@@ -40,7 +40,6 @@ public class JobRunTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void freshRunIsWaitingWithNoTimes() {
         JobRun run = new JobRun();
-        assertEquals("waiting to start", run.stage());
         assertNull(run.startedAt());
         assertNull(run.finishedAt());
         assertEquals("The job ended while waiting to start.", run.describeEnding());
@@ -52,10 +51,10 @@ public class JobRunTest extends TestSuiteBase {
         JobRun run = new JobRun();
         Instant before = Instant.now();
         run.begin();
-        assertEquals("starting", run.stage());
+        assertEquals("The job ended while starting.", run.describeEnding());
         Thread.sleep(5L);
         run.finish();
-        assertEquals("reporting its completion", run.stage());
+        assertEquals("The job ended while reporting its completion.", run.describeEnding());
         assertFalse(run.startedAt().isBefore(before));
         assertTrue(run.startedAt().isBefore(run.finishedAt()));
     }
@@ -69,7 +68,7 @@ public class JobRunTest extends TestSuiteBase {
         String previous = run.enter("running the review session");
         assertEquals("running the job's work", previous);
         assertEquals("running the review session", run.enter(previous));
-        assertEquals("running the job's work", run.stage());
+        assertEquals("The job ended while running the job's work.", run.describeEnding());
     }
 
     /** The ending names the stage and, when the thread was interrupted, says so. */

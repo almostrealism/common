@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -147,8 +148,76 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A command whose wait is interrupted is ended rather than left running with nothing
-	 * left to end it, and the interrupt is preserved.
+	 * A command that exits by itself has finished even when a process it left running holds
+	 * its output open past the time allowed: the command's own status and output are reported,
+	 * and that process is kept.
+	 */
+	@Test(timeout = 60000)
+	public void leftoverProcessHoldingOutputOpenIsKept() throws Exception {
+		for (int status : new int[] {0, 3}) {
+			List<String> command = List.of("sh", "-c", "sleep 60 & echo $!; sleep 0.5; exit " + status);
+			String output;
+			if (status == 0) {
+				output = launcher.execute(command, "", Duration.ofSeconds(4));
+			} else {
+				IOException e = assertThrows(IOException.class,
+						() -> launcher.execute(command, "", Duration.ofSeconds(4)));
+				String expected = "sh exited with 3: ";
+				assertTrue(e.getMessage(), e.getMessage().startsWith(expected));
+				output = e.getMessage().substring(expected.length());
+			}
+
+			ProcessHandle left = ProcessHandle.of(Long.parseLong(output.trim())).orElse(null);
+			assertTrue("kept after status " + status, left != null && left.isAlive());
+			left.destroyForcibly();
+		}
+	}
+
+	/**
+	 * A worker is stopped even when the thread that stops it is already interrupted, or is
+	 * interrupted while the command that stops the worker runs, and the interrupt is preserved.
+	 */
+	@Test(timeout = 30000)
+	public void interruptedCallerStillStopsTheWorker() throws Exception {
+		for (boolean already : new boolean[] {true, false}) {
+			Path started = Files.createTempFile("launcher-", ".started");
+			Path done = Files.createTempFile("launcher-", ".done");
+			try {
+				ProcessContainerLauncher stopping = new ProcessContainerLauncher() {
+					@Override
+					List<String> runCommand(ContainerRequest request) {
+						return List.of("true");
+					}
+
+					@Override
+					List<String> killCommand(String name) {
+						return List.of("sh", "-c", "echo $1 > \"$0\"; sleep 0.5; echo stopped $1 > \"$2\"",
+								started.toString(), name, done.toString());
+					}
+				};
+				AtomicBoolean interrupted = new AtomicBoolean();
+				Thread caller = new Thread(() -> {
+					if (already) Thread.currentThread().interrupt();
+					stopping.kill("worker");
+					interrupted.set(Thread.currentThread().isInterrupted());
+				});
+				caller.start();
+				while (Files.size(started) == 0) Thread.sleep(20L);
+				if (!already) caller.interrupt();
+				caller.join();
+
+				assertEquals("stopped worker", Files.readString(done).trim());
+				assertTrue("the interrupt is preserved", interrupted.get());
+			} finally {
+				Files.deleteIfExists(started);
+				Files.deleteIfExists(done);
+			}
+		}
+	}
+
+	/**
+	 * A command whose wait is interrupted is ended at once, while it still holds its output
+	 * open, rather than left running with nothing left to end it, and the interrupt is preserved.
 	 */
 	@Test(timeout = 30000)
 	public void interruptedCommandIsEnded() throws Exception {
@@ -158,7 +227,7 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 			AtomicBoolean interrupted = new AtomicBoolean();
 			Thread caller = new Thread(() -> {
 				try {
-					launcher.execute(List.of("sh", "-c", "exec >/dev/null 2>&1; echo $$ > \"$0\"; sleep 60",
+					launcher.execute(List.of("sh", "-c", "echo $$ > \"$0\"; sleep 60",
 							pidFile.toString()), "", Duration.ofSeconds(60));
 				} catch (IOException e) {
 					failure.set(e);
@@ -205,7 +274,7 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 		try (UnkillableLauncher unkillable = new UnkillableLauncher()) {
 			Thread.currentThread().interrupt();
 			IOException e = assertThrows(IOException.class, () -> unkillable.execute(
-					List.of("sh", "-c", "exec >/dev/null 2>&1; exec sleep 300"), "", Duration.ofSeconds(30)));
+					List.of("sh", "-c", "exec sleep 300"), "", Duration.ofSeconds(30)));
 			assertTrue("the interrupt is preserved", Thread.interrupted());
 			assertEquals("Interrupted while waiting for sh", e.getMessage());
 			assertEquals(1, e.getSuppressed().length);
@@ -231,8 +300,9 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 		}
 
 		@Override
-		Process start(List<String> command) throws IOException {
-			Process process = super.start(command);
+		Process start(List<String> command, Map<String, String> environment,
+				ProcessBuilder.Redirect output) throws IOException {
+			Process process = super.start(command, environment, output);
 			started = process;
 			ProcessHandle handle = (ProcessHandle) Proxy.newProxyInstance(getClass().getClassLoader(),
 					new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {

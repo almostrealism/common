@@ -19,9 +19,9 @@ package org.almostrealism.io;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 
-import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -148,6 +149,9 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
     private static final String KILL_GROUPS =
             "for pid; do kill -s KILL -- \"-$pid\"; done; exit 0";
 
+    /** Where {@link ProcessBuilder#start()} looks for a program when this JVM has no {@code PATH}. */
+    private static final String DEFAULT_PATH = ":/bin:/usr/bin";
+
     /** The root of the tree. */
     private final ProcessHandle root;
 
@@ -239,28 +243,25 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
     }
 
     /**
-     * Returns the absolute path of the executable file {@code name} names for
-     * {@code builder}: a path, relative to the builder's working directory, or a
-     * name in one of the directories of the builder's {@code PATH}, or of this
-     * JVM's {@code PATH} when the builder has none, as {@link ProcessBuilder#start()}
-     * uses. An empty entry of the {@code PATH} is the working directory.
+     * Returns the absolute path of the executable file that {@link ProcessBuilder#start()}
+     * would run for {@code name}: a path, relative to the builder's working directory, or
+     * a name in one of the directories of this JVM's {@code PATH}. The {@code PATH} of the
+     * builder's environment is what the command itself sees; it does not decide which
+     * program is run, here or in {@link ProcessBuilder#start()}.
      *
      * @param name    the executable, as the command names it
-     * @param builder the builder whose directory and environment apply
+     * @param builder the builder whose working directory applies
      * @return the absolute path of the executable file
      * @throws IOException if there is no such executable file
      */
     private static String executable(String name, ProcessBuilder builder) throws IOException {
-        String path = builder.environment().getOrDefault("PATH", System.getenv("PATH"));
-        String[] directories = name.contains("/") ? new String[] {""}
-                : path == null ? new String[0] : path.split(File.pathSeparator, -1);
-
-        for (String directory : directories) {
-            File file = new File(directory.isEmpty() ? name : directory + "/" + name);
-            if (!file.isAbsolute()) file = new File(builder.directory(), file.getPath());
-            if (file.isFile() && file.canExecute()) return file.getAbsolutePath();
-        }
-        throw new IOException("Cannot run program \"" + name + "\": no such executable file");
+        Path directory = (builder.directory() == null ? Path.of("") : builder.directory().toPath()).toAbsolutePath();
+        Optional<Path> found = name.contains("/")
+                ? Optional.of(directory.resolve(name)).filter(SystemUtils::isExecutableFile)
+                : SystemUtils.findOnPath(name, System.getenv().getOrDefault("PATH", DEFAULT_PATH),
+                        directory, SystemUtils::isExecutableFile);
+        return found.map(Path::toString).orElseThrow(() ->
+                new IOException("Cannot run program \"" + name + "\": no such executable file"));
     }
 
     /**

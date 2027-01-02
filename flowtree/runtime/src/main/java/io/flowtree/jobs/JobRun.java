@@ -81,15 +81,6 @@ final class JobRun {
     }
 
     /**
-     * Returns what the execution is doing now.
-     *
-     * @return the current stage
-     */
-    String stage() {
-        return stage;
-    }
-
-    /**
      * Records that the execution's work is over — its outcome captured and its
      * workspace released — just before the completion is reported, so the
      * reported finish is when the job actually finished.
