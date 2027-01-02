@@ -105,8 +105,8 @@ public class Qwen3OmniCheckpointHashTest extends TestSuiteBase {
 			AtomicInteger asked = new AtomicInteger();
 			int stop = stopAt;
 			InputStream in = counting(content, reads);
-			Assert.assertThrows(CancellationException.class, () -> Qwen3OmniCaptioner.digest(in,
-					MessageDigest.getInstance("SHA-256"), block, () -> asked.incrementAndGet() == stop));
+			Assert.assertThrows(CancellationException.class, () -> SystemUtils.updateDigest(
+					MessageDigest.getInstance("SHA-256"), in, block, () -> asked.incrementAndGet() == stop));
 			Assert.assertEquals("asked " + stop + " times", stop, asked.get());
 			Assert.assertEquals("no read after the cancellation asked to stop", stop - 1, reads.get());
 		}
@@ -114,13 +114,13 @@ public class Qwen3OmniCheckpointHashTest extends TestSuiteBase {
 		AtomicInteger reads = new AtomicInteger();
 		AtomicInteger asked = new AtomicInteger();
 		MessageDigest digest = MessageDigest.getInstance("SHA-256");
-		Qwen3OmniCaptioner.digest(counting(content, reads), digest, block, () -> asked.incrementAndGet() < 0);
+		SystemUtils.updateDigest(digest, counting(content, reads), block, () -> asked.incrementAndGet() < 0);
 		Assert.assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(content), digest.digest());
 		Assert.assertEquals("three blocks and the end", 4, reads.get());
 		Assert.assertEquals("asked once before each read", 4, asked.get());
 
 		MessageDigest empty = MessageDigest.getInstance("SHA-256");
-		Qwen3OmniCaptioner.digest(new ByteArrayInputStream(new byte[0]), empty, block, () -> false);
+		SystemUtils.updateDigest(empty, new ByteArrayInputStream(new byte[0]), block, () -> false);
 		Assert.assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(), empty.digest());
 	}
 

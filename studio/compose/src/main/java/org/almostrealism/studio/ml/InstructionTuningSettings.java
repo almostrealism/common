@@ -43,8 +43,8 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 	/** The default number of adapted layers. */
 	public static final int DEFAULT_LAYERS = 4;
 
-	/** The default rank of the adapters. */
-	public static final int DEFAULT_RANK = 8;
+	/** The default rank of the adapters, that of a default {@link AdapterConfig}. */
+	public static final int DEFAULT_RANK = new AdapterConfig().getRank();
 
 	/** The default passes over the training examples. */
 	public static final int DEFAULT_EPOCHS = 3;
@@ -148,28 +148,28 @@ public record InstructionTuningSettings(int layers, int rank, double alpha, int 
 	}
 
 	/**
-	 * Loads the captioner to tune from a checkpoint, prepared for a question's clips each heard for
-	 * {@link #seconds()}.
+	 * Loads the captioner to tune from a checkpoint, prepared as
+	 * {@link SampleQuestion#loadCaptioner} prepares it for a question's clips each heard for
+	 * {@link #seconds()}, with answers of {@link SampleCaptions#DEFAULT_TOKENS} at most.
 	 *
 	 * @param checkpoint the directory of the checkpoint
 	 * @return the captioner, owned by the caller
 	 * @throws IOException if the checkpoint cannot be read
 	 */
 	public Qwen3OmniCaptioner loadCaptioner(String checkpoint) throws IOException {
-		return Qwen3OmniCaptioner.load(checkpoint, seconds * SampleQuestion.MAX_SAMPLES,
-				SampleCaptions.DEFAULT_TOKENS);
+		return SampleQuestion.loadCaptioner(checkpoint, seconds, SampleCaptions.DEFAULT_TOKENS);
 	}
 
 	/**
 	 * Returns the tuning of a captioner with these settings: adapters of {@link #rank()} and
-	 * {@link #alpha()} on the attention projections of the top {@link #layers()} layers.
+	 * {@link #alpha()} on the {@link AdapterConfig#getTargets() default targets} of an
+	 * {@link AdapterConfig}, the attention projections, of the top {@link #layers()} layers.
 	 *
 	 * @param captioner the captioner, which must outlive the tuning
 	 * @return the tuning, owned by the caller
 	 */
 	public InstructionTuning tuning(Qwen3OmniCaptioner captioner) {
-		AdapterConfig adapters = new AdapterConfig().rank(rank).alpha(alpha)
-				.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV, AdapterConfig.TargetLayer.SELF_ATTENTION_OUT);
-		return new InstructionTuning(captioner, seqLen, layers, adapters, learningRate);
+		return new InstructionTuning(captioner, seqLen, layers, new AdapterConfig().rank(rank).alpha(alpha),
+				learningRate);
 	}
 }

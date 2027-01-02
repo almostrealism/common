@@ -46,7 +46,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -539,19 +538,18 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			}
 
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
-			bundle.requireConfig(ModelBundle.RANK, String.valueOf(upper.getAdapterConfig().getRank()));
-			bundle.requireConfig(ModelBundle.ALPHA, String.valueOf(upper.getAdapterConfig().getAlpha()));
-			AdapterConfig recorded = bundle.toAdapterConfig();
-			Set<AdapterConfig.TargetLayer> targets = upper.getAdapterConfig().getTargets();
-			if (recorded == null || !targets.equals(recorded.getTargets())) {
-				throw new BundleMismatchException("The adapters of " + file + " target "
-						+ (recorded == null ? "unrecorded projections" : recorded.getTargets()) + ", not " + targets);
-			}
+			bundle.requireAdapterConfig(upper.getAdapterConfig());
 
 			StateDictionary saved = bundle.getTrainingState();
 			Map<String, PackedCollection> state = saved == null ? Map.of() : trainingState();
-			if (saved != null && !saved.keySet().equals(state.keySet())) {
-				throw new IllegalArgumentException("The training state of " + file + " is not that of these adapters");
+			if (saved != null) {
+				if (!saved.keySet().equals(state.keySet())) {
+					throw new IllegalArgumentException("The training state of " + file + " is not that of these adapters");
+				}
+
+				Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+				state.forEach((name, values) -> shapes.put(name, values.getShape()));
+				saved.requireShapes(shapes);
 			}
 
 			upper.loadAdapterWeights(bundle.getWeights());

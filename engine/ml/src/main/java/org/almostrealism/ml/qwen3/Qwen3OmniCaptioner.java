@@ -24,6 +24,7 @@ import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Input;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
@@ -438,20 +439,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
-	 * Returns the identity of the checkpoint as {@link #getCheckpointHash(BooleanSupplier)} does, but
-	 * without a way to stop: the first call for a checkpoint loaded from a directory reads every
-	 * shard in full before it returns, and cannot be cancelled.
-	 *
-	 * @return the checkpoint's hash
-	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
-	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
-	 *                               this captioner was loaded from
-	 */
-	public synchronized String getCheckpointHash() {
-		return getCheckpointHash(() -> false);
-	}
-
-	/**
 	 * Returns the fingerprint of the files this captioner was loaded from, taken before they were
 	 * read: while {@link #checkpointFingerprint} still returns it for their directory, the directory
 	 * holds the checkpoint this captioner answers with, as far as a fingerprint, which reads no
@@ -533,7 +520,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			byte[] block = new byte[HASH_BLOCK];
 			for (Path file : checkpointFiles(directory)) {
 				try (InputStream in = Files.newInputStream(file)) {
-					digest(in, digest, block, cancellation);
+					SystemUtils.updateDigest(digest, in, block, cancellation);
 				}
 			}
 
@@ -543,31 +530,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			throw new UncheckedIOException(e);
 		} catch (NoSuchAlgorithmException e) {
 			throw new IllegalStateException(e);
-		}
-	}
-
-	/**
-	 * Adds everything left in a stream to a digest, one block at a time, asking the cancellation
-	 * before every read (the one that finds the end among them), so that a cancelled hashing reads
-	 * nothing more.
-	 *
-	 * @param in           the stream, which is not closed
-	 * @param digest       the digest to update
-	 * @param block        the buffer each read fills
-	 * @param cancellation asked before each read whether to stop
-	 * @throws IOException           if the stream cannot be read
-	 * @throws CancellationException if the cancellation asked for the reading to stop
-	 */
-	static void digest(InputStream in, MessageDigest digest, byte[] block, BooleanSupplier cancellation)
-			throws IOException {
-		while (true) {
-			if (cancellation.getAsBoolean()) {
-				throw new CancellationException("Hashing the checkpoint was cancelled");
-			}
-
-			int read = in.read(block);
-			if (read < 0) return;
-			digest.update(block, 0, read);
 		}
 	}
 

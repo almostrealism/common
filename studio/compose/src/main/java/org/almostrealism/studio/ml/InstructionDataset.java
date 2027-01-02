@@ -467,7 +467,8 @@ public class InstructionDataset implements ConsoleFeatures {
 				try {
 					return entry.question().example(entry.id(), entry.answer(), captioner);
 				} catch (IOException e) {
-					throw new UncheckedIOException("The audio of example " + entry.id() + " cannot be read", e);
+					throw new UncheckedIOException(new IOException("The audio of example " + entry.id()
+							+ " cannot be read", e));
 				}
 			}
 		};

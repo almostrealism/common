@@ -40,7 +40,7 @@ import java.util.List;
  * {@link Qwen3OmniCaptioner#getMaxSamples() longest clip}, only its beginning is heard. The share
  * does not depend on how many samples the question is about, so a sample is heard for the same
  * length alone as beside another; a captioner that is to hear {@code S} seconds of each is loaded
- * for {@code S * MAX_SAMPLES}.</p>
+ * for {@code S * MAX_SAMPLES}, as {@link #loadCaptioner} does.</p>
  *
  * <h2>Usage</h2>
  * <pre>
@@ -84,6 +84,22 @@ public class SampleQuestion implements ConsoleFeatures {
 
 		this.question = question;
 		this.samples = List.copyOf(samples);
+	}
+
+	/**
+	 * Loads a captioner from a checkpoint that hears up to {@code seconds} of each sample of a
+	 * question: its longest clip is {@code seconds * }{@link #MAX_SAMPLES}, so that each of the
+	 * {@link #MAX_SAMPLES} equal shares of it is {@code seconds} long.
+	 *
+	 * @param checkpoint the directory of the checkpoint
+	 * @param seconds    the most seconds of each sample that are heard
+	 * @param tokens     the most tokens an answer may have
+	 * @return the captioner, owned by the caller
+	 * @throws IOException if the checkpoint cannot be read
+	 */
+	public static Qwen3OmniCaptioner loadCaptioner(String checkpoint, double seconds, int tokens)
+			throws IOException {
+		return Qwen3OmniCaptioner.load(checkpoint, seconds * MAX_SAMPLES, tokens);
 	}
 
 	/**
@@ -212,8 +228,7 @@ public class SampleQuestion implements ConsoleFeatures {
 
 		SampleQuestion question = new SampleQuestion(args[1],
 				Arrays.stream(args, 2, positional).map(File::new).toList());
-		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(args[0],
-				seconds * MAX_SAMPLES, tokens)) {
+		try (Qwen3OmniCaptioner captioner = loadCaptioner(args[0], seconds, tokens)) {
 			Console.root().println(question.answer(captioner));
 		}
 

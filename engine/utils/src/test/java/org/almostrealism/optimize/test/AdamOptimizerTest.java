@@ -54,8 +54,10 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 		Assert.assertEquals(2.0, adam.getState(weights).get(AdamOptimizer.STEPS).toDouble(0), 0.0);
 		Assert.assertEquals(1.0, adam.getState(other).get(AdamOptimizer.STEPS).toDouble(0), 0.0);
 
-		PackedCollection resumed = PackedCollection.of(weights.toArray());
-		PackedCollection restarted = PackedCollection.of(weights.toArray());
+		PackedCollection resumed = new PackedCollection(shape(3));
+		PackedCollection restarted = new PackedCollection(shape(3));
+		resumed.setFrom(0, weights);
+		restarted.setFrom(0, weights);
 		AdamOptimizer next = new AdamOptimizer(0.01, 0.9, 0.999);
 		Runnable resumedStep = next.apply("resumed", cp(resumed), cp(gradient)).get();
 		Runnable restartedStep = next.apply("restarted", cp(restarted), cp(gradient)).get();

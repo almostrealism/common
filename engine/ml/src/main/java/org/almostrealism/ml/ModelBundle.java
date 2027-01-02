@@ -74,10 +74,10 @@ public class ModelBundle implements Destroyable {
 	public static final String TYPE_MERGED = "merged";
 
 	/** Configuration key of an adapter bundle's rank. */
-	public static final String RANK = "rank";
+	private static final String RANK = "rank";
 
 	/** Configuration key of an adapter bundle's scale numerator. */
-	public static final String ALPHA = "alpha";
+	private static final String ALPHA = "alpha";
 
 	/** The weight tensors stored in this bundle. */
 	private final StateDictionary weights;
@@ -199,9 +199,39 @@ public class ModelBundle implements Destroyable {
 	 * @throws BundleMismatchException if the bundle records another value, or none
 	 */
 	public void requireConfig(String key, String expected) {
-		String actual = config.get(key);
+		requireSame(key, config.get(key), expected);
+	}
+
+	/**
+	 * Refuses this bundle for adapters it was not made for: ones whose rank, scale numerator or
+	 * targets differ from those of the bundle's {@link #toAdapterConfig() adapter configuration}.
+	 *
+	 * @param expected the configuration of the model's adapters
+	 * @throws BundleMismatchException if the bundle records another rank, scale or set of targets,
+	 *                                  or no adapter configuration
+	 */
+	public void requireAdapterConfig(AdapterConfig expected) {
+		if (adapterConfig == null) {
+			throw new BundleMismatchException("The bundle records no adapter configuration, not " + expected);
+		}
+
+		requireSame(RANK, adapterConfig.getRank(), expected.getRank());
+		requireSame(ALPHA, adapterConfig.getAlpha(), expected.getAlpha());
+		requireSame("targets", adapterConfig.getTargets(), expected.getTargets());
+	}
+
+	/**
+	 * Refuses this bundle when a value it records differs from the model's.
+	 *
+	 * @param <T>      the type of the value
+	 * @param name     what the value is, for the message
+	 * @param actual   the bundle's value, or null when it records none
+	 * @param expected the model's value
+	 * @throws BundleMismatchException if the two differ
+	 */
+	private static <T> void requireSame(String name, T actual, T expected) {
 		if (!expected.equals(actual)) {
-			throw new BundleMismatchException("The bundle's " + key + " is " + actual + ", not " + expected);
+			throw new BundleMismatchException("The bundle's " + name + " is " + actual + ", not " + expected);
 		}
 	}
 

@@ -352,6 +352,47 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * A training state that names every collection of the adapters' updates but holds one of them
+	 * with another shape is refused before anything is read, so the adapters of the tuning that
+	 * refuses it keep their values rather than resuming from a partly copied state.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void aTrainingStateOfAnotherShapeIsRefused() throws IOException {
+		InstructionTuning trained = tuning();
+		InstructionTuning fresh = tuning();
+		InstructionCache training = trained.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path reshaped = Files.createTempFile("verdict-reshaped", ".pb");
+		try (PackedCollection shorter = new PackedCollection(shape(1))) {
+			trained.train(training, 1);
+			trained.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Map<String, PackedCollection> altered = new LinkedHashMap<>(bundle.getTrainingState().getAllWeights());
+				String moment = altered.entrySet().stream().filter(e -> e.getValue().getMemLength() > 1)
+						.findFirst().orElseThrow().getKey();
+				altered.put(moment, shorter);
+				ModelBundle.Builder builder = ModelBundle.forAdapter(bundle.getWeights().getAllWeights(),
+						bundle.toAdapterConfig(), bundle.getBaseModelId());
+				bundle.getConfig().forEach(builder::config);
+				builder.trainingState(altered).save(reshaped);
+			}
+
+			Map<String, double[]> before = values(fresh.getUpperModel().getAdapterWeights());
+			Assert.assertThrows(IllegalArgumentException.class, () -> fresh.loadAdapter(reshaped));
+			Map<String, double[]> after = values(fresh.getUpperModel().getAdapterWeights());
+			before.forEach((name, values) -> Assert.assertArrayEquals(name, values, after.get(name), 0.0));
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(reshaped);
+			training.destroy();
+			trained.destroy();
+			fresh.destroy();
+		}
+	}
+
+	/**
 	 * Adapters trained over one padded length load into a tuning of another and give the held-out
 	 * examples, cached at that length, the figures they gave at their own: the padding comes after
 	 * every position that is scored, which the causal decoder never lets those positions see.
@@ -678,7 +719,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 						adapters(), "another-checkpoint"),
 				"rank is " + otherRank, ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
 						adapters().rank(otherRank), CHECKPOINT_HASH),
-				"target [SELF_ATTENTION_QKV]", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+				"targets is [SELF_ATTENTION_QKV]", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
 						adapters().targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV), CHECKPOINT_HASH));
 		try {
 			for (Map.Entry<String, ModelBundle.Builder> mismatch : mismatches.entrySet()) {
