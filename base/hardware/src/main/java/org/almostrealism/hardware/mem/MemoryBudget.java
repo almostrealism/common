@@ -49,11 +49,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * @see HardwareMemoryProvider
  */
 class MemoryBudget {
-	/** The most bytes that may be reserved at once. */
-	private final long max;
-
 	/** The measurement of a release whose bytes were never {@linkplain #measure(long) counted}. */
 	static final long UNMEASURED = -1;
+
+	/** The most bytes that may be reserved at once. */
+	private final long max;
 
 	/** The current totals, only ever replaced as a whole. */
 	private final AtomicReference<Totals> totals = new AtomicReference<>(new Totals(0, 0, 0, 0, 0));

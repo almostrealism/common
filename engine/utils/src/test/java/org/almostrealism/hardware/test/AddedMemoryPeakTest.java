@@ -80,15 +80,21 @@ public class AddedMemoryPeakTest extends TestSuiteBase implements AllocationTest
 
 	/**
 	 * A reset starts the added memory and its peak from nothing: a buffer allocated before it does
-	 * not count, nor does releasing it afterwards lower the added memory below nothing.
+	 * not count, nor does releasing it afterwards lower the added memory below nothing. Providers
+	 * may release asynchronously, so the release is awaited before the added memory is read.
 	 */
 	@Test(timeout = 120000)
 	public void resetStartsFromNothing() {
+		long before = allocatedMemory();
 		PackedCollection buffer = new PackedCollection(SIZE);
+		long held = allocatedMemory();
+		assertTrue("the buffer must be counted by its provider", held > before);
 		resetPeakAllocatedMemory();
 		assertEquals(0, peakAddedMemory());
 
 		buffer.destroy();
+		assertTrue("the buffer must be released",
+				settledAllocatedMemory(before, SETTLE_MILLIS) < held);
 		assertEquals(0, addedMemory());
 		assertEquals(0, peakAddedMemory());
 	}
