@@ -29,6 +29,11 @@ import java.util.function.Supplier;
  * <p>The runnable is created at most once even when it is first run on several threads at once.
  * Releasing this ({@link #releaseMemoized()}) releases what the created runnable has memoized,
  * without creating it if it has not been created yet.</p>
+ *
+ * <p>This memoizes nothing that a run reads, so a release does not wait for a run in progress: it
+ * is forwarded to the created runnable, which {@link Memoizing#releaseMemoized()} requires to keep
+ * whatever that run is reading until it has finished. Only the runnable can do so, because the
+ * work it submitted may still be reading after its {@link Runnable#run()} has returned.</p>
  */
 public class SuppliedRunnable extends SuppliedValue<Runnable> implements Runnable, Memoizing {
 	/**

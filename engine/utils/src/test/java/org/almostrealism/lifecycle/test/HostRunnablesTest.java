@@ -16,7 +16,9 @@
 
 package org.almostrealism.lifecycle.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.lifecycle.SharedResources;
 import org.almostrealism.lifecycle.RepeatedRunnable;
 import org.almostrealism.lifecycle.SuppliedRunnable;
 import org.almostrealism.util.ReleaseCountingEvaluable;
@@ -24,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -149,5 +152,76 @@ public class HostRunnablesTest extends TestSuiteBase {
 		runnable.run();
 		Assert.assertEquals(1, created.get());
 		Assert.assertEquals(2, runs.get());
+	}
+
+	/**
+	 * Releasing a supplied runnable while it is running on another thread returns without waiting
+	 * for that run, and the memoized value the run is reading is destroyed only once it finishes.
+	 *
+	 * @throws Exception if the run on the other thread fails
+	 */
+	@Test(timeout = 30000)
+	public void releaseDuringARunKeepsWhatTheRunReads() throws Exception {
+		MemoizingOperation operation = new MemoizingOperation();
+		SuppliedRunnable runnable = new SuppliedRunnable(() -> operation);
+		ExecutorService executor = Executors.newSingleThreadExecutor();
+
+		try {
+			Future<?> run = executor.submit(runnable);
+			operation.reading.await();
+
+			runnable.releaseMemoized();
+			Assert.assertFalse("the release must not wait for the run", run.isDone());
+			Assert.assertEquals("the run is still reading the value", 0, operation.destroyed.get());
+
+			operation.proceed.countDown();
+			run.get();
+			Assert.assertEquals("the end of the run destroys the released value", 1, operation.destroyed.get());
+		} finally {
+			operation.proceed.countDown();
+			executor.shutdownNow();
+		}
+	}
+
+	/**
+	 * An operation that memoizes one value the way a compiled operation does its constants, in
+	 * {@link SharedResources}, and whose run keeps reading that value until it is told to proceed.
+	 */
+	private static class MemoizingOperation implements Runnable, Memoizing {
+		/** The memoized value, owned by this operation. */
+		private final SharedResources<Destroyable> values = new SharedResources<>();
+
+		/** Counts how often the memoized value was destroyed. */
+		private final AtomicInteger destroyed = new AtomicInteger();
+
+		/** Reaches zero once a run is reading the value. */
+		private final CountDownLatch reading = new CountDownLatch(1);
+
+		/** Reaches zero once the run may finish. */
+		private final CountDownLatch proceed = new CountDownLatch(1);
+
+		@Override
+		public void run() {
+			SharedResources<Destroyable>.Reader reader = values.begin();
+
+			try {
+				Destroyable value = new Destroyable() {
+					@Override
+					public void destroy() { destroyed.incrementAndGet(); }
+				};
+
+				values.add(value);
+				reader.bind(List.of(value));
+				reading.countDown();
+				proceed.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			} finally {
+				reader.end();
+			}
+		}
+
+		@Override
+		public void releaseMemoized() { values.release(); }
 	}
 }

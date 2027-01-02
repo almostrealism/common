@@ -17,7 +17,7 @@
 package org.almostrealism.graph.test;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.test.OptimizationCountingProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
@@ -27,8 +27,6 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.Collection;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -143,38 +141,5 @@ public class CellFactorCompilationTest extends TestSuiteBase {
 				Assert.assertEquals(2, optimized.get());
 			}
 		}
-	}
-
-	/** A producer that is a {@link Process} and counts how often it is optimized. */
-	private static class OptimizationCountingProducer implements Producer<PackedCollection>,
-			Process<Process<?, ?>, Evaluable<? extends PackedCollection>> {
-		/** The producer that supplies the value. */
-		private final Producer<PackedCollection> value;
-
-		/** Counts the optimizations. */
-		private final AtomicInteger optimized;
-
-		/**
-		 * Creates a producer of the given value.
-		 *
-		 * @param value     the producer that supplies the value
-		 * @param optimized counts the optimizations
-		 */
-		OptimizationCountingProducer(Producer<PackedCollection> value, AtomicInteger optimized) {
-			this.value = value;
-			this.optimized = optimized;
-		}
-
-		@Override
-		public Collection<Process<?, ?>> getChildren() { return List.of(); }
-
-		@Override
-		public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext ctx) {
-			optimized.incrementAndGet();
-			return this;
-		}
-
-		@Override
-		public Evaluable<PackedCollection> get() { return (Evaluable<PackedCollection>) value.get(); }
 	}
 }

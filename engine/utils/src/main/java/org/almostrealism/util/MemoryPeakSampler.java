@@ -28,8 +28,8 @@ import java.util.regex.Pattern;
 
 /**
  * Test support that reads <em>tracked</em> memory, samples <em>physical</em> memory on a daemon
- * thread, and keeps the peaks of both since the last reset, for measurements of how much memory a workload needs at
- * its worst moment.
+ * thread, and keeps the peaks of both since the last reset, for measurements of how much memory a
+ * workload needs at its worst moment.
  *
  * <p><em>Tracked</em> memory is {@link AllocationTestFeatures#allocatedMemory()}, the sum of
  * {@link HardwareMemoryProvider#getAllocatedMemory()} over the accounting memory providers of the

@@ -16,6 +16,7 @@
 
 package io.almostrealism.code;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -83,12 +84,20 @@ public class AdaptProducer<T> implements Producer<T>, ScopeLifecycle {
 		ScopeLifecycle.resetArguments(Stream.of(args), visited);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Neither the adapted producer nor any argument producer is a position of the process tree
+	 * this producer is a leaf of, so optimizing that tree does not reach them. Each is compiled
+	 * here as the root of its own tree, and is optimized first so that {@link Process#optimize()}
+	 * decides its kernel boundaries.</p>
+	 */
 	@Override
 	public Evaluable<T> get() {
-		Evaluable<T> ev = p.get();
+		Evaluable<T> ev = (Evaluable<T>) Process.optimized(p).get();
 		Evaluable ar[] = new Evaluable[args.length];
 
-		IntStream.range(0, ar.length).forEach(i -> ar[i] = args[i].get());
+		IntStream.range(0, ar.length).forEach(i -> ar[i] = (Evaluable) Process.optimized(args[i]).get());
 
 		return new AdaptEvaluable<>(ev, ar);
 	}
