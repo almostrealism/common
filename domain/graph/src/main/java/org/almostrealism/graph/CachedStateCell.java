@@ -53,7 +53,7 @@ import java.util.function.Supplier;
  *
  * <h2>Lifecycle</h2>
  * <ol>
- *   <li>{@link #setup()} - Resets both cached and output values</li>
+ *   <li>{@link #setup()} - Resets the cached value, and the output value if ticks write it</li>
  *   <li>{@link #push(Producer)} - Stores incoming data to the cached value</li>
  *   <li>{@link #tick()} - Pushes cached value downstream, resets cache</li>
  *   <li>{@link #next()} - Returns a producer for the current output value</li>
@@ -200,9 +200,12 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	protected abstract Supplier<Runnable> reset(Producer<T> out);
 
 	/**
-	 * Resets both the cached and output values to their initial states.
+	 * Resets the values {@link #tick()} uses to their initial states: always the cached value, and
+	 * the output value unless this cell {@link #forwardsDirectly(Receptor) forwards directly} to its
+	 * receptor. Ticks never write the output value of a cell that does, so there is nothing to
+	 * reset and it is not allocated for the purpose.
 	 *
-	 * @return operations to reset both values
+	 * @return operations to reset the values
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
@@ -210,7 +213,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 		if (name == null || name.length() <= 0) name = "anonymous";
 		OperationList reset = new OperationList(name + " Setup");
 		reset.add(reset(p(getCachedValue())));
-		reset.add(reset(p(getOutputValue())));
+		if (!forwardsDirectly(getReceptor())) reset.add(reset(p(getOutputValue())));
 		return reset;
 	}
 
@@ -258,10 +261,10 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 
 	/**
 	 * Returns whether {@link #tick()} pushes the cached value to the given receptor directly,
-	 * without first copying it to the output value. That is safe only when every operation the
-	 * receptor returns reads the pushed value when it runs, before the cache is reset, and does
-	 * not keep the producer to evaluate later. A {@link SummationCell} adds the value as soon
-	 * as it is pushed, so it is forwarded directly.
+	 * without first copying it to the output value, which {@link #setup()} then leaves alone.
+	 * That is safe only when every operation the receptor returns reads the pushed value when it
+	 * runs, before the cache is reset, and does not keep the producer to evaluate later. A
+	 * {@link SummationCell} adds the value as soon as it is pushed, so it is forwarded directly.
 	 *
 	 * @param receptor the receptor of this cell, or null
 	 * @return true if the cached value is pushed without copying it to the output value

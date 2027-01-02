@@ -141,9 +141,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 		args.put("w_out", weightOut);
 		args.put("b_out", biasOut);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SILU_MLP_ASSET), "silu_mlp",
-				inputShape, args, requirements);
+		return new PdslLoader().buildLayer(SILU_MLP_ASSET, "silu_mlp", inputShape, args, requirements);
 	}
 
 	/**
@@ -230,8 +228,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 		args.put("w_out", weight2);
 		args.put("b_out", bias2);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(TIMESTEP_EMBEDDING_ASSET), "timestep_embedding",
+		return new PdslLoader().buildLayer(TIMESTEP_EMBEDDING_ASSET, "timestep_embedding",
 				shape(batchSize, 1), args);
 	}
 
@@ -446,7 +443,6 @@ public interface DiffusionFeatures extends LayerFeatures {
 		args.put("conv_weight", weight);
 		args.put("conv_bias", bias);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(UNET_RESAMPLING_ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(UNET_RESAMPLING_ASSET, layer, inputShape, args);
 	}
 }

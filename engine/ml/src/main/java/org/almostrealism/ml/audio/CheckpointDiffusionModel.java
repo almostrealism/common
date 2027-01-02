@@ -38,7 +38,9 @@ import java.util.List;
  *   <li>the network is built on first use ({@link #getModel()}), so that the fields of a subclass
  *       are initialized before {@link #buildModel()} reads them;</li>
  *   <li>{@link #compile(OperationProfile)} builds the network, rejects a checkpoint holding a weight
- *       the network did not read ({@link #validateWeights()}) and compiles it, once;</li>
+ *       the network did not read ({@link #validateWeights()}) and compiles it, once; a subclass that
+ *       trains compiles through {@link #compile(boolean, OperationProfile)}, which makes the same
+ *       check;</li>
  *   <li>without a dictionary every weight is allocated empty, in the shape the topology implies,
  *       and released with the model, so the network can be built and measured, or trained from
  *       scratch, without a checkpoint;</li>
@@ -67,8 +69,8 @@ public abstract class CheckpointDiffusionModel implements DiffusionModel, Collec
 	/** The profile the network was compiled with, if any. */
 	private OperationProfile profile;
 
-	/** The compiled network; a subclass may also compile it for training. */
-	protected CompiledModel compiled;
+	/** The compiled network, or {@code null} before it is compiled and after it is released. */
+	private CompiledModel compiled;
 
 	/**
 	 * Creates a model reading its weights from {@code stateDictionary}. Nothing is built until the
@@ -113,22 +115,62 @@ public abstract class CheckpointDiffusionModel implements DiffusionModel, Collec
 	}
 
 	/**
-	 * Builds the network, checks that it read every weight of the dictionary and compiles it, once;
-	 * later calls return without doing anything.
+	 * Ensures that the network is compiled, compiling it for inference if it is not. A network that
+	 * is already compiled is kept, so a profile has to be given before then; one that would record
+	 * nothing is rejected.
 	 *
-	 * @param profile the profile to compile with, or {@code null}
+	 * @param profile the profile to compile with, or {@code null} to ask for none
 	 * @return this model
-	 * @throws IllegalStateException if the dictionary holds a weight the network does not use
+	 * @throws IllegalStateException if the dictionary holds a weight the network does not use, or the
+	 *                               network is already compiled without {@code profile}
 	 */
 	public CheckpointDiffusionModel compile(OperationProfile profile) {
 		if (compiled == null) {
-			Model m = getModel();
-			validateWeights();
-			this.profile = profile;
-			compiled = m.compile(false, profile);
+			compile(false, profile);
+		} else if (profile != null && profile != this.profile) {
+			throw new IllegalStateException("The network of " + readerName +
+					" is already compiled, without the given profile");
 		}
 
 		return this;
+	}
+
+	/**
+	 * Builds the network, checks that it read every weight of the dictionary and compiles it. The
+	 * result replaces a network compiled earlier, which is released.
+	 *
+	 * @param backprop whether to compile the backward pass, which training needs
+	 * @param profile  the profile to compile with, or {@code null}
+	 * @return the compiled network, which this model owns
+	 * @throws IllegalStateException if the dictionary holds a weight the network does not use
+	 */
+	protected CompiledModel compile(boolean backprop, OperationProfile profile) {
+		Model m = getModel();
+		validateWeights();
+		releaseCompiled();
+
+		compiled = m.compile(backprop, profile);
+		this.profile = profile;
+		return compiled;
+	}
+
+	/**
+	 * Returns the compiled network.
+	 *
+	 * @return the compiled network, or {@code null} if there is none
+	 */
+	protected CompiledModel getCompiled() { return compiled; }
+
+	/**
+	 * Releases the compiled network, if there is one, and forgets its profile. The network it was
+	 * compiled from and the weights are kept, so it can be compiled again.
+	 */
+	protected void releaseCompiled() {
+		if (compiled != null) {
+			compiled.destroy();
+			compiled = null;
+			profile = null;
+		}
 	}
 
 	@Override
@@ -196,10 +238,7 @@ public abstract class CheckpointDiffusionModel implements DiffusionModel, Collec
 
 	@Override
 	public void destroy() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
+		releaseCompiled();
 
 		if (model != null) {
 			model.destroy();

@@ -50,6 +50,7 @@ import java.util.function.Function;
  *   <li>projected cross-attention to a context with one masked token</li>
  *   <li>the spatial transformer around a self-attention, cross-attention and GELU-gated
  *       feed-forward transformer block</li>
+ *   <li>a batch of two, whose entries are computed as they are on their own</li>
  * </ul>
  *
  * <p>The host references follow the descriptions of the modules (PyTorch's {@code GroupNorm},
@@ -369,6 +370,84 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 			double[] changed = compiled.forward(input, changedContext).toArray();
 			Assert.assertTrue("a different context must change the output",
 					maxDifference(actual, changed) > 1e-3);
+		}
+	}
+
+	/**
+	 * Every block computes each entry of a batch as it computes that entry alone: a batch of two
+	 * whose entries have their own map, timestep shift, context and context mask gives the outputs
+	 * of two batches of one, which the other tests compare with the formulas.
+	 */
+	@Test(timeout = 600000)
+	public void batchEntriesAreComputedSeparately() {
+		Random random = new Random(19);
+		int channels = 4;
+		int outChannels = 6;
+		int size = 4;
+		int groups = 2;
+		int contextLen = 3;
+		int contextDim = 5;
+		TraversalPolicy map = shape(2, channels, size, size);
+
+		PackedCollection input = gaussian(map, random);
+		PackedCollection shifts = gaussian(shape(2, outChannels), random);
+		PackedCollection context = gaussian(shape(2, contextLen, contextDim), random);
+		PackedCollection mask = pack(1.0, 0.0, 1.0, 1.0, 1.0, 0.0).reshape(shape(2, contextLen));
+
+		PackedCollection norm1Weight = gaussian(shape(channels), random);
+		PackedCollection norm1Bias = gaussian(shape(channels), random);
+		PackedCollection conv1Weight = gaussian(shape(outChannels, channels, 3, 3), random);
+		PackedCollection conv1Bias = gaussian(shape(outChannels), random);
+		PackedCollection norm2Weight = gaussian(shape(outChannels), random);
+		PackedCollection norm2Bias = gaussian(shape(outChannels), random);
+		PackedCollection conv2Weight = gaussian(shape(outChannels, outChannels, 3, 3), random);
+		PackedCollection conv2Bias = gaussian(shape(outChannels), random);
+		PackedCollection shortcutWeight = gaussian(shape(outChannels, channels, 1, 1), random);
+		PackedCollection shortcutBias = gaussian(shape(outChannels), random);
+
+		assertEntriesSeparate("resnet block", (batch, in) -> run(shift -> unetResnetBlock(in[0].getShape(),
+				groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias, conv1Weight, conv1Bias, shift,
+				norm2Weight, norm2Bias, conv2Weight, conv2Bias, shortcutWeight, shortcutBias),
+				in[0].getShape(), in[0], in[1]), input, shifts);
+
+		PackedCollection projIn = gaussian(shape(channels, channels), random);
+		PackedCollection projOut = gaussian(shape(channels, channels), random);
+		TransformerWeights t = new TransformerWeights(random, channels, contextDim, 8);
+
+		assertEntriesSeparate("spatial transformer", (batch, in) -> run((contextInput, maskInput) ->
+				unetSpatialTransformer(in[0].getShape(), groups, GROUP_NORM_EPSILON, norm1Weight, norm1Bias,
+						projIn, norm1Bias, crossAttentionTransformerBlock(batch, size * size, contextLen, 2,
+								LAYER_NORM_EPSILON, t.norm1Weight, t.norm1Bias, t.self.q, t.self.k, t.self.v,
+								t.self.out, t.self.outBias, t.norm2Weight, t.norm2Bias, t.cross.q, t.cross.k,
+								t.cross.v, t.cross.out, t.cross.outBias, contextInput, maskInput,
+								t.norm3Weight, t.norm3Bias, t.ffIn, t.ffInBias, t.ffOut, t.ffOutBias),
+						projOut, norm1Bias),
+				in[0].getShape(), in[0], in[1], in[2]), input, context, mask);
+
+		assertEntriesSeparate("upsample", (batch, in) ->
+				run(upsample(in[0].getShape(), 2 * size, 2 * size, conv1Weight, conv1Bias), in[0]), input);
+	}
+
+	/**
+	 * Asserts that a block's output for a batch is the concatenation of its outputs for each entry.
+	 *
+	 * @param label  names the block
+	 * @param block  builds the block for a batch size and runs it on inputs of that batch
+	 * @param inputs the inputs, each with the batch as its first axis
+	 */
+	private void assertEntriesSeparate(String label, BiFunction<Integer, PackedCollection[], double[]> block,
+									   PackedCollection... inputs) {
+		int batch = inputs[0].getShape().length(0);
+		double[] together = block.apply(batch, inputs);
+		int entrySize = together.length / batch;
+
+		for (int b = 0; b < batch; b++) {
+			int entry = b;
+			PackedCollection[] single = Arrays.stream(inputs)
+					.map(in -> in.get(entry, in.getShape().replaceDimension(0, 1)))
+					.toArray(PackedCollection[]::new);
+			assertMatches(label + " entry " + b, block.apply(1, single),
+					Arrays.copyOfRange(together, b * entrySize, (b + 1) * entrySize));
 		}
 	}
 

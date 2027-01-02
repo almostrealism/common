@@ -211,6 +211,51 @@ public class VoiceLDMUNetTest extends TestSuiteBase implements ModelTestFeatures
 	}
 
 	/**
+	 * Conditioning of another layout is refused before the network is compiled, even when it holds as
+	 * many values as the network reads: a transposed context, a context without its batch axis, a
+	 * description as a column or as a bare vector, and either input missing. The error names the input.
+	 */
+	@Test(timeout = 120000)
+	public void conditioningOfAnotherLayoutIsRejected() {
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig(), null);
+		try {
+			PackedCollection content = new PackedCollection(unet.getContextShape());
+			PackedCollection description = new PackedCollection(shape(1, CLASS_DIM));
+
+			assertConditioningRejected(unet, "cross-attention context",
+					new PackedCollection(shape(1, CONTEXT_DIM, CONTEXT_LENGTH)), description);
+			assertConditioningRejected(unet, "cross-attention context",
+					new PackedCollection(shape(CONTEXT_LENGTH, CONTEXT_DIM)), description);
+			assertConditioningRejected(unet, "cross-attention context", null, description);
+			assertConditioningRejected(unet, "global conditioning", content,
+					new PackedCollection(shape(CLASS_DIM, 1)));
+			assertConditioningRejected(unet, "global conditioning", content,
+					new PackedCollection(shape(CLASS_DIM)));
+			assertConditioningRejected(unet, "global conditioning", content, null);
+		} finally {
+			unet.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a forward pass refuses its conditioning by name, without compiling the network.
+	 *
+	 * @param unet        the network, not yet compiled
+	 * @param input       the name of the input that is refused
+	 * @param content     the cross-attention context
+	 * @param description the global conditioning
+	 */
+	private void assertConditioningRejected(LatentDiffusionUNet unet, String input,
+											PackedCollection content, PackedCollection description) {
+		PackedCollection x = new PackedCollection(unet.getLatentShape());
+		PackedCollection t = new PackedCollection(shape(1, 1));
+		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> unet.forward(x, t, content, description));
+		Assert.assertTrue(error.getMessage(), error.getMessage().startsWith(input));
+		Assert.assertNull("the network must not be compiled", unet.getCompiled());
+	}
+
+	/**
 	 * The network is deterministic: the same latent, timestep, content and description give the
 	 * same prediction, while a different content (the cross-attention condition) or a different
 	 * description (the class condition) each change it.

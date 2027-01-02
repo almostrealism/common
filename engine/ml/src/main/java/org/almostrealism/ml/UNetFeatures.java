@@ -135,7 +135,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 			layer = "unet_resnet_block_shortcut";
 		}
 
-		return unetLayer(layer, inputShape, args);
+		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, layer, inputShape, args);
 	}
 
 	/**
@@ -178,7 +178,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("proj_out_weight", projOutWeight);
 		args.put("proj_out_bias", projOutBias);
 
-		return unetLayer("unet_spatial_transformer", inputShape, args);
+		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, "unet_spatial_transformer", inputShape, args);
 	}
 
 	/**
@@ -285,19 +285,6 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("norm_bias", normBias);
 		args.put("conv_weight", convWeight);
 		args.put("conv_bias", convBias);
-		return unetLayer("unet_output", inputShape, args);
-	}
-
-	/**
-	 * Builds one layer of {@link #UNET_BLOCKS_ASSET} with the given bindings.
-	 *
-	 * @param layer      the layer to build
-	 * @param inputShape the layer's input shape
-	 * @param args       the bindings
-	 * @return the layer
-	 */
-	private Block unetLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(UNET_BLOCKS_ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, "unet_output", inputShape, args);
 	}
 }

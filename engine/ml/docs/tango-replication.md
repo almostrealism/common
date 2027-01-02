@@ -55,7 +55,7 @@ loads one loads the other. The parity script takes any of them.
 | Convolution 2-D, SiLU, linear | Existing | `ConvolutionLayerFeatures`, `LayerFeatures` |
 | GroupNorm (channel-first, affine) | **New** in stage 1: the per-channel (span) affine of the general group `norm` + PDSL `group_norm` | `NormalizationLayerFeatures.norm`, `PdslBuiltins` |
 | LayerNorm, GEGLU feed-forward, residual sublayers | Existing; explicit-epsilon overloads **added** | `TransformerBlockFeatures` |
-| Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; **new** projected variants for an externally supplied context | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention`, `sequence_attention.pdsl` |
+| Self- and cross-attention with linear Q/K/V/O, context mask | Existing sequence attention; the cross-attention **extended** to separate key and value projections and a context mask | `SequenceAttentionFeatures.projectedSelfAttention/projectedCrossAttention` |
 | Sinusoidal timestep features (flip, shift, scale) | Existing `timesteps`, **completed** (flip/shift/scale) | `DiffusionFeatures.timesteps` |
 | Timestep MLP | Existing | `DiffusionFeatures.timestepEmbedding` |
 | Residual block with timestep injection | **New** general layer; the timestep shift is projected from the timestep input, a gradient-carrying graph edge | `unet_blocks.pdsl`, `UNetFeatures.unetResnetBlock` |

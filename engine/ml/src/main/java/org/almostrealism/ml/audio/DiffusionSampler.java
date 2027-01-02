@@ -353,19 +353,24 @@ public class DiffusionSampler implements ConsoleFeatures {
 		PackedCollection tTensor = new PackedCollection(
 				new TraversalPolicy((batched ? passes : 1) * latentShape.length(0), 1));
 
-		PackedCollection crossAttn = null;
-		PackedCollection global = null;
+		PackedCollection joinedCrossAttn = null;
+		PackedCollection joinedGlobal = null;
 		PackedCollection currentNoise = null;
 		PackedCollection currentModelOutput = null;
 		boolean completed = false;
 
 		try {
-			List<PackedCollection> crossAttnValues = guided ? conditioningValues("cross-attention conditioning",
-					c -> c.crossAttn(crossAttnCond, nullCrossAttnCond)) : null;
-			List<PackedCollection> globalValues = guided ? conditioningValues("global conditioning",
-					c -> c.global(globalCond, nullGlobalCond)) : null;
-			crossAttn = batched ? joinBatches("cross-attention conditioning", crossAttnValues) : crossAttnCond;
-			global = batched ? joinBatches("global conditioning", globalValues) : globalCond;
+			List<PackedCollection> crossAttn = guided ? conditioningValues("cross-attention conditioning",
+					c -> c.crossAttn(crossAttnCond, nullCrossAttnCond)) : Collections.singletonList(crossAttnCond);
+			List<PackedCollection> global = guided ? conditioningValues("global conditioning",
+					c -> c.global(globalCond, nullGlobalCond)) : Collections.singletonList(globalCond);
+
+			if (batched) {
+				joinedCrossAttn = joinBatches("cross-attention conditioning", crossAttn);
+				joinedGlobal = joinBatches("global conditioning", global);
+				crossAttn = Collections.singletonList(joinedCrossAttn);
+				global = Collections.singletonList(joinedGlobal);
+			}
 
 			for (int step = startStep; step < numInferenceSteps; step++) {
 				double t = timesteps[step];
@@ -409,8 +414,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 			completed = true;
 		} finally {
 			tTensor.destroy();
-			if (batched && crossAttn != null) crossAttn.destroy();
-			if (batched && global != null) global.destroy();
+			if (joinedCrossAttn != null) joinedCrossAttn.destroy();
+			if (joinedGlobal != null) joinedGlobal.destroy();
 			if (currentNoise != null) currentNoise.destroy();
 			if (currentModelOutput != null) currentModelOutput.destroy();
 			if (!completed) x.destroy();
@@ -436,40 +441,40 @@ public class DiffusionSampler implements ConsoleFeatures {
 	 * @param x the current noisy latent
 	 * @param tTensor the timestep tensor supplied to the model, with an entry for each of its batch
 	 * @param t the timestep value (the noise level of {@code x})
-	 * @param crossAttn cross-attention conditioning, already joined over the conditionings if batched
-	 * @param global global conditioning, already joined over the conditionings if batched
+	 * @param crossAttn the cross-attention conditioning of each call to the model, in order: one
+	 *                  value per prediction, or the single value they are joined into if batched
+	 * @param global the global conditioning of each call to the model, in the same form
 	 * @param batched whether one call to the model makes every prediction
 	 * @return the prediction for this step, which the caller owns only if guidance is active
 	 */
 	private PackedCollection predict(PackedCollection x, PackedCollection tTensor, double t,
-									 PackedCollection crossAttn, PackedCollection global, boolean batched) {
+									 List<PackedCollection> crossAttn, List<PackedCollection> global,
+									 boolean batched) {
 		if (!isGuided()) {
-			return model.forward(x, tTensor, crossAttn, global);
+			return model.forward(x, tTensor, crossAttn.get(0), global.get(0));
 		}
 
-		List<DiffusionGuidance.Conditioning> conditionings = guidance.getConditionings();
+		int count = guidance.getConditionings().size();
 		List<PackedCollection> predictions = new ArrayList<>();
 		List<PackedCollection> copies = new ArrayList<>();
 		PackedCollection latents = null;
 
 		try {
 			if (batched) {
-				latents = joinBatches("latent", Collections.nCopies(conditionings.size(), x));
-				PackedCollection output = model.forward(latents, tTensor, crossAttn, global);
-				if (output.getMemLength() != (long) conditionings.size() * latentShape.getTotalSize()) {
+				latents = joinBatches("latent", Collections.nCopies(count, x));
+				PackedCollection output = model.forward(latents, tTensor, crossAttn.get(0), global.get(0));
+				if (output.getMemLength() != (long) count * latentShape.getTotalSize()) {
 					throw new IllegalArgumentException("The model returned " + output.getShape() + " for " +
-							conditionings.size() + " batches of " + latentShape);
+							count + " batches of " + latentShape);
 				}
 
-				for (int i = 0; i < conditionings.size(); i++) {
+				for (int i = 0; i < count; i++) {
 					predictions.add(output.get(i, latentShape));
 				}
 			} else {
-				for (int i = 0; i < conditionings.size(); i++) {
-					DiffusionGuidance.Conditioning c = conditionings.get(i);
-					PackedCollection output = model.forward(x, tTensor,
-							c.crossAttn(crossAttn, nullCrossAttnCond), c.global(global, nullGlobalCond));
-					if (i < conditionings.size() - 1) {
+				for (int i = 0; i < count; i++) {
+					PackedCollection output = model.forward(x, tTensor, crossAttn.get(i), global.get(i));
+					if (i < count - 1) {
 						output = output.clone();
 						copies.add(output);
 					}

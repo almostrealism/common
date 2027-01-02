@@ -94,8 +94,7 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		args.put("half", outFeatures / 2);
 		args.put("frequencies", learnedWeights);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FOURIER_FEATURES_ASSET), "fourier_features",
+		return new PdslLoader().buildLayer(FOURIER_FEATURES_ASSET, "fourier_features",
 				shape(batchSize, inFeatures), args);
 	}
 

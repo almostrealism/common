@@ -35,7 +35,8 @@ import java.util.function.Supplier;
  * gradient contributes nothing. The {@link BackwardPass} being built takes the place of the clock
  * that ticks the cells of a forward graph: it places the {@link #setup()} that clears the sum before
  * the first gradient the cell receives in that pass, and the {@link #tick()} that sends the sum after
- * the last. The sum must be read by the operations the receptor returns: the tick clears it after
+ * the last. Nothing an earlier pass left in the buffer, even one that was interrupted, is part of
+ * the sum. The sum must be read by the operations the receptor returns: the tick clears it after
  * them, as it does for any {@link SummationCell}.</p>
  *
  * <p>The buffer is allocated when a backward pass first needs it, so a model used only for inference
@@ -75,19 +76,11 @@ public class GradientAccumulationCell extends SummationCell implements Named, De
 	}
 
 	/**
-	 * Clears the sum. A {@link BackwardPass} does this before any gradient is added, so that nothing
-	 * an earlier pass left in the buffer, even one that was interrupted, is part of the sum.
-	 *
-	 * @return the operation that clears the sum
-	 */
-	@Override
-	public Supplier<Runnable> setup() { return reset(p(getCachedValue())); }
-
-	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>The operations of a backward pass read a gradient pushed to them when they run, so the
-	 * {@link #tick() release} sends the sum to any receptor without copying it first.</p>
+	 * {@link #tick() release} sends the sum to any receptor without copying it first, and the
+	 * buffer that holds the sum is the only one the cell uses.</p>
 	 *
 	 * @param receptor the receptor of this cell, or null
 	 * @return true

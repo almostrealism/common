@@ -17,6 +17,7 @@
 package org.almostrealism.graph.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.AdjustableDelayCell;
 import org.almostrealism.graph.CollectionCachedStateCell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.ReceptorCell;
@@ -183,6 +184,55 @@ public class CachedStateCellOptimizationTest extends TestSuiteBase {
 			reset.add(optimizedDownstream.setup());
 			reset.get().run();
 		}
+	}
+
+	/**
+	 * A cell that forwards directly uses only its cached value: setup, push and tick allocate no
+	 * output value. One that does not also uses the output value, which setup clears.
+	 */
+	@Test(timeout = 30000)
+	public void directForwardingUsesOnlyTheCachedValue() {
+		for (boolean direct : new boolean[] { true, false }) {
+			int[] allocations = new int[1];
+			CollectionCachedStateCell source = new CollectionCachedStateCell() {
+				@Override
+				protected PackedCollection createValue() {
+					allocations[0]++;
+					return super.createValue();
+				}
+			};
+			source.setReceptor(direct ? new SummationCell() : new CollectionCachedStateCell());
+
+			OperationList ops = new OperationList("allocation");
+			ops.add(source.setup());
+			ops.add(source.push(c(5.0)));
+			ops.add(source.tick());
+			ops.get().run();
+			Assert.assertEquals("values allocated, direct=" + direct, direct ? 1 : 2, allocations[0]);
+
+			if (!direct) {
+				Assert.assertEquals(5.0, source.next().evaluate().toDouble(0), 1e-10);
+				source.setup().get().run();
+				Assert.assertEquals(0.0, source.next().evaluate().toDouble(0), 1e-10);
+			}
+		}
+	}
+
+	/**
+	 * A delay cell writes its output value on every tick, whatever its receptor is, so its setup
+	 * clears that value even when the receptor is a {@link SummationCell}.
+	 */
+	@Test(timeout = 60000)
+	public void delayCellSetupClearsOutputForSummationReceptor() {
+		AdjustableDelayCell delay = new AdjustableDelayCell(100, 0.1);
+		delay.setReceptor(new SummationCell());
+
+		a(1, delay.next(), c(3.0)).get().run();
+		Assert.assertEquals(3.0, delay.next().evaluate().toDouble(0), 1e-10);
+
+		delay.setup().get().run();
+		Assert.assertEquals(0.0, delay.next().evaluate().toDouble(0), 1e-10);
+		delay.destroy();
 	}
 
 	/**

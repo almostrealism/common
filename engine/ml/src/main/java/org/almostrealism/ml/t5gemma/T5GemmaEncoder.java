@@ -385,8 +385,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @return the layer
 	 */
 	private Block buildLayer(String layer, TraversalPolicy blockShape, Map<String, Object> arguments) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ENCODER_ASSET), layer, blockShape, arguments);
+		return new PdslLoader().buildLayer(ENCODER_ASSET, layer, blockShape, arguments);
 	}
 
 	/**

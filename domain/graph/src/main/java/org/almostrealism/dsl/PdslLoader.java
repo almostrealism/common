@@ -263,6 +263,25 @@ public class PdslLoader {
 	}
 
 	/**
+	 * Build a {@link Block} from a named layer definition of a classpath resource, applying compute
+	 * requirements to every layer the definition constructs. The resource is read by
+	 * {@link #parseResource(String)}, which parses it once, so building each layer of a model from
+	 * the same resource this way does not parse it again.
+	 *
+	 * @param resource     absolute classpath location of the .pdsl resource
+	 * @param layerName    the name of the layer to build
+	 * @param inputShape   the input tensor shape
+	 * @param args         parameter bindings (name to value)
+	 * @param requirements compute requirements applied to every constructed layer
+	 * @return the constructed Block
+	 */
+	public Block buildLayer(String resource, String layerName,
+							TraversalPolicy inputShape, Map<String, Object> args,
+							ComputeRequirement... requirements) {
+		return buildLayer(parseResource(resource), layerName, inputShape, args, requirements);
+	}
+
+	/**
 	 * Build a {@link Block} from a named layer definition whose arguments include weights that
 	 * the returned block creates, such as the effective filters of a weight-normalised convolution
 	 * or the randomly drawn weights of an untrained layer. The layer is built inside a

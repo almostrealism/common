@@ -22,6 +22,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.layers.AdapterConfig;
+import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
 import org.almostrealism.dsl.PdslLoader;
@@ -33,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /**
@@ -266,8 +268,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		String layer = "sequence_attention" + queryKeyNormalization(qNormWeight, qkNorm)
 				+ (logitSoftcap > 0.0 ? "_softcapped" : "") + (causal ? "_causal" : "");
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), layer,
+		return new PdslLoader().buildLayer(SEQUENCE_ATTENTION_ASSET, layer,
 				shape(batchSize, seqLen, dim), args);
 	}
 
@@ -477,21 +478,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 										 Block contextInput, Receptor<PackedCollection> attentionScores,
 										 ProjectionFactory projectionFactory,
 										 NormalizationType normType) {
-		int dimHead = dim / heads;
+		int dimHead = headWidth(dim, heads);
 		TraversalPolicy queryShape = shape(batchSize, querySeqLen, dim);
+		Block queries = projectionFactory.create(queryShape, toQWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q);
 
-		SequentialBlock crossAttention = new SequentialBlock(queryShape);
-
-		// 1. Project main input to queries
-		crossAttention.add(projectionFactory.create(queryShape, toQWeight,
-				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q));
-		crossAttention.reshape(batchSize, querySeqLen, heads, dimHead);
-		crossAttention.permute(0, 2, 1, 3); // (batch, heads, querySeqLen, dimHead)
-
-		// 2. Apply Q normalization
-		crossAttention.add(norm(normType, qNormWeight, qNormBias, 1e-6));
-
-		// 3. Process context input through separate branch for K and V
+		// Process context input through separate branch for K and V
 		SequentialBlock contextBranch = contextInput.branch();
 		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
@@ -501,27 +493,74 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		SequentialBlock k = (SequentialBlock) kv.get(0).reshape(batchSize, contextSeqLen, heads, dimHead);
 		SequentialBlock v = (SequentialBlock) kv.get(1).reshape(batchSize, contextSeqLen, heads, dimHead);
 
-		// 4. Permute K and V to (batch, heads, contextSeqLen, dimHead)
+		// Permute K and V to (batch, heads, contextSeqLen, dimHead)
 		k.permute(0, 2, 1, 3);
 		v.permute(0, 2, 1, 3);
 
-		// 5. Apply K normalization (no rotary for context keys/values)
+		// Apply K normalization (no rotary for context keys/values)
 		k.add(norm(normType, kNormWeight, kNormBias, 1e-6));
 
-		// 6. Attend over the context, with K and V as gradient-carrying graph operands
-		crossAttention.add(scaledDotProductAttention(
-				batchSize, querySeqLen, contextSeqLen,
-				heads, dimHead, k, v, attentionScores));
+		return crossAttentionOver(queries, norm(normType, qNormWeight, qNormBias, 1e-6), heads, k, v,
+				null, attentionScores, projectionFactory.create(queryShape, toOutWeight,
+						AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
+	}
 
-		// 7. Rearrange back to (batch, querySeqLen, dim)
-		crossAttention.permute(0, 2, 1, 3)
-				.reshape(batchSize, querySeqLen, dim);
+	/**
+	 * Assembles cross-attention from its parts, for every cross-attention this interface builds:
+	 * the sequence is projected to queries, laid out one row per head and optionally normalized,
+	 * attends to keys and values computed from the context, and is laid out as a sequence again and
+	 * projected. The attention itself is {@link #scaledDotProductAttentionOver}. What differs between
+	 * the builders is only how each makes the parts: a fused or a separate key and value projection,
+	 * a query and key normalization or none, adapters, biases.
+	 *
+	 * @param queries         the query projection, {@code [batch, seqLen, dim] -> [batch, seqLen, inner]}
+	 * @param queryNorm       the normalization of each head's queries, or {@code null} for none
+	 * @param heads           the number of attention heads, dividing {@code inner}
+	 * @param keys            the block producing the keys, {@code [batch, heads, contextSeqLen, inner / heads]}
+	 * @param values          the block producing the values, of the same shape
+	 * @param contextMask     the block producing one validity value per context token,
+	 *                        {@code [batch, contextSeqLen]}, or {@code null} when every token is valid
+	 * @param attentionScores optional receptor to capture the attention weights, or {@code null}
+	 * @param output          the output projection, whose input is {@code [batch, seqLen, inner]}
+	 * @return the cross-attention block
+	 * @throws IllegalArgumentException if {@code heads} does not divide the width of the queries
+	 */
+	private Block crossAttentionOver(Block queries, Function<TraversalPolicy, CellularLayer> queryNorm, int heads,
+									 Block keys, Block values, Block contextMask,
+									 Receptor<PackedCollection> attentionScores, Block output) {
+		TraversalPolicy queryShape = queries.getOutputShape();
+		int batchSize = queryShape.length(0);
+		int seqLen = queryShape.length(1);
+		int inner = queryShape.length(2);
+		int dimHead = headWidth(inner, heads);
 
-		// 8. Output projection
-		crossAttention.add(projectionFactory.create(queryShape, toOutWeight,
-				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
+		SequentialBlock attention = new SequentialBlock(queries.getInputShape());
+		attention.add(queries);
+		attention.reshape(batchSize, seqLen, heads, dimHead);
+		attention.permute(0, 2, 1, 3);
+		if (queryNorm != null) attention.add(queryNorm);
+		attention.add(scaledDotProductAttentionOver(batchSize, seqLen, keys.getOutputShape().length(2),
+				heads, dimHead, keys, values, attentionScores, 0.0, contextMask, null));
+		attention.permute(0, 2, 1, 3);
+		attention.reshape(batchSize, seqLen, inner);
+		attention.add(output);
+		return attention;
+	}
 
-		return crossAttention;
+	/**
+	 * Returns the width of each head of a multi-head attention.
+	 *
+	 * @param inner the width of the query, key and value projections
+	 * @param heads the number of attention heads
+	 * @return {@code inner / heads}
+	 * @throws IllegalArgumentException if {@code heads} does not divide {@code inner}
+	 */
+	private static int headWidth(int inner, int heads) {
+		if (inner % heads != 0) {
+			throw new IllegalArgumentException(heads + " heads do not divide an attention " + inner + " wide");
+		}
+
+		return inner / heads;
 	}
 
 	/**
@@ -542,33 +581,42 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param wo        output projection, {@code [dim, inner]}
 	 * @param bo        output bias, {@code [dim]}, or {@code null}
 	 * @return the self-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
+	 * @throws IllegalArgumentException if {@code heads} does not divide the projections' width
 	 */
 	default Block projectedSelfAttention(int batchSize, int seqLen, int heads,
 										 PackedCollection wq, PackedCollection bq,
 										 PackedCollection wk, PackedCollection bk,
 										 PackedCollection wv, PackedCollection bv,
 										 PackedCollection wo, PackedCollection bo) {
-		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("seq_len", seqLen);
+		args.put("heads", heads);
+		args.put("head_dim", headWidth(wq.getShape().length(0), heads));
+		args.put("wq", wq);
+		args.put("bq", bq);
 		args.put("wk", wk);
 		args.put("bk", bk);
 		args.put("wv", wv);
 		args.put("bv", bv);
+		args.put("wo", wo);
+		args.put("bo", bo);
 		args.put("key_mask", everyPositionValid(batchSize, seqLen));
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_self_attention",
+		return new PdslLoader().buildLayer(SEQUENCE_ATTENTION_ASSET, "projected_self_attention",
 				shape(batchSize, seqLen, wq.getShape().length(1)), args);
 	}
 
 	/**
 	 * Builds cross-attention from a sequence to an encoder context with separate query, key,
-	 * value and output projections and no position rotation or query/key normalization: the
-	 * {@code projected_cross_attention} layer of {@link #SEQUENCE_ATTENTION_ASSET}, the attention
-	 * of a latent diffusion U-Net to its text conditioning.
+	 * value and output projections and no position rotation or query/key normalization: the attention
+	 * of a latent diffusion U-Net to its text conditioning. It is the attention
+	 * {@link #sequenceCrossAttention} builds, whose keys and values come from one fused projection
+	 * and whose queries and keys are normalized, with these parts in their place.
 	 *
 	 * <p>The keys and values are projected by {@link #contextHeads} on {@link Block#branch() branches}
-	 * of {@code context} and feed the score and context products as graph operands, as
-	 * {@link #sequenceCrossAttention} does, so a backward pass reaches the key and value projections.
+	 * of {@code context} and feed the score and context products as graph operands, so a backward
+	 * pass reaches the key and value projections.
 	 * {@code context} is an input of the same {@link org.almostrealism.model.Model} as the query
 	 * (added with {@link org.almostrealism.model.Model#addInput(Block)}).</p>
 	 *
@@ -589,6 +637,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 *                      {@code [batch, contextSeqLen]}, computed from an input of the same model
 	 *                      as the context, or {@code null} when every token is valid
 	 * @return the cross-attention block, {@code [batch, seqLen, dim] -> [batch, seqLen, dim]}
+	 * @throws IllegalArgumentException if {@code heads} does not divide the projections' width, or
+	 *                                  the context does not hold {@code contextSeqLen} tokens
 	 */
 	default Block projectedCrossAttention(int batchSize, int seqLen, int contextSeqLen, int heads,
 										  PackedCollection wq, PackedCollection bq,
@@ -596,14 +646,16 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 										  PackedCollection wv, PackedCollection bv,
 										  PackedCollection wo, PackedCollection bo,
 										  Block context, Block contextMask) {
-		Map<String, Object> args = projectedAttentionArguments(batchSize, seqLen, heads, wq, bq, wo, bo);
-		args.put("keys", contextHeads(context, heads, wk, bk));
-		args.put("values", contextHeads(context, heads, wv, bv));
-		args.put("key_mask", contextMask != null ? contextMask : everyPositionValid(batchSize, contextSeqLen));
+		TraversalPolicy contextShape = context.getOutputShape();
+		if (contextShape.length(0) != batchSize || contextShape.length(1) != contextSeqLen) {
+			throw new IllegalArgumentException("Context " + contextShape + " does not hold " + contextSeqLen
+					+ " tokens for each of " + batchSize + " batch entries");
+		}
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_cross_attention",
-				shape(batchSize, seqLen, wq.getShape().length(1)), args);
+		return crossAttentionOver(dense(shape(batchSize, seqLen, wq.getShape().length(1)), wq, bq, false),
+				null, heads, contextHeads(context, heads, wk, bk), contextHeads(context, heads, wv, bv),
+				contextMask, null,
+				dense(shape(batchSize, seqLen, wo.getShape().length(1)), wo, bo, false));
 	}
 
 	/**
@@ -618,49 +670,16 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param weight  the projection, {@code [inner, contextDim]}
 	 * @param bias    the projection bias, {@code [inner]}, or {@code null}
 	 * @return the branch producing the projected context, one row per head
+	 * @throws IllegalArgumentException if {@code heads} does not divide {@code inner}
 	 */
 	default Block contextHeads(Block context, int heads, PackedCollection weight, PackedCollection bias) {
 		TraversalPolicy contextShape = context.getOutputShape();
-		int inner = weight.getShape().length(0);
+		int dimHead = headWidth(weight.getShape().length(0), heads);
 		SequentialBlock projected = context.branch();
 		projected.add(dense(weight, bias));
-		projected.reshape(contextShape.length(0), contextShape.length(1), heads, inner / heads);
+		projected.reshape(contextShape.length(0), contextShape.length(1), heads, dimHead);
 		projected.permute(0, 2, 1, 3);
 		return projected;
-	}
-
-	/**
-	 * Binds the arguments the projected attention layers of {@link #SEQUENCE_ATTENTION_ASSET}
-	 * share: the batch and head geometry and the query and output projections.
-	 *
-	 * @param batchSize the batch dimension
-	 * @param seqLen    the query sequence length
-	 * @param heads     the number of attention heads
-	 * @param wq        query projection, {@code [inner, dim]}
-	 * @param bq        query bias, or {@code null}
-	 * @param wo        output projection, {@code [dim, inner]}
-	 * @param bo        output bias, or {@code null}
-	 * @return a mutable map of the shared bindings
-	 * @throws IllegalArgumentException if {@code heads} does not divide the projections' width
-	 */
-	private Map<String, Object> projectedAttentionArguments(int batchSize, int seqLen, int heads,
-															PackedCollection wq, PackedCollection bq,
-															PackedCollection wo, PackedCollection bo) {
-		int inner = wq.getShape().length(0);
-		if (inner % heads != 0) {
-			throw new IllegalArgumentException(heads + " heads do not divide an attention " + inner + " wide");
-		}
-
-		Map<String, Object> args = new HashMap<>();
-		args.put("batch", batchSize);
-		args.put("seq_len", seqLen);
-		args.put("heads", heads);
-		args.put("head_dim", inner / heads);
-		args.put("wq", wq);
-		args.put("bq", bq);
-		args.put("wo", wo);
-		args.put("bo", bo);
-		return args;
 	}
 
 	/**
@@ -908,16 +927,18 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param v value operand, a {@code (batch, heads, contextSeqLen, dimHead)} tensor or a block producing one
 	 * @param attentionScores Optional receptor to receive the attention weight matrix; may be null
 	 * @param logitSoftcap the soft-cap applied to the scaled logits, or {@code 0} for none
-	 * @param keyMask per-key validity, shape {@code (batch, contextSeqLen)}, or {@code null}
+	 * @param keyMask per-key validity, a {@code (batch, contextSeqLen)} tensor or a block producing one,
+	 *                or {@code null}
 	 * @param logitMask values added to the logits, or {@code null} for none
 	 * @param <T> the kind of operand that holds the keys and the values
+	 * @param <M> the kind of operand that holds the key mask
 	 * @return Block computing the attention output
 	 */
-	private <T> Block scaledDotProductAttentionOver(int batchSize, int querySeqLen, int contextSeqLen,
-													int heads, int dimHead, T k, T v,
-													Receptor<PackedCollection> attentionScores,
-													double logitSoftcap, Producer<PackedCollection> keyMask,
-													Producer<PackedCollection> logitMask) {
+	private <T, M> Block scaledDotProductAttentionOver(int batchSize, int querySeqLen, int contextSeqLen,
+													   int heads, int dimHead, T k, T v,
+													   Receptor<PackedCollection> attentionScores,
+													   double logitSoftcap, M keyMask,
+													   Producer<PackedCollection> logitMask) {
 		TraversalPolicy inputShape = shape(batchSize, heads, querySeqLen, dimHead);
 		Map<String, Object> scoresArgs = new HashMap<>();
 		scoresArgs.put("k", k);
@@ -1077,8 +1098,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("blocks", blocks);
 		args.put("block_len", blockLength);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(SDPA_ASSET), "sdpa_windowed",
+		return new PdslLoader().buildLayer(SDPA_ASSET, "sdpa_windowed",
 				shape(batchSize, heads, seqLen, dimHead), args);
 	}
 

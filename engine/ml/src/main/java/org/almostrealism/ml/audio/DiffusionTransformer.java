@@ -635,8 +635,7 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 	 * @return the layer
 	 */
 	private Block stage(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(DIFFUSION_TRANSFORMER_ASSET, layer, inputShape, args);
 	}
 
 	/**
@@ -873,7 +872,7 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									   PackedCollection crossAttnCond,
 									   PackedCollection globalCond) {
-		if (compiled == null) {
+		if (getCompiled() == null) {
 			OperationProfileNode profile = null;
 			if (enableProfile) {
 				profile = new OperationProfileNode("dit");
@@ -895,13 +894,13 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 		}
 
 		if (hasCrossAttn && globalCondDim > 0) {
-			return compiled.forward(x, t, crossAttnCond, globalCond);
+			return getCompiled().forward(x, t, crossAttnCond, globalCond);
 		} else if (hasCrossAttn) {
-			return compiled.forward(x, t, crossAttnCond);
+			return getCompiled().forward(x, t, crossAttnCond);
 		} else if (globalCondDim > 0) {
-			return compiled.forward(x, t, globalCond);
+			return getCompiled().forward(x, t, globalCond);
 		} else {
-			return compiled.forward(x, t);
+			return getCompiled().forward(x, t);
 		}
 	}
 

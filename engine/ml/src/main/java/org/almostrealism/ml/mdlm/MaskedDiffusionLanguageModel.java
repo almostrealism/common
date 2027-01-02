@@ -261,8 +261,7 @@ public final class MaskedDiffusionLanguageModel extends Model implements Diffusi
 	 * @return the layer
 	 */
 	private Block buildLayer(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(ASSET), layer, inputShape, args);
+		return new PdslLoader().buildLayer(ASSET, layer, inputShape, args);
 	}
 
 	/**

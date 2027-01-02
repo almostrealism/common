@@ -225,6 +225,20 @@ public class AdjustableDelayCell extends SummationCell implements TemporalFeatur
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The value this cell sends is the delayed one, which every {@link #tick()} reads into the
+	 * output value whatever the receptor is; the cached value only enters the ring buffer.</p>
+	 *
+	 * @param receptor the receptor of this cell, or null
+	 * @return false
+	 */
+	@Override
+	protected boolean forwardsDirectly(Receptor<PackedCollection> receptor) {
+		return false;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Resets the parent state and clears the ring buffer.</p>
 	 */
 	@Override

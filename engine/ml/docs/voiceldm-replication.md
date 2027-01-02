@@ -79,10 +79,19 @@ mapping and is the cheaper check.
 
 Another replication of the same model family — Tango, see [tango-replication.md](tango-replication.md),
 developed in parallel — has built the latent diffusion U-Net and its general layers. The VoiceLDM
-work carries that work unchanged (the same files, so the two converge when merged) and builds
-VoiceLDM's network on it; the dependency is on `LatentDiffusionUNet` and `UNetFeatures` as the
-Tango work defines them. The VoiceLDM additions are general: class conditioning and the
-projection layout are options of the shared U-Net, and dual guidance is a sampler feature.
+work started from that work and builds VoiceLDM's network on it, but the two have since changed
+the same types separately, so merging the second of them means reconciling the two versions, not
+only adding files:
+
+* the checkpoint lifecycle of a diffusion network is `CheckpointDiffusionModel` here and
+  `CompiledDiffusionModel` in the Tango work;
+* the sum of the gradients at a branch point is a `GradientAccumulationCell` released by a
+  `BackwardPass` here and a flag of `BranchBlock` in the Tango work. The general gradient
+  accumulation work has a wider version of the same two types, which also covers captured values;
+* `LatentDiffusionUNet`, `LatentDiffusionUNetConfig` and `UNetFeatures` exist in both.
+
+The framework needs one of each, not both. The VoiceLDM additions are general: class conditioning
+and the projection layout are options of the shared U-Net, and dual guidance is a sampler feature.
 
 | Component | Status | Where |
 |---|---|---|

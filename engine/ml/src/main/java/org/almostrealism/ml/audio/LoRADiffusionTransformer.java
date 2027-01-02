@@ -377,13 +377,14 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	 * <p>The compiled model is also stored so that {@link #forward} reuses it
 	 * rather than compiling a second inference-only copy.  This avoids doubling
 	 * the native memory footprint when the same model is used for both training
-	 * and sample generation.</p>
+	 * and sample generation. A model compiled earlier, for training or for inference, is
+	 * released.</p>
 	 *
-	 * @return CompiledModel ready for training
+	 * @return CompiledModel ready for training, which this transformer owns
+	 * @throws IllegalStateException if the pre-trained weights hold one the model does not use
 	 */
 	public CompiledModel compileForTraining() {
-		compiled = getModel().compile(true);
-		return compiled;
+		return compile(true, null);
 	}
 
 	/**
@@ -412,10 +413,7 @@ public class LoRADiffusionTransformer extends DiffusionTransformer implements At
 	 * execution plan is released.</p>
 	 */
 	public void releaseCompiledModel() {
-		if (compiled != null) {
-			compiled.destroy();
-			compiled = null;
-		}
+		releaseCompiled();
 	}
 
 }

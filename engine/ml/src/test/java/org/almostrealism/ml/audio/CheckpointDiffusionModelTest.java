@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.ml.StateDictionary;
@@ -86,7 +87,7 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 		public PackedCollection forward(PackedCollection x, PackedCollection t,
 										PackedCollection crossAttnCond, PackedCollection globalCond) {
 			compile(null);
-			return compiled.forward(x);
+			return getCompiled().forward(x);
 		}
 	}
 
@@ -115,10 +116,10 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 
 		try {
 			Assert.assertSame(model, model.compile(null));
-			CompiledModel first = model.compiled;
+			CompiledModel first = model.getCompiled();
 			Assert.assertNotNull(first);
 			Assert.assertSame(model, model.compile(null));
-			Assert.assertSame(first, model.compiled);
+			Assert.assertSame(first, model.getCompiled());
 			Assert.assertEquals(1, model.builds);
 			Assert.assertNull(model.getProfile());
 
@@ -131,7 +132,7 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 		}
 
 		Assert.assertTrue(model.weight.isDestroyed());
-		Assert.assertNull(model.compiled);
+		Assert.assertNull(model.getCompiled());
 		model.destroy();
 	}
 
@@ -144,7 +145,7 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 					() -> strict.compile(null));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains(EXTRA));
 			Assert.assertTrue(error.getMessage(), error.getMessage().contains("the projection"));
-			Assert.assertNull(strict.compiled);
+			Assert.assertNull(strict.getCompiled());
 		} finally {
 			strict.destroy();
 		}
@@ -152,9 +153,61 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 		ProjectionModel lenient = new ProjectionModel(checkpoint(new int[] {2, 3}, true), true);
 		try {
 			lenient.compile(null);
-			Assert.assertNotNull(lenient.compiled);
+			Assert.assertNotNull(lenient.getCompiled());
 		} finally {
 			lenient.destroy();
+		}
+	}
+
+	/**
+	 * Compiling for training checks the weights as compiling for inference does, and takes the place
+	 * of a network compiled earlier without building the network again.
+	 */
+	@Test(timeout = 120000)
+	public void trainingCompilationChecksWeightsAndReplacesTheEarlierOne() {
+		ProjectionModel strict = new ProjectionModel(checkpoint(new int[] {2, 3}, true), false);
+		try {
+			Assert.assertThrows(IllegalStateException.class, () -> strict.compile(true, null));
+			Assert.assertNull(strict.getCompiled());
+		} finally {
+			strict.destroy();
+		}
+
+		ProjectionModel model = new ProjectionModel(checkpoint(new int[] {2, 3}, false), false);
+		PackedCollection x = PackedCollection.of(1.0, 1.0, 2.0).reshape(shape(1, 3));
+		try {
+			CompiledModel inference = model.compile(null).getCompiled();
+			CompiledModel training = model.compile(true, null);
+			Assert.assertNotSame(inference, training);
+			Assert.assertSame(training, model.getCompiled());
+			Assert.assertEquals(1, model.builds);
+			Assert.assertArrayEquals(new double[] {19.0, 41.0},
+					model.forward(x, null, null, null).toArray(), 1e-5);
+		} finally {
+			model.destroy();
+			x.destroy();
+		}
+	}
+
+	/** A profile given after compilation would record nothing, so it is rejected unless it is the one in use. */
+	@Test(timeout = 120000)
+	public void profileGivenAfterCompilationIsRejected() {
+		ProjectionModel model = new ProjectionModel(checkpoint(new int[] {2, 3}, false), false);
+		OperationProfileNode profile = new OperationProfileNode("first");
+		OperationProfileNode late = new OperationProfileNode("late");
+		try {
+			model.compile(profile);
+			Assert.assertSame(profile, model.getProfile());
+			Assert.assertSame(model, model.compile(profile));
+			Assert.assertSame(model, model.compile(null));
+			Assert.assertThrows(IllegalStateException.class, () -> model.compile(late));
+			Assert.assertSame(profile, model.getProfile());
+
+			model.releaseCompiled();
+			Assert.assertNull(model.getProfile());
+			Assert.assertSame(late, model.compile(late).getProfile());
+		} finally {
+			model.destroy();
 		}
 	}
 
@@ -164,7 +217,7 @@ public class CheckpointDiffusionModelTest extends TestSuiteBase {
 		ProjectionModel model = new ProjectionModel(checkpoint(new int[] {3, 2}, false), false);
 		try {
 			Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(null));
-			Assert.assertNull(model.compiled);
+			Assert.assertNull(model.getCompiled());
 		} finally {
 			model.destroy();
 		}

@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -171,27 +172,26 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 				c(mask).reshape(BATCH, length, 1));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The conditioning is checked before the network is compiled, which the first call does.</p>
+	 *
+	 * @throws IllegalArgumentException if the context does not have the {@link #getContextShape()
+	 *                                  context shape}, or a network with class conditioning is not
+	 *                                  given a {@code globalCond} of {@code [1, classEmbedInputDim]}
+	 */
 	@Override
 	public PackedCollection forward(PackedCollection x, PackedCollection t,
 									PackedCollection crossAttnCond, PackedCollection globalCond) {
-		if (crossAttnCond == null) {
-			throw new IllegalArgumentException("The U-Net requires the cross-attention context");
-		} else if (crossAttnCond.getShape().getTotalSize() != getContextShape().getTotalSize()) {
-			throw new IllegalArgumentException("The context must have the shape " + getContextShape()
-					+ ", not " + crossAttnCond.getShape());
+		Shape.requireShape("cross-attention context", crossAttnCond, getContextShape());
+		if (config.hasClassEmbedding()) {
+			Shape.requireShape("global conditioning", globalCond, shape(BATCH, config.getClassEmbedInputDim()));
 		}
 
 		compile(null);
-		if (!config.hasClassEmbedding()) {
-			return compiled.forward(x, t, crossAttnCond);
-		}
-
-		if (globalCond == null) {
-			throw new IllegalArgumentException("The U-Net requires the global conditioning vector of "
-					+ config.getClassEmbedInputDim() + " features");
-		}
-
-		return compiled.forward(x, t, crossAttnCond, globalCond);
+		return config.hasClassEmbedding() ? getCompiled().forward(x, t, crossAttnCond, globalCond)
+				: getCompiled().forward(x, t, crossAttnCond);
 	}
 
 	/**
