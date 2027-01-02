@@ -89,6 +89,9 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	/** The number of positions every example is padded to. */
 	private final int seqLen;
 
+	/** The number of tokens of the decoder's vocabulary. */
+	private final int vocabSize;
+
 	/** The number of layers of the decoder. */
 	private final int layerCount;
 
@@ -131,14 +134,14 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	 */
 	private final PackedCollection totals;
 
-	/** The prompt length, the length and the verdict token of the example being cached. */
-	private final PackedCollection lengths;
-
 	/**
-	 * The one token id being loaded into {@link #nextTokens}: each id the tokenizer gave is written
-	 * here and copied into place, as an autoregressive model loads the token of each step.
+	 * The number of examples being scored, which their figures are divided by. The scoring operation
+	 * reads it as a value, so the same instructions score any number of examples.
 	 */
-	private final PackedCollection token;
+	private final PackedCollection scored;
+
+	/** The prompt length and the length of the example being cached. */
+	private final PackedCollection lengths;
 
 	/** The token that follows each position of the example being cached, and 0 past its end. */
 	private final PackedCollection nextTokens;
@@ -169,14 +172,15 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		}
 
 		this.seqLen = seqLen;
+		this.vocabSize = config.vocabSize;
 		this.layerCount = config.layerCount;
 		this.split = config.layerCount - adaptedLayers;
 		this.learningRate = learningRate;
 		this.verdict = container(shape(seqLen).traverseEach());
 		this.target = container(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH).traverseEach());
 		this.totals = new PackedCollection(2);
-		this.lengths = new PackedCollection(3);
-		this.token = new PackedCollection(1);
+		this.scored = new PackedCollection(1);
+		this.lengths = new PackedCollection(2);
 		this.nextTokens = new PackedCollection(shape(seqLen));
 		this.labelTargets = new PackedCollection(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH));
 		this.labelVerdicts = new PackedCollection(shape(seqLen));
@@ -299,7 +303,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Caches one example: see {@link #cache(Iterable)}.
+	 * Caches one example: see {@link #cache(Iterable)}. Its tokens reach the device as the one window
+	 * of a {@link NextTokenDataset}, whose target is the token that follows each position.
 	 *
 	 * @param cache   the cache the example is added to
 	 * @param example the example
@@ -309,22 +314,17 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		int[] promptTokens = prompt(example);
 		int promptLength = promptTokens.length;
 		int[] tokens = IntStream.concat(IntStream.of(promptTokens), IntStream.of(answer(example))).toArray();
-		if (tokens.length > seqLen) {
-			throw new IllegalArgumentException("Example " + example.getName() + " takes " + tokens.length
+		int length = tokens.length;
+		if (length > seqLen) {
+			throw new IllegalArgumentException("Example " + example.getName() + " takes " + length
 					+ " positions, more than the " + seqLen + " the tuning was prepared for");
 		}
 
-		nextTokens.clear();
-		for (int r = 0; r + 1 < tokens.length; r++) {
-			int id = tokens[r + 1];
-			token.fill((double) id);
-			nextTokens.setFrom(r, token, 0, 1);
+		try (NextTokenDataset window = NextTokenDataset.ofSequence(tokens, vocabSize, seqLen)) {
+			nextTokens.setFrom(0, window.iterator().next().getExpectedOutput());
 		}
 
-		double answerStart = promptLength;
-		double length = tokens.length;
-		double verdictToken = tokens[promptLength];
-		lengths.fill(answerStart, length, verdictToken);
+		lengths.fill(promptLength, length);
 		labels.run();
 
 		List<TraversalPolicy> shapes = List.of(
@@ -359,10 +359,10 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	/**
 	 * Evaluates the decoder, with its adapters as they stand, on cached held-out examples. Both
 	 * means are accumulated on the device, as each example is run through the upper layers, and
-	 * read once all are scored, the one read back of this reporting boundary: the mean negative log likelihood of each answer, the loss the
-	 * {@link ModelOptimizer} trains, and whether the token the decoder ranks highest at the position
-	 * that predicts the answer's first token is that token. The baseline is the accuracy of always
-	 * giving the training examples' most common verdict.
+	 * read once all are scored, the one read back of this reporting boundary: the mean negative log
+	 * likelihood of each answer, the loss the {@link ModelOptimizer} trains, and whether the token the
+	 * decoder ranks highest at the position that predicts the answer's first token is that token. The
+	 * baseline is the accuracy of always giving the training examples' most common verdict.
 	 *
 	 * @param heldOut  the cached held-out examples
 	 * @param training the cached training examples, whose verdicts make the baseline
@@ -374,9 +374,11 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 			throw new IllegalArgumentException("Evaluation needs held-out and training examples");
 		}
 
+		int count = heldOut.size();
 		totals.clear();
+		scored.fill(count);
 		Iterator<PackedCollection> verdicts = heldOut.getVerdicts().iterator();
-		Runnable scores = Process.optimized(scores(heldOut.size())).get();
+		Runnable scores = Process.optimized(scores()).get();
 		try {
 			for (ValueTarget<PackedCollection> sample : heldOut) {
 				upperCompiled().forward(sample.getInput());
@@ -389,7 +391,7 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		}
 
 		double[] means = totals.toArray(0, 2);
-		return new InstructionEvaluation(heldOut.size(), means[0],
+		return new InstructionEvaluation(count, means[0],
 				heldOut.verdictFrequency(training.majorityVerdict()), means[1]);
 	}
 
@@ -501,10 +503,10 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Returns the operation that labels the example being cached. From {@link #nextTokens} and the
-	 * three {@link #lengths} it computes on the device the {@link MaskedTokenCrossEntropy} targets,
+	 * two {@link #lengths} it computes on the device the {@link MaskedTokenCrossEntropy} targets,
 	 * each position's next token with a mask that counts the positions whose next token belongs to
-	 * the answer, and the verdicts, the verdict token at the last position of the prompt and
-	 * {@code -1} everywhere else.
+	 * the answer, and the verdicts, the next token at the last position of the prompt, which is the
+	 * answer's first, and {@code -1} everywhere else.
 	 *
 	 * @return the labelling operation, not yet compiled
 	 */
@@ -513,36 +515,34 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		CollectionProducer next = integers(1, seqLen + 1);
 		CollectionProducer prompt = cp(lengths.range(shape(1), 0)).repeat(seqLen).reshape(shape(seqLen));
 		CollectionProducer length = cp(lengths.range(shape(1), 1)).repeat(seqLen).reshape(shape(seqLen));
-		CollectionProducer token = cp(lengths.range(shape(1), 2)).repeat(seqLen).reshape(shape(seqLen));
 		CollectionProducer mask = greaterThanOrEqual(next, prompt).multiply(lessThan(next, length));
 		CollectionProducer targets = concat(1, cp(nextTokens).reshape(column), mask.reshape(column));
 
 		OperationList labels = new OperationList("Instruction Labels");
 		labels.add(a("Instruction Targets", cp(labelTargets), targets));
-		labels.add(a("Instruction Verdicts", cp(labelVerdicts), equals(next, prompt, token, c(-1.0))));
+		labels.add(a("Instruction Verdicts", cp(labelVerdicts), equals(next, prompt, cp(nextTokens), c(-1.0))));
 		return labels;
 	}
 
 	/**
 	 * Returns the operation that scores the example the upper layers last ran on, as one of
-	 * {@code count} examples whose means are accumulated. It adds to the first of the
-	 * {@link #totals} {@code 1 / count} when the token the decoder ranks highest at the position of
+	 * the {@link #scored} examples whose means are accumulated. It adds to the first of the
+	 * {@link #totals} one when the token the decoder ranks highest at the position of
 	 * the current {@link #verdict} is the verdict (every other position of the verdict collection
 	 * holds {@code -1}, which no token equals), and to the second the example's loss, the mean
-	 * negative log likelihood of its answer under the current {@link #target}, divided by
-	 * {@code count}.
+	 * negative log likelihood of its answer under the current {@link #target}, each divided by the
+	 * number of examples.
 	 *
-	 * @param count the number of examples scored, which every example's figures are divided by
 	 * @return the scoring operation, not yet compiled
 	 */
-	private Supplier<Runnable> scores(int count) {
+	private Supplier<Runnable> scores() {
 		CollectionProducer logits = cp(upperCompiled().getOutput());
 		CollectionProducer predicted = traverse(1, logits).indexOfMax().reshape(shape(seqLen));
 		CollectionProducer match = equals(predicted, verdict).reshape(shape(seqLen)).sum();
 		CollectionProducer terms = new MaskedTokenCrossEntropy().loss(logits, target);
 		CollectionProducer loss = terms.reshape(shape(terms.getShape().getTotalSize())).mean();
 		return a("Instruction Scores", p(totals),
-				cp(totals).add(concat(0, match.reshape(shape(1)), loss.reshape(shape(1))).divide(c((double) count))));
+				cp(totals).add(concat(0, match.reshape(shape(1)), loss.reshape(shape(1))).divide(cp(scored))));
 	}
 
 	/**
@@ -557,7 +557,7 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 				() -> Destroyable.destroy(lowerCompiled),
 				() -> Destroyable.destroy(upperCompiled),
 				() -> Destroyable.destroy(adapterUpdate),
-				() -> Destroyable.destroy(List.of(totals, lengths, token, nextTokens, labelTargets, labelVerdicts)),
+				() -> Destroyable.destroy(List.of(totals, scored, lengths, nextTokens, labelTargets, labelVerdicts)),
 				() -> Destroyable.destroy(lower),
 				() -> Destroyable.destroy(upper)));
 	}

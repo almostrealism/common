@@ -75,6 +75,66 @@ public class NextTokenDatasetTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link NextTokenDataset#withTokenTargets()} yields the same windows with each position's next
+	 * token id as the target, also through {@link NextTokenDataset#batch(int)} and
+	 * {@link NextTokenDataset#split(double)}.
+	 */
+	@Test(timeout = 60000)
+	public void tokenTargetsHoldTheNextIds() {
+		int seqLen = 4;
+		try (NextTokenDataset data = new NextTokenDataset(positions(40), VOCAB, seqLen, 3, 0);
+			 NextTokenDataset ids = data.withTokenTargets();
+			 NextTokenDataset batched = ids.batch(2);
+			 NextTokenDataset part = (NextTokenDataset) ids.split(0.5).get(1)) {
+			Assert.assertEquals(data.getWindowCount(), ids.getWindowCount());
+
+			for (NextTokenDataset dataset : List.of(ids, batched, part)) {
+				int w = 0;
+				for (ValueTarget<PackedCollection> sample : dataset) {
+					int positions = dataset.getBatchSize() * seqLen;
+					Assert.assertEquals(shape(positions), sample.getExpectedOutput().getShape());
+
+					for (int t = 0; t < positions; t++) {
+						int token = dataset.getWindowStart(w + t / seqLen) + t % seqLen;
+						Assert.assertEquals(token, (int) sample.getInput().toDouble(t));
+						Assert.assertEquals(token + 1, (int) sample.getExpectedOutput().toDouble(t));
+					}
+					w += dataset.getBatchSize();
+				}
+				Assert.assertEquals(dataset.getWindowCount(), w);
+			}
+		}
+	}
+
+	/**
+	 * {@link NextTokenDataset#ofSequence} yields one window holding the sequence padded with token 0,
+	 * with the token that follows each position as its target, 0 from the last token on, also when
+	 * the sequence fills every position. A sequence longer than the window is refused.
+	 */
+	@Test(timeout = 60000)
+	public void sequenceIsOnePaddedWindow() {
+		int[] tokens = { 5, 9, 2 };
+
+		for (int positions : new int[] { 3, 6 }) {
+			try (NextTokenDataset sequence = NextTokenDataset.ofSequence(tokens, VOCAB, positions)) {
+				Assert.assertEquals(1, sequence.getWindowCount());
+				ValueTarget<PackedCollection> window = sequence.iterator().next();
+				Assert.assertEquals(shape(positions), window.getInput().getShape());
+				Assert.assertEquals(shape(positions), window.getExpectedOutput().getShape());
+
+				for (int p = 0; p < positions; p++) {
+					Assert.assertEquals(p < 3 ? tokens[p] : 0, (int) window.getInput().toDouble(p));
+					Assert.assertEquals(p < 2 ? tokens[p + 1] : 0, (int) window.getExpectedOutput().toDouble(p));
+				}
+			}
+		}
+
+		IllegalArgumentException refused = Assert.assertThrows(IllegalArgumentException.class,
+				() -> NextTokenDataset.ofSequence(tokens, VOCAB, 2));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("do not fit"));
+	}
+
+	/**
 	 * After {@link NextTokenDataset#split}, every input and target token of a training window
 	 * comes from the training region and every one of a held-out window from the held-out
 	 * region, so no window crosses the seam.

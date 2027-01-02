@@ -16,12 +16,23 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Precision;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
+import org.almostrealism.hardware.mem.RAM;
+import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * {@link MemoryPeakSampler} keeps the highest tracked memory seen since its last reset, after the
@@ -150,6 +161,73 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 					sampler.getPeakAdded() >= bufferBytes);
 
 			sampler.resetPeaks();
+			assertEquals(0, sampler.getPeakAdded());
+		}
+	}
+
+	/**
+	 * A sample taken while the backend is still freeing a block of the baseline, when the block is
+	 * already claimed as freed but its bytes are still tracked, does not count that block as added.
+	 * Nor does one taken after such a free has failed, which leaves the block allocated, whereas a
+	 * block allocated since the reset counts throughout.
+	 */
+	@Test(timeout = 120000)
+	public void baselineBlockBeingFreedIsNotAdded() {
+		int earlierElements = 4096;
+		int addedElements = 1024;
+		long elementBytes = Precision.FP32.bytes();
+		List<Long> tracked = new ArrayList<>();
+		AtomicBoolean fail = new AtomicBoolean(true);
+		AtomicReference<MemoryPeakSampler> sampling = new AtomicReference<>();
+
+		NativeMemoryProvider provider = new NativeMemoryProvider(Precision.FP32, 1 << 20, false, null, true) {
+			@Override
+			protected synchronized void deallocate(NativeRef<RAM> ref) {
+				if (ref.getSize() == earlierElements * elementBytes) {
+					tracked.add(sampling.get().sampleTracked());
+					if (fail.get()) throw new IllegalStateException("simulated");
+				}
+
+				super.deallocate(ref);
+			}
+		};
+
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler() {
+			@Override
+			public List<HardwareMemoryProvider<?>> accountingMemoryProviders() { return List.of(provider); }
+		}) {
+			sampling.set(sampler);
+			RAM earlier = provider.allocate(earlierElements);
+			sampler.resetPeaks();
+			RAM added = provider.allocate(addedElements);
+
+			Assert.assertThrows(IllegalStateException.class, () -> provider.deallocate(earlierElements, earlier));
+			assertEquals(addedElements * elementBytes, sampler.addedBytes());
+
+			fail.set(false);
+			provider.deallocate(earlierElements, earlier);
+			long both = (earlierElements + addedElements) * elementBytes;
+			Assert.assertEquals("both blocks were tracked during each free", List.of(both, both), tracked);
+			assertEquals(addedElements * elementBytes, sampler.trackedBytes());
+			assertEquals(addedElements * elementBytes, sampler.getPeakAdded());
+
+			provider.deallocate(addedElements, added);
+			assertEquals(0, sampler.addedBytes());
+		} finally {
+			provider.destroy();
+		}
+	}
+
+	/** On a backend that does not account for its allocations, every reading of memory is 0. */
+	@Test(timeout = 120000)
+	public void unaccountedBackendReadsZero() {
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler() {
+			@Override
+			public List<HardwareMemoryProvider<?>> accountingMemoryProviders() { return List.of(); }
+		}) {
+			sampler.resetPeaks();
+			assertEquals(0, sampler.sampleTracked());
+			assertEquals(0, sampler.addedBytes());
 			assertEquals(0, sampler.getPeakAdded());
 		}
 	}

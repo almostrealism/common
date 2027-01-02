@@ -294,6 +294,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	private cl_context ctx;
 
 	/** The command queue of the main device, on which memory is transferred and new buffers are zeroed. */
+	// TODO(review): never passed to clReleaseCommandQueue, so it outlives destroy(); release it with the context
 	private cl_command_queue memoryQueue;
 
 	/**

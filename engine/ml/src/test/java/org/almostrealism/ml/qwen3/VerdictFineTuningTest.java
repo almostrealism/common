@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
@@ -46,6 +47,8 @@ import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
 import org.almostrealism.protobuf.Model;
 import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.CompilationMeasurement;
+import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.AfterClass;
@@ -100,7 +103,8 @@ import java.util.stream.IntStream;
  *       the published checkpoint, 48 layers with the top four adapted.</li>
  * </ul>
  */
-public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTestFeatures {
+public class VerdictFineTuningTest extends TestSuiteBase
+		implements AllocationTestFeatures, CompilationMeasurementFeatures {
 
 	/** Width of the decoder's residual stream. */
 	private static final int DIM = 16;
@@ -239,6 +243,39 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		} finally {
 			training.destroy();
 			heldOut.destroy();
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * The tuning holds no compiled labelling, embedding or scoring operation, and needs none: once
+	 * one example has been cached and scored, caching and scoring more of them, with another answer
+	 * and another length, compiles nothing beyond what encoding their clips alone compiles, whatever
+	 * the number of examples the figures are averaged over.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void laterExamplesReuseKernels() {
+		InstructionTuning tuning = tuning();
+		try (InstructionCache one = tuning.cache(List.of(example("loud", 440.0, 0.8, LOUD)))) {
+			InstructionEvaluation first = tuning.score(one, one);
+			List<InstructionExample> examples = List.of(
+					example("loud", 440.0, 0.8, LOUD), example("quiet", 440.0, 0.01, "no."));
+
+			CompilationMeasurement encoding = measureWarmCompilation("instructionTuning/encoding", () -> {
+				examples.forEach(example -> Destroyable.destroy(captioner().encode(example.getInputs())));
+				return null;
+			});
+			CompilationMeasurement warm = measureWarmCompilation("instructionTuning/warm", () -> {
+				try (InstructionCache two = tuning.cache(examples)) {
+					Assert.assertEquals(2, tuning.score(two, two).examples());
+				}
+				return null;
+			});
+
+			log("warmKernels=" + warm.getKernels() + " encodingKernels=" + encoding.getKernels());
+			Assert.assertEquals(encoding.getKernels(), warm.getKernels());
+			Assert.assertEquals(first, tuning.score(one, one));
+		} finally {
 			tuning.destroy();
 		}
 	}
@@ -543,6 +580,40 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			}
 
 			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * Adapters that match the tuning's checkpoint, layers, rank and scale but wrap other projections
+	 * are refused, and the refusal names the projections of both and leaves the tuning's adapters
+	 * untouched. An example without a clip, which the captioner has no prompt for, is refused too.
+	 *
+	 * @throws IOException if the bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void otherTargetsAndMissingClipsAreRefused() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("other-targets-adapter", ".pb");
+		try {
+			Map<String, PackedCollection> matrices = tuning.getUpperModel().getAdapterWeights();
+			Map<String, double[]> before = values(matrices);
+			AdapterConfig other = new AdapterConfig().rank(RANK).alpha(ALPHA)
+					.targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV);
+			ModelBundle.forAdapter(matrices, other, tuning.getBaseModelId())
+					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
+
+			IllegalArgumentException refused = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.loadAdapter(file));
+			Assert.assertTrue(refused.getMessage(), refused.getMessage().contains(
+					"wrap " + other.getTargets() + ", not " + adapters().getTargets()));
+			matrices.forEach((name, matrix) -> Assert.assertArrayEquals(name, before.get(name), values(matrix), 0.0));
+
+			IllegalArgumentException silent = Assert.assertThrows(IllegalArgumentException.class,
+					() -> tuning.cache(List.of(new InstructionExample("silent", List.of(), QUESTION, LOUD))));
+			Assert.assertTrue(silent.getMessage(), silent.getMessage().contains("at least one clip"));
 		} finally {
 			Files.deleteIfExists(file);
 			tuning.destroy();
