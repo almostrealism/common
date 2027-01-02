@@ -27,11 +27,8 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * A T5Gemma text encoder: token ids become embeddings scaled by the square root of the hidden
@@ -75,8 +72,8 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	/** The weights, keyed as the extraction script writes them. */
 	private final StateDictionary weights;
 
-	/** Keys of {@link #weights} not yet consumed by the model build. */
-	private final Set<String> unusedWeights;
+	/** The shape of every weight the encoder reads, from {@link T5GemmaConfig#getWeightShapes()}. */
+	private final Map<String, TraversalPolicy> weightShapes;
 
 	/** Token ids of the current prompt, shape {@code [batch, maxLength]}; a leaf of the graph. */
 	private final PackedCollection tokenIds;
@@ -111,7 +108,7 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	public T5GemmaEncoder(T5GemmaConfig config, StateDictionary weights) {
 		this.config = config;
 		this.weights = weights;
-		this.unusedWeights = new HashSet<>(weights.keySet());
+		this.weightShapes = config.getWeightShapes();
 		this.tokenIds = new PackedCollection(shape(BATCH, config.getMaxLength()));
 		this.tokenIds.clear();
 		this.attentionMask = new PackedCollection(shape(BATCH, config.getMaxLength()));
@@ -197,13 +194,11 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * the validity mask filled by {@link #loadPrompt(long[])}.
 	 *
 	 * @return the encoder block
+	 * @throws IllegalStateException if the dictionary holds a weight the encoder does not read
 	 */
 	public Block block() {
 		if (encoder == null) {
 			encoder = buildEncoder();
-			if (!unusedWeights.isEmpty()) {
-				throw new IllegalStateException("Weights not consumed by the encoder: " + unusedWeights);
-			}
 		}
 
 		return encoder;
@@ -213,11 +208,13 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * Builds the encoder from the {@code t5gemma_encoder} (or {@code t5gemma_encoder_softcapped})
 	 * layer of {@link #ENCODER_ASSET}, whose body reads the scaled token embedding, the stack of
 	 * encoder layers and the final RMS norm from the checkpoint. This method validates the weights,
-	 * binds the checkpoint together with the shared rotary frequencies and prompt masks, and loads
-	 * that one layer; the soft-capped variant is selected for a configuration that soft-caps its
-	 * attention logits.
+	 * binds the checkpoint together with the shared rotary frequencies and prompt masks, loads that
+	 * one layer and rejects a dictionary holding a weight the layer did not read; the soft-capped
+	 * variant is selected for a configuration that soft-caps its attention logits.
 	 *
 	 * @return the encoder block
+	 * @throws IllegalArgumentException if a weight is missing or has the wrong shape
+	 * @throws IllegalStateException    if the dictionary holds a weight the encoder does not read
 	 */
 	private Block buildEncoder() {
 		validateWeights();
@@ -238,29 +235,29 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 			arguments.put("softcap", config.getAttentionSoftcap());
 		}
 
-		return buildLayer("t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
+		Block block = buildLayer("t5gemma_encoder" + attentionLogits(), shape(BATCH, length), arguments);
+		weights.requireAllRead("the encoder");
+		return block;
 	}
 
 	/**
-	 * Reads every weight the architecture requires — the embedding table, the rotary frequencies,
-	 * each layer's eight tensors and the final norm — through {@link #weight(String, int...)}, which
-	 * rejects a missing or wrongly shaped weight and marks every present weight consumed, so that
-	 * {@link #block()} reports any weight this pass did not consume. The per-layer tensors are read by
-	 * reusing the same {@link #selfAttentionArguments} and {@link #feedForwardArguments} enumerations
-	 * the sub-layer branches use; the argument maps they return are not needed here, only their
-	 * weight reads. The asset build that follows reads the same validated weights from the checkpoint.
+	 * Checks the dictionary against the architecture before the encoder is built: it must hold every
+	 * weight of {@link T5GemmaConfig#getWeightShapes()} in exactly that shape, and no more layers than
+	 * the configuration has, because the asset stacks every layer the checkpoint holds. No weight is
+	 * read here, so {@link StateDictionary#requireAllRead}, checked once the encoder has been built,
+	 * reports what the asset itself left unread.
+	 *
+	 * @throws IllegalArgumentException if a weight is missing or has the wrong shape
+	 * @throws IllegalStateException    if the dictionary holds more layers than the configuration
 	 */
 	private void validateWeights() {
-		int hidden = config.getHiddenSize();
-		TraversalPolicy blockShape = shape(BATCH, config.getMaxLength(), hidden);
-		weight("encoder.embed_tokens.weight", config.getVocabularySize(), hidden);
-		PackedCollection invFreq = weight("encoder.rotary.inv_freq", config.getHeadDim() / 2);
-		for (int i = 0; i < config.getLayers(); i++) {
-			String prefix = "encoder.layers." + i;
-			selfAttentionArguments(blockShape, prefix, invFreq);
-			feedForwardArguments(blockShape, prefix);
+		weights.requireShapes(weightShapes);
+
+		int layers = weights.group("encoder.layers").members().size();
+		if (layers != config.getLayers()) {
+			throw new IllegalStateException("The weights hold " + layers + " encoder layers, not the "
+					+ config.getLayers() + " of the configuration");
 		}
-		weight("encoder.norm.weight", hidden);
 	}
 
 	/**
@@ -322,14 +319,13 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 */
 	private Map<String, Object> selfAttentionArguments(TraversalPolicy blockShape, String prefix,
 													   PackedCollection invFreq) {
-		int hidden = config.getHiddenSize();
 		Map<String, Object> arguments = layerArguments(blockShape);
 		arguments.put("heads", config.getHeads());
 		arguments.put("head_dim", config.getHeadDim());
-		arguments.put("pre_self_attn_layernorm", weight(prefix + ".pre_self_attn_layernorm.weight", hidden));
-		arguments.put("to_qkv", weight(prefix + ".self_attn.to_qkv.weight", 3 * hidden, hidden));
-		arguments.put("o_proj", weight(prefix + ".self_attn.o_proj.weight", hidden, hidden));
-		arguments.put("post_self_attn_layernorm", weight(prefix + ".post_self_attn_layernorm.weight", hidden));
+		arguments.put("pre_self_attn_layernorm", weight(prefix + ".pre_self_attn_layernorm.weight"));
+		arguments.put("to_qkv", weight(prefix + ".self_attn.to_qkv.weight"));
+		arguments.put("o_proj", weight(prefix + ".self_attn.o_proj.weight"));
+		arguments.put("post_self_attn_layernorm", weight(prefix + ".post_self_attn_layernorm.weight"));
 		arguments.put("inv_freq", invFreq);
 		arguments.put("padding_mask", everyPositionValid(BATCH, config.getMaxLength()));
 		arguments.put("key_mask", cp(attentionMask));
@@ -346,14 +342,12 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	 * @return the arguments
 	 */
 	private Map<String, Object> feedForwardArguments(TraversalPolicy blockShape, String prefix) {
-		int hidden = config.getHiddenSize();
-		int inner = config.getIntermediateSize();
 		Map<String, Object> arguments = layerArguments(blockShape);
-		arguments.put("inner_dim", inner);
-		arguments.put("pre_feedforward_layernorm", weight(prefix + ".pre_feedforward_layernorm.weight", hidden));
-		arguments.put("mlp_proj", weight(prefix + ".mlp.proj.weight", 2 * inner, hidden));
-		arguments.put("down_proj", weight(prefix + ".mlp.down_proj.weight", hidden, inner));
-		arguments.put("post_feedforward_layernorm", weight(prefix + ".post_feedforward_layernorm.weight", hidden));
+		arguments.put("inner_dim", config.getIntermediateSize());
+		arguments.put("pre_feedforward_layernorm", weight(prefix + ".pre_feedforward_layernorm.weight"));
+		arguments.put("mlp_proj", weight(prefix + ".mlp.proj.weight"));
+		arguments.put("down_proj", weight(prefix + ".mlp.down_proj.weight"));
+		arguments.put("post_feedforward_layernorm", weight(prefix + ".post_feedforward_layernorm.weight"));
 		return arguments;
 	}
 
@@ -396,32 +390,24 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 	}
 
 	/**
-	 * Takes a weight of the given shape from the dictionary, marking it consumed. The weight must
-	 * carry exactly the expected shape: the asset reads every weight from the checkpoint with the
-	 * shape the stored tensor carries, so a tensor whose rank or per-axis lengths differ from the
-	 * expected ones — even when its total element count matches — is rejected rather than silently
-	 * reinterpreted, which would feed a mis-shaped tensor into the layer's projections.
+	 * Takes a weight from the dictionary, which records it as read. The weight must carry exactly the
+	 * shape {@link T5GemmaConfig#getWeightShapes()} gives it: a layer computes with the shape the
+	 * stored tensor carries, so one of another rank or other axis lengths, if only by a trailing axis
+	 * of size one, is rejected rather than fed into the layer's projections.
 	 *
-	 * @param key  the weight key
-	 * @param dims the expected shape
+	 * @param key the weight key, one the configuration declares
 	 * @return the weight
+	 * @throws IllegalArgumentException if the configuration declares no such weight, or the weight
+	 *                                  is missing or has another shape
 	 */
-	PackedCollection weight(String key, int... dims) {
-		PackedCollection value = weights.get(key);
-		if (value == null) {
-			throw new IllegalArgumentException("Missing weight " + key);
+	PackedCollection weight(String key) {
+		TraversalPolicy expected = weightShapes.get(key);
+		if (expected == null) {
+			throw new IllegalArgumentException("The configuration declares no weight " + key);
 		}
 
-		TraversalPolicy actual = value.getShape();
-		TraversalPolicy expected = shape(dims);
-		if (actual.getDimensions() != expected.getDimensions()
-				|| !Arrays.equals(actual.extent(), expected.extent())) {
-			throw new IllegalArgumentException("Weight " + key + " has shape " + actual
-					+ " but " + expected + " was expected");
-		}
-
-		unusedWeights.remove(key);
-		return value;
+		weights.requireShapes(Map.of(key, expected));
+		return weights.require(key);
 	}
 
 	@Override

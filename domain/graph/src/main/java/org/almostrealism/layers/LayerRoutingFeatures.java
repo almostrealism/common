@@ -440,6 +440,10 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * record, which the operator could otherwise read while another thread is still writing it. The
 	 * record is still written for the backward pass and for a branch that this pass does not reach.</p>
 	 *
+	 * <p>The gradients of the main and the auxiliary input are pushed in one {@link BackwardPass}, so a
+	 * value that reaches the layer on both receives their sum once, even when a gradient is pushed
+	 * into this layer on its own.</p>
+	 *
 	 * <p>The composed layer owns the auxiliary input record and releases it when it is destroyed;
 	 * the auxiliary branch itself belongs to whoever placed it in the model, which runs the
 	 * branch's setup and destroys it.</p>
@@ -523,10 +527,12 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
+				return BackwardPass.join(name + " Composed Pass", pass -> {
+					OperationList op = new OperationList(name + " Composed Backward");
+					op.add(auxBackward.push(input));
+					op.add(mainBackward.push(input));
+					return op;
+				});
 			}
 
 			@Override

@@ -105,6 +105,15 @@ public interface DiffusionFeatures extends LayerFeatures {
 	String UNET_RESAMPLING_ASSET = "/pdsl/unet_resampling.pdsl";
 
 	/**
+	 * Classpath location of the timestep-embedding composition asset. Its {@code timestep_embedding}
+	 * layer is the single definition of the {@code features -> silu_mlp} composition that
+	 * {@link #timestepEmbedding(int, int, Block, PackedCollection, PackedCollection, PackedCollection,
+	 * PackedCollection)} builds: the injected timestep feature block followed by the two-layer SiLU MLP
+	 * (imported from {@link #SILU_MLP_ASSET}).
+	 */
+	String TIMESTEP_EMBEDDING_ASSET = "/pdsl/timestep_embedding.pdsl";
+
+	/**
 	 * Builds the two-layer SiLU MLP {@code dense -> silu -> dense} as a {@link Block} from the
 	 * {@code silu_mlp} layer of {@link #SILU_MLP_ASSET}.
 	 *
@@ -177,15 +186,53 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * the {@link #sinusoidalPositions(io.almostrealism.relation.Producer, int, boolean, double,
 	 * double, double) sinusoidal table} of the timesteps, the one a Transformer's position table is built from.</p>
 	 *
-	 * @param inputCount Output embedding dimension (uses inputCount/2 frequencies)
+	 * @param inputCount Output embedding dimension, at least two (uses inputCount/2 frequencies)
 	 * @param flip Whether the cosines come before the sines
 	 * @param downscaleFreqShift Shift applied when computing frequency spacing
 	 * @param scale Scaling factor applied to the arguments of the sinusoids
 	 * @param maxPeriod Maximum period for the sinusoidal functions (default 10000)
-	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings
+	 * @return Factor that maps {@code n} timesteps to their {@code [n, inputCount]} embeddings; applying
+	 *         it throws {@link IllegalArgumentException} if {@code inputCount} is smaller than two
 	 */
 	default Factor<PackedCollection> timesteps(int inputCount, boolean flip, double downscaleFreqShift, double scale, int maxPeriod) {
 		return input -> sinusoidalPositions(input, inputCount, flip, downscaleFreqShift, scale, maxPeriod);
+	}
+
+	/**
+	 * Builds the timestep embedding — an injected timestep feature block followed by the two-layer SiLU
+	 * MLP — as a {@link Block} from the {@link #TIMESTEP_EMBEDDING_ASSET} asset, mapping a
+	 * {@code [batch, 1]} timestep to a {@code [batch, embedDim]} embedding.
+	 *
+	 * <p>The composition is not assembled here: the asset places the {@code features} block, then the
+	 * {@code silu_mlp} layer of {@link #SILU_MLP_ASSET} ({@code dense -> silu -> dense}) over its output.
+	 * This method only binds the two MLP projections, injects the feature block and loads the asset. The
+	 * features arrive as a block rather than being written out in the asset because the networks build
+	 * them in different ways: a latent diffusion U-Net takes the sinusoids of {@link #timesteps}, and a
+	 * diffusion transformer learned or fixed Fourier features. The choice belongs to the caller, not to
+	 * this composition.</p>
+	 *
+	 * @param batchSize batch size
+	 * @param embedDim  embedding dimension
+	 * @param features  the timestep feature block mapping {@code [batch, 1]} to {@code [batch, featureDim]}
+	 * @param weight0   first linear weight, shape {@code [embedDim, featureDim]}
+	 * @param bias0     first linear bias, shape {@code [embedDim]}
+	 * @param weight2   second linear weight, shape {@code [embedDim, embedDim]}
+	 * @param bias2     second linear bias, shape {@code [embedDim]}
+	 * @return the embedding block, which owns {@code features}
+	 */
+	default Block timestepEmbedding(int batchSize, int embedDim, Block features,
+									PackedCollection weight0, PackedCollection bias0,
+									PackedCollection weight2, PackedCollection bias2) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("features", PdslLoader.owned(features));
+		args.put("w_in", weight0);
+		args.put("b_in", bias0);
+		args.put("w_out", weight2);
+		args.put("b_out", bias2);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(TIMESTEP_EMBEDDING_ASSET), "timestep_embedding",
+				shape(batchSize, 1), args);
 	}
 
 	/**
@@ -282,7 +329,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @param height     the output height, {@code 2 * h} or {@code 2 * h - 1}
 	 * @param width      the output width, {@code 2 * w} or {@code 2 * w - 1}
 	 * @param weight     the convolution weight, {@code [outChannels, channels, 3, 3]}
-	 * @param bias       the convolution bias, {@code [outChannels]}
+	 * @param bias       the convolution bias, {@code [outChannels]}, or {@code null}
 	 * @return a block mapping {@code inputShape} to {@code [batch, outChannels, height, width]}
 	 * @throws IllegalArgumentException if either target size is not one this stage can end at
 	 */
@@ -384,7 +431,7 @@ public interface DiffusionFeatures extends LayerFeatures {
 	 * @param layer      the layer of the asset to build
 	 * @param inputShape the shape of the feature map
 	 * @param weight     the convolution weight, {@code [outChannels, inChannels, kernel, kernel]}
-	 * @param bias       the convolution bias, {@code [outChannels]}
+	 * @param bias       the convolution bias, {@code [outChannels]}, or {@code null}
 	 * @param extraArgs  arguments the layer takes beyond the map's dimensions and the convolution
 	 * @return the resampling block
 	 */

@@ -25,6 +25,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
@@ -75,6 +76,80 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
 	}
 
+	/**
+	 * Dual guidance, which declares four passes with a different conditioning each, reaches the same
+	 * latent whether the model makes them in one call or in four. The two weights differ, so passes
+	 * taken in another order would give another latent.
+	 */
+	@Test(timeout = 120000)
+	public void batchedDualGuidanceMatchesSeparatePasses() {
+		PerEntryModel separate = new PerEntryModel(1);
+		PerEntryModel together = new PerEntryModel(4);
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		DiffusionGuidance guidance = new DualClassifierFreeGuidance(5.0, 2.0);
+		PackedCollection expected = sampler(separate, 1).setGuidance(guidance, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+		PackedCollection actual = sampler(together, 1).setGuidance(guidance, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+
+		Assert.assertEquals(4 * STEPS, separate.calls);
+		Assert.assertEquals(STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
+	/**
+	 * Conditioning shared by every latent of a batch, given as a {@link PackedCollection#repeat(int)
+	 * repeated} view that holds its values once, joins into the batch as the values it represents.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedConditioningJoinsAsItsValues() {
+		int batch = 2;
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		PerEntryModel together = new PerEntryModel(2 * batch);
+		PackedCollection expected = sample(together, batch, written(positive, batch), written(negative, batch));
+		PackedCollection actual = sample(together, batch, repeated(positive, batch), repeated(negative, batch));
+
+		Assert.assertEquals(2 * STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
+	/**
+	 * Guidance that declares a single pass has nothing to join: a model that accepts a batch of one
+	 * pass reaches the latent that one which accepts no batch does.
+	 */
+	@Test(timeout = 120000)
+	public void singlePassGuidanceJoinsNothing() {
+		DiffusionGuidance halved = new DiffusionGuidance() {
+			@Override
+			public boolean isActive() { return true; }
+
+			@Override
+			public List<Conditioning> getConditionings() { return List.of(Conditioning.BOTH); }
+
+			@Override
+			public CollectionProducer combine(PackedCollection x, double sigma, List<PackedCollection> predictions) {
+				return cp(predictions.get(0)).multiply(0.5);
+			}
+		};
+
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		PerEntryModel accepting = new PerEntryModel(1);
+		PerEntryModel refusing = new PerEntryModel(1) {
+			@Override
+			public boolean supportsBatchSize(int batchSize) { return false; }
+		};
+		PackedCollection expected = sampler(refusing, 1).setGuidance(halved, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+		PackedCollection actual = sampler(accepting, 1).setGuidance(halved, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+
+		Assert.assertEquals(STEPS, accepting.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
 	/** A model that takes no conditioning at all receives none in the batch either. */
 	@Test(timeout = 120000)
 	public void absentConditioningStaysAbsent() {
@@ -98,6 +173,30 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		assertRejected(positive, new PackedCollection[] { negative[0], null }, "global conditioning");
 	}
 
+	/**
+	 * An input given for only one of the predictions is rejected by a model run once per prediction, as
+	 * it is by one that makes them together, whichever side lacks it, and before the model is run.
+	 */
+	@Test(timeout = 120000)
+	public void conditioningForOnePredictionIsRejectedBySeparatePasses() {
+		PackedCollection[] complete = conditioning(1, 3);
+		PackedCollection[][] partial = { { null, complete[1] }, { complete[0], null } };
+		String[] names = { "cross-attention conditioning", "global conditioning" };
+
+		for (int i = 0; i < partial.length; i++) {
+			PackedCollection[] incomplete = partial[i];
+			PerEntryModel separate = new PerEntryModel(1);
+			IllegalArgumentException missingNull = Assert.assertThrows(IllegalArgumentException.class,
+					() -> sample(separate, 1, complete, incomplete));
+			IllegalArgumentException missingIntended = Assert.assertThrows(IllegalArgumentException.class,
+					() -> sample(separate, 1, incomplete, complete));
+
+			Assert.assertTrue(missingNull.getMessage(), missingNull.getMessage().contains(names[i]));
+			Assert.assertTrue(missingIntended.getMessage(), missingIntended.getMessage().contains(names[i]));
+			Assert.assertEquals(0, separate.calls);
+		}
+	}
+
 	/** Conditioning whose first axis is not the batch of the latent is rejected, even if both agree. */
 	@Test(timeout = 120000)
 	public void conditioningOfAnotherBatchSizeIsRejected() {
@@ -117,7 +216,7 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 
 		IllegalArgumentException rejection = Assert.assertThrows(IllegalArgumentException.class,
 				() -> sample(incomplete, 1, conditioning(1, 3), conditioning(1, 5)));
-		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("two batches"));
+		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains("2 batches of"));
 	}
 
 	/**
@@ -244,6 +343,37 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		return new PackedCollection[] {
 				new PackedCollection(shape(batch, TOKENS, TOKEN_DIM)).randnFill(random),
 				new PackedCollection(shape(batch, GLOBAL_DIM)).randnFill(random) };
+	}
+
+	/**
+	 * Conditioning for one entry as a view that repeats it for every entry of a batch.
+	 *
+	 * @param single the cross-attention and the global conditioning of one entry
+	 * @param batch  the batch size
+	 * @return the repeated views
+	 */
+	private PackedCollection[] repeated(PackedCollection[] single, int batch) {
+		return new PackedCollection[] {
+				single[0].reshape(shape(TOKENS, TOKEN_DIM)).repeat(batch),
+				single[1].reshape(shape(GLOBAL_DIM)).repeat(batch) };
+	}
+
+	/**
+	 * Conditioning for one entry written out for every entry of a batch.
+	 *
+	 * @param single the cross-attention and the global conditioning of one entry
+	 * @param batch  the batch size
+	 * @return collections holding a copy for each entry
+	 */
+	private PackedCollection[] written(PackedCollection[] single, int batch) {
+		PackedCollection[] copies = {
+				new PackedCollection(shape(batch, TOKENS, TOKEN_DIM)), new PackedCollection(shape(batch, GLOBAL_DIM)) };
+		for (int i = 0; i < batch; i++) {
+			copies[0].setFrom(i * TOKENS * TOKEN_DIM, single[0]);
+			copies[1].setFrom(i * GLOBAL_DIM, single[1]);
+		}
+
+		return copies;
 	}
 
 	/**

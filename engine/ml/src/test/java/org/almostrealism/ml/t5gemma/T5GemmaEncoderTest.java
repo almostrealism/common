@@ -19,8 +19,10 @@ package org.almostrealism.ml.t5gemma;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -112,6 +114,25 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A checkpoint with more layers than the configuration is rejected: the asset stacks every layer
+	 * the checkpoint holds, so building it would read the surplus layer rather than leave it unread.
+	 */
+	@Test(timeout = 120000)
+	public void surplusLayerIsRejected() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		for (String key : List.copyOf(weights.keySet())) {
+			if (key.startsWith("encoder.layers.1.")) {
+				weights.put(key.replace("layers.1.", "layers.2."), weights.get(key).clone());
+			}
+		}
+
+		IllegalStateException e = Assert.assertThrows(IllegalStateException.class,
+				() -> new T5GemmaEncoder(config, new StateDictionary(weights)).block());
+		assertTrue(e.getMessage().contains("3 encoder layers"));
+	}
+
+	/**
 	 * A weight whose total element count matches but whose per-axis lengths do not (a checkpoint
 	 * layout bug transposing or misdividing a dimension) is rejected rather than silently accepted
 	 * with its actual, mismatched shape.
@@ -155,6 +176,48 @@ public class T5GemmaEncoderTest extends TestSuiteBase {
 			throw new AssertionError("a weight with a mismatched rank must be rejected");
 		} catch (IllegalArgumentException e) {
 			assertTrue(e.getMessage().contains("to_qkv"));
+		}
+	}
+
+	/**
+	 * A weight stored with a trailing axis of size one is rejected, although the shape check other
+	 * models share accepts one: the asset reads the stored tensor, not a view of the expected shape.
+	 */
+	@Test(timeout = 120000)
+	public void weightWithTrailingUnitAxisIsRejected() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		String key = "encoder.layers.0.self_attn.o_proj.weight";
+		weights.put(key, new PackedCollection(shape(HIDDEN, HIDDEN, 1)).fill(1.0));
+
+		try {
+			new T5GemmaEncoder(config, new StateDictionary(weights)).block();
+			throw new AssertionError("a weight with a trailing unit axis must be rejected");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage().contains(key));
+		}
+	}
+
+	/**
+	 * {@link T5GemmaEncoder#weight(String)} returns a declared weight, and rejects a key the
+	 * configuration does not declare, even one the dictionary holds, with a message naming it.
+	 */
+	@Test(timeout = 120000)
+	public void weightLookupRequiresADeclaredKey() {
+		T5GemmaConfig config = smallConfig(8);
+		Map<String, PackedCollection> weights = syntheticWeights(config, 3);
+		PackedCollection norm = weights.get("encoder.norm.weight");
+		String undeclared = "encoder.layers.0.self_attn.q_proj.weight";
+		weights.put(undeclared, new PackedCollection(shape(HIDDEN, HIDDEN)));
+		T5GemmaEncoder encoder = new T5GemmaEncoder(config, new StateDictionary(weights));
+
+		try {
+			Assert.assertSame(norm, encoder.weight("encoder.norm.weight"));
+			IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+					() -> encoder.weight(undeclared));
+			assertTrue(e.getMessage().contains(undeclared));
+		} finally {
+			encoder.destroy();
 		}
 	}
 

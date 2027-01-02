@@ -34,7 +34,8 @@ import java.util.Map;
  *
  * <p>Implementations of this interface can construct the conditioning inputs used
  * by {@link DiffusionTransformer}: Fourier projections for continuous timesteps
- * and a two-layer MLP that maps Fourier features to the transformer embedding dimension.</p>
+ * and the timestep embedding that maps learned Fourier features to the transformer embedding
+ * dimension through the two-layer MLP of {@link DiffusionFeatures#timestepEmbedding}.</p>
  *
  * <p>Like all {@code Features} interfaces, this is a mixin: a type that needs these
  * operations should <em>implement</em> this interface (the methods are stateless
@@ -54,15 +55,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	 * double)}: the ladder spans {@code h - 1} steps from its lowest to its highest frequency.
 	 */
 	double EXPO_FOURIER_SHIFT = 1.0;
-
-	/**
-	 * Classpath location of the timestep-embedding composition asset. Its {@code timestep_embedding}
-	 * layer is the single definition of the {@code features -> silu_mlp} composition that
-	 * {@link #timestepEmbedding(int, int, Block, PackedCollection, PackedCollection, PackedCollection,
-	 * PackedCollection)} builds: the injected Fourier feature block followed by the two-layer SiLU MLP
-	 * (imported from {@link DiffusionFeatures#SILU_MLP_ASSET}).
-	 */
-	String TIMESTEP_EMBEDDING_ASSET = "/pdsl/timestep_embedding.pdsl";
 
 	/**
 	 * Classpath location of the diffusion transformer stage asset: the input stage that turns a
@@ -142,71 +134,6 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 		);
 
 		return concat(shape(batchSize, outFeatures), cos(f), sin(f));
-	}
-
-	/**
-	 * Builds a two-layer MLP timestep embedding that maps a scalar timestep
-	 * to a dense conditioning vector.
-	 * <p>
-	 * The pipeline is: Fourier features → linear → SiLU → linear.
-	 * Output shape is {@code [batchSize, embedDim]}.
-	 * </p>
-	 *
-	 * @param batchSize              batch dimension
-	 * @param embedDim               output embedding dimension
-	 * @param timestepFeaturesWeight Fourier projection weights of shape {@code [128, 1]}
-	 * @param weight0                first linear layer weights of shape {@code [embedDim, 256]}
-	 * @param bias0                  first linear layer bias of shape {@code [embedDim]}
-	 * @param weight2                second linear layer weights of shape {@code [embedDim, embedDim]}
-	 * @param bias2                  second linear layer bias of shape {@code [embedDim]}
-	 * @return a sequential block that produces the timestep embedding
-	 */
-	default Block timestepEmbedding(int batchSize, int embedDim,
-									PackedCollection timestepFeaturesWeight,
-									PackedCollection weight0, PackedCollection bias0,
-									PackedCollection weight2, PackedCollection bias2) {
-		return timestepEmbedding(batchSize, embedDim,
-				fourierFeatures(batchSize, 1, 2 * timestepFeaturesWeight.getShape().length(0), timestepFeaturesWeight),
-				weight0, bias0, weight2, bias2);
-	}
-
-	/**
-	 * Builds the timestep embedding — an injected Fourier feature block followed by the two-layer SiLU
-	 * MLP — as a {@link Block} from the {@link #TIMESTEP_EMBEDDING_ASSET} asset, mapping a
-	 * {@code [batch, 1]} timestep to a {@code [batch, embedDim]} embedding.
-	 *
-	 * <p>The composition is not assembled here: the asset places the {@code features} block, then the
-	 * {@code silu_mlp} layer of {@link DiffusionFeatures#SILU_MLP_ASSET} ({@code dense -> silu -> dense})
-	 * over its output. This method only binds the two MLP projections, injects the Fourier feature
-	 * block and loads the asset. The Fourier features arrive as the {@code features} block rather than
-	 * being written out in the asset because the diffusion transformer builds them two ways — the
-	 * learned {@link #fourierFeatures(int, int, int, PackedCollection)} (a trainable frequency matrix)
-	 * and the deterministic {@link #expoFourierFeatures} (a weightless fixed ladder) — and injects
-	 * whichever it needs; the choice of frequency source belongs to the caller, not to this
-	 * composition.</p>
-	 *
-	 * @param batchSize batch size
-	 * @param embedDim  embedding dimension
-	 * @param features  the Fourier feature block mapping {@code [batch, 1]} to {@code [batch, featureDim]}
-	 * @param weight0   first linear weight, shape {@code [embedDim, featureDim]}
-	 * @param bias0     first linear bias, shape {@code [embedDim]}
-	 * @param weight2   second linear weight, shape {@code [embedDim, embedDim]}
-	 * @param bias2     second linear bias, shape {@code [embedDim]}
-	 * @return the embedding block, which owns {@code features}
-	 */
-	default Block timestepEmbedding(int batchSize, int embedDim, Block features,
-									PackedCollection weight0, PackedCollection bias0,
-									PackedCollection weight2, PackedCollection bias2) {
-		Map<String, Object> args = new HashMap<>();
-		args.put("features", PdslLoader.owned(features));
-		args.put("w_in", weight0);
-		args.put("b_in", bias0);
-		args.put("w_out", weight2);
-		args.put("b_out", bias2);
-
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(TIMESTEP_EMBEDDING_ASSET), "timestep_embedding",
-				shape(batchSize, 1), args);
 	}
 
 	/**

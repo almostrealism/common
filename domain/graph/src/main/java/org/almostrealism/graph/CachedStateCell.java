@@ -16,7 +16,7 @@
 
 package org.almostrealism.graph;
 
-import io.almostrealism.relation.Evaluable;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.hardware.OperationList;
@@ -44,13 +44,16 @@ import java.util.function.Supplier;
  * <p>On each {@link #tick()}, the cached value is pushed downstream and
  * the cache is reset. When the downstream receptor is a {@link SummationCell},
  * the cached value is forwarded directly without updating outValue (see
- * {@link #tick()} for details). For all other receptors, the cached value is
- * first copied to outValue before being pushed. When no receptor is set, only
- * the outValue copy and reset are performed.</p>
+ * {@link #tick()} for details). For all other receptors, the
+ * cached value is first copied to outValue before being pushed. When no receptor
+ * is set, only the outValue copy and reset are performed.</p>
+ *
+ * <p>Each value is allocated when it is first used, so a cell that is never pushed
+ * to or ticked holds no memory.</p>
  *
  * <h2>Lifecycle</h2>
  * <ol>
- *   <li>{@link #setup()} - Resets both cached and output values</li>
+ *   <li>{@link #setup()} - Resets the cached value, and the output value if ticks write it</li>
  *   <li>{@link #push(Producer)} - Stores incoming data to the cached value</li>
  *   <li>{@link #tick()} - Pushes cached value downstream, resets cache</li>
  *   <li>{@link #next()} - Returns a producer for the current output value</li>
@@ -69,44 +72,62 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public abstract class CachedStateCell<T> extends FilteredCell<T> implements Factor<T>, Source<T>, Temporal {
-	/** The internal buffer that accumulates pushed values between ticks. */
-	private final T cachedValue;
-
-	/** The snapshot of {@link #cachedValue} forwarded downstream when {@link #tick()} is called. */
-	private final T outValue;
+	/** The buffer that accumulates pushed values between ticks, or null until it is first used. */
+	private T cachedValue;
 
 	/**
-	 * Creates a new CachedStateCell with blank values for the cache and output.
-	 *
-	 * @param blank an evaluable that produces blank/empty values of type T
+	 * The snapshot of {@link #cachedValue} forwarded downstream when {@link #tick()} is called, or
+	 * null until it is first used.
 	 */
-	public CachedStateCell(Evaluable<T> blank) {
+	private T outValue;
+
+	/**
+	 * Creates a new CachedStateCell whose cache and output are each allocated, by
+	 * {@link #createValue()}, when they are first used.
+	 */
+	public CachedStateCell() {
 		super(null);
-		cachedValue = blank.evaluate();
-		outValue = blank.evaluate();
 		setFilter(this);
 	}
 
 	/**
-	 * Sets the cached value by executing an assignment operation.
+	 * Allocates a new blank value of type T, which the cell then owns. Called for the cached
+	 * and the output value when each is first used, and again after {@link #destroyValues()}.
 	 *
-	 * @param v the value to assign to the cache
+	 * @return a new blank value
 	 */
-	public void setCachedValue(T v) { assign(p(cachedValue), p(v)).get().run(); }
+	protected abstract T createValue();
 
 	/**
-	 * Returns the current cached value.
+	 * Returns the current cached value, allocating it if this is its first use.
 	 *
 	 * @return the cached value that will be transferred to output on the next tick
 	 */
-	public T getCachedValue() { return cachedValue; }
+	public synchronized T getCachedValue() {
+		if (cachedValue == null) cachedValue = createValue();
+		return cachedValue;
+	}
 
 	/**
-	 * Returns the current output value.
+	 * Returns the current output value, allocating it if this is its first use.
 	 *
 	 * @return the output value that is propagated downstream
 	 */
-	protected T getOutputValue() { return outValue; }
+	protected synchronized T getOutputValue() {
+		if (outValue == null) outValue = createValue();
+		return outValue;
+	}
+
+	/**
+	 * Releases the cached and output values that have been allocated. Operations built from this
+	 * cell before then can no longer be run; if the cell is used again it allocates new values.
+	 */
+	protected synchronized void destroyValues() {
+		Destroyable.destroy(cachedValue);
+		Destroyable.destroy(outValue);
+		cachedValue = null;
+		outValue = null;
+	}
 
 	/**
 	 * Returns a producer for the output value. The input parameter is ignored
@@ -117,7 +138,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 */
 	@Override
 	public Producer<T> getResultant(Producer<T> value) {
-		return p(outValue);
+		return p(getOutputValue());
 	}
 
 	/**
@@ -146,7 +167,7 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<T> protein) {
-		return assign(p(cachedValue), protein);
+		return assign(p(getCachedValue()), protein);
 	}
 
 	/**
@@ -179,17 +200,20 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	protected abstract Supplier<Runnable> reset(Producer<T> out);
 
 	/**
-	 * Resets both the cached and output values to their initial states.
+	 * Resets the values {@link #tick()} uses to their initial states: always the cached value, and
+	 * the output value unless this cell {@link #forwardsDirectly(Receptor) forwards directly} to its
+	 * receptor. Ticks never write the output value of a cell that does, so there is nothing to
+	 * reset and it is not allocated for the purpose.
 	 *
-	 * @return operations to reset both values
+	 * @return operations to reset the values
 	 */
 	@Override
 	public Supplier<Runnable> setup() {
 		String name = getClass().getSimpleName();
 		if (name == null || name.length() <= 0) name = "anonymous";
 		OperationList reset = new OperationList(name + " Setup");
-		reset.add(reset(p(cachedValue)));
-		reset.add(reset(p(outValue)));
+		reset.add(reset(p(getCachedValue())));
+		if (!forwardsDirectly(getReceptor())) reset.add(reset(p(getOutputValue())));
 		return reset;
 	}
 
@@ -208,11 +232,14 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 	 * {@link #getResultant(io.almostrealism.relation.Producer)} or {@link #next()}
 	 * between ticks will see stale data.</p>
 	 *
-	 * <p>For all other receptors, the cached value is first copied to outValue
-	 * (so that {@link #getResultant(io.almostrealism.relation.Producer)} and
-	 * {@link #next()} return current data), then pushed to the receptor.</p>
+	 * <p>Otherwise the cached value is first copied to outValue (so that
+	 * {@link #getResultant(io.almostrealism.relation.Producer)} and {@link #next()}
+	 * return current data), then outValue is pushed to the receptor, if there is one.
+	 * A receptor such as {@link FilteredCell} may keep the producer pushed into it and
+	 * evaluate it later, during its own tick. By then the cache has been reset, but
+	 * outValue holds the value of the frame until the next tick.</p>
 	 *
-	 * <p>When no receptor is set, only the outValue copy and reset are performed.</p>
+	 * <p>Whether the copy is skipped is decided by {@link #forwardsDirectly(Receptor)}.</p>
 	 *
 	 * @return operations to perform the tick
 	 */
@@ -223,34 +250,26 @@ public abstract class CachedStateCell<T> extends FilteredCell<T> implements Fact
 		OperationList tick = new OperationList("CachedStateCell (" + name + ") Tick");
 
 		Receptor<T> receptor = getReceptor();
-		if (receptor instanceof SummationCell) {
-			// Optimized path: forward cachedValue directly to the SummationCell,
-			// bypassing the intermediate outValue copy. The SummationCell's push()
-			// accumulates the value immediately, so copying through outValue is
-			// redundant. This eliminates one memory read and one memory write per
-			// cell per frame. Note that outValue is NOT updated in this path.
-			tick.add(receptor.push(p(cachedValue)));
-			tick.add(reset(p(cachedValue)));
-		} else if (receptor != null) {
-			// Standard path with receptor: copy cachedValue to outValue, push
-			// p(outValue) to the receptor, then reset the cache. We push
-			// p(outValue) — not p(cachedValue) — because receptors such as
-			// FilteredCell wrap the pushed producer via filter.getResultant(),
-			// which STORES the reference (e.g. AudioPassFilter.input) and
-			// evaluates it LATER during the filter's own tick. By then this
-			// cell's cachedValue has been reset to zero, so a p(cachedValue)
-			// reference would always read zero. p(outValue) preserves the
-			// frame's value across the reset so deferred-evaluation receptors
-			// see the correct input.
-			tick.add(assign(p(outValue), p(cachedValue)));
-			tick.add(receptor.push(p(outValue)));
-			tick.add(reset(p(cachedValue)));
-		} else {
-			// No receptor: transfer cached to output (for getResultant/next)
-			tick.add(assign(p(outValue), p(cachedValue)));
-			tick.add(reset(p(cachedValue)));
-		}
+		boolean direct = forwardsDirectly(receptor);
+
+		if (!direct) tick.add(assign(p(getOutputValue()), p(getCachedValue())));
+		if (receptor != null) tick.add(receptor.push(p(direct ? getCachedValue() : getOutputValue())));
+		tick.add(reset(p(getCachedValue())));
 
 		return tick;
+	}
+
+	/**
+	 * Returns whether {@link #tick()} pushes the cached value to the given receptor directly,
+	 * without first copying it to the output value, which {@link #setup()} then leaves alone.
+	 * That is safe only when every operation the receptor returns reads the pushed value when it
+	 * runs, before the cache is reset, and does not keep the producer to evaluate later. A
+	 * {@link SummationCell} adds the value as soon as it is pushed, so it is forwarded directly.
+	 *
+	 * @param receptor the receptor of this cell, or null
+	 * @return true if the cached value is pushed without copying it to the output value
+	 */
+	protected boolean forwardsDirectly(Receptor<T> receptor) {
+		return receptor instanceof SummationCell;
 	}
 }

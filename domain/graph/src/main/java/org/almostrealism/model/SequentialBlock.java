@@ -27,6 +27,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.layers.BackwardPass;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.Component;
 import org.almostrealism.layers.LayerFeatures;
@@ -739,6 +740,9 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	 * (one that {@link #add(Block)} skipped) ends the gradient path: a gradient pushed into a chain
 	 * whose last child has no backward cell produces no operations, and a receptor set on a chain
 	 * whose first child has none is never reached, so the chain contributes no input gradient.</p>
+	 *
+	 * <p>A push that is not part of an open {@link BackwardPass} builds a whole one, in which each
+	 * {@link BranchBlock} of the chain sends the sum of its gradients upstream once.</p>
 	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
@@ -753,7 +757,8 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 					} else if (last.getBackward() == null) {
 						return new OperationList();
 					} else {
-						return last.getBackward().push(in);
+						return BackwardPass.join("SequentialBlock Backward",
+								pass -> last.getBackward().push(in));
 					}
 				}
 

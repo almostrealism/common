@@ -180,7 +180,11 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 * values along axis 3 that {@link PdslAxisValues} describes, so a mismatched mask is rejected
 	 * rather than silently reshaped by the broadcast.</p>
 	 *
-	 * @param args one argument: the {@code [batch, keys]} validity mask (a bound tensor or a producer)
+	 * <p>A mask given as a block, one computed from an input of the same model, is read on a
+	 * {@link Block#branch() branch} of that block, so several attentions may be given the same one.</p>
+	 *
+	 * @param args one argument: the {@code [batch, keys]} validity mask (a bound tensor, a producer or
+	 *             a block producing it)
 	 * @param ctx  the call context
 	 * @return a factory that creates the key-mask layer for a {@code [batch, heads, queries, keys]}
 	 *         score shape
@@ -188,16 +192,49 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 	 */
 	private Function<TraversalPolicy, Block> keyMask(List<Object> args, PdslPrimitiveContext ctx) {
 		requireArguments("key_mask", args, 1, "mask");
+		if (args.get(0) instanceof Block) {
+			Block mask = (Block) args.get(0);
+			return scoresShape -> {
+				requireScoreShape(scoresShape);
+				PdslAxisValues.requireShape("key_mask() mask", mask.getOutputShape(), 3, scoresShape);
+				return compose("keyMask", scoresShape, mask.branch(), scoresShape,
+						(logits, valid) -> maskKeys(scoresShape, c(logits), c(valid)));
+			};
+		}
+
 		PdslAxisValues mask = ctx.toAxisValues("key_mask() mask", args.get(0), 3);
 		return scoresShape -> {
-			if (scoresShape.getDimensions() != 4) {
-				throw new PdslParseException(
-						"key_mask() expects a [batch, heads, queries, keys] score shape, got " + scoresShape);
-			}
-			CollectionProducer bias = mask.forInput(scoresShape).add(-1.0).multiply(MASKED_LOGIT_PENALTY);
+			requireScoreShape(scoresShape);
+			CollectionProducer valid = mask.forInput(scoresShape);
 			return layer("keyMask", scoresShape, scoresShape,
-					logits -> add(c(logits), broadcast(scoresShape, 3, bias)));
+					logits -> maskKeys(scoresShape, c(logits), valid));
 		};
+	}
+
+	/**
+	 * Rejects an input of {@code key_mask} that is not a score tensor.
+	 *
+	 * @param scoresShape the input shape
+	 * @throws PdslParseException if the shape is not {@code [batch, heads, queries, keys]}
+	 */
+	private static void requireScoreShape(TraversalPolicy scoresShape) {
+		if (scoresShape.getDimensions() != 4) {
+			throw new PdslParseException(
+					"key_mask() expects a [batch, heads, queries, keys] score shape, got " + scoresShape);
+		}
+	}
+
+	/**
+	 * Adds {@code (valid - 1) * MASKED_LOGIT_PENALTY} to the scores of every key.
+	 *
+	 * @param scoresShape the score shape {@code [batch, heads, queries, keys]}
+	 * @param logits      the scores
+	 * @param valid       the validity of every key, {@code [batch, keys]}
+	 * @return the masked scores
+	 */
+	private CollectionProducer maskKeys(TraversalPolicy scoresShape, CollectionProducer logits,
+										CollectionProducer valid) {
+		return add(logits, broadcast(scoresShape, 3, valid.add(-1.0).multiply(MASKED_LOGIT_PENALTY)));
 	}
 
 	/**

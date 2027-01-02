@@ -16,20 +16,27 @@
 
 package org.almostrealism.graph.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.PassThroughCell;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.graph.TimeCell;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.layers.BackPropagationCell;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -141,5 +148,34 @@ public class ReceptorReplacementWarningTest extends TestSuiteBase {
 				(gradient, input, next) -> new OperationList());
 
 		assertEquals(warningsOnReplacement(gated), warningsOnReplacement(backprop));
+	}
+
+	/**
+	 * A cell reports the receptor it was given, so that a caller that chains to it or restores it
+	 * (as {@link org.almostrealism.model.CompiledModel} does with the first backward cell) does not
+	 * drop it. Covers every cell of the graph that stores or delegates its receptor itself.
+	 */
+	@Test(timeout = 60000)
+	public void cellsReportTheirReceptor() {
+		TraversalPolicy shape = shape(1, 4);
+		SequentialBlock chain = new SequentialBlock(shape);
+		chain.add(silu());
+		SequentialBlock composed = new SequentialBlock(shape);
+		composed.add(compose("sum", new SequentialBlock(shape), shape, (a, b) -> add(a, b)));
+
+		Map<String, Cell<PackedCollection>> cells = new LinkedHashMap<>();
+		cells.put("pass-through", new PassThroughCell<>());
+		cells.put("time", new TimeCell());
+		cells.put("back propagation", new BackPropagationCell("test", (gradient, input, next) -> new OperationList()));
+		cells.put("and then", new PassThroughCell<PackedCollection>().andThen(new PassThroughCell<>()));
+		cells.put("empty sequence backward", new SequentialBlock(shape).getBackward());
+		cells.put("sequence backward", chain.getBackward());
+		cells.put("composed layer backward", composed.getBackward());
+
+		cells.forEach((name, cell) -> {
+			Receptor<PackedCollection> receptor = receptor();
+			cell.setReceptor(receptor);
+			Assert.assertSame(name, receptor, cell.getReceptor());
+		});
 	}
 }

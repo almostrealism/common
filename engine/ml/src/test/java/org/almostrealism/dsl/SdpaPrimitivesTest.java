@@ -19,6 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.AttentionFeatures;
+import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
@@ -218,6 +219,65 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 		} catch (PdslParseException expected) {
 			// expected
 		}
+	}
+
+	/**
+	 * A mask given as a block, here an input of the same model, masks as the same mask given as a
+	 * tensor does, and is read on a branch: two stages given the same block both apply it, so a masked
+	 * score is penalized twice and a valid one is unchanged. The next pass reads the next mask.
+	 */
+	@Test(timeout = 120000)
+	public void keyMaskReadsABlockSeveralStagesShare() {
+		TraversalPolicy scoresShape = shape(BATCH, HEADS, QUERIES, KEYS);
+		PackedCollection input = new PackedCollection(scoresShape).randnFill();
+		double[] in = input.doubleStream().toArray();
+
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(FIXTURE);
+		Block mask = passThrough(shape(BATCH, KEYS));
+		Model model = new Model(scoresShape);
+		model.addInput(mask);
+		model.add(loader.buildLayer(program, "km", scoresShape, argMap("mask", mask)));
+		model.add(loader.buildLayer(program, "km", scoresShape, argMap("mask", mask)));
+
+		try (CompiledModel compiled = model.compile(false)) {
+			for (PackedCollection validity : new PackedCollection[] {
+					pack(1.0, 1.0, 0.0, 0.0), pack(0.0, 1.0, 1.0, 0.0) }) {
+				double[] valid = validity.toArray();
+				double[] actual = compiled.forward(input, validity.reshape(shape(BATCH, KEYS)))
+						.doubleStream().toArray();
+				assertEquals(in.length, actual.length);
+				for (int idx = 0; idx < in.length; idx++) {
+					double expected = in[idx] + 2 * (valid[idx % KEYS] - 1.0) * MASKED_LOGIT_PENALTY;
+					double tolerance = Math.max(1e-5, Math.abs(expected) * 1e-5);
+					assertEquals("key_mask element " + idx, expected, actual[idx], tolerance);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A mask given as a block is held to the shape of a mask given as a tensor, and either masks only
+	 * a {@code [batch, heads, queries, keys]} score tensor.
+	 */
+	@Test(timeout = 60000)
+	public void keyMaskRejectsAMisshapenBlockAndScoresWithoutFourAxes() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(FIXTURE);
+		TraversalPolicy scoresShape = shape(BATCH, HEADS, QUERIES, KEYS);
+
+		for (TraversalPolicy maskShape : new TraversalPolicy[] {
+				shape(BATCH, KEYS, 1), shape(BATCH + 1, KEYS), shape(BATCH, KEYS + 1), shape(KEYS, BATCH) }) {
+			Assert.assertThrows("mask " + maskShape, PdslParseException.class,
+					() -> loader.buildLayer(program, "km", scoresShape, argMap("mask", passThrough(maskShape))));
+		}
+
+		TraversalPolicy threeAxes = shape(HEADS, QUERIES, KEYS);
+		Assert.assertThrows(PdslParseException.class,
+				() -> loader.buildLayer(program, "km", threeAxes, argMap("mask", passThrough(shape(HEADS, KEYS)))));
+		Assert.assertThrows(PdslParseException.class,
+				() -> loader.buildLayer(program, "km", threeAxes,
+						argMap("mask", new PackedCollection(shape(HEADS, KEYS)))));
 	}
 
 	/**
@@ -520,7 +580,7 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 	 * @param value the bound argument
 	 * @return the argument map
 	 */
-	private static Map<String, Object> argMap(String name, PackedCollection value) {
+	private static Map<String, Object> argMap(String name, Object value) {
 		Map<String, Object> args = new HashMap<>();
 		args.put(name, value);
 		return args;

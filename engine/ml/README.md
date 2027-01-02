@@ -712,6 +712,27 @@ the same prompt feeding and loop and returns the generated tokens.
 
 The ar-ml module also includes support for transformer-based diffusion models for audio generation.
 
+### LatentDiffusionUNet
+
+`LatentDiffusionUNet` is the latent diffusion U-Net of the `diffusers` `UNet2DConditionModel`
+family (residual blocks with timestep injection, spatial transformers with masked
+cross-attention, skip connections across four resolutions), built from the general layers of
+`UNetFeatures` and `unet_blocks.pdsl` and loading a checkpoint by its published key names.
+`LatentDiffusionUNetConfig.tango(contextLength)` is the denoiser of the Tango text-to-audio
+model, whose context carries the validity of every token beside its features
+(`LatentDiffusionUNet.maskedContext`), so each guided pass excludes its own prompt's padding;
+the replication's design, status and later stages are in
+[docs/tango-replication.md](docs/tango-replication.md). It is a `DiffusionModel`, so
+`DiffusionSampler` drives it.
+
+A configuration may also condition the network on a global vector
+(`LatentDiffusionUNetConfig.withClassEmbedding`): a linear projection of the `globalCond` input,
+concatenated with or added to the timestep embedding. `LatentDiffusionUNetConfig.voiceLdm(c, n)`
+is the denoiser of the VoiceLDM text-to-speech model, conditioned on content tokens through
+cross-attention and on a description embedding this way, and sampled with dual classifier-free
+guidance (`DualClassifierFreeGuidance` with `DiffusionSampler.setGuidance`); see
+[docs/voiceldm-replication.md](docs/voiceldm-replication.md).
+
 ### DiffusionTransformer
 
 A conditional diffusion architecture combining self-attention with optional cross-attention:
@@ -984,7 +1005,7 @@ StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRAN
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction
   (with optional adaptive projected guidance); wired into sampling via
-  `DiffusionSampler#setGuidance(ClassifierFreeGuidance, PackedCollection, PackedCollection)`.
+  `DiffusionSampler#setGuidance(DiffusionGuidance, PackedCollection, PackedCollection)`.
 - **`DistributionShift`** (`LogSNRShift`, `FluxDistributionShift`, `LogitDistributionShift`) —
   warps the rectified-flow sampler's uniform timestep schedule so more steps land at the noise
   levels where structure emerges. Some implementations and configurations shift with the

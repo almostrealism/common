@@ -16,6 +16,11 @@
 
 package org.almostrealism.ml.t5gemma;
 
+import io.almostrealism.collect.TraversalPolicy;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Architecture of a T5Gemma text encoder: a bidirectional stack of Gemma-style transformer
  * layers (RMS-normalized before and after both the attention and the gated feed-forward,
@@ -146,4 +151,32 @@ public final class T5GemmaConfig {
 
 	/** Returns the number of token positions the encoder is compiled for. */
 	public int getMaxLength() { return maxLength; }
+
+	/**
+	 * Returns the shape of every weight the encoder reads, by the key the extraction script writes it
+	 * under: the embedding table, the rotary frequencies, each layer's eight tensors and the final norm.
+	 *
+	 * @return the weight shapes, by key
+	 */
+	public Map<String, TraversalPolicy> getWeightShapes() {
+		TraversalPolicy norm = new TraversalPolicy(hiddenSize);
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+		shapes.put("encoder.embed_tokens.weight", new TraversalPolicy(vocabularySize, hiddenSize));
+		shapes.put("encoder.rotary.inv_freq", new TraversalPolicy(headDim / 2));
+
+		for (int i = 0; i < layers; i++) {
+			String prefix = "encoder.layers." + i;
+			shapes.put(prefix + ".pre_self_attn_layernorm.weight", norm);
+			shapes.put(prefix + ".self_attn.to_qkv.weight", new TraversalPolicy(3 * hiddenSize, hiddenSize));
+			shapes.put(prefix + ".self_attn.o_proj.weight", new TraversalPolicy(hiddenSize, hiddenSize));
+			shapes.put(prefix + ".post_self_attn_layernorm.weight", norm);
+			shapes.put(prefix + ".pre_feedforward_layernorm.weight", norm);
+			shapes.put(prefix + ".mlp.proj.weight", new TraversalPolicy(2 * intermediateSize, hiddenSize));
+			shapes.put(prefix + ".mlp.down_proj.weight", new TraversalPolicy(hiddenSize, intermediateSize));
+			shapes.put(prefix + ".post_feedforward_layernorm.weight", norm);
+		}
+
+		shapes.put("encoder.norm.weight", norm);
+		return shapes;
+	}
 }

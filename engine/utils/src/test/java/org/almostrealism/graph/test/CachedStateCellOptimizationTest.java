@@ -17,6 +17,7 @@
 package org.almostrealism.graph.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.AdjustableDelayCell;
 import org.almostrealism.graph.CollectionCachedStateCell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.graph.ReceptorCell;
@@ -186,6 +187,55 @@ public class CachedStateCellOptimizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A cell that forwards directly uses only its cached value: setup, push and tick allocate no
+	 * output value. One that does not also uses the output value, which setup clears.
+	 */
+	@Test(timeout = 30000)
+	public void directForwardingUsesOnlyTheCachedValue() {
+		for (boolean direct : new boolean[] { true, false }) {
+			int[] allocations = new int[1];
+			CollectionCachedStateCell source = new CollectionCachedStateCell() {
+				@Override
+				protected PackedCollection createValue() {
+					allocations[0]++;
+					return super.createValue();
+				}
+			};
+			source.setReceptor(direct ? new SummationCell() : new CollectionCachedStateCell());
+
+			OperationList ops = new OperationList("allocation");
+			ops.add(source.setup());
+			ops.add(source.push(c(5.0)));
+			ops.add(source.tick());
+			ops.get().run();
+			Assert.assertEquals("values allocated, direct=" + direct, direct ? 1 : 2, allocations[0]);
+
+			if (!direct) {
+				Assert.assertEquals(5.0, source.next().evaluate().toDouble(0), 1e-10);
+				source.setup().get().run();
+				Assert.assertEquals(0.0, source.next().evaluate().toDouble(0), 1e-10);
+			}
+		}
+	}
+
+	/**
+	 * A delay cell writes its output value on every tick, whatever its receptor is, so its setup
+	 * clears that value even when the receptor is a {@link SummationCell}.
+	 */
+	@Test(timeout = 60000)
+	public void delayCellSetupClearsOutputForSummationReceptor() {
+		AdjustableDelayCell delay = new AdjustableDelayCell(100, 0.1);
+		delay.setReceptor(new SummationCell());
+
+		a(1, delay.next(), c(3.0)).get().run();
+		Assert.assertEquals(3.0, delay.next().evaluate().toDouble(0), 1e-10);
+
+		delay.setup().get().run();
+		Assert.assertEquals(0.0, delay.next().evaluate().toDouble(0), 1e-10);
+		delay.destroy();
+	}
+
+	/**
 	 * Verifies that a CachedStateCell whose receptor is a {@link ReceptorCell} wrapping
 	 * a SummationCell uses the standard (non-optimized) path, because the
 	 * {@code instanceof SummationCell} check does not see through the wrapper.
@@ -259,5 +309,34 @@ public class CachedStateCellOptimizationTest extends TestSuiteBase {
 		// Verify downstream also received the value
 		Assert.assertEquals("Downstream should have received value",
 				6.0, downstream.getCachedValue().toDouble(0), 1e-10);
+	}
+
+	/**
+	 * Verifies that cells created with a shape hold, sum, forward and reset values of that shape
+	 * element by element, on both the standard and the optimized path, over more than one cycle.
+	 */
+	@Test(timeout = 30000)
+	public void shapedCellsSumEachElement() {
+		CollectionCachedStateCell source = new CollectionCachedStateCell(shape(2, 3));
+		SummationCell accumulator = new SummationCell(shape(2, 3));
+		CollectionCachedStateCell downstream = new CollectionCachedStateCell(shape(2, 3));
+		source.setReceptor(accumulator);
+		accumulator.setReceptor(downstream);
+
+		OperationList ops = new OperationList("shapedCells");
+		ops.add(source.push(c(shape(2, 3), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+		ops.add(source.tick());
+		ops.add(accumulator.push(c(shape(2, 3), 10.0, 20.0, 30.0, 40.0, 50.0, 60.0)));
+		ops.add(accumulator.tick());
+		Runnable cycle = ops.get();
+
+		double[] zeros = new double[6];
+		for (int i = 0; i < 2; i++) {
+			cycle.run();
+			Assert.assertArrayEquals(new double[] { 11.0, 22.0, 33.0, 44.0, 55.0, 66.0 },
+					downstream.getCachedValue().toArray(), 1e-10);
+			Assert.assertArrayEquals(zeros, source.getCachedValue().toArray(), 1e-10);
+			Assert.assertArrayEquals(zeros, accumulator.getCachedValue().toArray(), 1e-10);
+		}
 	}
 }

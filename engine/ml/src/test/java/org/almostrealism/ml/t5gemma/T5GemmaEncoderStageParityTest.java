@@ -97,13 +97,13 @@ public class T5GemmaEncoderStageParityTest extends SAMEResamplingTestBase {
 		List<String> failures = new ArrayList<>();
 
 		PackedCollection embeddings = evalBlock(
-				encoder.tokenEmbedding(encoder.weight("encoder.embed_tokens.weight", config.getVocabularySize(), hidden)),
+				encoder.tokenEmbedding(encoder.weight("encoder.embed_tokens.weight")),
 				tokenIds);
 		check(failures, "embeddings", embeddings, refDir, "t5_embeddings");
 		reportPositions("embeddings", embeddings, loadFlat(refDir, "t5_embeddings"), prompt, hidden);
 
 		PackedCollection refEmbeddings = loadShaped(refDir, "t5_embeddings", 1, length, hidden);
-		Block attention = encoder.attentionBranch(blockShape, prefix, encoder.weight("encoder.rotary.inv_freq", config.getHeadDim() / 2));
+		Block attention = encoder.attentionBranch(blockShape, prefix, encoder.weight("encoder.rotary.inv_freq"));
 		PackedCollection attentionOut = evalBlock(attention, refEmbeddings);
 		check(failures, "attentionBranch", attentionOut, refDir, "t5_l0_post_attn_norm");
 

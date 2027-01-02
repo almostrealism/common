@@ -198,17 +198,17 @@ public class TransformerBlockAssetTest extends TestSuiteBase implements Transfor
 
 		// Migrated path: the transformer_block asset sequences the residual sub-layers.
 		Block asset = transformerBlockStack(blockShape,
-				selfAttentionResidualSublayer(blockShape, NormalizationType.RMS,
+				selfAttentionResidualSublayer(blockShape, NormalizationType.RMS, NormalizationType.RMS.defaultEpsilon(),
 						w.preNormWeight, w.preNormBias, null, null, null, w.attention()),
 				null, null,
-				feedForwardResidualSublayer(blockShape, NormalizationType.RMS,
+				feedForwardResidualSublayer(blockShape, NormalizationType.RMS, NormalizationType.RMS.defaultEpsilon(),
 						w.ffnNormWeight, w.ffnNormBias, null, null, null, w.feedForward()));
 
 		// Reference: the exact SequentialBlock the migration replaced, over the same weights.
 		SequentialBlock reference = new SequentialBlock(blockShape);
-		reference.add(selfAttentionResidualSublayer(blockShape, NormalizationType.RMS,
+		reference.add(selfAttentionResidualSublayer(blockShape, NormalizationType.RMS, NormalizationType.RMS.defaultEpsilon(),
 				w.preNormWeight, w.preNormBias, null, null, null, w.attention()));
-		reference.add(feedForwardResidualSublayer(blockShape, NormalizationType.RMS,
+		reference.add(feedForwardResidualSublayer(blockShape, NormalizationType.RMS, NormalizationType.RMS.defaultEpsilon(),
 				w.ffnNormWeight, w.ffnNormBias, null, null, null, w.feedForward()));
 
 		PackedCollection[] outputs = run(input, 2, asset, reference);
