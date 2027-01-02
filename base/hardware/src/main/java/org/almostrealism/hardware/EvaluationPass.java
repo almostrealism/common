@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntFunction;
 
 /**
@@ -48,8 +49,8 @@ import java.util.function.IntFunction;
  *
  * <h2>Identity</h2>
  * <p>A result is shared only by readers of the same {@link AcceleratedComputationEvaluable}
- * instance that ask for a destination of the same form (length, count and shape). Two kernels
- * that merely compute the same thing are both evaluated. Nothing is shared between passes, so an
+ * instance that ask for a destination of the same form (length, count, shape and memory ordering).
+ * Two kernels that merely compute the same thing are both evaluated. Nothing is shared between passes, so an
  * evaluation always reads memory as it is when that evaluation is performed.</p>
  *
  * <h2>Memory</h2>
@@ -449,8 +450,8 @@ class EvaluationPass implements AutoCloseable {
 		 * this one.
 		 *
 		 * @param other the result to compare
-		 * @return true if the memory of both has the same length, count and shape, or if the kernel
-		 *         allocates its own output for both
+		 * @return true if the memory of both has the same length, count, shape and ordering, or if
+		 *         the kernel allocates its own output for both
 		 */
 		private boolean isSameForm(SharedResult other) {
 			if (destination == null || other.destination == null) return destination == other.destination;
@@ -458,7 +459,9 @@ class EvaluationPass implements AutoCloseable {
 		}
 
 		/**
-		 * Returns whether two destinations have the same length, count and shape.
+		 * Returns whether two destinations have the same length, count, shape and
+		 * {@link MemoryData#getMemOrdering() memory ordering}. The ordering is compared by itself
+		 * because shapes that differ in nothing else are equal.
 		 *
 		 * @param a a destination
 		 * @param b the destination to compare it with
@@ -467,6 +470,7 @@ class EvaluationPass implements AutoCloseable {
 		private static boolean isSameForm(MemoryBank<?> a, MemoryBank<?> b) {
 			return a.getMemLength() == b.getMemLength()
 					&& a.getCountLong() == b.getCountLong()
+					&& Objects.equals(a.getMemOrdering(), b.getMemOrdering())
 					&& a instanceof Shape == b instanceof Shape
 					&& (!(a instanceof Shape) || ((Shape<?>) a).getShape().equals(((Shape<?>) b).getShape()));
 		}
@@ -486,7 +490,8 @@ class EvaluationPass implements AutoCloseable {
 		 * Issues the kernel that provides this result, without waiting for it to complete. If the
 		 * kernel allocates its own output, this result owns that memory from then on, even if the
 		 * kernel fails to be dispatched. The readers, and the release of the memory, follow the
-		 * validation of the output when it is monitored.
+		 * validation of the output when it is monitored. If anything fails once work has been
+		 * submitted, the release still follows that work, which may be writing the memory.
 		 *
 		 * @param kernel    the kernel
 		 * @param prepared  the arguments {@link #prepare prepared} for the invocation
@@ -500,6 +505,7 @@ class EvaluationPass implements AutoCloseable {
 				details.awaitReady();
 			} finally {
 				if (destination == null) this.memory = details.getCreatedOutput();
+				this.completion = details.getSemaphore();
 			}
 
 			this.value = destination != null ? destination :
@@ -539,12 +545,16 @@ class EvaluationPass implements AutoCloseable {
 			destroyIfUnused();
 		}
 
-		/** Performs {@link #release()} once the kernel is no longer writing the result. */
+		/**
+		 * Performs {@link #release()} once the kernel is no longer writing the result. This is done
+		 * only after a failure, when no reader is left to drive the kernel to completion, so it is
+		 * registered with {@link Semaphore#onSettled(Runnable)}, which does so.
+		 */
 		private void releaseWhenSettled() {
 			if (completion == null) {
 				release();
 			} else {
-				completion.whenSettled(this::release);
+				completion.onSettled(this::release);
 			}
 		}
 

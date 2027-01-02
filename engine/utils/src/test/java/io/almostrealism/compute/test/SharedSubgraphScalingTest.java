@@ -17,11 +17,14 @@
 package io.almostrealism.compute.test;
 
 import io.almostrealism.code.ScopeLifecycle;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.Shape;
+import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.test.TraversalCounts.Visit;
+import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -48,10 +51,12 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -644,6 +649,79 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
+	 * An evaluation that fails after a kernel was issued, here because the result of that kernel
+	 * cannot be given its type, keeps the output of the kernel until the kernel has completed.
+	 */
+	@Test(timeout = 120000)
+	public void outputIsKeptUntilItsKernelCompletesWhenProcessingFails() throws Exception {
+		assertOutputKeptUntilSettled(() -> { }, () -> {
+			throw new IllegalStateException("Result refused");
+		});
+	}
+
+	/**
+	 * An evaluation that fails while a kernel is being issued keeps the output of the kernel until
+	 * the work the kernel was ordered after, which is the latest that was submitted, has completed.
+	 */
+	@Test(timeout = 120000)
+	public void outputIsKeptUntilSubmittedWorkCompletesWhenDispatchFails() throws Exception {
+		assertOutputKeptUntilSettled(() -> {
+			throw new IllegalStateException("Dispatch refused");
+		}, () -> { });
+	}
+
+	/**
+	 * Requests an evaluation, ordered after a completion that is pending, in which a kernel that
+	 * allocates its own output is read by another. The evaluation is expected to fail, and the
+	 * output to be destroyed after the pending completion fires but not before. The output is the
+	 * last memory the kernel allocates: what it allocates earlier, to find out whether it can provide
+	 * a destination, is discarded at once.
+	 *
+	 * @param duringDispatch performed while the kernel is being issued
+	 * @param afterDispatch  performed when the result of the kernel is given its type
+	 */
+	private void assertOutputKeptUntilSettled(Runnable duringDispatch, Runnable afterDispatch) throws Exception {
+		PackedCollection batch = new PackedCollection(shape(2 * SIZE)).fill(1.0);
+		Deque<PackedCollection> outputs = new ConcurrentLinkedDeque<>();
+		CollectionSumComputation total = new CollectionSumComputation(cv(shape(SIZE), 0)) {
+			@Override
+			protected MemoryBank<PackedCollection> adjustDestination(MemoryBank<?> existing, Integer len) {
+				MemoryBank<PackedCollection> output = super.adjustDestination(existing, len);
+				outputs.add((PackedCollection) (Object) output);
+				return output;
+			}
+		};
+		total.setPostprocessor((output, offset) -> {
+			afterDispatch.run();
+			return new PackedCollection(shape(1), 0, output, offset);
+		});
+		Assert.assertNull("The kernel provides a destination", total.get().createDestinationFor(batch));
+		outputs.clear();
+
+		Producer<PackedCollection> reader = new KernelReader(shape(1), total, evaluable -> { });
+		StreamingEvaluable<PackedCollection> evaluable = (StreamingEvaluable<PackedCollection>)
+				new CountedAddComputation(new TraversalCounts(), true, shape(1), reader, reader).get();
+
+		DefaultLatchSemaphore pending = new DefaultLatchSemaphore((OperationMetadata) null, 1);
+		atNextDispatch = duringDispatch;
+		CompletableFuture<Void> request = CompletableFuture.runAsync(() ->
+				evaluable.request(new Object[] {batch}, pending, (Consumer<PackedCollection>) result -> { }));
+
+		try {
+			// A request that waits for the pending completion, to release its resources, has not failed yet
+			Thread.sleep(1000);
+			Assert.assertFalse("The kernel allocated no output", outputs.isEmpty());
+			Assert.assertFalse("The output was destroyed while it could be written",
+					outputs.getLast().isDestroyed());
+		} finally {
+			pending.countDown();
+		}
+
+		Assert.assertThrows(ExecutionException.class, () -> request.get(60, TimeUnit.SECONDS));
+		assertDestroyed("The output outlived the evaluation that failed", Set.of(outputs.getLast()));
+	}
+
+	/**
 	 * The factory of the outermost kernel is given another evaluator, which resets it, while the
 	 * first of its arguments is dispatched. The evaluation in progress keeps the evaluables its
 	 * snapshot captured; only the next one uses those of the new evaluator.
@@ -939,6 +1017,43 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
+	 * A kernel read through two evaluables that hand it destinations whose shapes differ only in
+	 * their {@link TraversalOrdering} is evaluated once for each, and each of them receives a
+	 * result with the ordering of its own destination. Shapes that differ only in their ordering
+	 * are equal.
+	 */
+	@Test(timeout = 60000)
+	public void kernelReadThroughDestinationsOfDifferentOrderingsIsEvaluatedForEach() {
+		TraversalCounts counts = new TraversalCounts();
+		PackedCollection values = pack(1.0, 2.0, 3.0, 4.0);
+		Producer<PackedCollection> shared =
+				new CountedAddComputation(counts, true, shape(SIZE), cp(values), cp(values));
+		TraversalPolicy ordered = shape(SIZE).withOrder(new DefaultTraversalOrdering(SIZE));
+		Assert.assertEquals(shape(SIZE), ordered);
+
+		TraversalOrdering[] received = new TraversalOrdering[2];
+		Producer<PackedCollection> plainReader = new KernelReader(shape(SIZE), shared, evaluable ->
+				evaluable.setResultProcessor(result -> {
+					received[0] = result.getMemOrdering();
+					return result;
+				}));
+		Producer<PackedCollection> orderedReader = new KernelReader(shape(SIZE), shared, evaluable -> {
+			evaluable.setDestinationProcessor(destination -> ((PackedCollection) destination).reshape(ordered));
+			evaluable.setResultProcessor(result -> {
+				received[1] = result.getMemOrdering();
+				return result.reshape(shape(SIZE));
+			});
+		});
+
+		Producer<PackedCollection> sum =
+				new CountedAddComputation(counts, true, shape(SIZE), plainReader, orderedReader);
+		assertEquals(pack(4.0, 8.0, 12.0, 16.0), measure("different orderings", counts, sum::evaluateExplicit));
+		Assert.assertEquals(3, dispatches);
+		Assert.assertNull(received[0]);
+		Assert.assertEquals(ordered.getOrder(), received[1]);
+	}
+
+	/**
 	 * A kernel read through two evaluables that are not sized by their reader, which hand it
 	 * destinations of the same form, is evaluated once and its result is given to both.
 	 */
@@ -1092,7 +1207,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 			PackedCollection result = measure("residual layers=" + layers[i], counts, state::evaluate);
 			Assert.assertEquals(0, result.count(v -> Double.isNaN(v)));
 			double deviation = largestDeviation(residualLayers(input, weights, layers[i]), result);
-			Assert.assertTrue("The result deviates by " + deviation, deviation <= 1e-3);
+			Assert.assertTrue("The result deviates by " + deviation, deviation <= 1e-4);
 			kernels[i] = dispatches;
 		}
 

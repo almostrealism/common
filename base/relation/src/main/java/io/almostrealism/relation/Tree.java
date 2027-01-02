@@ -26,7 +26,6 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.ObjIntConsumer;
@@ -185,20 +184,8 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * @return the number of distinct nodes reachable from this node, including this node
 	 */
 	default int countDistinctNodes() {
-		Set<Tree> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		Set<Tree> distinct = new HashSet<>();
-		Deque<Tree> pending = new ArrayDeque<>();
-		pending.push(this);
-
-		while (!pending.isEmpty()) {
-			Tree node = pending.pop();
-			if (!visited.add(node)) continue;
-
-			distinct.add(node);
-			Collection<? extends Tree> children = node.getChildren();
-			if (children != null) children.forEach(pending::push);
-		}
-
+		Set<Tree<?>> distinct = new HashSet<>();
+		forEachPlace(List.of(this), (node, place) -> distinct.add(node));
 		return distinct.size();
 	}
 
@@ -218,7 +205,7 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 		Map<Object, Integer> first = new HashMap<>();
 		List<Integer> repeated = new ArrayList<>();
 
-		forEachPlace((node, place) -> {
+		forEachPlace(List.of(this), (node, place) -> {
 			Integer earlier = first.putIfAbsent(identity.apply(node), place);
 
 			if (earlier != null) {
@@ -241,39 +228,42 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 */
 	default List<Integer> findPlaces(Predicate<? super Tree<T>> condition) {
 		List<Integer> places = new ArrayList<>();
-		forEachPlace((node, place) -> {
+		forEachPlace(List.of(this), (node, place) -> {
 			if (condition.test(node)) places.add(place);
 		});
 		return places;
 	}
 
 	/**
-	 * Visits every place in this tree, which is this node and every child of every distinct node.
-	 * The places are numbered in breadth first order from zero, which is this node, and the
-	 * children of each node object are visited once, however many paths reach it, so the
-	 * traversal is linear in the number of node objects.
+	 * Visits every place in the given trees, which is every root and every child of every distinct
+	 * node. The places are numbered in breadth first order from zero, which is the first root, and
+	 * the children of each node object are visited once, however many paths reach it, so the
+	 * traversal is linear in the size of the graph. A {@code null} root or child is not a place.
 	 *
+	 * @param <N>     the type of the nodes
+	 * @param roots   the roots of the trees
 	 * @param visitor receives the node each place holds and the number of the place
+	 * @return the number of distinct node objects, by identity
 	 */
-	private void forEachPlace(ObjIntConsumer<Tree<T>> visitor) {
-		Set<Tree<T>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		Deque<Tree<T>> pending = new ArrayDeque<>();
+	private static <N extends Tree<?>> int forEachPlace(Collection<? extends N> roots, ObjIntConsumer<N> visitor) {
+		Set<N> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<Collection<? extends N>> pending = new ArrayDeque<>();
+		pending.add(roots);
 		int place = 0;
 
-		visited.add(this);
-		visitor.accept(this, place);
-		pending.add(this);
-
 		while (!pending.isEmpty()) {
-			Collection<T> children = pending.remove().getChildren();
-			if (children == null) continue;
+			for (N node : pending.remove()) {
+				if (node == null) continue;
+				visitor.accept(node, place++);
 
-			for (T child : children) {
-				Tree<T> node = (Tree<T>) child;
-				visitor.accept(node, ++place);
-				if (visited.add(node)) pending.add(node);
+				if (visited.add(node)) {
+					Collection<? extends N> children = (Collection<? extends N>) node.getChildren();
+					if (children != null) pending.add(children);
+				}
 			}
 		}
+
+		return visited.size();
 	}
 
 	/**
@@ -288,19 +278,7 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * @return the number of distinct node objects reachable from the roots
 	 */
 	static int countDistinctInstances(Collection<? extends Tree<?>> roots) {
-		Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-		Deque<Tree> pending = new ArrayDeque<>();
-		roots.stream().filter(Objects::nonNull).forEach(pending::push);
-
-		while (!pending.isEmpty()) {
-			Tree node = pending.pop();
-			if (!seen.add(node)) continue;
-
-			Collection<? extends Tree> children = node.getChildren();
-			if (children != null) children.stream().filter(Objects::nonNull).forEach(pending::push);
-		}
-
-		return seen.size();
+		return forEachPlace(roots, (node, place) -> { });
 	}
 
 	/**

@@ -815,11 +815,16 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	}
 
 	/**
-	 * Returns the object that decides which argument of a kernel the given producer is bound to,
-	 * applying the rule {@link #get(Supplier)} uses when the argument is mapped: every provider
-	 * of memory with the same root shares one argument, so a provider of {@link MemoryData} is
-	 * represented by its {@link Memory}, and any other producer represents itself. Two producers
-	 * with equal results are read through one argument.
+	 * Returns an object that identifies the argument of a kernel the given producer is bound to.
+	 * Every provider of memory with the same root shares one argument, so a provider of
+	 * {@link MemoryData} is represented by its {@link Memory}, and any other producer represents
+	 * itself. Two producers with equal results are read through one argument.
+	 *
+	 * <p>The converse does not hold. {@link #get(Supplier)} also gives one argument to pass-through
+	 * producers of the same argument index, and to providers of one value that is not
+	 * {@link MemoryData}, while this method returns a different object for each. A signature that
+	 * depends on this method may therefore differ for two computations that could have shared a
+	 * kernel, which costs a compilation but does not lead to an incorrect reuse.</p>
 	 *
 	 * <p>Like {@link #isAggregationTarget(Supplier)}, this evaluates nothing and is meant to be
 	 * called before compilation, so that a signature can identify the producers that share an

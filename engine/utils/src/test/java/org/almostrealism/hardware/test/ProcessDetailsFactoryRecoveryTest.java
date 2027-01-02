@@ -612,6 +612,62 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 	}
 
 	/**
+	 * When the evaluator is replaced while the first argument of an invocation is being resolved,
+	 * that invocation still resolves every argument with the evaluator it began with, and the next
+	 * one resolves every argument with the replacement. Neither combines arguments of both. The
+	 * evaluator is replaced by the evaluation of a constant, which is performed between two lookups.
+	 */
+	@Test(timeout = 120000)
+	public void evaluatorReplacedBetweenLookupsIsNotCombined() {
+		PackedCollection a = new PackedCollection(shape(8)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(8)).fill(3.0);
+		PackedCollection constant = new PackedCollection(shape(8)).fill(1.0);
+
+		AcceleratedComputationEvaluable<?> kernel =
+				kernel(add(traverseEach(p(a)), traverseEach(p(b))).get());
+		ProcessArgumentEvaluator original = kernel.getDetailsFactory().getEvaluator();
+		ProcessDetailsFactory<?> factory = new ProcessDetailsFactory(true, 8,
+				kernel.getArgumentVariables(), -1, () -> null, null);
+
+		List<String> previous = new ArrayList<>();
+		List<String> replaced = new ArrayList<>();
+		ProcessArgumentEvaluator replacement = observed(original, replaced::add);
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					previous.add(argument.getName());
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							factory.setEvaluator(replacement);
+							return (Multiple<V>) constant;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(null, new Object[0]);
+			Assert.assertSame(replacement, factory.getEvaluator());
+			Assert.assertEquals("Arguments of both evaluators were combined", List.of(), replaced);
+			Assert.assertTrue("The operation has too few arguments to combine", previous.size() > 1);
+
+			List<String> expected = List.copyOf(previous);
+			factory.init(null, new Object[0]);
+			Assert.assertEquals(expected, previous);
+			Assert.assertEquals(expected, replaced);
+		} finally {
+			a.destroy();
+			b.destroy();
+			constant.destroy();
+		}
+	}
+
+	/**
 	 * Returns an evaluator that reports the name of each argument before it is looked up.
 	 *
 	 * @param evaluator the evaluator that provides the evaluables

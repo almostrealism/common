@@ -926,7 +926,8 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * retried.</p>
 	 *
 	 * <p>The retain is released on every terminal path so the manager is never pinned: the dispatch's
-	 * completion settling on success, the dispatch listener failing, a synchronous failure before the
+	 * completion settling on success, the dispatch listener failing (once the work it had already
+	 * submitted, which may include the kernel, has settled), a synchronous failure before the
 	 * dispatch is registered, and &mdash; via {@link AcceleratedProcessDetails#whenReadyFailed} &mdash;
 	 * the case where argument processing fails and the dispatch listener is discarded without running.</p>
 	 *
@@ -970,6 +971,9 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 		InstructionSetManager<?> manager = retainInstructions();
 
 		AtomicBoolean dispatchReleased = new AtomicBoolean();
+		Runnable release = () -> {
+			if (dispatchReleased.compareAndSet(false, true)) manager.releaseAfterDispatch();
+		};
 		boolean registered = false;
 
 		try {
@@ -981,8 +985,6 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 		List<ComputeRequirement> activeRequirements =
 				Hardware.getLocalHardware().getComputer().getActiveRequirements();
 		Heap.HeapStage activeHeapStage = Heap.getDefault() == null ? null : Heap.getDefault().getStage();
-
-		InstructionSetManager<?> retained = manager;
 
 		process.whenReady(() -> {
 			if (!activeRequirements.isEmpty()) {
@@ -1066,20 +1068,22 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				// Release the manager retention once the dispatch's work has completed, so the
 				// compiled instructions survive an eviction that fires mid-dispatch.
 				if (completion == null) {
-					if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
+					release.run();
 				} else {
-					completion.whenSettled(() -> {
-						if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
-					});
+					completion.whenSettled(release);
 				}
 			} catch (RuntimeException | Error e) {
 				// A synchronous failure never installs the completion-driven release above
 				process.releaseResourcesAfterFailure(e, inflight);
 
-				// A failure here precedes the completion-driven manager release and leaves no kernel
-				// in flight, so release the retain now (whether this listener ran on the calling
-				// thread or an executor thread, where the throw never reaches apply).
-				if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
+				// Submitted work may still run the instructions and write the output. Nothing else is
+				// sure to drive it, so the release is registered with onSettled, not whenSettled.
+				if (inflight == null) {
+					release.run();
+				} else {
+					process.setSemaphore(inflight);
+					inflight.onSettled(release);
+				}
 
 				throw e;
 			} finally {
@@ -1090,16 +1094,14 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 		});
 
 			// Discarded (never-run) listeners release the retain here; see whenReadyFailed.
-			process.whenReadyFailed(t -> {
-				if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
-			});
+			process.whenReadyFailed(t -> release.run());
 
 			registered = true;
 			return process;
 		} finally {
 			// A synchronous failure before the dispatch was registered never reaches the
 			// completion-driven release above, so balance the retain here.
-			if (!registered && dispatchReleased.compareAndSet(false, true)) manager.releaseAfterDispatch();
+			if (!registered) release.run();
 		}
 	}
 
