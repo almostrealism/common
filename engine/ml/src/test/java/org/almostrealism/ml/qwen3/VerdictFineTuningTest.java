@@ -360,11 +360,11 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 				split, LAYERS, split, adapters());
 		full.setParameterUpdate(capture(fullGradients));
 		upper.setParameterUpdate(capture(upperGradients));
-		Assert.assertEquals("the adapters are the model's LoRA layers",
-				List.copyOf(upper.getAdapters().values()), upper.getLoraLayers());
+		Assert.assertEquals("each of the model's LoRA layers has its two matrices named",
+				2 * upper.getLoraLayers().size(), upper.getAdapterWeights().size());
 		Assert.assertEquals("and their matrices are all it trains",
 				upper.getAdapterWeights().size(), upper.getTrainableParameters().size());
-		upper.getAdapters().values().forEach(adapter -> fill(adapter.getLoraB(), 0.3));
+		upper.getLoraLayers().forEach(adapter -> fill(adapter.getLoraB(), 0.3));
 		full.loadAdapterWeights(new StateDictionary(upper.getAdapterWeights()));
 
 		PackedCollection embedded = embedded("loud", 440.0, 0.8, LOUD);

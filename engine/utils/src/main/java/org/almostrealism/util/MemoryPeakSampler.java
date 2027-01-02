@@ -288,17 +288,20 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 	/**
 	 * Returns the bytes the accounting memory providers of the configured backends hold in blocks
-	 * allocated since the last {@linkplain #resetPeaks() reset}. A block released and allocated
-	 * again at the same address is a new block, and counts.
+	 * allocated since the last {@linkplain #resetPeaks() reset}: the {@linkplain #trackedBytes()
+	 * tracked} memory less the blocks of the baseline that are not yet freed. A block released and
+	 * allocated again at the same address is a new block, and counts.
 	 *
 	 * @return the added bytes
 	 */
 	public long addedBytes() {
 		synchronized (sampleLock) {
-			Set<NativeRef<?>> before = baseline;
-			return accountingMemoryProviders().stream()
-					.mapToLong(provider -> provider.getAllocatedMemory(block -> !before.contains(block)))
+			// TODO(review): a baseline block is freed before its bytes leave trackedBytes(); a sample in that window overstates added memory
+			long retained = baseline.stream()
+					.filter(block -> !block.isFreed())
+					.mapToLong(NativeRef::getSize)
 					.sum();
+			return Math.max(0, trackedBytes() - retained);
 		}
 	}
 

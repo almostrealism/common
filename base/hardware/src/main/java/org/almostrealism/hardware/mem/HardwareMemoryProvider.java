@@ -40,7 +40,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -765,18 +764,6 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		return allocated.values().stream()
 				.sorted(Comparator.comparing(NativeRef<T>::getSize).reversed())
 				.toList();
-	}
-
-	/**
-	 * Returns the bytes held by the currently allocated blocks that match {@code filter}. Unlike
-	 * summing over {@link #getAllocated()}, this neither sorts nor copies the blocks, so it is
-	 * cheap enough to call repeatedly while a measurement runs.
-	 *
-	 * @param filter selects the blocks to count
-	 * @return the total {@linkplain NativeRef#getSize() size} of the matching blocks, in bytes
-	 */
-	public long getAllocatedMemory(Predicate<? super NativeRef<T>> filter) {
-		return allocated.values().stream().filter(filter).mapToLong(NativeRef::getSize).sum();
 	}
 
 	/** Returns the number of memory blocks currently allocated and tracked by this provider. */

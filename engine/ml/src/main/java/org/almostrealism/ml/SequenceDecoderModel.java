@@ -27,7 +27,6 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -244,15 +243,6 @@ public abstract class SequenceDecoderModel extends Model
 	@Override
 	public void addLoraLayer(LoRALinear layer) {
 		adapters.put(decoder.keyOf(layer.getBaseWeights()), layer);
-	}
-
-	/**
-	 * Returns the adapters, by the checkpoint name of the projection each wraps, in layer order.
-	 *
-	 * @return an unmodifiable map of the adapters
-	 */
-	public Map<String, LoRALinear> getAdapters() {
-		return Collections.unmodifiableMap(adapters);
 	}
 
 	/**
