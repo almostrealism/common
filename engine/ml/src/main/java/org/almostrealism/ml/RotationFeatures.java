@@ -453,6 +453,10 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	 * ramp_i = clamp((i - low) / (high - low), 0, 1)
 	 * inv_i  = invFreq_i (1 - ramp_i) + (invFreq_i / factor) ramp_i
 	 * </pre>
+	 * <p>As in the reference YaRN implementation (with no truncation of the bounds), {@code low} is
+	 * raised to at least zero and {@code high} lowered to at most {@code d - 1} before the ramp is
+	 * built, and when the two coincide {@code high} is moved up by {@code 0.001} so that the ramp
+	 * remains a step rather than a division by zero.</p>
 	 * <p>With {@code factor} one the result is {@link #computeInvFreq(int, double)}. The attention
 	 * scaling YaRN pairs with these frequencies is {@link #yarnConcentration(double)}.</p>
 	 *
@@ -465,8 +469,10 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 	 * @return the inverse frequencies, shape {@code (dimHead / 2)}
 	 * @throws IllegalArgumentException if {@code factor} is below one, {@code originalContext} is
 	 *                                  not positive, {@code betaFast} is not above
-	 *                                  {@code betaSlow}, {@code betaSlow} is not positive, or
-	 *                                  {@link #computeInvFreq} rejects the head dimension or base
+	 *                                  {@code betaSlow}, {@code betaSlow} is not positive,
+	 *                                  {@code theta} is not above one (the bounds divide by its
+	 *                                  logarithm), or {@link #computeInvFreq} rejects the head
+	 *                                  dimension or base
 	 */
 	default CollectionProducer computeYarnInvFreq(int dimHead, double theta, double factor,
 												  int originalContext, double betaFast, double betaSlow) {
@@ -476,10 +482,17 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 					+ originalContext + ", betaFast " + betaFast + ", betaSlow " + betaSlow);
 		}
 
-		// TODO(review): confirm whether upstream YaRN limits low and high to [0, dimHead - 1]
+		if (!(theta > 1.0)) {
+			throw new IllegalArgumentException("YaRN needs a RoPE base above one, not " + theta);
+		}
+
 		double half = dimHead / 2.0;
-		double low = half * Math.log(originalContext / (2 * Math.PI * betaFast)) / Math.log(theta);
-		double high = half * Math.log(originalContext / (2 * Math.PI * betaSlow)) / Math.log(theta);
+		double low = Math.max(0.0,
+				half * Math.log(originalContext / (2 * Math.PI * betaFast)) / Math.log(theta));
+		double high = Math.min(dimHead - 1.0,
+				half * Math.log(originalContext / (2 * Math.PI * betaSlow)) / Math.log(theta));
+		if (high == low) high += 0.001;
+
 		CollectionProducer ramp = bound(integers(0, dimHead / 2).add(-low).multiply(1.0 / (high - low)),
 				0.0, 1.0);
 		return computeInvFreq(dimHead, theta).multiply(ramp.multiply(1.0 / factor - 1.0).add(1.0));

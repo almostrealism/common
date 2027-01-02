@@ -171,8 +171,10 @@ class GptOssReference:
         factor = self.rope["factor"]
         original = self.rope["original_max_position_embeddings"]
         base = 1.0 / (self.theta ** (np.arange(0, d, 2, dtype=np.float64) / d))
-        low = d / 2 * np.log(original / (2 * np.pi * self.rope["beta_fast"])) / np.log(self.theta)
-        high = d / 2 * np.log(original / (2 * np.pi * self.rope["beta_slow"])) / np.log(self.theta)
+        low = max(0.0, d / 2 * np.log(original / (2 * np.pi * self.rope["beta_fast"])) / np.log(self.theta))
+        high = min(d - 1.0, d / 2 * np.log(original / (2 * np.pi * self.rope["beta_slow"])) / np.log(self.theta))
+        if high == low:
+            high += 0.001
         ramp = np.clip((np.arange(d // 2) - low) / (high - low), 0.0, 1.0)
         return base * (1 - ramp) + base / factor * ramp
 

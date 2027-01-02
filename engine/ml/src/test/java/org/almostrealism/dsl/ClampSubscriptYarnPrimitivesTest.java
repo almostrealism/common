@@ -130,6 +130,112 @@ public class ClampSubscriptYarnPrimitivesTest extends TestSuiteBase implements R
 	}
 
 	/**
+	 * YaRN raises the lower ramp bound to zero when the original context is so short that even
+	 * the first pair turns fewer than {@code betaFast} times: with the gpt-oss head and base, an
+	 * original context of 64 puts the unclamped bound near -3, so pairs 1 and 2 would be partly
+	 * interpolated without the clamp, and are interpolated by {@code i / high} with it.
+	 */
+	@Test(timeout = 120000)
+	public void yarnRaisesNegativeLowBoundToZero() {
+		double rawLow = yarnBound(64, 150000, 64, 32.0);
+		Assert.assertTrue("the case needs a negative lower bound, not " + rawLow, rawLow < -1.0);
+		assertYarnFrequencies(64, 150000, 32.0, 64, 32.0, 1.0);
+	}
+
+	/**
+	 * YaRN lowers the upper ramp bound to {@code dimHead - 1}: a small base and wide turn
+	 * thresholds put the unclamped bounds at about -4.4 and 7.6 for a head of 8, and the clamped
+	 * ramp over pairs 0 to 3 is {@code i / 7} rather than {@code (i + 4.4) / 12}.
+	 */
+	@Test(timeout = 120000)
+	public void yarnLowersHighBoundToLastDimension() {
+		double rawHigh = yarnBound(8, 100, 40000, 1.0);
+		Assert.assertTrue("the case needs an upper bound past 7, not " + rawHigh, rawHigh > 7.0);
+		Assert.assertTrue(yarnBound(8, 100, 40000, 1e6) < 0.0);
+		assertYarnFrequencies(8, 100, 4.0, 40000, 1e6, 1.0);
+	}
+
+	/**
+	 * When the clamped bounds coincide, here both at zero because the original context is exactly
+	 * {@code 2 pi betaSlow}, the ramp is a step at the first pair rather than a division by zero:
+	 * pair zero keeps its frequency and every later pair is divided by the factor.
+	 */
+	@Test(timeout = 120000)
+	public void yarnCoincidentBoundsGiveAStep() {
+		double betaSlow = 1.0 / (2 * Math.PI);
+		Assert.assertEquals("the case needs an upper bound of zero", 0.0, yarnBound(8, 10000, 1, betaSlow), 0.0);
+		double[] base = computeInvFreq(8, 10000).evaluate().toArray();
+		double[] yarn = computeYarnInvFreq(8, 10000, 4.0, 1, 1.0, betaSlow).evaluate().toArray();
+		Assert.assertEquals(base[0], yarn[0], 1e-6 * base[0]);
+		for (int i = 1; i < 4; i++) {
+			Assert.assertEquals("pair " + i, base[i] / 4.0, yarn[i], 1e-6 * base[i]);
+		}
+	}
+
+	/**
+	 * A RoPE base of one or below is rejected: the ramp bounds divide by its logarithm, which is
+	 * zero at one (so the bounds are infinite and the ramp {@code NaN}) and negative below it.
+	 */
+	@Test(timeout = 60000)
+	public void yarnRejectsBaseNotAboveOne() {
+		for (double theta : new double[] { 1.0, 0.5 }) {
+			try {
+				computeYarnInvFreq(64, theta, 32.0, 4096, 32.0, 1.0);
+				Assert.fail("accepted base " + theta);
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("RoPE base above one"));
+			}
+		}
+	}
+
+	/**
+	 * Returns the unclamped YaRN ramp bound for a turn threshold,
+	 * {@code (d / 2) ln(originalContext / (2 pi beta)) / ln(theta)}.
+	 *
+	 * @param dim             the head dimension
+	 * @param theta           the RoPE base
+	 * @param originalContext the original context length
+	 * @param beta            the turn threshold
+	 * @return the bound, before it is limited to {@code [0, dim - 1]}
+	 */
+	private static double yarnBound(int dim, double theta, int originalContext, double beta) {
+		return dim / 2.0 * Math.log(originalContext / (2 * Math.PI * beta)) / Math.log(theta);
+	}
+
+	/**
+	 * Requires {@link #computeYarnInvFreq} to match the reference YaRN definition, with the lower
+	 * bound raised to zero and the upper bound lowered to {@code dim - 1}, and to differ from the
+	 * ramp the unclamped bounds would give, so that the clamps are what the case exercises.
+	 *
+	 * @param dim             the head dimension
+	 * @param theta           the RoPE base
+	 * @param factor          the context extension factor
+	 * @param originalContext the original context length
+	 * @param betaFast        the fast turn threshold
+	 * @param betaSlow        the slow turn threshold
+	 */
+	private void assertYarnFrequencies(int dim, double theta, double factor, int originalContext,
+									   double betaFast, double betaSlow) {
+		double rawLow = yarnBound(dim, theta, originalContext, betaFast);
+		double rawHigh = yarnBound(dim, theta, originalContext, betaSlow);
+		double low = Math.max(0.0, rawLow);
+		double high = Math.min(dim - 1.0, rawHigh);
+		double[] yarn = computeYarnInvFreq(dim, theta, factor, originalContext, betaFast, betaSlow)
+				.evaluate().toArray();
+
+		boolean clampMatters = false;
+		for (int i = 0; i < dim / 2; i++) {
+			double base = 1.0 / Math.pow(theta, 2.0 * i / dim);
+			double ramp = Math.max(0.0, Math.min(1.0, (i - low) / (high - low)));
+			double unclamped = Math.max(0.0, Math.min(1.0, (i - rawLow) / (rawHigh - rawLow)));
+			Assert.assertEquals("pair " + i, base * (1 - ramp) + base / factor * ramp, yarn[i], 1e-6 * base);
+			clampMatters |= Math.abs(ramp - unclamped) > 0.05;
+		}
+
+		Assert.assertTrue("the clamped bounds change the ramp of some pair", clampMatters);
+	}
+
+	/**
 	 * YaRN frequencies are undefined for a factor below one (or not a number), an original context
 	 * that is not positive, and turn thresholds that are not {@code betaFast > betaSlow > 0}; each
 	 * is rejected rather than computed as a meaningless ramp.
