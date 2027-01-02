@@ -29,6 +29,7 @@ _RESOURCES = "engine/utils/src/main/resources/org/almostrealism/util/"
 _SETMEM_LEDGER = _RESOURCES + "setmem-violation-baseline.tsv"
 _HOST_MATH_LEDGER = _RESOURCES + "host-math-violation-baseline.tsv"
 _HOST_MATH_DETECTOR = "engine/utils/src/main/java/org/almostrealism/util/HostMathDetector.java"
+_VIOLATION_BASELINE = "engine/utils/src/main/java/org/almostrealism/util/ViolationBaseline.java"
 
 _ROWS = ("VECTOR_HOST_ARITHMETIC\tdomain/space/src/main/java/A.java\t1\ta.addTo(b);\n"
          "COMPONENT_HOST_ARITHMETIC\tdomain/space/src/main/java/B.java\t2\tdouble d = v.getX() * 2;\n")
@@ -132,6 +133,11 @@ class BurnDownLedgerWiringTests(unittest.TestCase):
         script = _tampering_script()
         section = script[script.index("PROTECTED_FILES=("):script.index("BURN_DOWN_FILES=(")]
         self.assertIn(_HOST_MATH_DETECTOR, section)
+
+    def test_the_shared_violation_baseline_is_protected(self):
+        script = _tampering_script()
+        section = script[script.index("PROTECTED_FILES=("):script.index("BURN_DOWN_FILES=(")]
+        self.assertIn(_VIOLATION_BASELINE, section)
 
     def test_the_host_math_hook_tests_run_in_python_tests(self):
         runs = [step.get("run", "") for step in _workflow()["jobs"]["python-tests"]["steps"]]

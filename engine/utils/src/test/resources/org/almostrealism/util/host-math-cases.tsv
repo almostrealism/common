@@ -1,6 +1,7 @@
-# The host-math policy by example, read by HostMathDetectorTest (the CI detector) and by
+# The host-math policy by example, read by HostMathDetectorTest (the CI detectors) and by
 # tools/tests/test_host_math_parity.py (the edit hook): RULE<TAB>HOOK<TAB>SOURCE.
-# RULE is what HostMathDetector reports for SOURCE, or NONE. HOOK is "yes" when the hook
+# RULE is the host-math rule HostMathDetector or ProducerPatternDetector (for
+# HOST_COMPUTATION_IN_FUNC_LAMBDA) reports for SOURCE, or NONE. HOOK is "yes" when the hook
 # decides the same and "no" when it lets the host math through to the detector. SOURCE is
 # the body of a method with parameters Vector a and Vector b; \n in it is a line break.
 VECTOR_HOST_ARITHMETIC	yes	color.addTo(other);
@@ -20,11 +21,12 @@ COMPONENT_HOST_ARITHMETIC	yes	double nn = a.getX() * a.getX() + a.getY() * a.get
 COMPONENT_HOST_ARITHMETIC	yes	double d = 1.0 / a.getY();
 COMPONENT_HOST_ARITHMETIC	yes	sum += a.getX();
 COMPONENT_HOST_ARITHMETIC	yes	double d = -a.getX();
+COMPONENT_HOST_ARITHMETIC	yes	int dx = e.getX() - lastX;
 COMPONENT_HOST_ARITHMETIC	no	double x = a.getX()\n* 2.0;
 COMPONENT_HOST_ARITHMETIC	no	double y = 2.0 *\nb.getY();
 COMPONENT_HOST_ARITHMETIC	no	double d = a.length() / n;
 COMPONENT_HOST_ARITHMETIC	no	Pair<?> uv = at();\ndouble d = uv.x() * uv.getA();
-COMPONENT_HOST_ARITHMETIC	no	Vector e = at();\ndouble d = e.getX() * e.getX();
+COMPONENT_HOST_ARITHMETIC	yes	Vector e = at();\ndouble d = e.getX() * e.getX();
 COMPONENT_HOST_ARITHMETIC	no	double d = 2.0 * ray.getOrigin().getX();
 COMPONENT_HOST_ARITHMETIC	no	double d = 2.0 * getX();
 COMPONENT_HOST_ARITHMETIC	no	double d = points[0].getX() * 2.0;
@@ -38,7 +40,6 @@ NONE	yes	Object c = Ops.o().crossProduct(p, q);
 NONE	yes	Object t = destination.resolve(relative).normalize();
 NONE	yes	double x = a.getX();
 NONE	yes	log("x=" + a.getX());
-NONE	yes	int dx = e.getX() - lastX;
 NONE	yes	int n = text.length() - 1;
 NONE	yes	double[] d = VectorMath.clone(s);
 NONE	yes	// edge1.crossProduct(edge2) is host math

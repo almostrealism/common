@@ -946,9 +946,12 @@ following, and nothing else.
 Done when a new host-side `Vector` arithmetic call in any main source tree fails both the
 edit hook and CI.
 
-As landed, step 1 widened the scope to the main sources of every `base/`, `compute/` and
-`domain/` module, `engine/ml` and `studio/` (the `engine/` modules other than `ml` were
-left out), and `HostMathDetector` judges each rule across line breaks. Step 6 therefore
+As landed, step 1 widened the scope to the main sources of every `compute/` and `domain/`
+module, `engine/ml` and `studio/` (the `engine/` modules other than `ml` were left out).
+An earlier revision also included `base/`, which implements evaluation itself, so its sites
+could never burn down; it was dropped. The `func(...)` rule of step 2 is
+`ProducerPatternDetector.FUNC_RULE`, so a line is reported under one rule code, and
+`HostMathDetector` judges the other two rules across line breaks. Step 6 therefore
 covers the same trees plus `engine/audio`, which the warning covered before this work;
 `engine/render` is not in the warning because the CI rule does not scan it.
 

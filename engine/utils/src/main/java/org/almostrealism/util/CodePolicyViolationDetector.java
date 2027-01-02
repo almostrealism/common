@@ -29,10 +29,10 @@ import java.nio.file.Path;
  *   <li>{@link PackedCollectionDetector} — CPU loops, arraycopy, and round-trip patterns
  *       that defeat GPU parallelism</li>
  *   <li>{@link ProducerPatternDetector} — {@code .evaluate()} and {@code .toDouble()}
- *       calls inside computation source trees</li>
+ *       calls inside computation source trees, and host reads inside a {@code func(...)}
+ *       lambda in every main source tree</li>
  *   <li>{@link HostMathDetector} — host-side {@code Vector} arithmetic, arithmetic on
- *       {@code getX()}/{@code getY()}/{@code getZ()} results, and {@code .evaluate()} inside
- *       a {@code func(...)} lambda, in every main source tree</li>
+ *       {@code getX()}/{@code getY()}/{@code getZ()} results, in every main source tree</li>
  *   <li>{@link NamingConventionDetector} — {@code *Cell}/{@code *Block} interface contracts
  *       and {@code *Features} abstract-method violations</li>
  *   <li>{@link VersionReferenceDetector} — release version markers
@@ -56,7 +56,7 @@ import java.nio.file.Path;
  *   <li>CPU loops with toDouble()/toArray() followed by setMem() — forces GPU-CPU round trips</li>
  *   <li>System.arraycopy near PackedCollection — cannot move GPU data</li>
  *   <li>Interfaces named *Features with abstract methods — violates Features pattern convention</li>
- *   <li>.evaluate() calls in computation code (base/, compute/, domain/, engine/ml/, studio/ main sources)</li>
+ *   <li>.evaluate() calls in computation code (compute/, domain/, engine/ml/, studio/ main sources)</li>
  *   <li>Host-side Vector arithmetic and getX()/getY()/getZ() arithmetic in any main source tree</li>
  *   <li>.evaluate() inside a func(...) lambda in any main source tree</li>
  *   <li>.toDouble() calls in computation code</li>

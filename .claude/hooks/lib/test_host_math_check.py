@@ -4,7 +4,8 @@
 They hold both halves of the contract: every host-math form the owner asked to
 block is refused when an edit adds it under src/main, and the shapes that are
 legitimate - the Producer API that shares method names with Vector, a component
-read with no arithmetic, string concatenation, input-event pixels, comments,
+read with no arithmetic, string concatenation, input-event pixels in a file
+that imports an event type, comments,
 test sources, lines the edit did not add, and Vector.java itself - are not.
 """
 
@@ -48,8 +49,8 @@ def body(*lines):
 class LineTests(unittest.TestCase):
     """The per-line decision, exercised directly."""
 
-    def blocked(self, line, names=("a", "b")):
-        return bool(check.line_violations(line, set(names)))
+    def blocked(self, line, names=("a", "b"), input_events=False):
+        return bool(check.line_violations(line, set(names), input_events))
 
     def test_vector_only_methods_are_blocked_on_any_receiver(self):
         for line in ("color.addTo(other);", "q.subtractFrom(origin);",
@@ -124,9 +125,14 @@ class LineTests(unittest.TestCase):
     def test_string_concatenation_is_allowed(self):
         self.assertFalse(self.blocked('log("x=" + v.getX() + ", y=" + v.getY());', names=()))
 
-    def test_input_event_coordinates_are_allowed(self):
-        self.assertFalse(self.blocked("int dx = e.getX() - lastX;", names=()))
-        self.assertFalse(self.blocked("int dy = mouseEvent.getY() - lastY;", names=()))
+    def test_input_event_coordinates_are_allowed_in_a_file_importing_events(self):
+        self.assertFalse(self.blocked("int dx = e.getX() - lastX;", names=(), input_events=True))
+        self.assertFalse(self.blocked("int dy = mouseEvent.getY() - lastY;", names=(),
+                                      input_events=True))
+
+    def test_an_event_name_alone_exempts_nothing(self):
+        self.assertTrue(self.blocked("int dx = e.getX() - lastX;", names=()))
+        self.assertTrue(self.blocked("double d = fooEvent.getY() * 2;", names=()))
 
     def test_comments_and_strings_are_ignored(self):
         self.assertFalse(self.blocked("// edge1.crossProduct(edge2) is host math", names=()))
@@ -250,6 +256,12 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("VectorFeatures", decision["reason"])
         self.assertIn("ArithmeticFeatures", decision["reason"])
         self.assertIn("a.addTo(b);", decision["reason"])
+
+    def test_event_receivers_are_exempt_only_where_an_event_type_is_imported(self):
+        line = "int dx = e.getX() - lastX;"
+        self.assertEqual("block", check.decide(write(MAIN, body(line)))["action"])
+        imported = "import java.awt.event.MouseEvent;\n" + body(line)
+        self.assertEqual("allow", check.decide(write(MAIN, imported))["action"])
 
     def test_every_main_tree_is_covered(self):
         for path in ("engine/render/src/main/java/org/almostrealism/render/Pinhole.java",

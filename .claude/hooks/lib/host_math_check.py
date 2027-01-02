@@ -24,9 +24,10 @@ sources are never scanned. An added line is refused when it:
      ``Path.normalize()``), so a receiver of unknown type is not judged;
   3. does arithmetic on a ``getX()``/``getY()``/``getZ()`` result - a binary
      ``+ - * / %`` (or its compound assignment) or a negation applied to one.
-     ``+`` beside a string literal is concatenation and is not judged, nor is
-     a receiver named like an input event (``e``, ``evt``, ``event``,
-     ``...Event``), whose coordinates are pixels, not geometry;
+     ``+`` beside a string literal is concatenation and is not judged. In a
+     file that imports an input-event type, neither is a receiver named like an
+     input event (``e``, ``evt``, ``event``, ``...Event``), whose coordinates
+     are pixels, not geometry; without such an import the name exempts nothing;
   4. calls ``.evaluate(`` inside the arguments of a ``func(`` call - the shape
      that hides host computation inside something that looks like a Producer.
 
@@ -70,8 +71,11 @@ OPERATOR_AFTER = re.compile(r'^\s*\)*\s*(?:[*/%]|\+(?!\+)|-(?![->]))')
 #: An arithmetic operator (or negation) that precedes a component call.
 OPERATOR_BEFORE = re.compile(r'(?:[*/%]|(?<!\+)\+|(?<!-)-)=?\s*\(*\s*$')
 
-#: Receivers whose getX()/getY() are input-event pixel coordinates.
+#: Receivers whose getX()/getY() are input-event pixel coordinates, in a file importing an event type.
 EVENT_RECEIVER = re.compile(r'^(?:e|evt|event|\w*Event)$')
+
+#: An import of an input-event type: a member of an ``event`` package, or a type named ``...Event``.
+EVENT_IMPORT = re.compile(r'^\s*import\s+[\w.]*(?:\.event\.[\w.*]+|\.\w*Event)\s*;', re.M)
 
 #: The start of a func( call that is not a member of another object.
 FUNC_CALL = re.compile(r'(?<![\w$.])func\s*\(')
@@ -188,11 +192,15 @@ def is_concatenation(operator, neighbour):
     return operator.strip().startswith("+") and neighbour.strip().startswith('"')
 
 
-def component_arithmetic(code):
-    """Whether ``code`` does arithmetic on a getX()/getY()/getZ() result."""
+def component_arithmetic(code, input_events=False):
+    """Whether ``code`` does arithmetic on a getX()/getY()/getZ() result.
+
+    A receiver named like an input event is skipped only when ``input_events``
+    says the file imports an input-event type.
+    """
     for match in COMPONENT.finditer(code):
         receiver = re.sub(r'\s*\(.*', "", match.group(1), flags=re.S)
-        if EVENT_RECEIVER.match(receiver):
+        if input_events and EVENT_RECEIVER.match(receiver):
             continue
         after = code[match.end():]
         op_after = OPERATOR_AFTER.match(after)
@@ -228,12 +236,12 @@ def has_one_argument(code, open_index):
     return True
 
 
-def line_violations(line, names):
+def line_violations(line, names, input_events=False):
     """The host-math forms a single added line introduces, as messages."""
-    return code_violations(code_of(line), names)
+    return code_violations(code_of(line), names, input_events)
 
 
-def code_violations(code, names):
+def code_violations(code, names, input_events=False):
     """The host-math forms in ``code``, a line ``code_of_text`` has already scanned.
 
     Scanning such a line again on its own would take a wrapped continuation
@@ -259,7 +267,7 @@ def code_violations(code, names):
     if shared:
         found.append("calls ." + shared.group(1) + "(...) on a Vector,"
                      " host-side vector arithmetic")
-    if component_arithmetic(code):
+    if component_arithmetic(code, input_events):
         found.append("does arithmetic on a getX()/getY()/getZ() component in host Java")
     return found
 
@@ -343,6 +351,7 @@ def violations(before, after):
     code = code_of_text("\n".join(lines))
     code_lines = code.split("\n")
     names = vector_names(after)
+    input_events = EVENT_IMPORT.search(code) is not None
     func_ranges = func_argument_ranges(code)
     line_starts = [0]
     for code_line in code_lines[:-1]:
@@ -350,7 +359,7 @@ def violations(before, after):
     found = []
     for index in added_line_indices(before, after):
         line = lines[index]
-        for message in code_violations(code_lines[index], names):
+        for message in code_violations(code_lines[index], names, input_events):
             found.append((line.strip(), message))
         if any(start <= line_starts[index] + call.start() < end
                for call in EVALUATE_CALL.finditer(code_lines[index])

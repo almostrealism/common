@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  *
  * <p>Java is the orchestration language of this project, not the execution language:
  * numeric work is described as {@code CollectionProducer} graphs that compile to a
- * kernel, never computed in host Java. This detector reports three shapes of host math
+ * kernel, never computed in host Java. This detector reports two shapes of host math
  * in every {@code src/main/java} tree:</p>
  * <ul>
  *   <li>{@link #VECTOR_RULE} — a call to the deprecated host arithmetic of {@code Vector}:
@@ -48,14 +48,16 @@ import java.util.regex.Pattern;
  *       negation) on a {@code getX()}/{@code getY()}/{@code getZ()} result, or on
  *       {@code length()} or an alias accessor such as {@code x()} or {@code getA()} of a name
  *       the file declares as a {@code Vector} or {@code Pair}. A {@code +} beside a string
- *       literal is concatenation, and a receiver named like an input event ({@code e},
- *       {@code evt}, {@code event}, {@code ...Event}) holds pixel coordinates unless the
- *       file declares it as a {@code Vector} or {@code Pair}, so neither is judged.</li>
- *   <li>{@link #FUNC_RULE} — {@code .evaluate(}, {@code .toDouble(}, {@code .doubleStream(} or
- *       {@code .toArray(} inside the arguments of a {@code func(} call, which hides host
- *       computation inside something that looks like a Producer. A {@code func} lambda is
- *       never a pipeline boundary, so nothing is exempt.</li>
+ *       literal is concatenation and is not judged. In a file that imports an input-event
+ *       type, a receiver named like an input event ({@code e}, {@code evt}, {@code event},
+ *       {@code ...Event}) holds pixel coordinates unless the file declares it as a
+ *       {@code Vector} or {@code Pair}, so it is not judged; without such an import the name
+ *       alone exempts nothing.</li>
  * </ul>
+ *
+ * <p>Host computation inside a {@code func(...)} lambda is the
+ * {@link ProducerPatternDetector#FUNC_RULE} of {@link ProducerPatternDetector}, which owns
+ * every {@code .evaluate()}/{@code .toDouble()} rule, so a line is judged under one rule code.</p>
  *
  * <p>A file without a finding is not certified free of host math: detection is textual.
  * It does not follow a component into a local variable or a method argument
@@ -63,9 +65,10 @@ import java.util.regex.Pattern;
  * a method returns ({@code getNormal().subtract(v)}), and does not judge test sources.</p>
  *
  * <p>The PreToolUse hook {@code .claude/hooks/block-host-math.sh} judges the lines an agent's
- * edit adds, so that a violation is refused before it is written. It matches one added line at
- * a time and knows fewer shapes than this detector, which is the backstop for those and for
- * every other route a change can take. Both are tested against one table of cases,
+ * edit adds, for these two rules and {@link ProducerPatternDetector#FUNC_RULE}, so that a
+ * violation is refused before it is written. It matches one added line at a time and knows
+ * fewer shapes than the detectors, which are the backstop for those and for every other
+ * route a change can take. Both are tested against one table of cases,
  * {@code host-math-cases.tsv}, which records each shape the hook does not refuse.</p>
  *
  * <p>Violations already on the main branch when this detector is merged are grandfathered in
@@ -91,15 +94,11 @@ public class HostMathDetector extends PolicyViolationDetector {
 	/** Rule code for arithmetic on the components of a {@code Vector} or {@code Pair}. */
 	public static final String COMPONENT_RULE = "COMPONENT_HOST_ARITHMETIC";
 
-	/** Rule code for host computation inside a {@code func(...)} lambda. */
-	public static final String FUNC_RULE = "HOST_COMPUTATION_IN_FUNC_LAMBDA";
-
 	/** Guidance shared by every rule of this detector. */
 	private static final String GUIDANCE =
 			"Java is orchestration, not execution: express the math as Producers. VectorFeatures: " +
 			"vector(x, y, z), x(v)/y(v)/z(v), dotProduct(a, b), crossProduct(a, b), length(v), normalize(v); " +
-			"ArithmeticFeatures: add, subtract, multiply, divide, minus on Producers. Inside func(...) never " +
-			"evaluate another Producer; compose the graph and evaluate only at the top of the call stack.";
+			"ArithmeticFeatures: add, subtract, multiply, divide, minus on Producers.";
 
 	/** Path fragment identifying a main Java source tree. */
 	private static final String MAIN_SOURCE_FRAGMENT = "/src/main/java/";
@@ -159,15 +158,15 @@ public class HostMathDetector extends PolicyViolationDetector {
 	private static final Pattern OPERATOR_BEFORE = Pattern.compile(
 			"(?:[*/%]|(?<!\\+)\\+|(?<!-)-)=?\\s*\\(*\\s*$");
 
-	/** Receivers whose {@code getX()}/{@code getY()} are pixels, unless declared as a {@code Vector} or {@code Pair}. */
+	/**
+	 * Receivers whose {@code getX()}/{@code getY()} are pixels, in a file that imports an input-event
+	 * type and does not declare the name as a {@code Vector} or {@code Pair}.
+	 */
 	private static final Pattern EVENT_RECEIVER = Pattern.compile("^(?:e|evt|event|\\w*Event)$");
 
-	/** The start of a {@code func(} call that is not a member of another object. */
-	private static final Pattern FUNC_CALL = Pattern.compile("(?<![\\w$.])func\\s*\\(");
-
-	/** A call that computes or reads collection contents on the host. */
-	private static final Pattern HOST_CALL = Pattern.compile(
-			"\\.\\s*(evaluate|toDouble|doubleStream|toArray)\\s*\\(");
+	/** An import of an input-event type: a member of an {@code event} package, or a type named {@code ...Event}. */
+	private static final Pattern EVENT_IMPORT = Pattern.compile(
+			"(?m)^\\s*import\\s+[\\w.]*(?:\\.event\\.[\\w.*]+|\\.\\w*Event)\\s*;");
 
 	/** The grandfathered violations still tolerated; spent as the scan finds them. */
 	private final ViolationBaseline baseline;
@@ -214,8 +213,6 @@ public class HostMathDetector extends PolicyViolationDetector {
 					"Host-side Vector arithmetic. ");
 			for (int line : componentArithmeticLines(masked)) report(file, content, line, COMPONENT_RULE,
 					"Arithmetic on a Vector or Pair component in host Java. ");
-			for (int line : hostCallInFuncLines(masked)) report(file, content, line, FUNC_RULE,
-					"A host read or .evaluate() inside a func(...) lambda computes on the host inside a Producer. ");
 		} catch (IOException e) {
 			warn("Could not read file " + file, e);
 		}
@@ -273,25 +270,6 @@ public class HostMathDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Returns the line numbers of the calls inside the arguments of a {@code func(} call that
-	 * compute or read collection contents on the host. Offsets, not lines, decide containment,
-	 * so a call after the closing parenthesis on the same line is not judged.
-	 *
-	 * @param masked  the comment- and string-masked source
-	 * @return the 1-based line numbers, in order
-	 */
-	private Set<Integer> hostCallInFuncLines(String masked) {
-		Set<Integer> found = new TreeSet<>();
-		Matcher func = FUNC_CALL.matcher(masked);
-		while (func.find()) {
-			int close = matchingParen(masked, func.end());
-			Matcher call = HOST_CALL.matcher(masked).region(func.end(), close < 0 ? masked.length() : close);
-			while (call.find()) found.add(countLines(masked, call.start(1)));
-		}
-		return found;
-	}
-
-	/**
 	 * Returns the line numbers on which the masked source calls {@code Vector} or
 	 * {@code VectorMath} host arithmetic. The whole file is matched, so a call wrapped over
 	 * several lines is judged; each is reported on the line of its method name.
@@ -332,9 +310,10 @@ public class HostMathDetector extends PolicyViolationDetector {
 	private Set<Integer> componentArithmeticLines(String masked) {
 		Set<Integer> found = new TreeSet<>();
 		Set<String> declared = declaredNames(masked);
+		boolean inputEvents = EVENT_IMPORT.matcher(masked).find();
 		Matcher m = COMPONENT.matcher(masked);
 		while (m.find()) {
-			if (!isComponent(m.group(1), m.group(2), m.group(3), declared)) continue;
+			if (!isComponent(m.group(1), m.group(2), m.group(3), declared, inputEvents)) continue;
 
 			String after = masked.substring(m.end(), Math.min(masked.length(), m.end() + OPERATOR_WINDOW));
 			String before = masked.substring(Math.max(0, m.start() - OPERATOR_WINDOW), m.start());
@@ -345,20 +324,24 @@ public class HostMathDetector extends PolicyViolationDetector {
 
 	/**
 	 * Whether an accessor call reads a component this rule judges: {@code getX()},
-	 * {@code getY()} or {@code getZ()} on anything but an input event, or any other accessor on
-	 * a name of the file declared as a {@code Vector} or {@code Pair}.
+	 * {@code getY()} or {@code getZ()} on anything but an input event of a file that imports
+	 * input-event types, or any other accessor on a name of the file declared as a
+	 * {@code Vector} or {@code Pair}.
 	 *
-	 * @param qualifier  what precedes the receiver, such as {@code this.}; may be {@code null}
-	 * @param receiver   the receiver; {@code null} when there is none or it is not a plain name
-	 * @param accessor   the accessor name
-	 * @param declared   the names the file declares as a {@code Vector} or {@code Pair}
+	 * @param qualifier    what precedes the receiver, such as {@code this.}; may be {@code null}
+	 * @param receiver     the receiver; {@code null} when there is none or it is not a plain name
+	 * @param accessor     the accessor name
+	 * @param declared     the names the file declares as a {@code Vector} or {@code Pair}
+	 * @param inputEvents  whether the file imports an input-event type
 	 * @return whether the call is judged
 	 */
-	private static boolean isComponent(String qualifier, String receiver, String accessor, Set<String> declared) {
+	private static boolean isComponent(String qualifier, String receiver, String accessor,
+									   Set<String> declared, boolean inputEvents) {
 		String name = receiver == null ? "" : receiver.replaceAll("(?s)\\s*[(\\[].*", "");
 		String owner = qualifier == null ? "" : qualifier.replaceAll("\\s", "");
 		if (declared.contains(name) && (owner.isEmpty() || "this.".equals(owner))) return true;
-		return COMPONENT_ANY_RECEIVER.matcher(accessor).find() && !EVENT_RECEIVER.matcher(name).find();
+		if (!COMPONENT_ANY_RECEIVER.matcher(accessor).find()) return false;
+		return !inputEvents || !EVENT_RECEIVER.matcher(name).find();
 	}
 
 	/**

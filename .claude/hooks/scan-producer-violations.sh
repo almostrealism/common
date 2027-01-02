@@ -23,10 +23,10 @@ if [[ "$FILE_PATH" == *flowtree/* || "$FILE_PATH" == */src/test/* ]]; then
 fi
 
 # Only paths where producer pattern is required: the computation source
-# trees the ProducerPatternDetector CI rule scans (base, compute, domain,
+# trees the ProducerPatternDetector CI rule scans (compute, domain,
 # engine/ml, studio), plus engine/audio, which this warning covered first.
 RELEVANT=false
-for path in "engine/ml/src/main" "engine/audio/src/main" "studio/" "domain/" "compute/" "base/"; do
+for path in "engine/ml/src/main" "engine/audio/src/main" "studio/" "domain/" "compute/"; do
     if [[ "$FILE_PATH" == *"$path"* ]]; then
         RELEVANT=true
         break

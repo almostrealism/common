@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Pins the contract of {@link HostMathDetector}: each host-math shape added to a main
@@ -78,6 +79,31 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 				.map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList());
 	}
 
+	/** The host-math rules, including the one {@link ProducerPatternDetector} owns. */
+	private static final Set<String> HOST_MATH_RULES = Set.of(HostMathDetector.VECTOR_RULE,
+			HostMathDetector.COMPONENT_RULE, ProducerPatternDetector.FUNC_RULE);
+
+	/**
+	 * The host-math rules both CI detectors report for {@code content} at {@link #MAIN} with
+	 * no ledger: those of {@link HostMathDetector} and the {@code func(...)} rule of
+	 * {@link ProducerPatternDetector}.
+	 *
+	 * @param content  the file content
+	 * @return the reported host-math rule codes
+	 * @throws IOException if the file cannot be written
+	 */
+	private Set<String> hostMathRules(String content) throws IOException {
+		Path file = writeSourceAt(MAIN, content);
+		HostMathDetector hostMath = new HostMathDetector(file.getParent(), ViolationBaseline.empty());
+		hostMath.scanFile(file);
+		ProducerPatternDetector producer = new ProducerPatternDetector(file.getParent(), ViolationBaseline.empty());
+		producer.scanFile(file);
+		return Stream.concat(hostMath.getViolations().stream(), producer.getViolations().stream())
+				.map(PolicyViolationDetector.Violation::getRule)
+				.filter(HOST_MATH_RULES::contains)
+				.collect(Collectors.toSet());
+	}
+
 	/**
 	 * Every case of the table shared with the edit hook's parity test is reported under
 	 * the rule it names, and a {@code NONE} case is not reported.
@@ -89,7 +115,7 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 			if (row.startsWith("#")) continue;
 			String[] parts = row.split("\t", 3);
 			Set<String> expected = "NONE".equals(parts[0]) ? Set.of() : Set.of(parts[0]);
-			Assert.assertEquals(parts[2], expected, Set.copyOf(rules(body(parts[2].split("\\\\n")))));
+			Assert.assertEquals(parts[2], expected, hostMathRules(body(parts[2].split("\\\\n"))));
 			cases++;
 		}
 		Assert.assertTrue(cases > 0);
@@ -142,12 +168,17 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 				"String s = " + q + q + q, q + " x " + q + q + q + ";", "a.addTo(b);")));
 	}
 
-	/** {@code .evaluate()} inside a multi-line {@code func(...)} lambda is reported. */
+	/**
+	 * An input-event receiver's pixel coordinates are exempt only in a file that imports an
+	 * input-event type; the name alone, as on an untyped lambda parameter, exempts nothing.
+	 */
 	@Test(timeout = 10000)
-	public void detectsEvaluateInsideFunc() throws IOException {
-		String content = body("return func(shape(3), args -> {",
-				"\tPackedCollection v = p.get().evaluate(args);", "\treturn v;", "});");
-		Assert.assertEquals(List.of(HostMathDetector.FUNC_RULE), rules(content));
+	public void eventReceiverIsExemptOnlyWhereEventsAreImported() throws IOException {
+		String line = "int dx = e.getX() - lastX;";
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE), rules(body(line)));
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE),
+				rules(body("Object r = points.map(fooEvent -> fooEvent.getY() * 2);")));
+		Assert.assertEquals(List.of(), rules("import java.awt.event.MouseEvent;\n" + body(line)));
 	}
 
 	/**
@@ -197,7 +228,7 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 				"Object r = p.add(q).multiply(2.0);", "Object d = dotProduct(p, q);",
 				"Object c = Ops.o().crossProduct(p, q);", "Object n = normalize(p);",
 				"Object t = destination.resolve(relative).normalize();", "double x = a.getX();",
-				"log(\"x=\" + a.getX());", "int dx = e.getX() - lastX;",
+				"log(\"x=\" + a.getX());",
 				"// edge1.crossProduct(edge2) is host math", "warn(\"call a.addTo(b) instead\");",
 				"PackedCollection out = p.get().evaluate();");
 		Assert.assertEquals(List.of(), rules(content));

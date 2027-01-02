@@ -22,7 +22,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Detects Producer pattern violations in computation source trees.
@@ -35,10 +38,15 @@ import java.util.regex.Pattern;
  * <p>This detector flags:
  * <ul>
  *   <li>{@code PRODUCER_EVALUATE_IN_COMPUTATION} — {@code .evaluate()} calls inside
- *       computation source trees (the main sources of every {@code base/}, {@code compute/}
- *       and {@code domain/} module, {@code engine/ml/} and {@code studio/})</li>
+ *       computation source trees (the main sources of every {@code compute/} and
+ *       {@code domain/} module, {@code engine/ml/} and {@code studio/})</li>
  *   <li>{@code PRODUCER_TODOUBLE_IN_COMPUTATION} — {@code .toDouble()} calls inside
  *       computation source trees</li>
+ *   <li>{@code HOST_COMPUTATION_IN_FUNC_LAMBDA} — {@code .evaluate(}, {@code .toDouble(},
+ *       {@code .doubleStream(} or {@code .toArray(} inside the arguments of a {@code func(}
+ *       call, in every main source tree. A {@code func} lambda is never a pipeline boundary,
+ *       so no allow-list below applies to it; a line it reports is not reported again under
+ *       the two rules above.</li>
  *   <li>{@code HIDDEN_OPERATION_LAMBDA} — a compiled operation ({@code .get().run()})
  *       wrapped in a lambda so it masquerades as a plain Java atom, hiding it from
  *       {@code Process} optimization (checked in all sources, including tests)</li>
@@ -47,10 +55,16 @@ import java.util.regex.Pattern;
  * <p>Files listed in {@link #EVALUATE_ALLOWED_FILES} and {@link #TODOUBLE_ALLOWED_FILES}
  * are pipeline boundaries where these calls are legitimate (data loading, sampling loop
  * boundaries, monitoring code), and the methods in {@link #HOST_BUILD_BOUNDARIES} are
- * the boundaries at which the base, compute and domain layers build a host structure from
+ * the boundaries at which the compute and domain layers build a host structure from
  * device data. Every other {@code .evaluate()}/{@code .toDouble()} site that existed when
  * the scope was widened is grandfathered in {@link HostMathDetector#BASELINE_RESOURCE}, a
  * ledger that may only shrink; it is never a reason to add to these allow-lists.
+ *
+ * <p>The {@code base/} layer is not a computation tree: it implements evaluation itself
+ * ({@code Producer.evaluate}, kernel argument evaluation, {@code MemoryData.toDouble}) and
+ * its {@code Expression.toDouble()} is a type conversion of an expression tree, so a textual
+ * {@code .evaluate(}/{@code .toDouble(} there is the execution machinery, not a break in a
+ * computation graph, and could never be burned down from a ledger.</p>
  *
  * @see PolicyViolationDetector
  */
@@ -65,23 +79,28 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	/** Rule code for {@code .toDouble()} in computation code. */
 	public static final String TODOUBLE_RULE = "PRODUCER_TODOUBLE_IN_COMPUTATION";
 
+	/** Rule code for host computation inside a {@code func(...)} lambda. */
+	public static final String FUNC_RULE = "HOST_COMPUTATION_IN_FUNC_LAMBDA";
+
+	/** Path fragment identifying a main Java source tree, where {@link #FUNC_RULE} applies. */
+	private static final String MAIN_SOURCE_FRAGMENT = "/src/main/java/";
+
 	/**
 	 * Source trees where {@code .evaluate()} and {@code .toDouble()} in computation code
 	 * are flagged as Producer pattern violations, matched against the file's path with
-	 * {@code /} separators: the main sources of every module of the base, compute and
-	 * domain layers (each module sits at {@code <layer>/<module>/}, which keeps
-	 * {@code flowtree/base} out), {@code engine/ml} and every {@code studio} module.
+	 * {@code /} separators: the main sources of every module of the compute and domain
+	 * layers (each module sits at {@code <layer>/<module>/}), {@code engine/ml} and every
+	 * {@code studio} module.
 	 */
 	private static final List<Pattern> COMPUTATION_SOURCE_TREES = List.of(
 			Pattern.compile("/ml/src/main/java/"),
 			Pattern.compile("/studio/"),
-			Pattern.compile("(?:^|/)base/[^/]+/src/main/java/"),
 			Pattern.compile("(?:^|/)compute/[^/]+/src/main/java/"),
 			Pattern.compile("(?:^|/)domain/[^/]+/src/main/java/")
 	);
 
 	/**
-	 * Host-build boundaries of the base, compute and domain layers, keyed by repository-relative
+	 * Host-build boundaries of the compute and domain layers, keyed by repository-relative
 	 * path so that an unrelated file sharing a basename is not exempted: the
 	 * methods whose purpose is to materialize device-computed data on the host as a host
 	 * structure, where {@code .evaluate()} and {@code .toDouble()} are the point of the
@@ -244,6 +263,13 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			"\\.toDouble\\s*\\("
 	);
 
+	/** The start of a {@code func(} call that is not a member of another object. */
+	private static final Pattern FUNC_CALL = Pattern.compile("(?<![\\w$.])func\\s*\\(");
+
+	/** A call that computes or reads collection contents on the host. */
+	private static final Pattern HOST_CALL = Pattern.compile(
+			"\\.\\s*(evaluate|toDouble|doubleStream|toArray)\\s*\\(");
+
 	/**
 	 * Detects a compiled operation hidden inside a lambda: a lambda that yields
 	 * another lambda whose body runs a compiled operation ({@code .get().run()}).
@@ -290,7 +316,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	@Override
 	public ProducerPatternDetector scanFile(Path file) {
 		try {
-			List<String> lines = Files.readAllLines(file);
+			String content = Files.readString(file);
+			List<String> lines = content.lines().collect(Collectors.toList());
 
 			checkHiddenOperationLambdas(file, lines);
 
@@ -298,7 +325,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			// .toDouble() at the test-method boundary (top of the call stack)
 			// are legitimate per the project policy.
 			if (!isTestSource(file)) {
-				checkProducerPatternViolations(file, lines);
+				Set<Integer> funcLines = checkHostCallsInFuncLambdas(file, content);
+				checkProducerPatternViolations(file, lines, funcLines);
 			}
 		} catch (IOException e) {
 			warn("Could not read file " + file, e);
@@ -340,6 +368,41 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	}
 
 	/**
+	 * Reports each call inside the arguments of a {@code func(} call, in a main source tree,
+	 * that computes or reads collection contents on the host. Offsets, not lines, decide
+	 * containment, so a call after the closing parenthesis on the same line is not judged.
+	 * No allow-list applies: a {@code func} lambda is never a pipeline boundary.
+	 *
+	 * @param file     the file being checked
+	 * @param content  the file content
+	 * @return the 1-based numbers of the lines this rule judged, reported or grandfathered,
+	 *         which the {@code .evaluate()}/{@code .toDouble()} rules then leave alone
+	 */
+	private Set<Integer> checkHostCallsInFuncLambdas(Path file, String content) {
+		Set<Integer> found = new TreeSet<>();
+		if (!file.toString().replace('\\', '/').contains(MAIN_SOURCE_FRAGMENT)) return found;
+
+		String masked = maskCommentsAndStrings(content);
+		Matcher func = FUNC_CALL.matcher(masked);
+		while (func.find()) {
+			int close = matchingParen(masked, func.end());
+			Matcher call = HOST_CALL.matcher(masked).region(func.end(), close < 0 ? masked.length() : close);
+			while (call.find()) found.add(countLines(masked, call.start(1)));
+		}
+
+		for (int lineNum : found) {
+			String line = lineText(content, lineNum);
+			if (baseline.consume(FUNC_RULE, file, line)) continue;
+			violations.add(new Violation(file, lineNum, line, FUNC_RULE,
+					"A host read or .evaluate() inside a func(...) lambda computes on the host inside " +
+							"a Producer. Compose the Producers and return the graph; evaluate only at " +
+							"the top of the call stack."));
+		}
+
+		return found;
+	}
+
+	/**
 	 * Returns the host-build boundary methods of the file at {@code pathStr}, matching a
 	 * {@link #HOST_BUILD_BOUNDARIES} key only as a whole trailing path, so a file elsewhere
 	 * that merely shares the basename receives no exemption.
@@ -364,10 +427,11 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	 * They are only acceptable at pipeline boundaries (test methods, main methods,
 	 * autoregressive loop boundaries, data loading).</p>
 	 *
-	 * @param file     the file being checked
-	 * @param lines    the file content split into lines
+	 * @param file       the file being checked
+	 * @param lines      the file content split into lines
+	 * @param funcLines  the lines {@link #FUNC_RULE} already judged, which are not judged again
 	 */
-	private void checkProducerPatternViolations(Path file, List<String> lines) {
+	private void checkProducerPatternViolations(Path file, List<String> lines, Set<Integer> funcLines) {
 		String pathStr = file.toString().replace('\\', '/');
 
 		boolean inComputationTree = false;
@@ -413,7 +477,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 
 			if (trimmedLine.startsWith("/**")) inJavadoc = true;
 			if (trimmedLine.contains("*/")) { inJavadoc = false; continue; }
-			if (inJavadoc || trimmedLine.startsWith("*") || trimmedLine.startsWith("//")) {
+			if (inJavadoc || trimmedLine.startsWith("*") || trimmedLine.startsWith("//")
+					|| funcLines.contains(lineNum)) {
 				continue;
 			}
 

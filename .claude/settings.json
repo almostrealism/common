@@ -428,7 +428,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-host-math.sh",
-            "description": "Block host-side Java math on lines a Java edit adds under any src/main tree: Vector arithmetic calls (addTo, subtractFrom, multiplyBy, divideBy, dotProduct/crossProduct on a receiver, add/subtract/multiply/divide/minus/normalize on a Vector), arithmetic on getX()/getY()/getZ() results, and .evaluate() inside a func(...) lambda — Java is orchestration only; express the math with VectorFeatures and ArithmeticFeatures Producers. Mirror of the HostMathDetector CI rule"
+            "description": "Block host-side Java math on lines a Java edit adds under any src/main tree: Vector arithmetic calls (addTo, subtractFrom, multiplyBy, divideBy, dotProduct/crossProduct on a receiver, add/subtract/multiply/divide/minus/normalize on a Vector), arithmetic on getX()/getY()/getZ() results, and .evaluate() inside a func(...) lambda — Java is orchestration only; express the math with VectorFeatures and ArithmeticFeatures Producers. Mirror of the HostMathDetector CI rules and ProducerPatternDetector's func(...) rule"
           }
         ]
       },

@@ -24,7 +24,7 @@ import java.nio.file.Path;
 
 /**
  * Pins the detection contract of {@link ProducerPatternDetector}: within a
- * computation source tree (the main sources of the base, compute and domain
+ * computation source tree (the main sources of the compute and domain
  * modules, {@code /ml/src/main/java/} or {@code /studio/}), {@code .evaluate()}
  * and {@code .toDouble()} calls in non-boundary methods are flagged; the same
  * calls outside a computation tree, in a documented host-build boundary, or
@@ -137,11 +137,10 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		return detector;
 	}
 
-	/** The base, compute and domain layers' main sources are computation trees. */
+	/** The compute and domain layers' main sources are computation trees. */
 	@Test(timeout = 10000)
-	public void detectsEvaluateInBaseComputeAndDomainTrees() throws IOException {
+	public void detectsEvaluateInComputeAndDomainTrees() throws IOException {
 		for (String path : new String[] {
-				"base/hardware/src/main/java/org/almostrealism/hardware/Sample.java",
 				"compute/geometry/src/main/java/org/almostrealism/geometry/Sample.java",
 				"domain/space/src/main/java/org/almostrealism/space/Sample.java"}) {
 			ProducerPatternDetector detector = scanEvaluate(path);
@@ -150,9 +149,13 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		}
 	}
 
-	/** A module named like a layer under another tree, and test sources, are not scanned. */
+	/**
+	 * The base layer, which implements evaluation itself, a module named like a layer under
+	 * another tree, and test sources, are not scanned.
+	 */
 	@Test(timeout = 10000)
-	public void ignoresFlowtreeBaseAndLayerTests() throws IOException {
+	public void ignoresBaseLayerFlowtreeBaseAndLayerTests() throws IOException {
+		Assert.assertFalse(scanEvaluate("base/hardware/src/main/java/org/almostrealism/hardware/Sample.java").hasViolations());
 		Assert.assertFalse(scanEvaluate("flowtree/base/src/main/java/io/flowtree/Sample.java").hasViolations());
 		Assert.assertFalse(scanEvaluate("domain/space/src/test/java/org/almostrealism/space/Sample.java").hasViolations());
 	}
@@ -220,5 +223,72 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		detector.scanFile(file);
 		Assert.assertEquals(1, detector.getViolations().size());
 		Assert.assertEquals(4, detector.getViolations().get(0).getLineNumber());
+	}
+
+	/**
+	 * Scans {@code content}, written at {@code path}, with no ledger.
+	 *
+	 * @param path     the path beneath a temporary root
+	 * @param content  the file content
+	 * @return the detector after the scan
+	 * @throws IOException if the file cannot be written
+	 */
+	private ProducerPatternDetector scanContent(String path, String content) throws IOException {
+		Path file = writeSourceAt(path, content);
+		ProducerPatternDetector detector = new ProducerPatternDetector(file.getParent(), ViolationBaseline.empty());
+		detector.scanFile(file);
+		return detector;
+	}
+
+	/**
+	 * A host read inside a multi-line {@code func(...)} lambda in a computation tree is reported
+	 * once, under the {@code func} rule, not again as {@code .evaluate()} in computation code.
+	 */
+	@Test(timeout = 10000)
+	public void reportsEvaluateInsideFuncUnderOneRule() throws IOException {
+		ProducerPatternDetector detector = scanContent("domain/space/src/main/java/org/almostrealism/space/Shape.java",
+				"public class Shape {\n" +
+				"\tObject forward() {\n" +
+				"\t\treturn func(shape(3), args -> {\n" +
+				"\t\t\tPackedCollection v = p.get().evaluate(args);\n" +
+				"\t\t\treturn v;\n" +
+				"\t\t});\n" +
+				"\t}\n" +
+				"}\n");
+		Assert.assertEquals(1, detector.getViolations().size());
+		Assert.assertEquals(ProducerPatternDetector.FUNC_RULE, detector.getViolations().get(0).getRule());
+		Assert.assertEquals(4, detector.getViolations().get(0).getLineNumber());
+	}
+
+	/**
+	 * A {@code func} lambda is never a pipeline boundary: it is judged in an allow-listed file
+	 * and in a main tree outside the computation trees, while the same call after the
+	 * {@code func(...)} call has closed is judged only as {@code .evaluate()} in computation code.
+	 */
+	@Test(timeout = 10000)
+	public void judgesFuncLambdasEverywhereInMainSources() throws IOException {
+		String content = "public class AudioScene {\n" +
+				"\tObject forward() {\n" +
+				"\t\treturn func(shape(3), args -> level.evaluate(args));\n" +
+				"\t}\n" +
+				"}\n";
+		ProducerPatternDetector boundary = scanContent(
+				"studio/compose/src/main/java/org/almostrealism/studio/AudioScene.java", content);
+		Assert.assertEquals(1, boundary.getViolations().size());
+		Assert.assertEquals(ProducerPatternDetector.FUNC_RULE, boundary.getViolations().get(0).getRule());
+
+		ProducerPatternDetector render = scanContent(
+				"engine/render/src/main/java/org/almostrealism/render/AudioScene.java", content);
+		Assert.assertEquals(1, render.getViolations().size());
+		Assert.assertEquals(ProducerPatternDetector.FUNC_RULE, render.getViolations().get(0).getRule());
+
+		ProducerPatternDetector closed = scanContent("domain/space/src/main/java/org/almostrealism/space/Shape.java",
+				"public class Shape {\n" +
+				"\tObject forward() {\n" +
+				"\t\treturn func(shape(3), args -> p).get().evaluate();\n" +
+				"\t}\n" +
+				"}\n");
+		Assert.assertEquals(1, closed.getViolations().size());
+		Assert.assertEquals(ProducerPatternDetector.EVALUATE_RULE, closed.getViolations().get(0).getRule());
 	}
 }
