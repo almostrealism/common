@@ -99,6 +99,20 @@ Each compiled operation gets a unique **signature** that identifies it for cachi
 
 Signatures ensure that identical operations compile once and reuse the cached kernel.
 
+The signature of an input describes the layout of its memory, not which memory it is. What two
+operations read through the same argument must therefore be told apart by its *place*:
+
+- When inputs of a `Process` share an argument, `ComputationScopeCompiler.signature()` appends a
+  digest (`&shared=`) of the places that do, found with `Tree.findRepeatedNodes`.
+- The target of a derivative is read through the argument of the input it matches, but it is not a
+  child of the process, so that digest cannot include it. `TraversableDeltaComputation` and
+  `ConstantRepeatedDeltaComputation` add the places of the target to their own signature
+  (`CollectionProducerComputationBase.getTargetSignature`). Without them, the derivatives of one
+  expression with respect to two inputs of the same shape would share a kernel.
+
+A computation that obtains an argument for any other producer that is not one of its children has to
+do the same.
+
 ## InstructionSetManager — Compilation Caching
 
 The `InstructionSetManager` hierarchy manages compiled kernels with lazy compilation and caching.

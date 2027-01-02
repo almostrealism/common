@@ -484,8 +484,9 @@ class EvaluationPass implements AutoCloseable {
 
 		/**
 		 * Issues the kernel that provides this result, without waiting for it to complete. If the
-		 * kernel allocates its own output, this result owns that memory from then on. The readers,
-		 * and the release of the memory, follow the validation of the output when it is monitored.
+		 * kernel allocates its own output, this result owns that memory from then on, even if the
+		 * kernel fails to be dispatched. The readers, and the release of the memory, follow the
+		 * validation of the output when it is monitored.
 		 *
 		 * @param kernel    the kernel
 		 * @param prepared  the arguments {@link #prepare prepared} for the invocation
@@ -494,9 +495,13 @@ class EvaluationPass implements AutoCloseable {
 		private void evaluate(AcceleratedComputationEvaluable<?> kernel, PreparedArguments prepared,
 							  Semaphore dependsOn) {
 			AcceleratedProcessDetails details = kernel.apply(prepared, dependsOn);
-			details.awaitReady();
 
-			if (destination == null) this.memory = details.getCreatedOutput();
+			try {
+				details.awaitReady();
+			} finally {
+				if (destination == null) this.memory = details.getCreatedOutput();
+			}
+
 			this.value = destination != null ? destination :
 					kernel.postProcessOutput(details.getOutputArgument(), details.getOutputOffset());
 			this.completion = ((AcceleratedComputationEvaluable) kernel).monitorOutput(details, () -> value);

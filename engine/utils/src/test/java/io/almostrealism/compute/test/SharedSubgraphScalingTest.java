@@ -30,10 +30,12 @@ import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionSumComputation;
 import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.KernelBindingListener;
+import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
@@ -52,6 +54,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -610,6 +613,37 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
+	 * A kernel that provides no destination allocates its own output before it is dispatched. When
+	 * it then fails to be dispatched no reader receives that output, which is destroyed all the same.
+	 */
+	@Test(timeout = 120000)
+	public void outputAllocatedByKernelIsReleasedWhenDispatchFails() throws Exception {
+		PackedCollection batch = new PackedCollection(shape(2 * SIZE)).fill(1.0);
+		Set<PackedCollection> outputs =
+				Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+		Producer<PackedCollection> total = new CollectionSumComputation(cv(shape(SIZE), 0)) {
+			@Override
+			protected MemoryBank<PackedCollection> adjustDestination(MemoryBank<?> existing, Integer len) {
+				MemoryBank<PackedCollection> output = super.adjustDestination(existing, len);
+				outputs.add((PackedCollection) (Object) output);
+				return output;
+			}
+		};
+		Assert.assertNull("The kernel provides a destination", total.get().createDestinationFor(batch));
+
+		Producer<PackedCollection> reader = new KernelReader(shape(1), total, evaluable -> { });
+		Evaluable<PackedCollection> evaluable =
+				new CountedAddComputation(new TraversalCounts(), true, shape(1), reader, reader).get();
+		Assert.assertEquals(2.0 * SIZE, evaluable.evaluate(batch).toDouble(0), 0.0);
+
+		outputs.clear();
+		atNextDispatch = () -> { throw new IllegalStateException("Dispatch refused"); };
+		Assert.assertThrows(RuntimeException.class, () -> evaluable.evaluate(batch));
+		Assert.assertFalse("The kernel allocated no output", outputs.isEmpty());
+		assertDestroyed("The output outlived the evaluation that failed", outputs);
+	}
+
+	/**
 	 * The factory of the outermost kernel is given another evaluator, which resets it, while the
 	 * first of its arguments is dispatched. The evaluation in progress keeps the evaluables its
 	 * snapshot captured; only the next one uses those of the new evaluator.
@@ -658,6 +692,38 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		} finally {
 			factory.setEvaluator(original);
 		}
+	}
+
+	/**
+	 * A kernel that is given a destination delivers that destination, whether it is evaluated into
+	 * one directly or shared by an evaluation pass. Its postprocessor, which gives the result of a
+	 * plain evaluation its type, is not applied to a destination in either case.
+	 */
+	@Test(timeout = 120000)
+	public void postprocessorIsNotAppliedToADestination() {
+		AtomicInteger applied = new AtomicInteger();
+		CountedAddComputation kernel = (CountedAddComputation) constantKernel(1.5);
+		kernel.setPostprocessor((output, offset) -> {
+			applied.incrementAndGet();
+			return new PackedCollection(shape(SIZE), 0, output, offset);
+		});
+
+		assertElements(3.0, kernel.get().evaluate());
+		Assert.assertEquals(1, applied.get());
+
+		PackedCollection destination = new PackedCollection(shape(SIZE));
+		PackedCollection delivered = (PackedCollection) kernel.get().into(destination).evaluate();
+		Assert.assertSame(destination.getMem(), delivered.getMem());
+		assertElements(3.0, destination);
+		Assert.assertEquals(1, applied.get());
+
+		Evaluable<PackedCollection> shared = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(kernel, null), readThrough(kernel, null)).get();
+		assertElements(6.0, measure("postprocessor", new TraversalCounts(), () -> shared.evaluate()));
+		Assert.assertEquals(2, dispatches);
+
+		// With output monitoring enabled, validation must not apply it either
+		Assert.assertEquals(1, applied.get());
 	}
 
 	/**
@@ -998,7 +1064,7 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	 * four projections and adds the normalized sum of them to its input. Every level has several
 	 * paths to the one before, so evaluating a result for each path that leads to it takes minutes
 	 * at a depth of three. The optimizer chooses every kernel boundary here, and the result is
-	 * compared with the same layers computed on the host, where nothing is shared.
+	 * compared with that of the same layers evaluated one step at a time, where nothing is shared.
 	 */
 	@Test(timeout = 240000)
 	public void residualLayersDispatchLinearlyInDepth() {
@@ -1025,8 +1091,8 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 
 			PackedCollection result = measure("residual layers=" + layers[i], counts, state::evaluate);
 			Assert.assertEquals(0, result.count(v -> Double.isNaN(v)));
-			Assert.assertArrayEquals(residualLayers(input.toArray(), weights.toArray(), columns, layers[i]),
-					result.toArray(), 1e-3);
+			double deviation = largestDeviation(residualLayers(input, weights, layers[i]), result);
+			Assert.assertTrue("The result deviates by " + deviation, deviation <= 1e-3);
 			kernels[i] = dispatches;
 		}
 
@@ -1035,58 +1101,39 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
-	 * Computes the layers of {@link #residualLayersDispatchLinearlyInDepth()} on the host. The four
-	 * projections of a layer multiply the same product by one to four, so their sum is ten times it.
+	 * Evaluates the layers of {@link #residualLayersDispatchLinearlyInDepth()} one step at a time.
+	 * Every step reads the collections that hold the results of the steps before it, so no graph
+	 * has an intermediate that is shared. The four projections of a layer multiply the same product
+	 * by one to four, so their sum is ten times it.
 	 *
-	 * @param input   the input of the first layer, by row
-	 * @param weights the projection, by row
-	 * @param columns the number of columns of the input, and of rows and columns of the projection
+	 * @param input   the input of the first layer
+	 * @param weights the projection
 	 * @param layers  the number of layers
-	 * @return the output of the last layer, by row
+	 * @return the output of the last layer
 	 */
-	private double[] residualLayers(double[] input, double[] weights, int columns, int layers) {
-		double[] state = input.clone();
+	private PackedCollection residualLayers(PackedCollection input, PackedCollection weights, int layers) {
+		PackedCollection state = input;
 
 		for (int layer = 0; layer < layers; layer++) {
-			double[] normalized = normalizeRows(state, columns);
-			double[] projected = new double[state.length];
-
-			for (int i = 0; i < state.length; i++) {
-				int row = i - i % columns;
-				for (int k = 0; k < columns; k++) {
-					projected[i] += 10.0 * normalized[row + k] * weights[k * columns + i % columns];
-				}
-			}
-
-			double[] update = normalizeRows(projected, columns);
-			for (int i = 0; i < state.length; i++) {
-				state[i] += update[i];
-			}
+			PackedCollection normalized = normalizeRows(state);
+			PackedCollection projected = matmul(cp(normalized), cp(weights)).evaluate();
+			PackedCollection update = normalizeRows(cp(projected).multiply(10.0).evaluate());
+			state = cp(state).add(cp(update)).evaluate();
 		}
 
 		return state;
 	}
 
 	/**
-	 * Shifts each row of a matrix to zero mean and scales it to unit variance, on the host.
+	 * Shifts each row of a matrix to zero mean and scales it to unit variance, one step at a time.
 	 *
-	 * @param values  the matrix, by row
-	 * @param columns the number of columns
-	 * @return the normalized matrix, by row
+	 * @param values the matrix
+	 * @return the normalized matrix
 	 */
-	private double[] normalizeRows(double[] values, int columns) {
-		double[] result = new double[values.length];
-
-		for (int row = 0; row < values.length; row += columns) {
-			double mean = Arrays.stream(values, row, row + columns).average().orElseThrow();
-			double variance = Arrays.stream(values, row, row + columns)
-					.map(v -> (v - mean) * (v - mean)).average().orElseThrow();
-
-			for (int i = row; i < row + columns; i++) {
-				result[i] = (values[i] - mean) / Math.sqrt(variance + 1e-5);
-			}
-		}
-
-		return result;
+	private PackedCollection normalizeRows(PackedCollection values) {
+		PackedCollection deviation = cp(values).subtractMean(1).evaluate();
+		PackedCollection variance = cp(deviation).sq().mean(1).evaluate();
+		PackedCollection scale = cp(variance).add(c(1e-5)).sqrt().evaluate();
+		return cp(deviation).traverse(1).divide(cp(scale).traverse(1)).reshape(values.getShape()).evaluate();
 	}
 }

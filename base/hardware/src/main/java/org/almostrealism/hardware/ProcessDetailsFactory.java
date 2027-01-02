@@ -301,14 +301,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * <p>Only ever assigned a fully constructed {@link PreparedArguments}
 	 * instance, as the last step of preparation. A preparation that fails
 	 * partway through leaves the previous (complete) snapshot in place, so
-	 * no caller can observe argument state that is only partially resolved.</p>
+	 * no caller can observe argument state that is only partially resolved.
+	 * Nor is one assigned if this factory was {@link #reset()} while it was
+	 * being prepared.</p>
 	 */
-	private PreparedArguments prepared;
+	private volatile PreparedArguments prepared;
 
 	/**
 	 * The evaluable obtained for each argument, indexed like {@link #arguments}; null where none
-	 * has been needed yet, either by an invocation or by {@link #prepareEvaluables()}. Discarded
-	 * when the evaluator changes or this factory is {@link #reset()}.
+	 * has been needed yet, either by an invocation or by {@link #prepareEvaluables()}. Replaced
+	 * with an empty array when the evaluator changes or this factory is {@link #reset()}, so the
+	 * identity of the array also tells whether either has happened since it was read.
 	 */
 	private volatile AtomicReferenceArray<Evaluable> evaluables;
 
@@ -396,6 +399,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		};
 
 		this.arguments = arguments;
+		this.evaluables = new AtomicReferenceArray<>(arguments.size());
 		this.outputArgIndex = outputArgIndex;
 		this.outputOffset = outputOffset;
 
@@ -414,13 +418,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * Sets the evaluator that resolves argument {@link Evaluable}s. When it differs from the current
 	 * one, this factory is {@link #reset()}: the evaluables obtained from the previous evaluator, and
-	 * the snapshot whose constants were computed with them, are both discarded.
+	 * the snapshot whose constants were computed with them, are both discarded. This factory is
+	 * locked meanwhile, as it is while an evaluable is obtained, so nothing obtained from the
+	 * previous evaluator is kept once this method returns.
 	 *
 	 * @param evaluator the evaluator
 	 */
-	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) reset();
+	public synchronized void setEvaluator(ProcessArgumentEvaluator evaluator) {
+		if (this.evaluator == evaluator) return;
+
 		this.evaluator = evaluator;
+		reset();
 	}
 
 	/**
@@ -478,11 +486,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * constant argument every time. A constant released since it was evaluated is the exception:
 	 * it is evaluated again, whether or not the output and the arguments changed.</p>
 	 *
+	 * <p>If this factory is {@link #reset()} or given another evaluator in the meantime, the
+	 * snapshot may hold evaluables and constants that were discarded. It still serves the
+	 * invocation it was prepared for, but it is not kept for a later one.</p>
+	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
 	 * @return The fully prepared argument snapshot for this combination of output and arguments
 	 */
 	protected PreparedArguments prepare(MemoryBank output, Object args[]) {
+		// Read before the snapshot, so that any later reset is noticed when publishing
+		AtomicReferenceArray<Evaluable> current = evaluables;
 		PreparedArguments existing = prepared;
 		if (existing != null && existing.matches(output, args)) {
 			// The prepared snapshot is already valid and does not need to be rebuilt
@@ -539,7 +553,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 		PreparedArguments result = new PreparedArguments(this, output, args, kernelSize,
 												kernelArgs, kernelArgEvaluables);
-		prepared = result;
+
+		synchronized (this) {
+			if (evaluables == current) prepared = result;
+		}
+
 		return result;
 	}
 
@@ -670,21 +688,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return true if at least one argument is computed for each invocation
 	 */
 	public boolean hasComputedArguments() {
-		return IntStream.range(0, arguments.size()).anyMatch(i -> getComputedArgument(i) != null);
-	}
-
-	/**
-	 * Returns the evaluable of an argument that is computed for each invocation, as
-	 * {@link #hasComputedArguments()} describes.
-	 *
-	 * @param index the argument index
-	 * @return the evaluable, or null if the argument is bound rather than computed
-	 */
-	Evaluable<?> getComputedArgument(int index) {
-		if (!isEvaluated(index)) return null;
-
-		Evaluable<?> evaluable = resolveEvaluable(index);
-		return isComputed(evaluable) ? evaluable : null;
+		return IntStream.range(0, arguments.size()).anyMatch(i -> isEvaluated(i) && isComputed(resolveEvaluable(i)));
 	}
 
 	/**
@@ -757,17 +761,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the evaluable the evaluator provides for the argument
 	 */
 	private Evaluable resolveEvaluable(int index) {
-		AtomicReferenceArray<Evaluable> resolved = evaluables;
-		Evaluable evaluable = resolved == null ? null : resolved.get(index);
+		Evaluable evaluable = evaluables.get(index);
 		if (evaluable != null) return evaluable;
 
 		synchronized (this) {
-			resolved = evaluables;
-			if (resolved == null) {
-				resolved = new AtomicReferenceArray<>(arguments.size());
-				evaluables = resolved;
-			}
-
+			AtomicReferenceArray<Evaluable> resolved = evaluables;
 			evaluable = resolved.get(index);
 			if (evaluable == null) {
 				evaluable = getEvaluator().getEvaluable(arguments.get(index));
@@ -819,9 +817,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */
-	public void reset() {
+	public synchronized void reset() {
+		// The reverse of the order prepare reads them in, so that a preparation which still
+		// finds the old snapshot, and takes constants from it, also holds the old evaluables
 		this.prepared = null;
-		this.evaluables = null;
+		this.evaluables = new AtomicReferenceArray<>(arguments.size());
 	}
 
 	/**

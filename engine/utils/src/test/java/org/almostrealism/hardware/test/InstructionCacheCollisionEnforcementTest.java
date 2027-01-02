@@ -20,9 +20,12 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.TraversableDeltaComputation;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.computations.Assignment;
@@ -167,6 +170,35 @@ public class InstructionCacheCollisionEnforcementTest extends TestSuiteBase {
 					add(cp(head), cp(a.range(shape(size), size))).evaluate());
 			assertEquals(new PackedCollection(shape(size)).fill(11.0),
 					add(cp(head), cp(b.range(shape(size), size))).evaluate());
+		}
+	}
+
+	/**
+	 * The derivative of one expression with respect to each of two inputs of the same shape is its
+	 * own result, whichever is compiled first, for inputs that are aggregated and for views of
+	 * memory that is not. The target of a derivative is read through the argument of the input it
+	 * shares memory with, although it is not itself an input, and may be far beneath the derivative.
+	 */
+	@Test(timeout = 120000)
+	public void derivativesOfDifferentInputsProduceTheirOwnResults() {
+		TraversalPolicy shape = shape(6);
+
+		for (int length : new int[] { 6, MemoryDataArgumentMap.maxAggregateLength + 6 }) {
+			PackedCollection a = new PackedCollection(shape(length)).fill(2.0).range(shape, 0);
+			PackedCollection b = new PackedCollection(shape(length)).fill(5.0).range(shape, 0);
+
+			for (boolean nested : new boolean[] { false, true }) {
+				for (boolean first : new boolean[] { true, false, true }) {
+					Producer<PackedCollection> left = nested ? add(cp(a), c(1.0)) : cp(a);
+					TraversableDeltaComputation delta = TraversableDeltaComputation.create("productDelta",
+							shape, shape, args -> CollectionExpression.create(shape,
+									index -> args[1].getValueAt(index).multiply(args[2].getValueAt(index))),
+							"product", cp(first ? a : b), left, cp(b));
+
+					double expected = first ? 5.0 : nested ? 3.0 : 2.0;
+					assertEquals(0.0, largestDeviation(identity(6).multiply(expected).evaluate(), delta.evaluate()));
+				}
+			}
 		}
 	}
 

@@ -44,6 +44,7 @@ import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.InputStub;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
@@ -55,6 +56,7 @@ import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.MemoryDataComputation;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.mem.MemoryDataDestinationProducer;
 
 import java.util.ArrayList;
@@ -1382,6 +1384,28 @@ public abstract class CollectionProducerComputationBase
 
 		return signature + "{dependentArguments=" +
 				ScopeLifecycle.getPreparedArgumentBound(dependentLifecycles.stream(), Integer.MAX_VALUE) + "}";
+	}
+
+	/**
+	 * Returns the signature of the target of a derivative that this computation calculates.
+	 *
+	 * <p>The target is recognized among the inputs by the argument it is read through, and its own
+	 * {@link Signature} does not identify the memory it provides, so two inputs of the same shape
+	 * have the same one. The places beneath this computation that are read through the argument of
+	 * the target are therefore included. Without them, the derivatives of one expression with
+	 * respect to either of those inputs would share a compiled kernel, and the second would be
+	 * given the result of the first.</p>
+	 *
+	 * @param target the {@link Producer} this computation differentiates with respect to
+	 * @return the signature of the target and its places, or {@code null} if it has no signature
+	 */
+	protected String getTargetSignature(Producer<?> target) {
+		String signature = Signature.of(target);
+		if (signature == null) return null;
+
+		Object identity = MemoryDataArgumentMap.argumentIdentity(target);
+		return signature + "@" + Signature.md5(findPlaces(node ->
+				identity.equals(MemoryDataArgumentMap.argumentIdentity((Supplier<?>) node))).toString());
 	}
 
 	/**

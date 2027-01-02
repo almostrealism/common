@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.ObjIntConsumer;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
@@ -207,23 +208,60 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	 * {@link #countDistinctNodes()} cannot tell: a node with the children (A, A, B) and one with
 	 * the children (A, B, B) have the same number of distinct nodes.
 	 *
-	 * <p>The places are numbered in breadth first order from zero, which is this node, and the
-	 * children of each node object are visited once, however many paths reach it, so the
-	 * traversal is linear in the number of node objects.</p>
+	 * <p>The places are numbered as {@link #forEachPlace} visits them.</p>
 	 *
 	 * @param identity the object that stands for a node, equal for two nodes that are the same
 	 * @return the number of each place that repeats a node, followed by that of the first place
 	 *         that holds the node; empty if no node is repeated
 	 */
 	default List<Integer> findRepeatedNodes(Function<? super Tree<T>, ?> identity) {
-		Set<Tree<T>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
 		Map<Object, Integer> first = new HashMap<>();
-		Deque<Tree<T>> pending = new ArrayDeque<>();
 		List<Integer> repeated = new ArrayList<>();
+
+		forEachPlace((node, place) -> {
+			Integer earlier = first.putIfAbsent(identity.apply(node), place);
+
+			if (earlier != null) {
+				repeated.add(place);
+				repeated.add(earlier);
+			}
+		});
+
+		return repeated;
+	}
+
+	/**
+	 * Finds the places in this tree that hold a node the given condition accepts. Among trees of
+	 * the same structure, this tells which of its places a node known from elsewhere occupies.
+	 *
+	 * <p>The places are numbered as {@link #forEachPlace} visits them.</p>
+	 *
+	 * @param condition accepts the nodes to find
+	 * @return the number of each place that holds an accepted node, in ascending order
+	 */
+	default List<Integer> findPlaces(Predicate<? super Tree<T>> condition) {
+		List<Integer> places = new ArrayList<>();
+		forEachPlace((node, place) -> {
+			if (condition.test(node)) places.add(place);
+		});
+		return places;
+	}
+
+	/**
+	 * Visits every place in this tree, which is this node and every child of every distinct node.
+	 * The places are numbered in breadth first order from zero, which is this node, and the
+	 * children of each node object are visited once, however many paths reach it, so the
+	 * traversal is linear in the number of node objects.
+	 *
+	 * @param visitor receives the node each place holds and the number of the place
+	 */
+	private void forEachPlace(ObjIntConsumer<Tree<T>> visitor) {
+		Set<Tree<T>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<Tree<T>> pending = new ArrayDeque<>();
 		int place = 0;
 
 		visited.add(this);
-		first.put(identity.apply(this), place);
+		visitor.accept(this, place);
 		pending.add(this);
 
 		while (!pending.isEmpty()) {
@@ -232,18 +270,10 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 
 			for (T child : children) {
 				Tree<T> node = (Tree<T>) child;
-				Integer earlier = first.putIfAbsent(identity.apply(node), ++place);
-
-				if (earlier != null) {
-					repeated.add(place);
-					repeated.add(earlier);
-				}
-
+				visitor.accept(node, ++place);
 				if (visited.add(node)) pending.add(node);
 			}
 		}
-
-		return repeated;
 	}
 
 	/**
