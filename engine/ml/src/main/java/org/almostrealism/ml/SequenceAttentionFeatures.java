@@ -268,7 +268,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		String layer = "sequence_attention" + queryKeyNormalization(qNormWeight, qkNorm)
 				+ (logitSoftcap > 0.0 ? "_softcapped" : "") + (causal ? "_causal" : "");
 
-		return new PdslLoader().buildLayer(SEQUENCE_ATTENTION_ASSET, layer,
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), layer,
 				shape(batchSize, seqLen, dim), args);
 	}
 
@@ -297,7 +298,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param keyMask           per-key validity, shape {@code (batch, seqLen)}, or {@code null}
 	 * @return the argument bindings, to be completed with the layer-specific arguments
 	 * @throws IllegalArgumentException if only one of {@code qNormWeight} and {@code kNormWeight}
-	 *                                  is supplied
+	 *                                  is supplied, or {@code heads} does not divide {@code dim}
 	 */
 	default Map<String, Object> sequenceAttentionArguments(int batchSize, int seqLen, int dim, int heads,
 														   PackedCollection toQkvWeight,
@@ -317,7 +318,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("batch", batchSize);
 		args.put("seq_len", seqLen);
 		args.put("heads", heads);
-		args.put("head_dim", dim / heads);
+		args.put("head_dim", headWidth(dim, heads));
 		args.put("qkv_projection", PdslLoader.owned(projectionFactory.create(inputShape, toQkvWeight,
 				AdapterConfig.TargetLayer.SELF_ATTENTION_QKV)));
 		args.put("out_projection", PdslLoader.owned(projectionFactory.create(inputShape, toOutWeight,
@@ -603,7 +604,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("bo", bo);
 		args.put("key_mask", everyPositionValid(batchSize, seqLen));
 
-		return new PdslLoader().buildLayer(SEQUENCE_ATTENTION_ASSET, "projected_self_attention",
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), "projected_self_attention",
 				shape(batchSize, seqLen, wq.getShape().length(1)), args);
 	}
 
@@ -1098,7 +1100,8 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		args.put("blocks", blocks);
 		args.put("block_len", blockLength);
 
-		return new PdslLoader().buildLayer(SDPA_ASSET, "sdpa_windowed",
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SDPA_ASSET), "sdpa_windowed",
 				shape(batchSize, heads, seqLen, dimHead), args);
 	}
 

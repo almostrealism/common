@@ -135,7 +135,8 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 			layer = "unet_resnet_block_shortcut";
 		}
 
-		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, layer, inputShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(UNET_BLOCKS_ASSET), layer, inputShape, args);
 	}
 
 	/**
@@ -178,7 +179,9 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("proj_out_weight", projOutWeight);
 		args.put("proj_out_bias", projOutBias);
 
-		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, "unet_spatial_transformer", inputShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(UNET_BLOCKS_ASSET), "unet_spatial_transformer",
+				inputShape, args);
 	}
 
 	/**
@@ -285,6 +288,7 @@ public interface UNetFeatures extends DiffusionFeatures, TransformerBlockFeature
 		args.put("norm_bias", normBias);
 		args.put("conv_weight", convWeight);
 		args.put("conv_bias", convBias);
-		return new PdslLoader().buildLayer(UNET_BLOCKS_ASSET, "unet_output", inputShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(UNET_BLOCKS_ASSET), "unet_output", inputShape, args);
 	}
 }

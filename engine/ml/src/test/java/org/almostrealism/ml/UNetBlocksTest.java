@@ -172,6 +172,31 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				w.q, null, w.k, null, w.v, null, w.out, w.outBias, context, null));
 	}
 
+	/**
+	 * Cross-attention refuses a context that does not hold the declared number of tokens for each
+	 * batch entry, before anything is built from it, and accepts one that does.
+	 */
+	@Test(timeout = 60000)
+	public void projectedCrossAttentionRejectsAContextOfAnotherLength() {
+		Random random = new Random(19);
+		AttentionWeights w = new AttentionWeights(random, 4, 4);
+
+		IllegalArgumentException length = Assert.assertThrows(IllegalArgumentException.class,
+				() -> projectedCrossAttention(1, 5, 2, 2, w.q, null, w.k, null, w.v, null,
+						w.out, w.outBias, passThrough(shape(1, 3, 4)), null));
+		Assert.assertTrue(length.getMessage(), length.getMessage().contains("does not hold 2 tokens"));
+
+		IllegalArgumentException batch = Assert.assertThrows(IllegalArgumentException.class,
+				() -> projectedCrossAttention(1, 5, 2, 2, w.q, null, w.k, null, w.v, null,
+						w.out, w.outBias, passThrough(shape(2, 2, 4)), null));
+		Assert.assertTrue(batch.getMessage(), batch.getMessage().contains("each of 1 batch entries"));
+
+		Block attention = projectedCrossAttention(1, 5, 2, 2, w.q, null, w.k, null, w.v, null,
+				w.out, w.outBias, passThrough(shape(1, 2, 4)), null);
+		Assert.assertTrue(attention.getOutputShape().toString(),
+				shape(1, 5, 4).equalsIgnoreAxis(attention.getOutputShape()));
+	}
+
 	/** A residual block that changes its channels runs its skip path through a 1x1 convolution. */
 	@Test(timeout = 180000)
 	public void resnetBlockWithShortcutMatchesTheFormula() {

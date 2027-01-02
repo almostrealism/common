@@ -635,7 +635,8 @@ public class DiffusionTransformer extends CheckpointDiffusionModel implements Di
 	 * @return the layer
 	 */
 	private Block stage(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		return new PdslLoader().buildLayer(DIFFUSION_TRANSFORMER_ASSET, layer, inputShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, inputShape, args);
 	}
 
 	/**

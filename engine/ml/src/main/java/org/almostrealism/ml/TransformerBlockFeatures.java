@@ -184,7 +184,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		String layer = SELF_ATTENTION_SUBLAYER_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm")
 				+ (modulated ? "_modulated" : "");
-		return new PdslLoader().buildLayer(SELF_ATTENTION_SUBLAYER_ASSET, layer, blockShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SELF_ATTENTION_SUBLAYER_ASSET), layer, blockShape, args);
 	}
 
 	/**
@@ -248,7 +249,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		String layer = FEED_FORWARD_SUBLAYER_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm")
 				+ (modulated ? "_modulated" : "");
-		return new PdslLoader().buildLayer(FEED_FORWARD_SUBLAYER_ASSET, layer, blockShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FEED_FORWARD_SUBLAYER_ASSET), layer, blockShape, args);
 	}
 
 	/**
@@ -286,7 +288,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 
 		String layer = CROSS_ATTENTION_SUBLAYER_LAYER
 				+ (normType == NormalizationType.RMS ? "_rmsnorm" : "_layernorm");
-		return new PdslLoader().buildLayer(CROSS_ATTENTION_SUBLAYER_ASSET, layer, blockShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(CROSS_ATTENTION_SUBLAYER_ASSET), layer, blockShape, args);
 	}
 
 	/**
@@ -331,7 +334,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 			layer += "_local";
 		}
 
-		return new PdslLoader().buildLayer(TRANSFORMER_BLOCK_ASSET, layer, blockShape, args);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(TRANSFORMER_BLOCK_ASSET), layer, blockShape, args);
 	}
 
 	/**
@@ -957,7 +961,8 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 		args.put("renormalize", renormalize);
 		args.put("epsilon", epsilon);
 
-		return new PdslLoader().buildLayer(SEQUENCE_TRANSFORMER_ASSET,
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_TRANSFORMER_ASSET),
 				"sequence_transformer_qk_norm_mixture", stream, args);
 	}
 }

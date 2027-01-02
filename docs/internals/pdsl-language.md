@@ -43,7 +43,6 @@ PdslLoader audio = new PdslLoader(AudioDspPrimitives::registerWith); // plus a d
 
 PdslNode.Program program = loader.parseResource("/pdsl/transformer.pdsl"); // resolves imports
 Block block = loader.buildLayer(program, "transformer", shape(1, dim), args, requirements);
-Block same = loader.buildLayer("/pdsl/transformer.pdsl", "transformer", shape(1, dim), args, requirements); // parses and builds
 Model model = loader.buildModel(program, "qwen3", shape(1, dim), stateDict, extraArgs);
 Map<String, Object> settings = loader.evaluateConfig(program, "tiny");
 ```
