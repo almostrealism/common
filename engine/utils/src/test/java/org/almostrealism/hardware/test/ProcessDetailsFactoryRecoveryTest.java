@@ -674,7 +674,7 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 	 * @param lookup    receives the name of each argument
 	 * @return the reporting evaluator
 	 */
-	private ProcessArgumentEvaluator observed(ProcessArgumentEvaluator evaluator, Consumer<String> lookup) {
+	public static ProcessArgumentEvaluator observed(ProcessArgumentEvaluator evaluator, Consumer<String> lookup) {
 		return new ProcessArgumentEvaluator() {
 			@Override
 			public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {

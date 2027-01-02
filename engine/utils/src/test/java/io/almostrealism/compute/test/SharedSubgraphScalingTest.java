@@ -43,15 +43,19 @@ import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.arguments.ProcessArgumentEvaluator;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.hardware.ctx.AbstractComputeContext;
+import org.almostrealism.hardware.mem.Heap;
+import org.almostrealism.hardware.test.ProcessDetailsFactoryRecoveryTest;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
@@ -618,6 +622,94 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 	}
 
 	/**
+	 * The output a kernel allocates for itself has one owner. Within a {@link Heap} stage, the output
+	 * of a shared kernel belongs to the evaluation that shares it, so the stage does not destroy it a
+	 * second time; the result of the evaluation itself belongs to the stage.
+	 */
+	@Test(timeout = 120000)
+	public void outputAllocatedByKernelIsNotOwnedByHeapStage() {
+		PackedCollection batch = new PackedCollection(shape(2 * SIZE)).fill(1.0);
+		List<AtomicInteger> destroyed = Collections.synchronizedList(new ArrayList<>());
+		Producer<PackedCollection> total = new CollectionSumComputation(cv(shape(SIZE), 0)) {
+			@Override
+			protected MemoryBank<PackedCollection> adjustDestination(MemoryBank<?> existing, Integer len) {
+				AtomicInteger count = new AtomicInteger();
+				destroyed.add(count);
+				return new PackedCollection(shapeForLength(len)) {
+					@Override
+					public void destroy() {
+						count.incrementAndGet();
+						super.destroy();
+					}
+				};
+			}
+		};
+		Assert.assertNull("The kernel provides a destination", total.get().createDestinationFor(batch));
+
+		Producer<PackedCollection> reader = new KernelReader(shape(1), total, evaluable -> { });
+		Evaluable<PackedCollection> evaluable =
+				new CountedAddComputation(new TraversalCounts(), true, shape(1), reader, reader).get();
+		Assert.assertEquals(2.0 * SIZE, evaluable.evaluate(batch).toDouble(0), 0.0);
+
+		destroyed.clear();
+		PackedCollection[] result = new PackedCollection[1];
+		Heap heap = new Heap(1024, 1024);
+
+		try {
+			heap.use(() -> Heap.stage(() -> {
+				result[0] = evaluable.evaluate(batch);
+				Assert.assertEquals(2.0 * SIZE, result[0].toDouble(0), 0.0);
+			}));
+		} finally {
+			heap.destroy();
+		}
+
+		Assert.assertFalse("The kernel allocated no output", destroyed.isEmpty());
+		destroyed.forEach(count -> Assert.assertEquals("Times the output was destroyed", 1, count.get()));
+		Assert.assertTrue("The stage did not destroy the result", result[0].isDestroyed());
+	}
+
+	/**
+	 * The evaluator of a kernel beneath the outermost one is replaced while the pass is examining the
+	 * arguments of that kernel to count what they read. Every argument is still examined with the
+	 * evaluator that was in use when the pass began to do so, and the kernel is then evaluated with
+	 * the replacement alone.
+	 */
+	@Test(timeout = 120000)
+	public void evaluatorReplacedWhileCountingReadersIsNotCombined() {
+		Producer<PackedCollection> inner = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(constantKernel(1.0), null), readThrough(constantKernel(2.0), null));
+		Evaluable<PackedCollection> outer = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), readThrough(inner, null), readThrough(inner, null)).get();
+		assertElements(12.0, outer.evaluate());
+
+		ProcessDetailsFactory<?> factory = detailsFactory(inner);
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		Set<String> names = new HashSet<>();
+		Set<String> previous = new HashSet<>();
+		Set<String> replaced = new HashSet<>();
+
+		try {
+			factory.setEvaluator(ProcessDetailsFactoryRecoveryTest.observed(original, names::add));
+			assertElements(12.0, outer.evaluate());
+			Assert.assertTrue("The kernel has too few arguments to combine", names.size() > 1);
+
+			ProcessArgumentEvaluator replacement = ProcessDetailsFactoryRecoveryTest.observed(original, replaced::add);
+			factory.setEvaluator(ProcessDetailsFactoryRecoveryTest.observed(original, name -> {
+				previous.add(name);
+				factory.setEvaluator(replacement);
+			}));
+			assertElements(12.0, outer.evaluate());
+
+			Assert.assertSame(replacement, factory.getEvaluator());
+			Assert.assertEquals("Arguments of both evaluators were combined", names, previous);
+			Assert.assertEquals(names, replaced);
+		} finally {
+			factory.setEvaluator(original);
+		}
+	}
+
+	/**
 	 * A kernel that provides no destination allocates its own output before it is dispatched. When
 	 * it then fails to be dispatched no reader receives that output, which is destroyed all the same.
 	 */
@@ -646,6 +738,50 @@ public class SharedSubgraphScalingTest extends TestSuiteBase implements KernelBi
 		Assert.assertThrows(RuntimeException.class, () -> evaluable.evaluate(batch));
 		Assert.assertFalse("The kernel allocated no output", outputs.isEmpty());
 		assertDestroyed("The output outlived the evaluation that failed", outputs);
+	}
+
+	/**
+	 * A kernel that provides no destination has its output created while its invocation is being
+	 * constructed. When another argument, here one evaluated on the host, then fails, the invocation
+	 * never exists, and the output is destroyed all the same. The next evaluation is not affected.
+	 */
+	@Test(timeout = 120000)
+	public void outputAllocatedByKernelIsReleasedWhenConstructionFails() throws Exception {
+		PackedCollection batch = new PackedCollection(shape(2 * SIZE)).fill(1.0);
+		PackedCollection one = new PackedCollection(shape(SIZE)).fill(1.0);
+		Deque<PackedCollection> outputs = new ConcurrentLinkedDeque<>();
+		boolean[] refuse = {false};
+
+		Producer<PackedCollection> host = new KernelReader(shape(SIZE), cp(one), evaluable ->
+				evaluable.setShortCircuit(args -> {
+					if (refuse[0]) throw new IllegalStateException("Argument refused");
+					return one;
+				}));
+		Producer<PackedCollection> kernel = new CountedAddComputation(new TraversalCounts(), true,
+				shape(SIZE), cv(shape(SIZE), 0), host) {
+			@Override
+			protected MemoryBank<PackedCollection> adjustDestination(MemoryBank<?> existing, Integer len) {
+				MemoryBank<PackedCollection> output = super.adjustDestination(existing, len);
+				outputs.add((PackedCollection) (Object) output);
+				return output;
+			}
+		};
+		Assert.assertNull("The kernel provides a destination", kernel.get().createDestinationFor(batch));
+
+		Producer<PackedCollection> reader = new KernelReader(shape(SIZE), kernel, evaluable -> { });
+		Evaluable<PackedCollection> evaluable =
+				new CountedAddComputation(new TraversalCounts(), true, shape(SIZE), reader, reader).get();
+		assertElements(4.0, evaluable.evaluate(batch));
+
+		outputs.clear();
+		refuse[0] = true;
+		Assert.assertThrows(RuntimeException.class, () -> evaluable.evaluate(batch));
+		refuse[0] = false;
+
+		// The first allocation only finds out whether the kernel can provide a destination
+		Assert.assertEquals("Allocations for the kernel", 2, outputs.size());
+		assertDestroyed("The output outlived the evaluation that failed", Set.of(outputs.getLast()));
+		assertElements(4.0, evaluable.evaluate(batch));
 	}
 
 	/**

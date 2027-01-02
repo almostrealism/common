@@ -20,10 +20,12 @@ import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.mem.AcceleratedProcessDetails;
+import org.almostrealism.hardware.mem.Heap;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiFunction;
 import java.util.stream.IntStream;
 
 /**
@@ -43,7 +45,8 @@ import java.util.stream.IntStream;
  * were allocated by evaluations requested without a destination, so nothing else owns them, and
  * {@link #destroy()} releases exactly those. A later snapshot of the same factory may carry them
  * over, so a snapshot that has been replaced must not be destroyed. Nor must one created by
- * {@link #withResults}, which shares the constants of the snapshot it was created from.</p>
+ * {@link #withResults} or {@link #withOutputAllocator}, which shares the constants of the snapshot
+ * it was created from.</p>
  *
  * @see ProcessDetailsFactory
  */
@@ -62,6 +65,8 @@ public class PreparedArguments implements Destroyable {
 	private final Evaluable kernelArgEvaluables[];
 	/** Arguments evaluated for the invocation by an {@link EvaluationPass}, or null if it is not part of one. */
 	private final EvaluationPass.Argument results[];
+	/** Creates the output of an invocation whose caller supplied none, given its evaluable and size. */
+	private final BiFunction<Evaluable<?>, Integer, MemoryData> outputAllocator;
 
 	/**
 	 * Captures a fully resolved argument snapshot.
@@ -76,7 +81,8 @@ public class PreparedArguments implements Destroyable {
 	 */
 	PreparedArguments(ProcessDetailsFactory<?> factory, MemoryBank output, Object args[],
 					  long kernelSize, MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
-		this(factory, output, args, kernelSize, kernelArgs, kernelArgEvaluables, null);
+		this(factory, output, args, kernelSize, kernelArgs, kernelArgEvaluables, null,
+				(evaluable, size) -> Heap.addCreatedMemory((MemoryData) evaluable.createDestination(size)));
 	}
 
 	/**
@@ -90,10 +96,12 @@ public class PreparedArguments implements Destroyable {
 	 * @param kernelArgEvaluables {@link Evaluable} for each argument slot that is not bound to the
 	 *                            output or a positional argument, including those of constants
 	 * @param results Evaluated argument for each slot that has one, or null
+	 * @param outputAllocator Creates the output of an invocation whose caller supplied none
 	 */
 	private PreparedArguments(ProcessDetailsFactory<?> factory, MemoryBank output, Object args[],
 							  long kernelSize, MemoryData kernelArgs[], Evaluable kernelArgEvaluables[],
-							  EvaluationPass.Argument results[]) {
+							  EvaluationPass.Argument results[],
+							  BiFunction<Evaluable<?>, Integer, MemoryData> outputAllocator) {
 		this.factory = factory;
 		this.output = output;
 		this.args = args;
@@ -101,6 +109,7 @@ public class PreparedArguments implements Destroyable {
 		this.kernelArgs = kernelArgs;
 		this.kernelArgEvaluables = kernelArgEvaluables;
 		this.results = results;
+		this.outputAllocator = outputAllocator;
 	}
 
 	/**
@@ -111,7 +120,21 @@ public class PreparedArguments implements Destroyable {
 	 * @return a snapshot whose construction reads the results instead of requesting them
 	 */
 	PreparedArguments withResults(EvaluationPass.Argument results[]) {
-		return new PreparedArguments(factory, output, args, kernelSize, kernelArgs, kernelArgEvaluables, results);
+		return new PreparedArguments(factory, output, args, kernelSize, kernelArgs,
+				kernelArgEvaluables, results, outputAllocator);
+	}
+
+	/**
+	 * Returns this snapshot with another owner for the output of the one invocation it was prepared
+	 * for. The owner creates the output itself, so it owns that memory from the moment it exists,
+	 * however the rest of the invocation turns out.
+	 *
+	 * @param outputAllocator creates, and owns, the output, given its evaluable and size
+	 * @return a snapshot whose construction obtains its output from the given owner
+	 */
+	PreparedArguments withOutputAllocator(BiFunction<Evaluable<?>, Integer, MemoryData> outputAllocator) {
+		return new PreparedArguments(factory, output, args, kernelSize, kernelArgs,
+				kernelArgEvaluables, results, outputAllocator);
 	}
 
 	/** Returns the factory that prepared this snapshot, the only one that may construct from it. */
@@ -145,6 +168,18 @@ public class PreparedArguments implements Destroyable {
 	 */
 	AcceleratedComputationEvaluable<?> getKernel(int index) {
 		return kernelArgs[index] == null ? factory.getArgumentKernel(index, getEvaluable(index)) : null;
+	}
+
+	/**
+	 * Creates the output of an invocation whose caller supplied none. It is handed back as the
+	 * result, and registered with the active {@link Heap} stage, unless this snapshot was given
+	 * {@link #withOutputAllocator another owner}, which is then the only one.
+	 *
+	 * @param index the slot of the output
+	 * @return the output, sized by the kernel size
+	 */
+	MemoryData createOutput(int index) {
+		return outputAllocator.apply(getEvaluable(index), getKernelSize());
 	}
 
 	/** Returns whether this snapshot carries the arguments an {@link EvaluationPass} evaluated. */

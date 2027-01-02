@@ -306,9 +306,6 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	@Owned
 	private List<MemoryData> temporaryDestinations;
 
-	/** The output allocated by {@link #createOutput(Evaluable, int)}, or null if there is none. */
-	private MemoryData createdOutput;
-
 	/**
 	 * Creates a new process details instance with the specified configuration.
 	 *
@@ -500,30 +497,6 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	public MemoryData createTemporaryDestinationFor(Evaluable<?> evaluable, Object[] args) {
 		return recordTemporaryDestination((MemoryData) evaluable.createDestinationFor(args));
 	}
-
-	/**
-	 * Allocates the output of an invocation whose caller supplied none. Unlike a
-	 * {@link #createTemporaryDestination(Evaluable, int) temporary destination}, it is handed back
-	 * as the result, so this instance does not destroy it: it belongs to whoever receives the
-	 * result, who can obtain it from {@link #getCreatedOutput()}.
-	 *
-	 * @param evaluable the evaluable of the output argument, which allocates the output
-	 * @param size      the number of elements the output holds
-	 * @return the output, to bind as the argument's memory
-	 */
-	public MemoryData createOutput(Evaluable<?> evaluable, int size) {
-		createdOutput = (MemoryData) evaluable.createDestination(size);
-		return createdOutput;
-	}
-
-	/**
-	 * Returns the output this invocation {@link #createOutput(Evaluable, int) allocated}, which
-	 * belongs to whoever receives the result.
-	 *
-	 * @return the output, or null if it was supplied by the caller, leased from a reuse slot, or
-	 *         bound to memory that already existed
-	 */
-	public MemoryData getCreatedOutput() { return createdOutput; }
 
 	/**
 	 * Records a destination one of the {@code createTemporaryDestination} methods just created,

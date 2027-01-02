@@ -385,7 +385,8 @@ gives each freshly allocated buffer an owner:
   copied out to that bank, and is owned by the `AcceleratedProcessDetails` the same way.
 - An output allocated because the caller supplied none is handed back to the caller of `evaluate()`,
   so it is registered with the active stage via `Heap.addCreatedMemory(result)` and freed when the
-  enclosing stage exits.
+  enclosing stage exits. The output of a kernel that an `EvaluationPass` evaluates for other kernels
+  is the exception: the pass owns it, destroys it after its last reader, and does not register it.
 
 ### getDefaultDelegate() Pattern
 

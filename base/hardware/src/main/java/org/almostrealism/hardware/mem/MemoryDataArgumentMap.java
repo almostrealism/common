@@ -796,7 +796,7 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	 */
 	public static String describeSharedMemory(Process<?, ?> process) {
 		Map<Process<?, ?>, Integer> visited = new IdentityHashMap<>();
-		Map<Memory, Integer> memories = new IdentityHashMap<>();
+		Map<Object, Integer> memories = new IdentityHashMap<>();
 		List<String> entries = new ArrayList<>();
 		Deque<Process<?, ?>> pending = new ArrayDeque<>();
 		pending.push(process);
@@ -815,10 +815,10 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 
 			visited.put(node, visited.size());
 
-			MemoryData value = Provider.valueOf(node, MemoryData.class);
-			if (value != null && value.getMem() != null) {
+			Object identity = argumentIdentity(node);
+			if (identity != node) {
 				int known = memories.size();
-				int number = memories.computeIfAbsent(value.getMem(), m -> known);
+				int number = memories.computeIfAbsent(identity, m -> known);
 				repeated |= number < known;
 				entries.add(String.valueOf(number));
 			} else {

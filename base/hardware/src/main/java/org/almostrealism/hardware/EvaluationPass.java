@@ -58,9 +58,10 @@ import java.util.function.IntFunction;
  * {@link SharedResult} that owns it, and destroyed with that result when the last kernel that
  * reads it has completed. So that the last reader is known when it is reached, the readers of
  * every kernel are counted before anything is evaluated. A kernel for which
- * {@link Evaluable#createDestinationFor(Object...)} provides no destination allocates its own
- * output, as it does when it is evaluated by itself. That output is shared all the same, and the
- * {@link SharedResult} owns it from then on.</p>
+ * {@link Evaluable#createDestinationFor(Object...)} provides no destination runs at the size it
+ * does when it is evaluated by itself, and its output is created as it is issued. That output is
+ * shared all the same, and the {@link SharedResult} that creates it is its only owner: it is not
+ * registered with an enclosing {@link org.almostrealism.hardware.mem.Heap} stage.</p>
  *
  * <h2>Instructions</h2>
  * <p>The factory of every kernel beneath the root is read while the readers are counted and used
@@ -164,7 +165,7 @@ class EvaluationPass implements AutoCloseable {
 
 		while (!pending.isEmpty()) {
 			ProcessDetailsFactory<?> factory = pending.pop();
-			countReaders(factory, factory::getArgumentKernel, pending);
+			countReaders(factory, factory.getArgumentKernels(), pending);
 		}
 	}
 
@@ -367,9 +368,9 @@ class EvaluationPass implements AutoCloseable {
 
 	/**
 	 * The result of one kernel, which owns the memory that holds it until its last reader is done.
-	 * The memory is allocated by this object, or by the kernel if there was no destination to give
-	 * it, and destroyed with this object, unless it belongs to the reuse slot of an argument, in
-	 * which case it is returned to that slot instead.
+	 * The memory is allocated by this object, either as a destination to give the kernel or, if
+	 * there is none, as the output of its invocation. It is destroyed with this object, unless it
+	 * belongs to the reuse slot of an argument, in which case it is returned to that slot instead.
 	 */
 	private static class SharedResult implements Destroyable {
 		/** The memory allocated for the result, or null if there is none yet or it belongs to a slot. */
@@ -377,7 +378,7 @@ class EvaluationPass implements AutoCloseable {
 		private MemoryData memory;
 		/** Returns the memory to the slot it was leased from, or null if it was not leased. */
 		private Runnable lease;
-		/** The memory in the form the kernel receives it, or null if the kernel allocates its own. */
+		/** The memory in the form the kernel receives it, or null if its output is created as it is issued. */
 		private final MemoryBank<?> destination;
 		/** True if the evaluable of the argument determined the size of the memory, not its reader. */
 		private final boolean selfSized;
@@ -476,22 +477,35 @@ class EvaluationPass implements AutoCloseable {
 		}
 
 		/**
-		 * Prepares the invocation of the kernel that provides this result.
+		 * Prepares the invocation of the kernel that provides this result. If there is no destination
+		 * to give it, this result {@link #createOutput creates} its output.
 		 *
 		 * @param provider the factory for the invocation
 		 * @param args     the positional arguments of the evaluation
 		 * @return the arguments prepared for the invocation
 		 */
 		private PreparedArguments prepare(ProcessDetailsFactory<?> provider, Object[] args) {
-			return provider.prepare(destination, args);
+			return provider.prepare(destination, args).withOutputAllocator(this::createOutput);
 		}
 
 		/**
-		 * Issues the kernel that provides this result, without waiting for it to complete. If the
-		 * kernel allocates its own output, this result owns that memory from then on, even if the
-		 * kernel fails to be dispatched. The readers, and the release of the memory, follow the
-		 * validation of the output when it is monitored. If anything fails once work has been
-		 * submitted, the release still follows that work, which may be writing the memory.
+		 * Allocates the output of a kernel that was given no destination. This result owns it from
+		 * then on, so it is destroyed with this result even if the kernel is never dispatched.
+		 *
+		 * @param evaluable the evaluable of the output
+		 * @param size      the size of the output
+		 * @return the output
+		 */
+		private MemoryData createOutput(Evaluable<?> evaluable, int size) {
+			this.memory = (MemoryData) evaluable.createDestination(size);
+			return memory;
+		}
+
+		/**
+		 * Issues the kernel that provides this result, without waiting for it to complete. The
+		 * readers, and the release of the memory, follow the validation of the output when it is
+		 * monitored. If anything fails once work has been submitted, the release still follows that
+		 * work, which may be writing the memory.
 		 *
 		 * @param kernel    the kernel
 		 * @param prepared  the arguments {@link #prepare prepared} for the invocation
@@ -504,7 +518,6 @@ class EvaluationPass implements AutoCloseable {
 			try {
 				details.awaitReady();
 			} finally {
-				if (destination == null) this.memory = details.getCreatedOutput();
 				this.completion = details.getSemaphore();
 			}
 

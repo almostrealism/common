@@ -21,13 +21,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.function.ObjIntConsumer;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
@@ -187,34 +185,6 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 		Set<Tree<?>> distinct = new HashSet<>();
 		forEachPlace(List.of(this), (node, place) -> distinct.add(node));
 		return distinct.size();
-	}
-
-	/**
-	 * Finds the places in this tree where a node that occurred earlier occurs again. Two trees of
-	 * the same structure have equal results exactly when the same places hold the same node, which
-	 * {@link #countDistinctNodes()} cannot tell: a node with the children (A, A, B) and one with
-	 * the children (A, B, B) have the same number of distinct nodes.
-	 *
-	 * <p>The places are numbered as {@link #forEachPlace} visits them.</p>
-	 *
-	 * @param identity the object that stands for a node, equal for two nodes that are the same
-	 * @return the number of each place that repeats a node, followed by that of the first place
-	 *         that holds the node; empty if no node is repeated
-	 */
-	default List<Integer> findRepeatedNodes(Function<? super Tree<T>, ?> identity) {
-		Map<Object, Integer> first = new HashMap<>();
-		List<Integer> repeated = new ArrayList<>();
-
-		forEachPlace(List.of(this), (node, place) -> {
-			Integer earlier = first.putIfAbsent(identity.apply(node), place);
-
-			if (earlier != null) {
-				repeated.add(place);
-				repeated.add(earlier);
-			}
-		});
-
-		return repeated;
 	}
 
 	/**

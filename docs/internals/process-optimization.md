@@ -405,8 +405,11 @@ merged.
 
 Some operations still repeat work for a node that is shared:
 
-- While a graph is optimized, every node asks for the depth beneath it. Each answer visits a node
-  once, but the answers are not kept, so together they are quadratic in the depth of the graph.
+- While a graph is optimized, every node asks for the depth beneath it, and the answers are not
+  kept. The depth is not measured past an isolated node, and `TraversableDepthTargetOptimization`
+  isolates nodes wherever its limit is exceeded, so with the default strategy each answer visits a
+  bounded part of a chain and the total is linear in its depth. A strategy that measured depth
+  without isolating anything would make it quadratic.
 - When a kernel is first loaded, `ComputationScopeCompiler.signature()` and `ProcessArgumentMap`
   visit every node beneath it, including those beneath the isolated kernels it reads. Each visit is
   linear, but every kernel makes its own, so loading a chain of kernels is quadratic in its length.

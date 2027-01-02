@@ -107,33 +107,8 @@ public class TreeDistinctNodesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link Tree#findRepeatedNodes} tells apart trees with the same number of distinct nodes that
-	 * hold them in different places, treats the nodes its argument identifies as the same, and
-	 * visits each node object once.
-	 */
-	@Test(timeout = 10000)
-	public void repeatedNodesAreFoundInTheirPlaces() {
-		Labelled a = new Labelled("a", List.of());
-		Labelled b = new Labelled("b", List.of());
-		Labelled equalToA = new Labelled("a", List.of());
-
-		Labelled first = new Labelled("root", List.of(a, equalToA, b));
-		Labelled second = new Labelled("root", List.of(a, b, b));
-		Assert.assertEquals(first.countDistinctNodes(), second.countDistinctNodes());
-		Assert.assertEquals(List.of(2, 1), first.findRepeatedNodes(node -> node));
-		Assert.assertEquals(List.of(3, 2), second.findRepeatedNodes(node -> node));
-
-		Labelled distinct = new Labelled("root", List.of(a, b));
-		Assert.assertEquals(List.of(), distinct.findRepeatedNodes(node -> node));
-		Assert.assertEquals(List.of(2, 1),
-				distinct.findRepeatedNodes(node -> node.getChildren().isEmpty()));
-
-		Assert.assertEquals(120, Labelled.sharedChain(60).findRepeatedNodes(node -> node).size());
-	}
-
-	/**
-	 * {@link Tree#findPlaces} reports every place that holds an accepted node, with the numbers
-	 * {@link Tree#findRepeatedNodes} uses, and visits the children of each node object once.
+	 * {@link Tree#findPlaces} reports every place that holds an accepted node, numbered in breadth
+	 * first order, and visits the children of each node object once.
 	 */
 	@Test(timeout = 10000)
 	public void acceptedNodesAreFoundInTheirPlaces() {
@@ -142,10 +117,10 @@ public class TreeDistinctNodesTest extends TestSuiteBase {
 		Labelled root = new Labelled("root", List.of(new Labelled("inner", List.of(a, b)), a));
 
 		Assert.assertEquals(List.of(2, 3), root.findPlaces(a::equals));
-		Assert.assertEquals(List.of(3, 2), root.findRepeatedNodes(node -> node));
 		Assert.assertEquals(List.of(4), root.findPlaces(b::equals));
 		Assert.assertEquals(List.of(0), root.findPlaces(root::equals));
 		Assert.assertEquals(List.of(), root.findPlaces(node -> false));
+		Assert.assertEquals(121, Labelled.sharedChain(60).findPlaces(node -> true).size());
 	}
 
 	/**

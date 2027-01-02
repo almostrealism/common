@@ -43,6 +43,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -216,8 +217,8 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // During construct():
  * if (i == outputArgIndex && output == null)  // returned to the caller
- *     result = Heap.addCreatedMemory(kernelArgEvaluables[i].createDestination(size));
- * else  // created by, and destroyed with, the details
+ *     result = prepared.createOutput(i);
+ * else // created by, and destroyed with, the details
  *     result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
  * }</pre>
  *
@@ -701,21 +702,24 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Returns the compiled kernel whose result is an argument, which an {@link EvaluationPass} may
-	 * evaluate to provide it. This process writes its own output, so no kernel provides that.
+	 * Returns a function that provides the {@link #getArgumentKernel(int, Evaluable) kernel} of each
+	 * argument, by position. Every argument is resolved with the evaluator in use when this method
+	 * is called, even if this factory is {@link #reset()} or given another one before the function
+	 * has been applied to all of them.
 	 *
-	 * @param index the argument index
-	 * @return the kernel, or null if the argument is the output or is not simply the result of one
+	 * @return provides the kernel, or null if the argument is not simply the result of one
 	 */
-	AcceleratedComputationEvaluable<?> getArgumentKernel(int index) {
-		return getArgumentKernel(index, isEvaluated(index) ? resolution.getEvaluable(index) : null);
+	IntFunction<AcceleratedComputationEvaluable<?>> getArgumentKernels() {
+		Resolution current = resolution;
+		return index -> getArgumentKernel(index, isEvaluated(index) ? current.getEvaluable(index) : null);
 	}
 
 	/**
-	 * Returns the kernel {@link #getArgumentKernel(int)} describes for an argument whose evaluable
-	 * has already been obtained. What this factory holds for the argument is not consulted, so the
-	 * answer for a {@link PreparedArguments snapshot} does not change when this factory is
-	 * {@link #reset()} or is given another evaluator.
+	 * Returns the compiled kernel whose result is an argument, which an {@link EvaluationPass} may
+	 * evaluate to provide it, given the evaluable obtained for the argument. This process writes
+	 * its own output, so no kernel provides that. What this factory holds for the argument is not
+	 * consulted, so the answer for a {@link PreparedArguments snapshot} does not change when this
+	 * factory is {@link #reset()} or is given another evaluator.
 	 *
 	 * @param index     the argument index
 	 * @param evaluable the evaluable of the argument, or null
@@ -908,7 +912,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * allocated while the caller supplied its own output bank is internal staging, delivered
 	 * to that bank by copy-out. The one exception is an output allocated because the caller
 	 * supplied none, which a plain {@code evaluate()} hands back to the caller; it is
-	 * registered with the active {@link Heap} stage.</p>
+	 * {@link PreparedArguments#createOutput(int) created} by its owner, which registers it with the
+	 * active {@link Heap} stage unless an {@link EvaluationPass} issued the invocation and shares
+	 * the output among its readers.</p>
 	 *
 	 * <p>All working state lives in locals of this method, so overlapping
 	 * constructions (whether from another thread or from an argument evaluation
@@ -1041,7 +1047,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
-				result = Heap.addCreatedMemory(details.createOutput(prepared.getEvaluable(i), size));
+				result = prepared.createOutput(i);
 			} else if (result == null) {
 				result = details.createTemporaryDestination(prepared.getEvaluable(i), size);
 			}
