@@ -27,7 +27,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.lang.ref.Reference;
+import java.util.List;
 import java.util.Set;
+import java.util.function.LongPredicate;
 
 /**
  * Tests for {@link AdamOptimizer}: two update steps with a changing gradient match the
@@ -75,6 +77,11 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 	 * set of weights it updates are owned by the optimizer: they hold memory while the update
 	 * is in use, and destroying the optimizer releases them while leaving the caller's weights
 	 * and gradient alive.
+	 *
+	 * <p>The update's memory is measured by block identity against a baseline of the blocks held
+	 * before it, not as a difference of provider totals: a block that earlier work releases while
+	 * the update runs (a release the memory guard held back until a kernel finished, or a block
+	 * the collector reclaims) would otherwise be subtracted from what the update allocated.</p>
 	 */
 	@Test(timeout = 60000)
 	public void destroyReleasesUpdateState() {
@@ -84,27 +91,33 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 		PackedCollection gradient = new PackedCollection(shape(size));
 		weights.fill(0.5);
 		gradient.fill(0.1);
+		long blockBytes = allocatedMemoryOf(List.of(weights));
+		LongPredicate stateBlock = bytes -> bytes == blockBytes;
 
 		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
 		Runnable step = null;
 
 		try {
-			long before = allocatedMemory();
+			Set<NativeRef<?>> baseline = allocatedBlocks();
 
 			step = adam.apply("weights", cp(weights), cp(gradient)).get();
 			step.run();
-			long inUse = allocatedMemory();
-			log("before=" + before + " inUse=" + inUse);
-			Assert.assertTrue("the update state was not allocated", inUse >= before + stateBytes);
+			long inUse = allocatedSince(baseline);
+			int stateBlocks = blocksSince(baseline, stateBlock).size();
+			log("inUse=" + inUse + " stateBlocks=" + stateBlocks);
+			Assert.assertTrue("the update state was not allocated", inUse >= stateBytes);
+			Assert.assertEquals("the gradient copy and moments were not each allocated", 3, stateBlocks);
 
 			Destroyable.destroy(step);
 			step = null;
 			Destroyable.destroy(adam);
 
-			long destroyed = settledAllocatedMemory(before + stateBytes / 6, 5000);
+			long destroyed = settledAllocatedSince(baseline, stateBytes / 6, 5000);
 			log("destroyed=" + destroyed);
-			Assert.assertTrue("destroying the optimizer left " + (destroyed - before) + " bytes: " +
-					describeAllocatedMemory(5), destroyed <= before + stateBytes / 6);
+			Assert.assertTrue("destroying the optimizer left " + destroyed + " bytes: " +
+					describeAllocatedMemory(5), destroyed <= stateBytes / 6);
+			Assert.assertEquals("destroying the optimizer left its gradient copy or moments allocated",
+					0, settledBlocksSince(baseline, stateBlock, 0, 5000));
 			Assert.assertNotNull(weights.getMem());
 			Assert.assertNotNull(gradient.getMem());
 			Assert.assertTrue(weights.toDouble(size - 1) < 0.5);
@@ -120,6 +133,7 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 	 * An optimizer that has been destroyed can no longer own the state of an update, so applying
 	 * it is refused, and the state allocated for the refused update is released immediately.
 	 */
+	// TODO(review): still intermittent on Linux until AdamOptimizer.apply stops running kernels on state before refusing
 	@Test(timeout = 60000)
 	public void applyAfterDestroyIsRefused() {
 		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
