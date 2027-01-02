@@ -92,8 +92,20 @@ public class GradientAccumulationCell extends SummationCell implements Named, De
 	@Override
 	public Supplier<Runnable> tick() {
 		OperationList tick = new OperationList(getName() + " release");
-		if (getReceptor() != null) tick.add(getReceptor().push(p(getCachedValue())));
+		if (getReceptor() != null) tick.add(getReceptor().push(next()));
 		return tick;
+	}
+
+	/**
+	 * Returns the sum itself, the value {@link #tick()} sends. This cell makes no copy of it to output,
+	 * so there is no separate output value to read, and the sum remains until the next pass clears it.
+	 *
+	 * @param value ignored, as it is by every cell that holds its own state
+	 * @return a producer for the sum
+	 */
+	@Override
+	public Producer<PackedCollection> getResultant(Producer<PackedCollection> value) {
+		return p(getCachedValue());
 	}
 
 	/**

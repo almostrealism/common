@@ -44,6 +44,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
@@ -180,6 +181,38 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 		double[] expected = host.output(first, second, out, seqLen);
 
 		assertClose("paired differential vs host reference", expected, actual, TOLERANCE);
+	}
+
+	/**
+	 * A lambda given as the four vectors it is built from follows the section layout of the variant, as
+	 * the same lambda given as a fixed producer does: with the paired layout both give one output.
+	 */
+	@Test(timeout = 300000)
+	public void lambdaVectorsFollowTheLayoutOfTheVariant() {
+		int heads = 2;
+		int dimHead = 4;
+		int dim = heads * dimHead;
+		int seqLen = 5;
+		PackedCollection qkv = gaussian(5 * dim, dim);
+		PackedCollection out = gaussian(dim, dim);
+		PackedCollection invFreq = PackedCollection.of(0.5);
+		PackedCollection input = gaussian(BATCH, seqLen, dim);
+		PackedCollection q1 = gaussian(heads, 3);
+		PackedCollection k1 = gaussian(heads, 3);
+		PackedCollection q2 = gaussian(heads, 3);
+		PackedCollection k2 = gaussian(heads, 3);
+
+		double[] fixed = runSelf(heads, seqLen, AttentionVariant.PAIRED_DIFFERENTIAL, qkv, out,
+				null, null, invFreq, differentialLambda(q1, k1, q2, k2, 0.6), input);
+
+		Model model = new Model(shape(BATCH, seqLen, dim));
+		model.add(differentialSequenceAttention(BATCH, seqLen, dim, heads, AttentionVariant.PAIRED_DIFFERENTIAL,
+				qkv, out, null, null, null, null, invFreq, q1, k1, q2, k2, 0.6,
+				ProjectionFactory.dense(), NormalizationType.RMS, null));
+		try (CompiledModel compiled = model.compile(false)) {
+			assertClose("lambda vectors vs fixed lambda", fixed,
+					compiled.forward(input).doubleStream().toArray(), FRAMEWORK_TOLERANCE);
+		}
 	}
 
 	/**
@@ -637,6 +670,37 @@ public class PairedDifferentialAttentionTest extends TestSuiteBase implements Di
 				"layer unit() {\n    scale(1.0)\n}\nlayer half() {\n    scale(0.5)\n}\n");
 		Assert.assertSame(map, forwarded(loader.buildLayer(program, "unit", maps, new HashMap<>()), map));
 		Assert.assertNotSame(map, forwarded(loader.buildLayer(program, "half", maps, new HashMap<>()), map));
+	}
+
+	/**
+	 * A constant lambda of one given to a PDSL layer as its {@code producer([batch, heads])} parameter,
+	 * which is how the paired variant gives it to the differential attention layers, is still known to
+	 * be one where the layer scales by it: the stage builds no operation. Any other lambda computes.
+	 */
+	@Test(timeout = 60000)
+	public void unitLambdaParameterScalesNothing() {
+		TraversalPolicy maps = shape(1, 2, 3, 4);
+		Producer<PackedCollection> map = cp(new PackedCollection(maps));
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse("layer weighted(batch: int, heads: int, "
+				+ "lambda: producer([batch, heads]), q: weight, k: weight) {\n    scale(lambda, 1, q, k)\n}\n");
+
+		for (double lambda : new double[] { 1.0, 0.5 }) {
+			Map<String, Object> args = new HashMap<>();
+			args.put("batch", 1);
+			args.put("heads", 2);
+			args.put("lambda", constant(shape(1, 2), lambda));
+			args.put("q", null);
+			args.put("k", null);
+
+			Producer<PackedCollection> scaled =
+					forwarded(loader.buildLayer(program, "weighted", maps, args), map);
+			if (lambda == 1.0) {
+				Assert.assertSame(map, scaled);
+			} else {
+				Assert.assertNotSame(map, scaled);
+			}
+		}
 	}
 
 	/**

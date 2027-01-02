@@ -601,7 +601,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 											PackedCollection input, PackedCollection outputGradient) {
 		List<PackedCollection> recorded = new ArrayList<>();
 		Model model = new Model(shape(batch, SEQ_LEN, DIM), gradientRecorder(recorded));
-		model.add(differentialSequenceAttention(batch, SEQ_LEN, DIM, HEADS, w.qkv, w.out,
+		model.add(differentialSequenceAttention(batch, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL, w.qkv, w.out,
 				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias, w.invFreq,
 				vectors[0], vectors[1], vectors[2], vectors[3], 0.2,
 				ProjectionFactory.dense(), NormalizationType.LAYER, null));
@@ -895,7 +895,7 @@ public class DifferentialAttentionAssetTest extends TestSuiteBase
 		Block trained(ProjectionFactory projections, Producer<PackedCollection> paddingMask,
 					  PackedCollection lambdaQ1, PackedCollection lambdaK1,
 					  PackedCollection lambdaQ2, PackedCollection lambdaK2, double lambdaInit) {
-			return differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, qkv, out,
+			return differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL, qkv, out,
 					qNormWeight, qNormBias, kNormWeight, kNormBias, invFreq,
 					lambdaQ1, lambdaK1, lambdaQ2, lambdaK2, lambdaInit, projections,
 					qkNorm == null ? NormalizationType.LAYER : qkNorm, paddingMask);

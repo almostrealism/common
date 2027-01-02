@@ -84,10 +84,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
-				w.invFreq, lambda(0.0)), input);
+				w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection standardOut = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,
@@ -114,10 +115,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
-				w.invFreq, lambda(lambdaValue)), input);
+				w.invFreq, lambda(lambdaValue), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection s1 = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,
@@ -187,10 +189,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				null, null, null, null,
-				w.invFreq, lambda(0.0)), input);
+				w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection standardOut = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,

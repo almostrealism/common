@@ -87,6 +87,22 @@ public class GradientAccumulationCellTest extends TestSuiteBase {
 		}
 	}
 
+	/** The output of the cell is the sum it sent upstream, which remains until the next pass clears it. */
+	@Test(timeout = 60000)
+	public void outputIsTheSum() {
+		PackedCollection received = new PackedCollection(shape(SIZE));
+		GradientAccumulationCell cell = new GradientAccumulationCell("output", shape(SIZE));
+		cell.setReceptor(gradient -> a("received", p(received.each()), gradient));
+		Runnable operation = accumulationPass(cell).get();
+
+		for (int run = 0; run < 2; run++) {
+			operation.run();
+			Assert.assertArrayEquals(SUM, received.toArray(), 1e-6);
+			Assert.assertArrayEquals(SUM, cell.next().get().evaluate().toArray(), 1e-6);
+			Assert.assertArrayEquals(SUM, cell.getResultant(null).get().evaluate().toArray(), 1e-6);
+		}
+	}
+
 	/** A sum that would be part of itself has no order in which it could be computed. */
 	@Test(timeout = 60000)
 	public void selfContributionIsRejected() {
