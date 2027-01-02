@@ -276,6 +276,7 @@ public class MaskedDiffusionConfig extends TransformerConfig {
 	 * @return the weights, under this configuration's keys
 	 */
 	public StateDictionary createWeights(double std, Random random) {
+		// TODO(review): CausalLanguageModelConfig.createWeights(double, Random) takes ropeBase, not std; align the sibling overloads.
 		return createWeights(ROPE_BASE, std, random);
 	}
 
