@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
@@ -34,7 +35,7 @@ import org.junit.Test;
  * quotient {@code 1 / x}; the power computation {@code x^-1} that {@code reciprocal()} used to
  * build is constructed directly here as the reference it is compared with.
  */
-public class ReciprocalProgramTests extends TestSuiteBase implements CompilationMeasurementFeatures {
+public class ReciprocalProgramTests extends TestSuiteBase implements CompilationMeasurementFeatures, BackendTestFeatures {
 
 	/**
 	 * Builds the power computation {@code x^-1} that the reciprocal used to be.
@@ -142,15 +143,16 @@ public class ReciprocalProgramTests extends TestSuiteBase implements Compilation
 	/**
 	 * The quotient and the power give {@code 1 / x} for finite values of either sign, and agree
 	 * on the edges: an infinity of the sign of the zero for a zero, a zero for an infinity, and
-	 * {@code NaN} for {@code NaN}.
+	 * {@code NaN} for {@code NaN}. The CPU is required, because a backend that compiles with fast
+	 * math, such as Metal, does not guarantee arithmetic on non-finite values.
 	 */
 	@Test(timeout = 60000)
 	public void edgeValues() {
 		PackedCollection values = pack(-4.0, -0.5, 1e-3, 2.0, 0.0, Double.POSITIVE_INFINITY,
 				Double.NEGATIVE_INFINITY, Double.NaN);
 		double[] input = values.toArray();
-		double[] quotient = cp(values).reciprocal().evaluate().toArray();
-		double[] power = power(values).evaluate().toArray();
+		double[] quotient = evaluate(cp(values).reciprocal(), ComputeRequirement.CPU).toArray();
+		double[] power = evaluate(power(values), ComputeRequirement.CPU).toArray();
 
 		for (int i = 0; i < input.length; i++) {
 			log("x=" + input[i] + " quotient=" + quotient[i] + " power=" + power[i]);

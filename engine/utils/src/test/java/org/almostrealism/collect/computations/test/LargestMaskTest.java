@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -37,7 +38,7 @@ import java.util.stream.Collectors;
  * chooses from that row, the same search {@code indicesOfMax} is, rather than ranking the row with a
  * second program of its own.
  */
-public class LargestMaskTest extends TestSuiteBase implements GradientTestFeatures {
+public class LargestMaskTest extends TestSuiteBase implements GradientTestFeatures, BackendTestFeatures {
 
 	/**
 	 * The mask is built on the search for {@code k} positions of every row: its graph holds an
@@ -144,12 +145,13 @@ public class LargestMaskTest extends TestSuiteBase implements GradientTestFeatur
 	/**
 	 * A row holding {@code NaN} still has exactly {@code k} positions marked, where the rank grid
 	 * the mask used to be built from marked every {@code NaN} in addition to the {@code k} largest
-	 * values, since no value compares as larger than {@code NaN}.
+	 * values, since no value compares as larger than {@code NaN}. The CPU is required, because a
+	 * backend that compiles with fast math, such as Metal, does not guarantee those comparisons.
 	 */
 	@Test(timeout = 60000)
 	public void rowWithNaNMarksExactlyK() {
 		PackedCollection values = pack(0.3, Double.NaN, 0.9, 0.1, Double.NaN, 0.7);
-		double[] mask = largestMask(cp(values), 2).evaluate().toArray();
+		double[] mask = evaluate(largestMask(cp(values), 2), ComputeRequirement.CPU).toArray();
 
 		double marked = 0;
 		for (double m : mask) marked += m;

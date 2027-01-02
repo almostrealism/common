@@ -582,7 +582,8 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * quotient rule {@code -1 / x²}, declared element-wise, rather than the power rule
 	 * {@code -1 * x^-2}, which is a second power. The values agree for every input, including
 	 * zero ({@code 1 / 0} is infinite) and the non-finite values: the reciprocal of an infinity is
-	 * a zero and the reciprocal of {@code NaN} is {@code NaN}.</p>
+	 * a zero and the reciprocal of {@code NaN} is {@code NaN}. A backend that compiles with fast
+	 * math, such as Metal, does not guarantee arithmetic on those non-finite values.</p>
 	 *
 	 * <p>As for every {@link #divide(Producer, Producer)}, a divisor that is known when the graph is
 	 * built to be zero is rejected with {@link UnsupportedOperationException}; the power used to

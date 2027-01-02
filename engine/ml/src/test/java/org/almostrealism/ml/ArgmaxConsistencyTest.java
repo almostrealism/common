@@ -17,8 +17,10 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.CompilationMeasurement;
 import org.almostrealism.util.CompilationMeasurementFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -27,6 +29,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -35,8 +38,8 @@ import java.util.function.Supplier;
  * {@link org.almostrealism.collect.CollectionFeatures#indicesOfMax} and the device greedy selection of
  * {@link AutoregressiveModel#sampleToken(PackedCollection, int, double, double, java.util.Random)},
  * so that all three agree on the same input: the index of the largest value,
- * the first such index when the maximum is tied, a {@code NaN} chosen only when it is the
- * first element. An empty input is {@code -1} for the array form and the greedy selection; the
+ * the first such index when the maximum is tied and, where the kernel keeps IEEE comparisons, a
+ * {@code NaN} chosen only when it is the first element. An empty input is {@code -1} for the array form and the greedy selection; the
  * device search has none, because no collection is empty.
  */
 public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationMeasurementFeatures {
@@ -72,6 +75,24 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	private int position(PackedCollection values) {
 		try (PackedCollection position = indicesOfMax(cp(values), 1).evaluate()) {
 			return (int) position.toDouble(0);
+		}
+	}
+
+	/**
+	 * Returns the position a device search finds with the CPU required. The rule for {@code NaN} is
+	 * asserted there, because a backend that compiles with fast math, such as Metal, does not
+	 * guarantee comparisons with {@code NaN}.
+	 *
+	 * @param search the search to run
+	 * @return the position found
+	 */
+	private int onCpu(IntSupplier search) {
+		Hardware.getLocalHardware().getComputer().pushRequirements(List.of(ComputeRequirement.CPU));
+
+		try {
+			return search.getAsInt();
+		} finally {
+			Hardware.getLocalHardware().getComputer().popRequirements();
 		}
 	}
 
@@ -123,8 +144,9 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	public void nanAfterTheFirstIsNeverChosen() {
 		PackedCollection values = pack(1.0, Double.NaN, 3.0, Double.NaN, 2.0);
 		Assert.assertEquals(2, argmax(values.toArray()));
-		Assert.assertEquals(2, position(values));
-		Assert.assertEquals(2, AutoregressiveModel.sampleToken(values, SIZE, 0.0, 1.0, null));
+		Assert.assertEquals(2, onCpu(() -> position(values)));
+		Assert.assertEquals(2, onCpu(() ->
+				AutoregressiveModel.sampleToken(values, SIZE, 0.0, 1.0, null)));
 	}
 
 	/**
@@ -135,7 +157,7 @@ public class ArgmaxConsistencyTest extends TestSuiteBase implements CompilationM
 	public void nanFirstIsHeld() {
 		PackedCollection values = pack(Double.NaN, 1.0, 3.0, 2.0, -1.0);
 		Assert.assertEquals(0, argmax(values.toArray()));
-		Assert.assertEquals(0, position(values));
+		Assert.assertEquals(0, onCpu(() -> position(values)));
 	}
 
 	/**

@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.ComparisonExpression;
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
@@ -36,7 +37,7 @@ import org.junit.Test;
  * the chosen program is compared with, for values, ties, non-finite operands and gradients.
  */
 public class GreaterThanProgramTests extends TestSuiteBase implements CompilationMeasurementFeatures,
-		ComparisonSelectionTestFeatures {
+		ComparisonSelectionTestFeatures, BackendTestFeatures {
 
 	/** Both names build the same comparison computation with one signature, strict or inclusive. */
 	@Test(timeout = 60000)
@@ -62,6 +63,8 @@ public class GreaterThanProgramTests extends TestSuiteBase implements Compilatio
 	 * Both programs select the same values: equal operands select the false value for the strict
 	 * comparison and the true value for the inclusive one, an infinity compares as a number, and
 	 * a {@code NaN} operand never meets the condition, so it selects the false value.
+	 * The CPU is required, because a backend that compiles with fast math, such as Metal, does not
+	 * guarantee comparisons of non-finite values.
 	 */
 	@Test(timeout = 60000)
 	public void tiesAndNonFiniteOperands() {
@@ -71,14 +74,14 @@ public class GreaterThanProgramTests extends TestSuiteBase implements Compilatio
 		double[] strict = { -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, -1.0 };
 		double[] inclusive = { -1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0 };
 
-		Assert.assertArrayEquals(strict,
-				greaterThanConditional(cp(a), cp(b), c(1.0), c(-1.0)).evaluate().toArray(), 0.0);
-		Assert.assertArrayEquals(strict,
-				expressionSelection(cp(a), cp(b), c(1.0), c(-1.0), false).evaluate().toArray(), 0.0);
-		Assert.assertArrayEquals(inclusive,
-				greaterThanConditional(cp(a), cp(b), c(1.0), c(-1.0), true).evaluate().toArray(), 0.0);
-		Assert.assertArrayEquals(inclusive,
-				expressionSelection(cp(a), cp(b), c(1.0), c(-1.0), true).evaluate().toArray(), 0.0);
+		Assert.assertArrayEquals(strict, evaluate(
+				greaterThanConditional(cp(a), cp(b), c(1.0), c(-1.0)), ComputeRequirement.CPU).toArray(), 0.0);
+		Assert.assertArrayEquals(strict, evaluate(
+				expressionSelection(cp(a), cp(b), c(1.0), c(-1.0), false), ComputeRequirement.CPU).toArray(), 0.0);
+		Assert.assertArrayEquals(inclusive, evaluate(
+				greaterThanConditional(cp(a), cp(b), c(1.0), c(-1.0), true), ComputeRequirement.CPU).toArray(), 0.0);
+		Assert.assertArrayEquals(inclusive, evaluate(
+				expressionSelection(cp(a), cp(b), c(1.0), c(-1.0), true), ComputeRequirement.CPU).toArray(), 0.0);
 	}
 
 	/**
