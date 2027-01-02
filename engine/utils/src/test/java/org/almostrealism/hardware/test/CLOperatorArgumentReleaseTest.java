@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.Execution;
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.code.Precision;
@@ -24,6 +25,8 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.hardware.DriverSelection;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.cl.CLComputeContext;
 import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.hardware.cl.CLInstructionsManager;
@@ -38,6 +41,7 @@ import org.almostrealism.hardware.profile.RunData;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.util.TestSuiteBase;
 import org.jocl.CL;
+import org.jocl.CLException;
 import org.jocl.Pointer;
 import org.jocl.Sizeof;
 import org.jocl.cl_command_queue;
@@ -47,6 +51,7 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -532,6 +537,101 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When destroying a compute context fails while its data context is being destroyed, the data
+	 * context still destroys the others, here one created by each of two threads, and then reports
+	 * one failure with the other suppressed. Needs no OpenCL device, because the data context is
+	 * never initialized.
+	 */
+	@Test(timeout = 30000)
+	public void failedContextDestructionDoesNotSkipOthers() throws InterruptedException {
+		Queue<CLComputeContext> created = new ConcurrentLinkedQueue<>();
+		CLDataContext context = failingContext(created);
+
+		context.getComputeContexts();
+		Thread other = new Thread(context::getComputeContexts, "second compute context");
+		other.start();
+		other.join(20000);
+		int contexts = created.size();
+		Assert.assertTrue("Each thread should have created a compute context", contexts >= 2);
+
+		IllegalStateException failure =
+				Assert.assertThrows(IllegalStateException.class, context::destroy);
+		Assert.assertEquals("context failed", failure.getMessage());
+		Assert.assertEquals(contexts - 1, failure.getSuppressed().length);
+		Assert.assertTrue(created.stream().allMatch(CLComputeContext::isDestroyed));
+		Assert.assertTrue(context.isDestroyed());
+
+		// The failed contexts are forgotten, so destroying the data context again does not fail
+		context.destroy();
+		Assert.assertEquals("Cannot create a compute context for test-cl-failing because the data context has been destroyed",
+				Assert.assertThrows(IllegalStateException.class, context::getComputeContexts).getMessage());
+	}
+
+	/**
+	 * When destroying the temporary compute context of a scope fails, the thread gets back the
+	 * compute contexts it had before the scope, here those of an enclosing scope, and the failure
+	 * is reported. When the work of the scope fails too, that failure is the one reported, with
+	 * the other suppressed. Needs no OpenCL device, because the data context is never initialized.
+	 */
+	@Test(timeout = 30000)
+	public void failedScopeDestructionRestoresContexts() {
+		CLDataContext context = failingContext(new ConcurrentLinkedQueue<>());
+		ComputeContext<MemoryData> outermost = context.getComputeContexts().get(0);
+		IOException cause = new IOException("work failed");
+
+		RuntimeException failure = Assert.assertThrows(RuntimeException.class, () -> context.computeContext(() -> {
+			ComputeContext<MemoryData> enclosing = context.getComputeContexts().get(0);
+			Assert.assertNotSame(outermost, enclosing);
+
+			IllegalStateException nested = Assert.assertThrows(IllegalStateException.class,
+					() -> context.computeContext(() -> null));
+			Assert.assertEquals("context failed", nested.getMessage());
+			Assert.assertSame(enclosing, context.getComputeContexts().get(0));
+			throw cause;
+		}));
+
+		Assert.assertSame(cause, failure.getCause());
+		Assert.assertEquals(1, failure.getSuppressed().length);
+		Assert.assertEquals("context failed", failure.getSuppressed()[0].getMessage());
+		Assert.assertSame(outermost, context.getComputeContexts().get(0));
+
+		// Only the outermost context is still recorded, so it is the only one destroyed here
+		IllegalStateException remaining =
+				Assert.assertThrows(IllegalStateException.class, context::destroy);
+		Assert.assertEquals(0, remaining.getSuppressed().length);
+	}
+
+	/**
+	 * An OpenCL failure reported to an instruction set names the destruction as the reason once the
+	 * instruction set has been destroyed, and carries the program source while it has not.
+	 */
+	@Test(timeout = 120000)
+	public void failureAfterDestructionNamesIt() {
+		CLDataContext context = startContext();
+
+		try {
+			CLComputeContext compute = (CLComputeContext) context.getComputeContexts().get(0);
+			CLOperatorMap instructions = (CLOperatorMap) compute.deliver(emptyScope("reported"));
+			CLException cause = new CLException("CL_INVALID_KERNEL_NAME");
+
+			HardwareException alive = instructions.apply("reported", cause);
+			Assert.assertTrue(alive.getMessage(),
+					alive.getMessage().contains("\"reported\" is not a valid kernel name"));
+			Assert.assertTrue("The failure does not carry the program source",
+					alive.getProgram().contains("reported"));
+
+			instructions.destroy();
+			HardwareException destroyed = instructions.apply("reported", cause);
+			Assert.assertTrue(destroyed.getMessage(),
+					destroyed.getMessage().contains("\"reported\" belongs to a destroyed instruction set"));
+			Assert.assertSame(cause, destroyed.getCause());
+			Assert.assertNull(destroyed.getProgram());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Loads the kernels of this class, destroys the context and checks that the loaded kernels
 	 * were released. Nothing here refers to the loader once this method returns.
 	 *
@@ -685,6 +785,31 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	private CLDataContext dataContext() {
 		return new CLDataContext("test-cl-arguments", Precision.FP32,
 				(long) BLOCKS_PER_CEILING * BLOCK_ELEMENTS, 1, CLMemoryProvider.Location.DEVICE);
+	}
+
+	/**
+	 * Returns a data context, never initialized, whose compute contexts are all destroyed
+	 * completely and then report a failure.
+	 *
+	 * @param created receives each compute context when it is created
+	 * @return the data context
+	 */
+	private CLDataContext failingContext(Queue<CLComputeContext> created) {
+		return new CLDataContext("test-cl-failing", Precision.FP32,
+				BLOCK_ELEMENTS, 1, CLMemoryProvider.Location.DEVICE) {
+			@Override
+			protected ComputeContext<MemoryData> newContext(ComputeRequirement... expectations) {
+				CLComputeContext compute = new CLComputeContext(this, null) {
+					@Override
+					public void destroy() {
+						super.destroy();
+						throw new IllegalStateException("context failed");
+					}
+				};
+				created.add(compute);
+				return compute;
+			}
+		};
 	}
 
 	/**

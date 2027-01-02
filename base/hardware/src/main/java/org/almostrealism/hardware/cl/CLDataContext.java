@@ -554,8 +554,14 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 		}
 	}
 
-	/** Builds a compute context for the given requirements without recording it. */
-	private ComputeContext<MemoryData> newContext(ComputeRequirement... expectations) {
+	/**
+	 * Builds a compute context for the given requirements without recording it. The caller records
+	 * it, so that {@link #destroy()} destroys it.
+	 *
+	 * @param expectations the compute requirements influencing context creation
+	 * @return the new compute context
+	 */
+	protected ComputeContext<MemoryData> newContext(ComputeRequirement... expectations) {
 		Optional<ComputeRequirement> cReq = Stream.of(expectations).filter(ComputeRequirement.C::equals).findAny();
 		Optional<ComputeRequirement> pReq = Stream.of(expectations).filter(ComputeRequirement.PROFILING::equals).findAny();
 
@@ -772,7 +778,9 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	/**
 	 * Executes the given callable within a temporary compute context configured
 	 * with the specified requirements. The temporary context is destroyed after
-	 * execution, and the previous context is restored.
+	 * execution, and the previous context is restored, whether or not destroying the temporary
+	 * one fails. Such a failure is reported, but never in place of a failure of the callable, to
+	 * which it is attached as suppressed.
 	 *
 	 * @param <T>          the return type of the callable
 	 * @param exec         the callable to execute
@@ -789,27 +797,39 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 			List<ComputeContext<MemoryData>> current = computeContexts.get();
 			List<ComputeContext<MemoryData>> next = List.of(createContext(expectations));
 
-			String ccName = next.toString();
-			if (ccName.contains(".")) {
-				ccName = ccName.substring(ccName.lastIndexOf('.') + 1);
-			}
+			T result;
 
 			try {
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Start " + ccName);
+				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Start " + next.get(0));
 				computeContexts.set(next);
-				return exec.call();
-			} catch (RuntimeException e) {
+				result = exec.call();
+			} catch (RuntimeException | Error e) {
+				Try.runAfterFailure(e, () -> endScope(next.get(0), current));
 				throw e;
 			} catch (Exception e) {
-				throw new RuntimeException(e);
-			} finally {
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: End " + ccName);
-				allComputeContexts.remove(next.get(0));
-				next.get(0).destroy();
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Destroyed " + ccName);
-				computeContexts.set(current);
+				throw Try.runAfterFailure(new RuntimeException(e), () -> endScope(next.get(0), current));
 			}
+
+			endScope(next.get(0), current);
+			return result;
 		});
+	}
+
+	/**
+	 * Ends a {@link #computeContext(Callable, ComputeRequirement...)} scope on the current thread.
+	 * The previous contexts are restored before the temporary one is destroyed, so a failure to
+	 * destroy it does not leave the thread holding a destroyed context in place of the contexts an
+	 * enclosing scope asked for.
+	 *
+	 * @param temporary the compute context created for the scope, which is destroyed
+	 * @param previous  the compute contexts the thread had before the scope
+	 */
+	private void endScope(ComputeContext<MemoryData> temporary, List<ComputeContext<MemoryData>> previous) {
+		if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: End " + temporary);
+		computeContexts.set(previous);
+		allComputeContexts.remove(temporary);
+		temporary.destroy();
+		if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Destroyed " + temporary);
 	}
 
 	/**
