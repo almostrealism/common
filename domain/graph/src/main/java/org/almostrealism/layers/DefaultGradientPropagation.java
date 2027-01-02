@@ -57,9 +57,15 @@ import java.util.stream.Stream;
  * forms its full Jacobian. Computations without a reduced delta contract their full
  * Jacobian instead.</p>
  *
- * <p>The collections allocated to hold gradients belong to this propagation and are released
- * when it is destroyed. Each backward pass that is built has its own, so passes compiled from
- * the same layer never share them.</p>
+ * <h2>Ownership</h2>
+ * <p>Each {@link #propagate} allocates the collections its operations write gradients into: the
+ * gradient with respect to the input, any weight gradient that must be stored before the weights
+ * are updated, and those of the diagnostic mode. Each backward pass that is built has its own, so
+ * passes compiled from the same layer never share them. Nothing else refers to them, so this
+ * propagation owns them and {@link #destroy()} releases all of them. It is destroyed with the
+ * {@link BackPropagationCell} that owns it, once the backward passes that run the operations are
+ * no longer used (when the model the layer belongs to is destroyed). The weights, the upstream
+ * gradient and the layer input belong to others and are never released here.</p>
  *
  * <p>{@link #enableDiagnosticGrad} adds the full input Jacobian to each backward pass, as further
  * assignments of the same operation, so that a profile of the pass shows it.</p>
@@ -89,7 +95,10 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	/** The learnable weight producers whose values are updated after each backward pass. */
 	private final Producer<PackedCollection>[] weights;
 
-	/** The collections allocated by the backward passes built so far to hold gradients. */
+	/**
+	 * The collections allocated by the backward passes built so far to hold gradients, released
+	 * by {@link #destroy()}; {@code null} once this propagation has been destroyed.
+	 */
 	@Owned private List<PackedCollection> gradients = new ArrayList<>();
 
 	/** The human-readable name used for logging and operation metadata. */
@@ -247,7 +256,7 @@ public class DefaultGradientPropagation implements BackPropagation, Learning, Na
 	 * @return a new collection owned by this propagation
 	 * @throws IllegalStateException if this propagation has been destroyed
 	 */
-	private PackedCollection allocateGradient(TraversalPolicy shape) {
+	private synchronized PackedCollection allocateGradient(TraversalPolicy shape) {
 		if (gradients == null) {
 			throw new IllegalStateException(getName() + " has been destroyed");
 		}

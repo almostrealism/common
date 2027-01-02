@@ -21,10 +21,9 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Absolute;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.relation.Countable;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ScopeSettings;
@@ -600,6 +599,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * identifies the generated kernel and structurally identical gathers reuse one
 	 * compiled program instead of poisoning their enclosing scope's signature.</p>
 	 *
+	 * <p>A gather of a single value is the same kernel as any other, so it reads the collection
+	 * through the ordering of its shape, and {@link Process#optimize()} decides how its inputs
+	 * are compiled.</p>
+	 *
 	 * @param shape the output shape
 	 * @param collection the collection to read values from
 	 * @param index the producer of indices into the collection
@@ -608,25 +611,10 @@ public interface CollectionFeatures extends GradientFeatures {
 	default CollectionProducerComputation c(TraversalPolicy shape,
 											Producer<PackedCollection> collection,
 											Producer<PackedCollection> index) {
-		DefaultTraversableExpressionComputation exp = new DefaultTraversableExpressionComputation("valueAtIndex", shape,
+		return new DefaultTraversableExpressionComputation("valueAtIndex", shape,
 				true,
 				args -> CollectionExpression.create(shape, idx -> args[1].getValueAt(args[2].getValueAt(idx).toInt())),
 				collection, index);
-		if (shape.getTotalSize() == 1 && Countable.isFixedCount(index)) {
-			exp.setShortCircuit(args -> {
-				Evaluable<? extends PackedCollection> out = ag -> new PackedCollection(1);
-				Evaluable<? extends PackedCollection> c = collection.get();
-				Evaluable<? extends PackedCollection> i = index.get();
-
-				PackedCollection col = c.evaluate(args);
-				PackedCollection idx = i.evaluate(args);
-				PackedCollection dest = out.evaluate(args);
-				dest.setFrom(0, col, (int) idx.toDouble(0), 1);
-				return dest;
-			});
-		}
-
-		return exp;
 	}
 
 	/**

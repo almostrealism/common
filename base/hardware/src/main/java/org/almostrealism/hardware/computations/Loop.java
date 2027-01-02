@@ -32,12 +32,12 @@ import org.almostrealism.hardware.AcceleratedComputationOperation;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.lifecycle.RepeatedRunnable;
 
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 
 /**
  * {@link OperationComputationAdapter} that generates a fixed-iteration for-loop in compiled code.
@@ -213,7 +213,7 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		OperationList op = new OperationList("Loop x" + iterations);
 		op.add(() -> {
 			Runnable r = (Runnable) children.get(0).get();
-			return () -> IntStream.range(0, iterations).forEach(i -> r.run());
+			return new RepeatedRunnable(r, iterations);
 		});
 		return op;
 	}
@@ -240,7 +240,9 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 	 */
 	@Override
 	public Runnable get() {
-		if (!isCompilable(atom)) return repeat(((Supplier<Runnable>) atom).get());
+		if (!isCompilable(atom)) {
+			return new RepeatedRunnable(((Supplier<Runnable>) atom).get(), iterations);
+		}
 
 		AcceleratedComputationOperation<Void> operation = compileRunnable(this);
 		operation.load();
@@ -250,17 +252,7 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		// and a nested Loop atom is compiled directly rather than through its own get().
 		AcceleratedComputationOperation<Void> step = compileRunnable((Computation<Void>) atom);
 		step.load();
-		return repeat(step);
-	}
-
-	/**
-	 * Returns a runnable that runs one iteration's step once for each iteration of this loop.
-	 *
-	 * @param step the step that performs one iteration
-	 * @return the runnable that performs every iteration
-	 */
-	private Runnable repeat(Runnable step) {
-		return () -> IntStream.range(0, iterations).forEach(i -> step.run());
+		return new RepeatedRunnable(step, iterations);
 	}
 
 	/**

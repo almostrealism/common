@@ -124,8 +124,8 @@ public class BufferedAudioPlayerDestroyTest extends TestSuiteBase implements All
 	private Set<NativeRef<?>> baseline;
 
 	/**
-	 * Returns the number of memory blocks allocated across the hardware memory providers of
-	 * the configured backends that were not already allocated at the first call.
+	 * Returns the number of memory blocks allocated across the accounting memory providers
+	 * ({@link #allocatedBlocks()}) that were not already allocated at the first call.
 	 *
 	 * <p>Blocks allocated before the measurement began are excluded because the providers
 	 * release garbage-collected blocks on background threads: earlier tests in the same JVM

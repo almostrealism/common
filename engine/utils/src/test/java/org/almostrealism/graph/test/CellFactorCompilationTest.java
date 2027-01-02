@@ -16,6 +16,8 @@
 
 package org.almostrealism.graph.test;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.test.OptimizationCountingProducer;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
@@ -107,6 +109,37 @@ public class CellFactorCompilationTest extends TestSuiteBase {
 			Assert.assertEquals(4.0, b.evaluate().toDouble(0), 1e-9);
 			Assert.assertEquals(2, compiles.get());
 			Assert.assertEquals(2, runs.get());
+		}
+	}
+
+	/**
+	 * The output a cell pushes to its receptor is optimized before it is compiled, whether it is
+	 * pushed when the operation is built or only when the operation is compiled, so that
+	 * {@link Process#optimize()} decides its kernel boundaries. Either way it is optimized once,
+	 * however often the evaluable is evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void outputIsOptimizedBeforeCompilation() {
+		try (PackedCollection value = pack(5.0)) {
+			AtomicInteger optimized = new AtomicInteger();
+
+			Cell<PackedCollection> early = Cell.of((Producer<PackedCollection> in, Receptor<PackedCollection> r) -> {
+				r.push(new OptimizationCountingProducer(in, optimized));
+				return () -> () -> { };
+			});
+			Evaluable<PackedCollection> earlyOutput = early.apply(p(value)).get();
+			for (int i = 0; i < 3; i++) {
+				Assert.assertEquals(5.0, earlyOutput.evaluate().toDouble(0), 1e-9);
+				Assert.assertEquals(1, optimized.get());
+			}
+
+			Cell<PackedCollection> late = Cell.of((Producer<PackedCollection> in, Receptor<PackedCollection> r) ->
+				() -> r.push(new OptimizationCountingProducer(in, optimized)).get());
+			Evaluable<PackedCollection> lateOutput = late.apply(p(value)).get();
+			for (int i = 0; i < 3; i++) {
+				Assert.assertEquals(5.0, lateOutput.evaluate().toDouble(0), 1e-9);
+				Assert.assertEquals(2, optimized.get());
+			}
 		}
 	}
 }

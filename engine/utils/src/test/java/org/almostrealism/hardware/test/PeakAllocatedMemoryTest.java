@@ -16,25 +16,143 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Precision;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.RAM;
+import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
- * {@link AllocationTestFeatures#peakAllocatedMemory()} reports exactly the most native memory
- * the configured backends held at once since {@link AllocationTestFeatures#resetPeakAllocatedMemory()},
- * read from each provider's own high-water mark rather than sampled, so buffers that were
- * allocated and freed between two readings are still counted.
+ * Tests the device-memory high-water mark that every accounting memory provider keeps
+ * ({@link HardwareMemoryProvider#getPeakAllocatedMemory()}), and its aggregation by
+ * {@link AllocationTestFeatures}: an allocation that is released
+ * again before anyone reads the allocated bytes still raises the mark, a reset restarts it from
+ * what is held at that moment, and allocations racing each other are all reflected in it.
  */
 public class PeakAllocatedMemoryTest extends TestSuiteBase implements AllocationTestFeatures {
-	/** The size of the larger buffers, in elements. */
+	/** Elements per block allocated from a standalone provider. */
+	private static final int BLOCK_ELEMENTS = 1024;
+
+	/** Bytes per block, for 4-byte elements. */
+	private static final long BLOCK_BYTES = 4L * BLOCK_ELEMENTS;
+
+	/** Ceiling of the standalone providers, in bytes. */
+	private static final long CEILING = 1024 * BLOCK_BYTES;
+
+	/** The size of the larger collections, in elements. */
 	private static final int SIZE = 1 << 20;
 
 	/** How long a reading may take to settle after a release, in milliseconds. */
 	private static final long SETTLE_MILLIS = 5000;
+
+	/**
+	 * Allocating two blocks and releasing them raises the mark to both, a reset brings it down
+	 * to what is held (nothing), and a later smaller allocation is what the mark then reports.
+	 */
+	@Test(timeout = 60000)
+	public void markFollowsAllocateReleaseAndReset() {
+		NativeMemoryProvider provider = new NativeMemoryProvider(Precision.FP32, CEILING, false, null, true);
+
+		try {
+			assertEquals(0, provider.getPeakAllocatedMemory());
+
+			RAM a = provider.allocate(BLOCK_ELEMENTS);
+			RAM b = provider.allocate(2 * BLOCK_ELEMENTS);
+			provider.deallocate(BLOCK_ELEMENTS, a);
+			provider.deallocate(2 * BLOCK_ELEMENTS, b);
+
+			assertEquals(0, provider.getAllocatedMemory());
+			assertEquals(3 * BLOCK_BYTES, provider.getPeakAllocatedMemory());
+
+			provider.resetPeakAllocatedMemory();
+			assertEquals(0, provider.getPeakAllocatedMemory());
+
+			RAM c = provider.allocate(BLOCK_ELEMENTS);
+			provider.resetPeakAllocatedMemory();
+			assertEquals("a reset restarts the mark from what is still held",
+					BLOCK_BYTES, provider.getPeakAllocatedMemory());
+			provider.deallocate(BLOCK_ELEMENTS, c);
+			assertEquals(BLOCK_BYTES, provider.getPeakAllocatedMemory());
+		} finally {
+			provider.destroy();
+		}
+	}
+
+	/**
+	 * Concurrent allocations, all held at the same moment, raise the mark to exactly their
+	 * total, however the reservations made for them and the updates of the mark interleave.
+	 */
+	@Test(timeout = 60000)
+	public void concurrentReservationsAreAllCounted() throws Exception {
+		int threads = 8;
+		int blocksPerThread = 50;
+		NativeMemoryProvider provider = new NativeMemoryProvider(Precision.FP32, CEILING, false, null, true);
+		CyclicBarrier held = new CyclicBarrier(threads);
+		ExecutorService executor = Executors.newFixedThreadPool(threads);
+
+		try {
+			List<Future<?>> tasks = new ArrayList<>();
+			for (int t = 0; t < threads; t++) {
+				tasks.add(executor.submit(() -> {
+					List<RAM> blocks = new ArrayList<>();
+					for (int i = 0; i < blocksPerThread; i++) {
+						RAM block = provider.allocate(BLOCK_ELEMENTS);
+						assertTrue(block != null);
+						blocks.add(block);
+					}
+
+					held.await(30, TimeUnit.SECONDS);
+					for (RAM block : blocks) provider.deallocate(BLOCK_ELEMENTS, block);
+					return null;
+				}));
+			}
+
+			for (Future<?> task : tasks) task.get(30, TimeUnit.SECONDS);
+
+			assertEquals(0, provider.getAllocatedMemory());
+			assertEquals((long) threads * blocksPerThread * BLOCK_BYTES, provider.getPeakAllocatedMemory());
+
+			provider.resetPeakAllocatedMemory();
+			assertEquals(0, provider.getPeakAllocatedMemory());
+		} finally {
+			executor.shutdownNow();
+			provider.destroy();
+		}
+	}
+
+	/**
+	 * A collection allocated from the configured backend and destroyed before any reading is
+	 * taken is still included in the peak reported by {@link #peakAllocatedMemory()}, and a
+	 * reset drops it again.
+	 */
+	@Test(timeout = 60000)
+	public void releasedCollectionRemainsInPeakUntilReset() {
+		int size = 1 << 20;
+		resetPeakAllocatedMemory();
+		long before = peakAllocatedMemory();
+
+		PackedCollection buffer = new PackedCollection(size);
+		long bytes = (long) size * buffer.getMem().getProvider().getNumberSize();
+		buffer.destroy();
+
+		assertTrue("the peak must include the released collection",
+				peakAllocatedMemory() >= before + bytes);
+
+		resetPeakAllocatedMemory();
+		assertTrue("a reset must drop the released collection from the peak",
+				peakAllocatedMemory() < before + bytes);
+	}
 
 	/**
 	 * Two buffers held together and then freed set the peak; a smaller buffer allocated after

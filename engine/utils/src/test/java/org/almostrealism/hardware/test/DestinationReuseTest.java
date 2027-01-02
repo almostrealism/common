@@ -16,8 +16,6 @@
 
 package org.almostrealism.hardware.test;
 
-import io.almostrealism.code.Memory;
-import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
@@ -32,10 +30,10 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.ctx.SubmissionStream;
-import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
 import org.almostrealism.hardware.metal.MetalComputeContext;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
@@ -66,7 +64,7 @@ import java.util.concurrent.TimeUnit;
  * and comparing live-allocation growth with reuse enabled and disabled. The slot tests
  * exercise the checkout contract directly.</p>
  */
-public class DestinationReuseTest extends TestSuiteBase implements TestFeatures {
+public class DestinationReuseTest extends TestSuiteBase implements TestFeatures, AllocationTestFeatures {
 
 	/** Elements in each test vector. */
 	private static final int SIZE = 256;
@@ -119,22 +117,6 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 	}
 
 	/**
-	 * Returns the total number of live memory blocks across all hardware providers.
-	 *
-	 * @return total currently-allocated block count
-	 */
-	private int liveBlocks() {
-		int total = 0;
-		for (MemoryProvider<? extends Memory> provider :
-				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof HardwareMemoryProvider) {
-				total += ((HardwareMemoryProvider<?>) provider).getAllocatedCount();
-			}
-		}
-		return total;
-	}
-
-	/**
 	 * Evaluates the isolated dot product repeatedly with reuse enabled (the default),
 	 * asserting the result is correct on every iteration — a reused destination that
 	 * carried stale data or collided with an in-flight invocation would corrupt the
@@ -162,11 +144,11 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 			assertEquals(2.0 * v * SIZE, out.toDouble(0));
 		}
 
-		int before = liveBlocks();
+		int before = allocatedBlocks().size();
 		for (int iter = 0; iter < ITERATIONS; iter++) {
 			ev.into(out).evaluate();
 		}
-		log("liveBlockGrowth=" + (liveBlocks() - before)
+		log("liveBlockGrowth=" + (allocatedBlocks().size() - before)
 				+ " over " + ITERATIONS + " warm iterations");
 	}
 

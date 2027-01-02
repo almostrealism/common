@@ -17,6 +17,8 @@
 package org.almostrealism.space;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
@@ -66,7 +68,7 @@ import java.util.stream.Stream;
  * @see Mesh
  * @see DimensionAware
  */
-public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>, DimensionAware {
+public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>, Memoizing, DimensionAware {
 	/** The mesh data containing triangle geometry for intersection testing. */
 	private MeshData data;
 
@@ -146,13 +148,14 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 	/**
 	 * Creates an evaluable that computes intersections for all rays and stores results
 	 * in the provided destination, while also populating the internal cache.
+	 * Releasing it {@link #releaseMemoized() releases} this kernel, whose ray evaluable it uses.
 	 *
 	 * @param destination the memory bank to store intersection distances
 	 * @return an evaluable that performs batch intersection computation
 	 */
 	@Override
 	public Evaluable into(Object destination) {
-		return args -> {
+		return new CompositeEvaluable<>(args -> {
 			cache = Pair.bank(((MemoryBank) destination).getCount());
 			MemoryData[] memArgs = Stream.of(args).map(MemoryData.class::cast).toArray(MemoryData[]::new);
 			if (accelerated) {
@@ -171,7 +174,7 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 			}
 
 			return destination;
-		};
+		}, this);
 	}
 
 	/**
@@ -207,6 +210,16 @@ public class CachedMeshIntersectionKernel implements Evaluable<PackedCollection>
 		return accelerated ? data.evaluateIntersectionAccelerated(ray, args)
 				: data.evaluateIntersection(ray, args);
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the ray evaluable. The intersections of the last batch are kept, since they
+	 * are what {@link #evaluate} and {@link #getClosestNormal()} read by pixel position: they
+	 * cannot be computed again from the arguments of those evaluations.</p>
+	 */
+	@Override
+	public void releaseMemoized() { Memoizing.releaseMemoized(ray); }
 
 	/**
 	 * Returns an evaluable that computes the surface normal at the closest intersection point.

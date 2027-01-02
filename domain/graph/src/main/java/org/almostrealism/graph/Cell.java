@@ -16,6 +16,8 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
@@ -24,10 +26,12 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.temporal.TemporalFactorFromCell;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.heredity.Cellular;
 import org.almostrealism.heredity.CellularTemporalFactor;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
+import org.almostrealism.lifecycle.SuppliedRunnable;
 
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -208,7 +212,17 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 	 * compilation of another kernel that takes the resultant as an argument: that kernel is still
 	 * preparing its arguments, and a computation the two share would have its arguments
 	 * prepared again for the cell's kernels in the middle of it, leaving the outer kernel bound
-	 * to the inner kernels' arguments.</p>
+	 * to the inner kernels' arguments. The operation is therefore held as a
+	 * {@link SuppliedRunnable}, which {@link Process#optimized optimizes} it before compiling it
+	 * so that {@link Process#optimize()} decides its kernel boundaries, as it does those of the
+	 * output the cell pushes to its receptor, and the evaluable is a
+	 * {@link CompositeEvaluable} whose components are that operation and the evaluable of the
+	 * output, so releasing it releases what both have memoized.</p>
+	 *
+	 * <p>The output of a cell that pushes nothing to its receptor until its operation is compiled is
+	 * not known when the evaluable is obtained. It is held as a {@link HardwareEvaluable}, which
+	 * optimizes and compiles it when it is first evaluated, after the operation has been compiled
+	 * and run, and reuses it for every later evaluation.</p>
 	 *
 	 * @return a factor representing this cell's transformation
 	 */
@@ -217,23 +231,18 @@ public interface Cell<T> extends Transmitter<T>, Receptor<T>, Cellular {
 			CaptureReceptor<T> capture = new CaptureReceptor<>();
 			setReceptor(capture);
 
-			Supplier<Runnable> operation = push(input);
-			Evaluable<T> result =
-					Optional.ofNullable(capture.getReceipt())
-					.map(Producer::get).orElse(null);
+			Supplier<Runnable> push = push(input);
+			SuppliedRunnable operation = new SuppliedRunnable(() -> Process.optimized(push).get());
+			Evaluable<T> result = Optional.ofNullable(capture.getReceipt())
+					.map(output -> (Evaluable<T>) Process.optimized(output).get())
+					.orElseGet(() -> new HardwareEvaluable<>(
+							() -> (Evaluable<T>) Process.optimized(capture.getReceipt()).get(),
+							null, null, false));
 
-			Runnable[] compiled = new Runnable[1];
-
-			return args -> {
-				synchronized (compiled) {
-					if (compiled[0] == null) compiled[0] = operation.get();
-				}
-
-				compiled[0].run();
-				return Optional.ofNullable(result)
-							.orElseGet(capture.getReceipt()::get)
-							.evaluate(args);
-			};
+			return new CompositeEvaluable<>(args -> {
+				operation.run();
+				return result.evaluate(args);
+			}, operation, result);
 		};
 	}
 

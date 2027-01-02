@@ -17,6 +17,7 @@
 package org.almostrealism.util;
 
 import io.almostrealism.code.DataContext;
+import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -58,40 +59,45 @@ public interface AllocationTestFeatures {
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long allocatedMemory() {
-		return sumOverAccountingProviders(HardwareMemoryProvider::getAllocatedMemory);
+		return accountedBytes(HardwareMemoryProvider::getAllocatedMemory);
 	}
 
 	/**
-	 * The sum of {@link HardwareMemoryProvider#getPeakAllocatedMemory()} over every accounting
-	 * memory provider of the configured backends: the most each has held since its peak was
-	 * last {@link #resetPeakAllocatedMemory() reset}. With a single accounting provider this is
-	 * the exact peak of {@link #allocatedMemory()}; with several it is an upper bound, since
-	 * their peaks need not have occurred at the same moment.
+	 * The high-water mark of {@link #allocatedMemory()} since the last
+	 * {@link #resetPeakAllocatedMemory()}: the sum of the
+	 * {@link HardwareMemoryProvider#getPeakAllocatedMemory() marks} of every accounting memory
+	 * provider. Each provider raises its mark on every allocation, so unlike a sample of
+	 * {@link #allocatedMemory()} this cannot miss a buffer that was allocated and released
+	 * between two readings. With several providers the marks need not have been reached at the
+	 * same moment, so the sum is an upper bound on the most they held together.
 	 *
-	 * @return the summed peak allocated bytes
+	 * @return the peak allocated bytes
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default long peakAllocatedMemory() {
-		return sumOverAccountingProviders(HardwareMemoryProvider::getPeakAllocatedMemory);
+		return accountedBytes(HardwareMemoryProvider::getPeakAllocatedMemory);
 	}
 
 	/**
-	 * Sums a reading over every accounting memory provider of the configured backends.
+	 * The sum of {@code reading} over every accounting memory provider, such as
+	 * {@link HardwareMemoryProvider#getAllocatedMemory()}, failing unless some configured
+	 * memory provider accounts for its allocations, so that a reading of 0 bytes cannot pass
+	 * for a measurement.
 	 *
 	 * @param reading the bytes to read from each provider
 	 * @return the sum of the readings
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
-	private long sumOverAccountingProviders(ToLongFunction<HardwareMemoryProvider<?>> reading) {
+	private long accountedBytes(ToLongFunction<HardwareMemoryProvider<?>> reading) {
 		return requireAccountingMemoryProviders().stream().mapToLong(reading).sum();
 	}
 
 	/**
-	 * The {@link #accountingMemoryProviders() accounting memory providers}, for a reading that is
-	 * asserted on. A backend with none of them would make every such reading zero, so a test for a
-	 * leak would pass with nothing measured; it fails instead.
+	 * The {@link #accountingMemoryProviders() accounting memory providers}, failing when there
+	 * are none, so that a measurement taken on a backend that does not account for its
+	 * allocations fails instead of reading as if nothing were allocated.
 	 *
-	 * @return the providers, at least one
+	 * @return the providers, which are never empty
 	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	private List<HardwareMemoryProvider<?>> requireAccountingMemoryProviders() {
@@ -102,13 +108,13 @@ public interface AllocationTestFeatures {
 	}
 
 	/**
-	 * Starts a new peak measurement on every accounting memory provider of the configured
-	 * backends: each provider's peak becomes what it holds now (see
-	 * {@link HardwareMemoryProvider#resetPeakAllocatedMemory()}), so a following
-	 * {@link #peakAllocatedMemory()} reports the most held from this point on.
+	 * Restarts the high-water mark of every accounting memory provider from what it holds now,
+	 * so that {@link #peakAllocatedMemory()} measures only the operation that follows.
+	 *
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
 	 */
 	default void resetPeakAllocatedMemory() {
-		accountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
+		requireAccountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);
 	}
 
 	/**
@@ -159,7 +165,9 @@ public interface AllocationTestFeatures {
 	 * it is not disturbed by memory that earlier work releases while the measured work runs.
 	 *
 	 * @return the blocks allocated now
-	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 * @throws AssertionError if no configured memory provider accounts for its allocations, so
+	 *                        that an empty baseline and a reading of 0 bytes since it cannot pass
+	 *                        for a measurement
 	 */
 	default Set<NativeRef<?>> allocatedBlocks() {
 		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -303,15 +311,29 @@ public interface AllocationTestFeatures {
 	 * @return the providers
 	 */
 	default List<HardwareMemoryProvider<?>> accountingMemoryProviders() {
-		Set<MemoryProvider<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 		List<HardwareMemoryProvider<?>> providers = new ArrayList<>();
 
-		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
-			for (MemoryProvider<?> provider : context.getMemoryProviders()) {
-				if (provider instanceof HardwareMemoryProvider && seen.add(provider)) {
-					providers.add((HardwareMemoryProvider<?>) provider);
-				}
+		for (MemoryProvider<?> provider : memoryProviders()) {
+			if (provider instanceof HardwareMemoryProvider) {
+				providers.add((HardwareMemoryProvider<?>) provider);
 			}
+		}
+
+		return providers;
+	}
+
+	/**
+	 * The distinct memory providers of every configured {@link DataContext}, whether or not
+	 * they account for their allocations; a provider shared by several contexts is listed once.
+	 *
+	 * @return the providers
+	 */
+	default List<MemoryProvider<? extends Memory>> memoryProviders() {
+		Set<MemoryProvider<?>> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<MemoryProvider<? extends Memory>> providers = new ArrayList<>();
+
+		for (DataContext<MemoryData> context : Hardware.getLocalHardware().getAllDataContexts()) {
+			context.getMemoryProviders().stream().filter(seen::add).forEach(providers::add);
 		}
 
 		return providers;

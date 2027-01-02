@@ -16,36 +16,38 @@
 
 package org.almostrealism.hardware;
 
-import io.almostrealism.error.Try;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /**
  * Immutable snapshot of the argument state a {@link ProcessDetailsFactory} prepared for one
  * combination of output and positional arguments.
  *
- * <p>An instance is only created once every argument slot has been fully resolved, so any
- * consumer can rely on the invariant that each slot holds either a pre-resolved
- * {@link MemoryData} ({@link #copyKernelArguments()}) or an {@link Evaluable}
- * ({@link #getEvaluable(int)}); slots whose argument variable is absent hold neither. Because
- * the snapshot is immutable, a construction that overlaps with the preparation of different
- * arguments (from another thread, or from an argument evaluation that reenters the same
+ * <p>A snapshot is either <em>complete</em> or <em>released</em>. A complete snapshot, the only
+ * kind a preparation returns and an invocation is constructed from, has every argument slot fully
+ * resolved: each slot holds either a pre-resolved {@link MemoryData}
+ * ({@link #copyKernelArguments()}) or an {@link Evaluable} ({@link #getEvaluable(int)}); slots
+ * whose argument variable is absent hold neither. A released snapshot, which
+ * {@link #withoutConstants()} returns once the constant values of a complete one are released,
+ * keeps only the evaluables; it never {@link #matches matches} an invocation, so the next
+ * preparation starts from it, carrying its evaluables over and resolving every value again.
+ * Because the snapshot is immutable, a construction that overlaps with the preparation of
+ * different arguments (from another thread, or from an argument evaluation that reenters the same
  * operation) always observes consistent state.</p>
  *
- * <p>The snapshot holds two kinds of memory. The output and the values bound to the arguments of
- * the invocation belong to the caller. The values of constant arguments ({@link #getConstant(int)})
- * were allocated by evaluations requested without a destination, so nothing else owns them, and
- * {@link #destroy()} releases exactly those. A later snapshot of the same factory may carry them
- * over, so a snapshot that has been replaced must not be destroyed.</p>
+ * <p>The snapshot refers to memory but owns none of it. The output and the values bound to the
+ * arguments of the invocation belong to the caller. The values of constant arguments
+ * ({@link #getConstants()}) belong to the factory, which evaluated them and destroys them once no
+ * invocation reads them (see {@link io.almostrealism.lifecycle.SharedResources}).</p>
  *
  * @see ProcessDetailsFactory
  */
-public class PreparedArguments implements Destroyable {
+public class PreparedArguments {
 	/** The output {@link MemoryBank} this snapshot was prepared for. */
 	private final MemoryBank output;
 	/** The positional arguments this snapshot was prepared for. */
@@ -56,6 +58,11 @@ public class PreparedArguments implements Destroyable {
 	private final MemoryData kernelArgs[];
 	/** {@link Evaluable} instances for the slots not bound to the output or a positional argument. */
 	private final Evaluable kernelArgEvaluables[];
+	/**
+	 * Whether an invocation can use this snapshot as it is. A snapshot whose constant values
+	 * were released only carries its evaluables over to the next preparation.
+	 */
+	private final boolean complete;
 
 	/**
 	 * Captures a fully resolved argument snapshot.
@@ -69,12 +76,52 @@ public class PreparedArguments implements Destroyable {
 	 */
 	PreparedArguments(MemoryBank output, Object args[], long kernelSize,
 					  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[]) {
+		this(output, args, kernelSize, kernelArgs, kernelArgEvaluables, true);
+	}
+
+	/**
+	 * Captures an argument snapshot.
+	 *
+	 * @param output Output {@link MemoryBank} the snapshot was prepared for; may be null
+	 * @param args Positional arguments the snapshot was prepared for
+	 * @param kernelSize Resolved kernel size for the invocation
+	 * @param kernelArgs Pre-resolved {@link MemoryData} for each argument slot
+	 * @param kernelArgEvaluables {@link Evaluable} for each argument slot that is not bound to the
+	 *                            output or a positional argument, including those of constants
+	 * @param complete whether every slot is resolved, so that an invocation may use it
+	 */
+	private PreparedArguments(MemoryBank output, Object args[], long kernelSize,
+							  MemoryData kernelArgs[], Evaluable kernelArgEvaluables[],
+							  boolean complete) {
 		this.output = output;
 		this.args = args;
 		this.kernelSize = kernelSize;
 		this.kernelArgs = kernelArgs;
 		this.kernelArgEvaluables = kernelArgEvaluables;
+		this.complete = complete;
 	}
+
+	/**
+	 * Returns a snapshot that keeps the {@link #getEvaluable(int) evaluable} of every slot
+	 * and no value: the start of the next preparation once the constant values of this one
+	 * are released. It never {@link #matches matches} an invocation, so the next preparation
+	 * binds every value again, carrying the evaluables over and evaluating each constant anew.
+	 *
+	 * @return the snapshot without values
+	 */
+	PreparedArguments withoutConstants() {
+		return new PreparedArguments(output, args, kernelSize,
+				new MemoryData[kernelArgs.length], kernelArgEvaluables, false);
+	}
+
+	/**
+	 * Returns whether every slot of this snapshot is resolved, so that an invocation can be
+	 * constructed from it as it is; a snapshot {@link #withoutConstants() without its constant
+	 * values} must be prepared again first.
+	 *
+	 * @return false once the constant values of this snapshot have been released
+	 */
+	boolean isComplete() { return complete; }
 
 	/** Returns the output this snapshot was prepared for, or null if the caller supplied none. */
 	MemoryBank getOutput() { return output; }
@@ -94,21 +141,19 @@ public class PreparedArguments implements Destroyable {
 	MemoryData[] copyKernelArguments() { return kernelArgs.clone(); }
 
 	/**
-	 * Returns true if this snapshot was prepared for exactly the given output
-	 * and argument identities, and every constant it evaluated can still be read. A
-	 * snapshot whose constant was released since, as by the exit of the
-	 * {@link org.almostrealism.hardware.mem.Heap} stage it was evaluated in, has to be
-	 * prepared again.
+	 * Returns true if this snapshot is {@link #isComplete() complete}, was prepared for exactly
+	 * the given output and argument identities, and every constant it evaluated can still be
+	 * read. A snapshot whose constant was released since has to be prepared again.
 	 *
 	 * @param output Output {@link MemoryBank} for the invocation being prepared
 	 * @param args Positional arguments for the invocation being prepared
 	 * @return True if this snapshot can be reused for the invocation
 	 */
 	boolean matches(MemoryBank output, Object args[]) {
-		return output == this.output &&
+		return complete && output == this.output &&
 				Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1) &&
 				IntStream.range(0, kernelArgs.length)
-						.allMatch(i -> evaluatedConstant(i) == null || getConstant(i) != null);
+						.allMatch(i -> getEvaluatedConstant(i) == null || getConstant(i) != null);
 	}
 
 	/**
@@ -122,6 +167,19 @@ public class PreparedArguments implements Destroyable {
 	Evaluable getEvaluable(int index) { return kernelArgEvaluables[index]; }
 
 	/**
+	 * Returns the value of a constant argument slot (see {@link #getEvaluatedConstant(int)}),
+	 * provided it can still be read.
+	 *
+	 * @param index the argument slot
+	 * @return the constant value, or null if this snapshot resolved the slot without
+	 *         evaluating its evaluable, or the value has been released since
+	 */
+	MemoryData getConstant(int index) {
+		MemoryData constant = getEvaluatedConstant(index);
+		return constant == null || !constant.isAvailable() ? null : constant;
+	}
+
+	/**
 	 * Returns the value this snapshot evaluated for a constant argument slot: the value of
 	 * the slot's {@link #getEvaluable(int) evaluable}, which a snapshot carrying that
 	 * evaluable over also carries over. A constant does not depend on the output or the
@@ -129,44 +187,36 @@ public class PreparedArguments implements Destroyable {
 	 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
 	 * it on every invocation whose output changes.
 	 *
-	 * <p>A constant evaluated while a {@link org.almostrealism.hardware.mem.Heap} stage is active
-	 * is released when that stage exits. It can no longer be read, so it is not reported, and the
-	 * snapshot being prepared evaluates it again.</p>
-	 *
-	 * @param index the argument slot
-	 * @return the constant value, or null if this snapshot resolved the slot without
-	 *         evaluating its evaluable, or the value has been released since
-	 */
-	MemoryData getConstant(int index) {
-		MemoryData constant = evaluatedConstant(index);
-		return constant == null || !constant.isAvailable() ? null : constant;
-	}
-
-	/**
-	 * Returns the value this snapshot evaluated for a constant argument slot, whether or not it
-	 * has been released since.
+	 * <p>The value is returned even when it has been destroyed since it was evaluated, so that
+	 * the factory can tell one it released, which it evaluates again, from one that other code
+	 * destroyed, which it reports (see
+	 * {@link io.almostrealism.lifecycle.SharedResources#holdsAll}).</p>
 	 *
 	 * @param index the argument slot
 	 * @return the value, or null if this snapshot resolved the slot without evaluating its evaluable
 	 */
-	private MemoryData evaluatedConstant(int index) {
+	MemoryData getEvaluatedConstant(int index) {
 		return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
 	}
 
 	/**
-	 * Destroys the values of the constant arguments, which this snapshot owns. The output and the
-	 * values bound to positional arguments belong to the caller and are left alone. Every constant
-	 * is attempted even if destroying an earlier one fails, as by {@link Try#runAll(Iterable)}.
+	 * Returns the values of every slot this snapshot resolved by evaluating a constant
+	 * (see {@link #getEvaluatedConstant(int)}), which an invocation built from it reads.
+	 *
+	 * @return the constant values, in slot order
 	 */
-	@Override
-	public void destroy() {
-		List<Runnable> releases = new ArrayList<>();
+	List<MemoryData> getConstants() {
+		return IntStream.range(0, kernelArgs.length).mapToObj(this::getEvaluatedConstant)
+				.filter(Objects::nonNull).toList();
+	}
 
-		for (int i = 0; i < kernelArgs.length; i++) {
-			MemoryData constant = evaluatedConstant(i);
-			if (constant != null) releases.add(constant::destroy);
-		}
-
-		Try.runAll(releases, Destroyable.super::destroy);
+	/**
+	 * Returns the evaluable of every slot that has one (see {@link #getEvaluable(int)}),
+	 * including the slots evaluated anew for each invocation.
+	 *
+	 * @return the evaluables, in slot order
+	 */
+	List<Evaluable> getEvaluables() {
+		return Stream.of(kernelArgEvaluables).filter(Objects::nonNull).toList();
 	}
 }

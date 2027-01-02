@@ -19,6 +19,8 @@ package org.almostrealism.collect;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.streams.StreamingEvaluable;
@@ -48,7 +50,7 @@ import java.util.concurrent.Executor;
  * releases only the copy it compiles, in {@link #destroy()}. The copy is compiled once per
  * destination and reused while the destination is unchanged.</p>
  */
-public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable {
+public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable, Memoizing {
 	/**
 	 * The compiled stages, the last of which writes {@link #output}, held as their own
 	 * {@link Submittable} so that every run of them is submitted through it. A compiled
@@ -112,6 +114,7 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	/**
 	 * Returns the evaluation of the stages followed by a copy of the output buffer into
 	 * {@code destination}. Its streaming form submits that work without waiting for it.
+	 * Releasing it {@link #releaseMemoized() releases} this evaluable, whose stages and copy it runs.
 	 *
 	 * @param destination the {@link PackedCollection} to copy the output buffer into
 	 * @return the destination-bound evaluable
@@ -120,14 +123,11 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	public Evaluable<PackedCollection> into(Object destination) {
 		PackedCollection target = (PackedCollection) destination;
 
-		return new Evaluable<>() {
-			@Override
-			public PackedCollection evaluate(Object... args) {
-				Semaphore written = submit(target, null);
-				if (written != null) written.waitFor();
-				return target;
-			}
-
+		return new CompositeEvaluable<>(args -> {
+			Semaphore written = submit(target, null);
+			if (written != null) written.waitFor();
+			return target;
+		}, this) {
 			@Override
 			public StreamingEvaluable<PackedCollection> async(Executor executor) {
 				return new StreamingEvaluableBase<>() {
@@ -184,6 +184,17 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 		Semaphore ready = Semaphore.all(Arrays.asList(dependsOn, copyPending));
 		copyPending = Submittable.chain(List.of(stages, Submittable.of(copy)), ready);
 		return copyPending;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the stages and to the compiled copy, even when releasing the stages fails.
+	 * Neither is destroyed, and the output buffer, which holds a result, is left alone.</p>
+	 */
+	@Override
+	public synchronized void releaseMemoized() {
+		Memoizing.releaseMemoized(Arrays.asList(stages, copy));
 	}
 
 	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */

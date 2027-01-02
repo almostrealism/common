@@ -17,14 +17,12 @@
 package org.almostrealism.audio.sources;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.filter.AudioProcessingUtils;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 
-import java.util.List;
 import java.util.stream.Stream;
 
 /**
@@ -43,33 +41,26 @@ public class SummingSourceAggregator implements SourceAggregator, CellFeatures {
 												   Producer<PackedCollection> params,
 												   Producer<PackedCollection> frequency,
 												   Producer<PackedCollection>... sources) {
-		return new DynamicCollectionProducer(shape(buffer.getFrames()), null) {
-			@Override
-			public Evaluable<PackedCollection> get() {
-				List<Evaluable<PackedCollection>> layerAudio =
-						Stream.of(sources).map(Producer::get).toList();
-				int[] frames = Stream.of(sources)
-						.map(SummingSourceAggregator.this::shape)
-						.map(shape -> shape.getCount() == 1 ? shape.traverse() : shape)
-						.mapToInt(TraversalPolicy::getCount)
-						.toArray();
+		int[] frames = Stream.of(sources)
+				.map(this::shape)
+				.map(shape -> shape.getCount() == 1 ? shape.traverse() : shape)
+				.mapToInt(TraversalPolicy::getCount)
+				.toArray();
 
-				return args -> {
-					int totalFrames = buffer.getFrames();
+		return new DynamicCollectionProducer(shape(buffer.getFrames()), layerAudio -> args -> {
+			int totalFrames = buffer.getFrames();
 
-					PackedCollection dest = PackedCollection.factory().apply(totalFrames);
+			PackedCollection dest = PackedCollection.factory().apply(totalFrames);
 
-					for (int i = 0; i < layerAudio.size(); i++) {
-						PackedCollection audio = layerAudio.get(i).evaluate(args);
-						int f = frames[i] > 1 ? frames[i] : audio.getShape().getTotalSize();
-						f = Math.min(f, totalFrames);
+			for (int i = 0; i < frames.length; i++) {
+				PackedCollection audio = layerAudio[i];
+				int f = frames[i] > 1 ? frames[i] : audio.getShape().getTotalSize();
+				f = Math.min(f, totalFrames);
 
-						AudioProcessingUtils.getSum().sum(dest.range(shape(f)), audio.range(shape(f)));
-					}
-
-					return dest;
-				};
+				AudioProcessingUtils.getSum().sum(dest.range(shape(f)), audio.range(shape(f)));
 			}
-		};
+
+			return dest;
+		}, false, true, sources);
 	}
 }

@@ -16,6 +16,8 @@
 
 package io.almostrealism.relation;
 
+import io.almostrealism.lifecycle.Memoizing;
+
 import java.util.function.Function;
 
 /**
@@ -71,12 +73,27 @@ public class DynamicProducer<T> implements Producer<T> {
 	}
 
 	/**
-	 * Returns an {@link Evaluable} that applies the wrapped function.
+	 * Returns an {@link Evaluable} that applies the wrapped function; see {@link #createEvaluable()}.
 	 *
 	 * @return an evaluable that delegates to the wrapped function
 	 */
 	@Override
-	public Evaluable<T> get() { return getFunction()::apply; }
+	public Evaluable<T> get() { return createEvaluable(); }
+
+	/**
+	 * Creates the evaluable that applies this producer's {@link #getFunction() function} to the
+	 * arguments of each evaluation, as a {@link CompositeEvaluable} whose component is the
+	 * function, so that releasing the evaluable releases what the function has memoized when it
+	 * is {@link Memoizing}. A subclass that evaluates other evaluables before applying its
+	 * function overrides this to name them as components; a subclass that decorates
+	 * {@link #get()} still reaches it through {@code super.get()}.
+	 *
+	 * @return a new evaluable of this producer
+	 */
+	protected Evaluable<T> createEvaluable() {
+		Function<Object[], T> function = getFunction();
+		return new CompositeEvaluable<>(function::apply, function);
+	}
 
 	/**
 	 * Returns the wrapped function, or a throwing function if none was provided.

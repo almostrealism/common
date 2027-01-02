@@ -24,6 +24,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.Scope;
@@ -206,14 +207,7 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 		OperationList op = new OperationList("Periodic /" + period);
 		op.add(() -> {
 			Runnable r = (Runnable) children.get(0).get();
-			return () -> {
-				double count = counter.toDouble(0) + 1;
-				if (count >= period) {
-					r.run();
-					count = 0;
-				}
-				counter.setMem(0, count);
-			};
+			return new HostPeriod(r, period, counter);
 		});
 		return op;
 	}
@@ -254,5 +248,29 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 
 		scope.addCase(counter.greaterThanOrEqual(period), bodyScope);
 		return scope;
+	}
+
+	/**
+	 * Runs a compiled operation once every {@code period} invocations from Java, for an operation
+	 * that cannot be compiled together with its counter into one kernel. It is {@link Memoizing},
+	 * so that a holder of it reaches what the operation has memoized.
+	 *
+	 * @param operation the compiled operation to run periodically
+	 * @param period    the number of invocations between runs
+	 * @param counter   the persistent count of invocations since the last run
+	 */
+	public record HostPeriod(Runnable operation, int period, Bytes counter) implements Runnable, Memoizing {
+		@Override
+		public void run() {
+			double count = counter.toDouble(0) + 1;
+			if (count >= period) {
+				operation.run();
+				count = 0;
+			}
+			counter.setMem(0, count);
+		}
+
+		@Override
+		public void releaseMemoized() { Memoizing.releaseMemoized(operation); }
 	}
 }

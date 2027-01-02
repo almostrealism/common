@@ -18,16 +18,21 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.OperationAdapter;
+import io.almostrealism.error.Try;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.lifecycle.Owned;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.io.Console;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -120,9 +125,15 @@ import java.util.stream.Stream;
  *       called when the stage is destroyed.</li>
  * </ul>
  *
- * <p>All three static registration methods ({@link #addOperation}, {@link #addCompiled},
- * {@link #addCreatedMemory}) are <em>no-ops</em> when {@link #getDefault()} returns
- * {@code null}, allowing them to be called unconditionally.</p>
+ * <p>A stage also refers weakly to every {@link Memoizing} object registered through
+ * {@link #addMemoizing(Memoizing)}, which includes each compiled evaluable created within it.
+ * The stage does not own these: whoever holds one may keep using it after the stage exits. It
+ * only {@link Memoizing#releaseMemoized() releases} what they have memoized, so that the
+ * constants of operations compiled for staged work do not outlive the stage.</p>
+ *
+ * <p>All of the static registration methods ({@link #addOperation}, {@link #addCompiled},
+ * {@link #addCreatedMemory}, {@link #addMemoizing}) are <em>no-ops</em> when
+ * {@link #getDefault()} returns {@code null}, allowing them to be called unconditionally.</p>
  *
  * <h2>Guards Against Heap-Active Contexts</h2>
  *
@@ -361,16 +372,7 @@ public class Heap {
 	 * @return a new callable that activates this heap during execution
 	 */
 	public <T> Callable<T> wrap(Callable<T> r) {
-		return () -> {
-			Heap old = defaultHeap.get();
-			defaultHeap.set(this);
-
-			try {
-				return r.call();
-			} finally {
-				defaultHeap.set(old);
-			}
-		};
+		return () -> withDefault(this, r);
 	}
 
 	/**
@@ -395,16 +397,10 @@ public class Heap {
 	 * @return this heap, for method chaining
 	 */
 	public Heap use(Runnable r) {
-		Heap old = defaultHeap.get();
-		defaultHeap.set(this);
-
-		try {
+		return use(() -> {
 			r.run();
-		} finally {
-			defaultHeap.set(old);
-		}
-
-		return this;
+			return this;
+		});
 	}
 
 	/**
@@ -427,11 +423,64 @@ public class Heap {
 	 * @return the value produced by the supplier
 	 */
 	public <T> T use(Supplier<T> r) {
+		return withDefault(this, r);
+	}
+
+	/**
+	 * Evaluates a {@link Supplier} with no default heap on the current thread and returns the
+	 * result, restoring the previous default afterwards.
+	 *
+	 * <p>This is for work whose results belong to an owner that outlives the active stage: memory
+	 * allocated or {@link #addCreatedMemory registered} while a heap is the default belongs to its
+	 * stage and is destroyed when the stage exits, whoever still holds it. A cache that keeps
+	 * values across invocations, possibly on other threads, evaluates them here so that it alone
+	 * decides when they are destroyed.</p>
+	 *
+	 * @param <T> the return type of the supplier
+	 * @param r the supplier to evaluate outside any heap
+	 * @return the value produced by the supplier
+	 */
+	public static <T> T unstaged(Supplier<T> r) {
+		return withDefault(null, r);
+	}
+
+	/**
+	 * Evaluates a {@link Supplier} as {@link #withDefault(Heap, Callable)} does. A supplier
+	 * cannot throw a checked exception, so only unchecked failures reach the caller.
+	 *
+	 * @param <T>  the return type of the work
+	 * @param heap the heap to make the default, or {@code null} for none
+	 * @param work the work to evaluate
+	 * @return the value produced by the work
+	 */
+	private static <T> T withDefault(Heap heap, Supplier<T> work) {
+		try {
+			return withDefault(heap, (Callable<T>) work::get);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("A supplier threw a checked exception", e);
+		}
+	}
+
+	/**
+	 * Evaluates {@code work} with the given heap as the default of the current thread and
+	 * returns the result, restoring the previous default afterwards. This is the single
+	 * implementation behind {@link #use(Supplier)}, {@link #use(Runnable)},
+	 * {@link #unstaged(Supplier)} and the callables returned by {@link #wrap(Callable)}.
+	 *
+	 * @param <T>  the return type of the work
+	 * @param heap the heap to make the default, or {@code null} for none
+	 * @param work the work to evaluate
+	 * @return the value produced by the work
+	 * @throws Exception if the work throws it
+	 */
+	private static <T> T withDefault(Heap heap, Callable<T> work) throws Exception {
 		Heap old = defaultHeap.get();
-		defaultHeap.set(this);
+		defaultHeap.set(heap);
 
 		try {
-			return r.get();
+			return work.call();
 		} finally {
 			defaultHeap.set(old);
 		}
@@ -841,10 +890,13 @@ public class Heap {
 	 *       called during cleanup.</li>
 	 * </ul>
 	 *
+	 * <p>It also refers weakly to the {@link #memoizing} objects created within the stage, whose
+	 * memoized results are released, before anything is destroyed, without ending their use.</p>
+	 *
 	 * <h3>Destruction Order</h3>
 	 *
-	 * <p>Registering a resource with the active stage hands that stage sole responsibility for
-	 * releasing it, so the three lists are {@link Owned} and the built-in
+	 * <p>Registering a tracked resource with the active stage hands that stage sole responsibility
+	 * for releasing it, so the three lists are {@link Owned} and the built-in
 	 * {@link Destroyable#destroy()} releases their elements: dependent operations first
 	 * (because they may reference compiled operations or created memory), then compiled
 	 * dependencies (kernel teardown may need its argument memory), then created memory. Each
@@ -903,12 +955,34 @@ public class Heap {
 		private List<MemoryData> createdMemory;
 
 		/**
-		 * Creates a new dependencies tracker with empty lists for all three categories.
+		 * Objects registered via {@link Heap#addMemoizing(Memoizing)}.
+		 *
+		 * <p>They are not {@link Owned}, because their holders may use them after the stage exits,
+		 * and they are referenced weakly, because a stage that lasts (the root stage in particular)
+		 * must not keep every operation ever compiled within it reachable.</p>
+		 */
+		private final Set<Memoizing> memoizing;
+
+		/**
+		 * Creates a new dependencies tracker with nothing registered.
 		 */
 		public HeapDependencies() {
 			dependentOperations = new ArrayList<>();
 			compiledDependencies = new ArrayList<>();
 			createdMemory = new ArrayList<>();
+			memoizing = Collections.newSetFromMap(new WeakHashMap<>());
+		}
+
+		/**
+		 * Releases what the {@link #memoizing} objects have memoized, then destroys the tracked
+		 * resources. A failure releasing one does not prevent the release of the others, nor the
+		 * destruction of the resources.
+		 */
+		@Override
+		public void destroy() {
+			List<Memoizing> released = new ArrayList<>(memoizing);
+			memoizing.clear();
+			Try.runAll(List.of(() -> Memoizing.releaseMemoized(released)), Destroyable.super::destroy);
 		}
 	}
 
@@ -1078,6 +1152,33 @@ public class Heap {
 		}
 
 		return memory;
+	}
+
+	/**
+	 * Registers a {@link Memoizing} object with the current heap stage, which releases what it
+	 * has memoized when the stage is destroyed.
+	 *
+	 * <p>Unlike {@link #addCompiled(OperationAdapter)} and {@link #addCreatedMemory(MemoryData)},
+	 * this does not make the stage the owner of the object. It is referred to weakly, it is never
+	 * destroyed by the stage, and it remains usable afterwards: {@link Memoizing} results are
+	 * computed again when they are next needed.</p>
+	 *
+	 * <p>{@code AcceleratedComputationEvaluable} registers itself when it is created, so the
+	 * constant arguments of an operation compiled for staged work, which are evaluated
+	 * {@link #unstaged(Supplier) outside any stage}, are freed with the stage. An operation
+	 * compiled before the stage was entered keeps its constants.</p>
+	 *
+	 * <p>If no default heap is active ({@link #getDefault()} returns {@code null}),
+	 * this method is a no-op and simply returns the object unchanged.</p>
+	 *
+	 * @param <T> the type of the object
+	 * @param memoizing the object whose memoized results to release
+	 * @return the same object, for use in fluent/chaining patterns
+	 */
+	public static <T extends Memoizing> T addMemoizing(T memoizing) {
+		HeapDependencies dependencies = getDefault() == null ? null : getDefault().getStage().dependencies;
+		if (dependencies != null) dependencies.memoizing.add(memoizing);
+		return memoizing;
 	}
 
 	/**

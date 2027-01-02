@@ -18,9 +18,11 @@ package org.almostrealism.hardware.computations;
 
 import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Computable;
+import io.almostrealism.relation.CompositeEvaluable;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -243,8 +245,9 @@ public class DelegatedProducer<T> implements
 	 * Returns the evaluable from the wrapped producer.
 	 *
 	 * <p>In direct mode, returns the original evaluable directly. In indirect mode,
-	 * wraps the original evaluable's evaluate method in a lambda to hide the
-	 * underlying implementation details.</p>
+	 * wraps the original evaluable to hide the underlying implementation details; the
+	 * wrapper is a {@link CompositeEvaluable} that only evaluates it and forwards the
+	 * {@link Memoizing} release to it.</p>
 	 *
 	 * @return the evaluable for this producer
 	 */
@@ -256,7 +259,7 @@ public class DelegatedProducer<T> implements
 		} else {
 			// Hide any information about the original Evaluable
 			Evaluable<T> original = op.get();
-			return original::evaluate;
+			return new CompositeEvaluable<>(original::evaluate, original);
 		}
 	}
 

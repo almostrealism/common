@@ -418,7 +418,7 @@ public class SoVitsModelTest extends TestSuiteBase implements AllocationTestFeat
 		long peakGrowth;
 		CompiledModel compiled;
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long before = sampler.trackedBytes();
+			long before = sampler.allocatedMemory();
 			long start = System.nanoTime();
 			compiled = new SoVitsModel(config, weights, 1, frames).compile(false, profile);
 			compileMillis = (System.nanoTime() - start) / 1000000;
@@ -427,8 +427,7 @@ public class SoVitsModelTest extends TestSuiteBase implements AllocationTestFeat
 			output = compiled.forward(content, excitationNoise, f0, uv, speaker, priorNoise, phases)
 					.doubleStream().toArray();
 			runMillis = (System.nanoTime() - start) / 1000000;
-			sampler.sampleTracked();
-			peakGrowth = sampler.getPeakTracked() - before;
+			peakGrowth = sampler.peakAllocatedMemory() - before;
 		} finally {
 			Hardware.getLocalHardware().clearProfile();
 		}

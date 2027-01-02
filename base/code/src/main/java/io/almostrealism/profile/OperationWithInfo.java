@@ -19,6 +19,7 @@ package io.almostrealism.profile;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Operation;
 
 import java.util.Collection;
@@ -147,7 +148,7 @@ public class OperationWithInfo implements Operation, OperationInfo {
 	 * enabling profiling listeners to identify the operation when timing
 	 * its execution.
 	 */
-	public static class RunnableWithInfo implements OperationInfo, Runnable {
+	public static class RunnableWithInfo implements OperationInfo, Runnable, Memoizing {
 		/** The metadata associated with this runnable. */
 		private final OperationMetadata metadata;
 
@@ -170,6 +171,10 @@ public class OperationWithInfo implements Operation, OperationInfo {
 
 		@Override
 		public void run() { runnable.run(); }
+
+		/** {@inheritDoc} Applies to the wrapped runnable. */
+		@Override
+		public void releaseMemoized() { Memoizing.releaseMemoized(runnable); }
 
 		/** {@inheritDoc} Returns the short description from the associated metadata. */
 		@Override

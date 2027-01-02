@@ -139,6 +139,39 @@ public final class Try {
 	}
 
 	/**
+	 * Applies {@code action} to every element of {@code targets} that is an instance of
+	 * {@code type}, even when applying it to an earlier one fails; other elements, including
+	 * {@code null}, are ignored. Failures are accumulated as by {@link #runAll(Iterable)}.
+	 *
+	 * <p>This is the single implementation of the group forms of optional capabilities, such as
+	 * destroying every {@code Destroyable} of a group or releasing what every {@code Memoizing}
+	 * element memoized, which differ only in the capability tested and the method applied.</p>
+	 *
+	 * @param targets the elements to apply the action to; null is treated as empty
+	 * @param type    the capability an element must have for the action to apply
+	 * @param action  the action to apply to each element that has it
+	 * @param <C>     the capability type
+	 * @return the number of elements the action was applied to
+	 * @throws RuntimeException the first failure raised by the action, if it is a {@link RuntimeException}
+	 * @throws Error the first failure raised by the action, if it is an {@link Error}
+	 */
+	public static <C> int runForEach(Iterable<?> targets, Class<C> type, Consumer<? super C> action) {
+		if (targets == null) return 0;
+
+		List<Runnable> actions = new ArrayList<>();
+
+		for (Object target : targets) {
+			if (type.isInstance(target)) {
+				C element = type.cast(target);
+				actions.add(() -> action.accept(element));
+			}
+		}
+
+		runAll(actions);
+		return actions.size();
+	}
+
+	/**
 	 * Runs the given actions after an operation has failed, and returns that failure for the
 	 * caller to rethrow, so a failing action can never replace the reason the operation failed.
 	 *

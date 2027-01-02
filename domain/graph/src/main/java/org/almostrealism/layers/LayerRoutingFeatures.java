@@ -18,14 +18,12 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
-import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
@@ -35,7 +33,6 @@ import org.almostrealism.model.SequentialBlock;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Factory interface for structural routing layers that compose blocks.
@@ -442,7 +439,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 *
 	 * <p>The composed layer owns the auxiliary input record and releases it when it is destroyed;
 	 * the auxiliary branch itself belongs to whoever placed it in the model, which runs the
-	 * branch's setup and destroys it.</p>
+	 * branch's setup and destroys it. The layer's backward cell is a {@link ComposedBackwardCell},
+	 * which creates and owns the two {@link BackPropagationCell}s it pushes through, one for each
+	 * operand, so destroying the layer also releases the gradients their propagations store.</p>
 	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
@@ -502,47 +501,7 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		layer.init(inputShape, Layer.ioTracking, true);
 
-		String mainName = name + " main";
-		BackPropagationCell mainBackward = new BackPropagationCell(mainName,
-				DefaultGradientPropagation.create(mainName, in -> operator.compose(in, p(auxInput))));
-		mainBackward.setForwardInput(layer::getInput);
-
-		String auxName = name + " aux";
-		BackPropagationCell auxBackward = new BackPropagationCell(auxName,
-				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in)));
-		auxBackward.setForwardInput(auxInput);
-		auxBackward.setReceptor(aux.getBackward());
-
-		layer.setBackward(new LayerFeatures.LearningCell() {
-			@Override
-			public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-				if (aux instanceof Learning) {
-					((Learning) aux).setParameterUpdate(update);
-				}
-			}
-
-			@Override
-			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
-			}
-
-			@Override
-			public void setReceptor(Receptor<PackedCollection> r) {
-				mainBackward.setReceptor(r);
-			}
-
-			@Override
-			public Receptor<PackedCollection> getReceptor() { return mainBackward.getReceptor(); }
-
-			/** Releases the gradients stored for the main and auxiliary inputs. */
-			@Override
-			public void destroy() {
-				Destroyable.destroy(List.of(mainBackward, auxBackward));
-			}
-		});
+		layer.setBackward(new ComposedBackwardCell(name, operator, layer::getInput, auxInput, aux));
 		return layer;
 	}
 

@@ -921,7 +921,13 @@ public class ReshapeProducer
 	 * This method performs the actual reshaping logic, choosing between
 	 * traversal axis modification and explicit shape transformation based
 	 * on the operation mode.
-	 * 
+	 *
+	 * <p>When this reshape is not {@link #isFixedCount() fixed-count}, the result may
+	 * hold any number of items of the target shape, as when the producer is evaluated
+	 * into a larger destination. That result keeps its count: it is reshaped to the
+	 * target shape with a leading dimension for the items, as the output of a
+	 * variable-count kernel is (see {@link TraversalPolicy#forKernelLength}).</p>
+	 *
 	 * @param in the input collection to transform
 	 * @return the reshaped result
 	 */
@@ -934,8 +940,14 @@ public class ReshapeProducer
 			}
 
 			return in.reshape(in.getShape().traverse(traversalAxis));
-		} else {
-			return in.reshape(shape);
 		}
+
+		long total = in.getShape().getTotalInputSizeLong();
+		if (!isFixedCount() && total != shape.getTotalSizeLong() && total % shape.getTotalSizeLong() == 0) {
+			int len = Math.toIntExact(total / shape.getSizeLong());
+			return in.reshape(shape.forKernelLength(shape.getCount(), false, len));
+		}
+
+		return in.reshape(shape);
 	}
 }

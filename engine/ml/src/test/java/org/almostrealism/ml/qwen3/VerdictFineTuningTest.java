@@ -689,8 +689,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		sampler.resetPeaks();
 		long start = System.nanoTime();
 		work.run();
-		sampler.sampleTracked();
-		long peak = sampler.getPeakTracked();
+		long peak = sampler.peakAllocatedMemory();
 		log(stage + " baselineTrackedMB=" + baseline.tracked() / MemoryPeakSampler.MB
 				+ " peakTrackedMB=" + peak / MemoryPeakSampler.MB
 				+ " peakGrowthMB=" + (peak - baseline.tracked()) / MemoryPeakSampler.MB

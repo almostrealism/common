@@ -39,6 +39,11 @@ import java.util.function.Supplier;
  * cell of each {@link DefaultCellularLayer}. The downstream receptor is the backward
  * cell of the preceding layer in the network.</p>
  *
+ * <p>The cell owns the {@link BackPropagation} it is constructed with, and destroying the cell
+ * destroys it, releasing the memory the propagation allocated for the backward passes it built.
+ * A propagation must therefore be given to only one cell; every factory in this module creates a
+ * new one for each cell.</p>
+ *
  * @see BackPropagation
  * @see DefaultGradientPropagation
  * @see DefaultCellularLayer

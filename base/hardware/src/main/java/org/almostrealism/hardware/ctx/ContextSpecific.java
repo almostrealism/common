@@ -19,6 +19,7 @@ package org.almostrealism.hardware.ctx;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.code.DataContext;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
@@ -237,7 +238,7 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 	 */
 	private void dispose(ContextValue<T> value) {
 		try {
-			value.dispose(disposal);
+			value.applyAll(disposal);
 		} catch (RuntimeException e) {
 			warn("Unable to dispose of value from " + value.getContextName(), e);
 		}
@@ -256,6 +257,18 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 	 * @return A new SuppliedValue instance
 	 */
 	public abstract SuppliedValue<T> createValue(Supplier<T> supply);
+
+	/**
+	 * Applies {@code action} to every value this holds that has already been created, for any
+	 * context and by any thread, without creating one where none exists yet. The action is
+	 * applied to every value even when it fails for an earlier one, as by
+	 * {@link Try#runAll(Iterable)}.
+	 *
+	 * @param action the action to apply to each created value
+	 */
+	public synchronized void forEachAvailable(Consumer<T> action) {
+		Try.runAll(val.stream().<Runnable>map(value -> () -> value.applyAll(action)).toList());
+	}
 
 	/**
 	 * Called when a context starts. Pushes a new value for it.
@@ -369,9 +382,9 @@ public abstract class ContextSpecific<T> implements ContextListener, Destroyable
 			return context == null ? "unknown context" : context.getDataContext().getName();
 		}
 
-		/** Applies the disposal logic to the value if it was ever created. */
-		private void dispose(Consumer<T> disposal) {
-			value.applyAll(disposal);
+		/** Applies {@code action} to the value, or to each thread's value, if it was ever created. */
+		private void applyAll(Consumer<T> action) {
+			value.applyAll(action);
 		}
 	}
 }

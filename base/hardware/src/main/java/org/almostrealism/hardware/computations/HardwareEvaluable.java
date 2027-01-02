@@ -18,7 +18,9 @@ package org.almostrealism.hardware.computations;
 
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.Argument;
 import io.almostrealism.scope.ArgumentList;
@@ -34,6 +36,7 @@ import org.almostrealism.hardware.ctx.DefaultContextSpecific;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -179,7 +182,7 @@ import java.util.function.UnaryOperator;
  * @author Michael Murray
  */
 public class HardwareEvaluable<T> implements
-		Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Runnable, ArgumentList<T> {
+		Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Memoizing, Runnable, ArgumentList<T> {
 	/** Supplier that produces the underlying {@link Evaluable} for this computation. */
 	private Supplier<Evaluable<T>> ev;
 	/** Evaluable used to allocate and provide the output destination buffer. */
@@ -708,6 +711,19 @@ public class HardwareEvaluable<T> implements
 		}
 
 		return Collections.emptyList();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the short-circuit evaluable, when there is one, and to every compiled
+	 * kernel evaluable that has been created; none is created for the purpose. The kernel
+	 * evaluables are released even when releasing the short-circuit evaluable fails.</p>
+	 */
+	@Override
+	public void releaseMemoized() {
+		Try.runAll(List.of(() -> Memoizing.releaseMemoized(shortCircuit)),
+				() -> kernel.forEachAvailable(Memoizing::releaseMemoized));
 	}
 
 	@Override

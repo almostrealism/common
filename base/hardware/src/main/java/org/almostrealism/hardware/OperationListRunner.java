@@ -20,6 +20,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -45,8 +46,13 @@ import java.util.List;
  * waited for, and a loop that issues the same runner repeatedly (a simulation step, for
  * example) can chain each issue on the last, waiting only where its own host code requires
  * the work to be complete.</p>
+ *
+ * <p>The runner is {@link Memoizing}: releasing it releases what each of its members has
+ * cached (for example the constant arguments a compiled member evaluated once), so a holder
+ * that releases the runner reaches every operation of the list.</p>
  */
-public class OperationListRunner implements Runnable, Submittable, Destroyable, OperationInfo, ConsoleFeatures {
+public class OperationListRunner implements Runnable, Submittable, Destroyable, Memoizing,
+		OperationInfo, ConsoleFeatures {
 	/** Enable logging of operation list execution (controlled by AR_HARDWARE_RUN_LOGGING environment variable). */
 	public static boolean enableRunLogging = SystemUtils.isEnabled("AR_HARDWARE_RUN_LOGGING").orElse(false);
 
@@ -180,6 +186,16 @@ public class OperationListRunner implements Runnable, Submittable, Destroyable, 
 				Hardware.getLocalHardware().getComputer().popRequirements();
 			}
 		}
+	}
+
+	/**
+	 * Releases what each member operation has memoized for later runs. Every member remains
+	 * usable, and recomputes what it needs on its next run. Every member is released even when
+	 * releasing an earlier one fails, as by {@link Memoizing#releaseMemoized(Iterable)}.
+	 */
+	@Override
+	public void releaseMemoized() {
+		Memoizing.releaseMemoized(run);
 	}
 
 	/**

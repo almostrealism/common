@@ -243,14 +243,7 @@ public interface HardwareFeatures extends MemoryDataFeatures, ConsoleFeatures {
 		if (c instanceof OperationList && !((OperationList) c).isComputation()) {
 			return () -> {
 				Runnable r = ((OperationList) c).get();
-				return () -> {
-					double count = counter.toDouble(0) + 1;
-					if (count >= period) {
-						r.run();
-						count = 0;
-					}
-					counter.setMem(0, count);
-				};
+				return new Periodic.HostPeriod(r, period, counter);
 			};
 		} else {
 			return new Periodic(c, period, counter);

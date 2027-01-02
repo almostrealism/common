@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware;
 
+import io.almostrealism.lifecycle.SharedResources;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.mem.Bytes;
 import org.junit.Assert;
@@ -23,7 +24,7 @@ import org.junit.Test;
 
 /**
  * Verifies what a {@link PreparedArguments} snapshot reports for each kind of argument slot, when
- * it can be reused, and that destroying it releases the constants it owns and nothing else.
+ * it can be reused, and that releasing the constants it reports releases those and nothing else.
  *
  * <p>Unlike most tests in this project, this one does not extend {@code TestSuiteBase}:
  * that class lives in the engine layer, which sits above this module. It is in the package of the
@@ -99,7 +100,7 @@ public class PreparedArgumentsTest {
 	}
 
 	/**
-	 * A snapshot whose constant has been released, as by the exit of a heap stage, is not reused
+	 * A snapshot whose constant has been released is not reused
 	 * for the invocation it was prepared for, and does not offer the constant to the snapshot
 	 * prepared in its place. What it resolved the slot with is still carried over.
 	 */
@@ -119,17 +120,18 @@ public class PreparedArgumentsTest {
 	}
 
 	/**
-	 * Destroying a snapshot releases its constants, and leaves the output and the positional
-	 * argument the caller supplied alive. Destroying it again has no further effect.
+	 * Releasing the constants a snapshot reports, as the factory that owns them does, leaves the
+	 * output and the positional argument the caller supplied alive. Releasing them again has no
+	 * further effect.
 	 */
 	@Test(timeout = 30000)
-	public void destroyReleasesOnlyConstants() {
+	public void releaseReachesOnlyConstants() {
 		try (Bytes output = new Bytes(4); Bytes positional = new Bytes(4)) {
 			Bytes constant = new Bytes(4);
-			PreparedArguments prepared = snapshot(output, positional, constant);
+			SharedResources<MemoryData> owner = owner(snapshot(output, positional, constant));
 
-			prepared.destroy();
-			prepared.destroy();
+			owner.release();
+			owner.release();
 
 			Assert.assertTrue(constant.isDestroyed());
 			Assert.assertFalse(output.isDestroyed());
@@ -139,17 +141,43 @@ public class PreparedArgumentsTest {
 
 	/** A constant that fails to be destroyed does not keep the ones after it from being released. */
 	@Test(timeout = 30000)
-	public void destroyContinuesPastAFailure() {
+	public void releaseContinuesPastAFailure() {
 		Bytes first = new FailingBytes();
 		Bytes second = new Bytes(4);
 		PreparedArguments prepared = new PreparedArguments(null, new Object[0], 1,
 				new MemoryData[] { first, second }, new Evaluable[] { EVALUABLE, EVALUABLE });
 
-		IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, prepared::destroy);
+		IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, owner(prepared)::release);
 
 		Assert.assertEquals("destroy failed", failure.getMessage());
 		Assert.assertTrue(first.isDestroyed());
 		Assert.assertTrue(second.isDestroyed());
+	}
+
+	/** A snapshot without its constants keeps its evaluables, but is not reused for any invocation. */
+	@Test(timeout = 30000)
+	public void snapshotWithoutConstantsKeepsOnlyEvaluables() {
+		try (Bytes output = new Bytes(4); Bytes positional = new Bytes(4); Bytes constant = new Bytes(4)) {
+			PreparedArguments released = snapshot(output, positional, constant).withoutConstants();
+
+			Assert.assertFalse(released.isComplete());
+			Assert.assertFalse(released.matches(output, new Object[] { positional }));
+			Assert.assertTrue(released.getConstants().isEmpty());
+			Assert.assertSame(EVALUABLE, released.getEvaluable(2));
+			Assert.assertFalse(constant.isDestroyed());
+		}
+	}
+
+	/**
+	 * Records the constants of a snapshot as the factory that evaluated them does.
+	 *
+	 * @param prepared the snapshot
+	 * @return the owner of its constants
+	 */
+	private SharedResources<MemoryData> owner(PreparedArguments prepared) {
+		SharedResources<MemoryData> owner = new SharedResources<>(MemoryData::isDestroyed);
+		prepared.getConstants().forEach(owner::add);
+		return owner;
 	}
 
 	/**

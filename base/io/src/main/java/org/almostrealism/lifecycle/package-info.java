@@ -32,6 +32,13 @@
  *       that holds a {@link java.lang.ref.WeakReference} to a target object and applies
  *       a consumer to it when executed, allowing the target to be garbage collected if no
  *       other strong references exist.</li>
+ *   <li>{@link org.almostrealism.lifecycle.SuppliedRunnable} — a {@code SuppliedValue} of a
+ *       {@link java.lang.Runnable} that is created by whoever first runs it, at most once.</li>
+ *   <li>{@link org.almostrealism.lifecycle.RepeatedRunnable} — a {@link java.lang.Runnable}
+ *       that runs another a fixed number of times.</li>
  * </ul>
+ *
+ * <p>The runnables are {@link io.almostrealism.lifecycle.Memoizing}: releasing one releases what
+ * the runnable it runs has memoized.</p>
  */
 package org.almostrealism.lifecycle;

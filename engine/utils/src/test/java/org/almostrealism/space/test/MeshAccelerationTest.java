@@ -17,6 +17,7 @@
 package org.almostrealism.space.test;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
@@ -30,11 +31,13 @@ import org.almostrealism.space.CachedMeshIntersectionKernel;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Mesh;
 import org.almostrealism.space.MeshData;
+import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Verifies that the {@link BoundingVolumeHierarchy}-accelerated intersection returns the
@@ -89,6 +92,43 @@ public class MeshAccelerationTest extends TestSuiteBase implements GridIndexFeat
 			Assert.assertEquals("miss normal x, accelerated=" + accelerated, 0.0, miss.getX(), 0.0);
 			Assert.assertEquals("miss normal y, accelerated=" + accelerated, 0.0, miss.getY(), 0.0);
 			Assert.assertEquals("miss normal z, accelerated=" + accelerated, 0.0, miss.getZ(), 0.0);
+		}
+	}
+
+	/**
+	 * Releasing what a {@link CachedMeshIntersectionKernel} has memoized reaches its ray
+	 * evaluable, once per release, whether the kernel or an evaluable it bound to a destination is
+	 * released and whether intersection is a linear scan or accelerated, and leaves the kernel
+	 * able to intersect the same ray again with the same result.
+	 */
+	@Test(timeout = 60000)
+	public void releaseReachesRayEvaluable() {
+		MeshData md = twoTriangleMesh();
+		Ray value = new Ray(new Vector(0.0, 1.0, 1.0), new Vector(0.0, 0.0, -1.0));
+		AtomicInteger releases = new AtomicInteger();
+
+		for (boolean accelerated : new boolean[] { false, true }) {
+			releases.set(0);
+			CachedMeshIntersectionKernel kernel =
+					new CachedMeshIntersectionKernel(md,
+							() -> ReleaseCountingEvaluable.returning(value, releases), accelerated);
+
+			Assert.assertEquals("distance before release, accelerated=" + accelerated,
+					1.0, kernel.evaluate(new Object[0]).toDouble(0), 1e-4);
+			Assert.assertEquals("nothing released by evaluation", 0, releases.get());
+
+			Memoizing.releaseMemoized(kernel);
+			Assert.assertEquals("one release, accelerated=" + accelerated, 1, releases.get());
+
+			kernel.releaseMemoized();
+			Assert.assertEquals("two releases, accelerated=" + accelerated, 2, releases.get());
+
+			Memoizing.releaseMemoized(kernel.into(new PackedCollection(shape(1, 1))));
+			Assert.assertEquals("release through a destination, accelerated=" + accelerated,
+					3, releases.get());
+
+			Assert.assertEquals("distance after release, accelerated=" + accelerated,
+					1.0, kernel.evaluate(new Object[0]).toDouble(0), 1e-4);
 		}
 	}
 

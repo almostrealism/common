@@ -22,6 +22,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Memoizing;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.streams.StreamingEvaluable;
@@ -197,7 +198,7 @@ import java.util.stream.Stream;
  * @see Provider
  */
 public class DestinationEvaluable<T extends MemoryBank> implements
-		Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures {
+		Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, Memoizing, ConsoleFeatures {
 	/** The wrapped evaluable operation that produces results. */
 	private Evaluable<T> operation;
 
@@ -617,6 +618,15 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 			throw new NullPointerException();
 		}
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Applies to the wrapped operation, which is what memoizes the values of its constant
+	 * arguments. The destination holds a result and is left alone.</p>
+	 */
+	@Override
+	public void releaseMemoized() { Memoizing.releaseMemoized(operation); }
 
 	/**
 	 * Destroys this evaluable and releases the wrapped operation if it's {@link Destroyable}.

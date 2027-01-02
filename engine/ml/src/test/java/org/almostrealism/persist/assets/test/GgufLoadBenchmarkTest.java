@@ -92,7 +92,7 @@ public class GgufLoadBenchmarkTest extends TestSuiteBase {
 			StateDictionary weights = new StateDictionary(file.getParent().toString());
 			long locate = System.nanoTime() - start;
 			long locateHeap = peakHeap();
-			long locateDevice = sampler.getPeakTracked();
+			long locateDevice = sampler.peakAllocatedMemory();
 
 			Assert.assertEquals(3 + 9 * LAYERS, weights.size());
 			Assert.assertEquals("llama", weights.getMetadata().getArchitecture());
@@ -108,12 +108,11 @@ public class GgufLoadBenchmarkTest extends TestSuiteBase {
 				t = System.nanoTime() - t;
 				elements += values.getMemLength();
 				if ("token_embd.weight".equals(key)) largest = t;
-				sampler.sampleTracked();
 				values.destroy();
 			}
 			long dequantise = System.nanoTime() - start;
 			long dequantiseHeap = peakHeap();
-			long dequantiseDevice = sampler.getPeakTracked();
+			long dequantiseDevice = sampler.peakAllocatedMemory();
 
 			Assert.assertEquals(2L * VOCAB * HIDDEN + HIDDEN
 					+ LAYERS * (2L * HIDDEN * HIDDEN + 2L * HIDDEN * KV + 3L * HIDDEN * FFN + 2L * HIDDEN),

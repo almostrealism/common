@@ -34,8 +34,10 @@ import java.util.function.Supplier;
  * automatic differentiation to compute gradients. Custom implementations can be
  * provided for layers that require specialized gradient computation.</p>
  *
- * <p>A strategy owns the collections it allocates to hold gradients; the
- * {@link BackPropagationCell} that runs the strategy destroys it.</p>
+ * <p>A propagation owns the memory it allocates for the operations it returns (buffers for
+ * gradients, for example) and releases it when it is {@link #destroy() destroyed}, which its
+ * {@link BackPropagationCell} does when the cell is destroyed. It is destroyed only after the
+ * operations it returned are no longer run.</p>
  *
  * @see DefaultGradientPropagation
  * @see BackPropagationCell

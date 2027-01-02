@@ -235,6 +235,10 @@ Registers a compiled operation with the active stage. No-op if no default heap. 
 
 Registers created memory with the active stage. No-op if no default heap. Returns the memory for chaining.
 
+#### `<T extends Memoizing> T addMemoizing(T memoizing)`
+
+Asks the active stage to release what the object has memoized when the stage exits, without taking ownership of the object. No-op if no default heap. Returns the object for chaining.
+
 ### HeapStage
 
 `HeapStage` is a public inner class implementing `Destroyable`. It functions as a bump allocator over a pre-allocated `Bytes` block.
@@ -265,6 +269,8 @@ Registers created memory with the active stage. No-op if no default heap. Return
 | `createdMemory` | `List<MemoryData>` | `Heap.addCreatedMemory()` | `MemoryData.destroy()` |
 
 **Destruction order:** operations, then compiled, then memory. Each list is set to `null` after processing.
+
+It also keeps a weak set of `Memoizing` objects registered by `Heap.addMemoizing()`. These are not owned by the stage and are never destroyed by it: `releaseMemoized()` is called on each one before the resources above are destroyed.
 
 ---
 
@@ -448,6 +454,10 @@ Registered via `Heap.addCompiled(OperationAdapter)`. This is the most performanc
 ### Created Memory
 
 Registered via `Heap.addCreatedMemory(MemoryData)`. Output buffers created during kernel argument preparation by `ProcessDetailsFactory` (argument buffers other than the output are released by their invocation; see above). On stage destruction, `MemoryData.destroy()` is called to deallocate the native memory.
+
+### Memoizing Objects
+
+Registered via `Heap.addMemoizing(Memoizing)`. Every `AcceleratedComputationEvaluable` registers itself when it is created. The values of its constant arguments are evaluated outside any stage, because the evaluable may be used again after the stage exits, so the stage does not own them. Instead, the exiting stage calls `releaseMemoized()`, which frees those values once no invocation is reading them. An evaluable used again later evaluates them again. An evaluable compiled before the stage was entered keeps its constants across stages.
 
 ### Relationship to Instruction Caching
 
