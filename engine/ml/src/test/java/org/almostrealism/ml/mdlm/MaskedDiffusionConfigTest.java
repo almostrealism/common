@@ -108,7 +108,7 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 5 * 60000)
 	public void syntheticSafetensorsCheckpointLoads() throws IOException {
-		StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3));
+		StateDictionary created = tiny.createWeights(0.1, new Random(3));
 		Path dir = Files.createTempDirectory("mdlm-checkpoint");
 		dir.toFile().deleteOnExit();
 		Path file = dir.resolve("model.safetensors");
@@ -129,12 +129,12 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Created weights hold the rotary frequencies of the requested base and ones for every LayerNorm
+	 * Created weights hold the rotary frequencies of {@link MaskedDiffusionConfig#ROPE_BASE} and ones for every LayerNorm
 	 * scale, and draw the rest: no other weight is constant.
 	 */
 	@Test(timeout = 60000)
 	public void createdWeightsFollowTheirRole() {
-		try (StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3))) {
+		try (StateDictionary created = tiny.createWeights(0.1, new Random(3))) {
 			tiny.requireWeights(created);
 			for (String key : tiny.getWeightShapes().keySet()) {
 				double[] values = created.get(key).toArray();
@@ -163,7 +163,7 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 		MaskedDiffusionConfig config = new MaskedDiffusionConfig(12, 11, 6, 8, 2, 11, 4, 1, false);
 		Random random = new Random(3);
 
-		try (StateDictionary created = config.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3))) {
+		try (StateDictionary created = config.createWeights(0.1, new Random(3))) {
 			config.getWeightShapes().forEach((key, shape) -> {
 				if (key.contains("norm") || key.equals(MaskedDiffusionConfig.INV_FREQ_KEY)) return;
 
@@ -180,7 +180,7 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 60000)
 	public void rejectsIncompatibleCheckpoint() {
-		StateDictionary created = tiny.createWeights(MaskedDiffusionConfig.ROPE_BASE, 0.1, new Random(3));
+		StateDictionary created = tiny.createWeights(0.1, new Random(3));
 		try {
 			for (String key : tiny.getWeightShapes().keySet()) {
 				Map<String, PackedCollection> missing = new HashMap<>(created.getAllWeights());

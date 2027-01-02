@@ -17,10 +17,12 @@
 package org.almostrealism.ml.mdlm;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerConfig;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Random;
 
 /**
  * The architecture of a {@link MaskedDiffusionLanguageModel}: the bidirectional diffusion
@@ -262,6 +264,19 @@ public class MaskedDiffusionConfig extends TransformerConfig {
 	@Override
 	protected String getInvFreqKey() {
 		return INV_FREQ_KEY;
+	}
+
+	/**
+	 * Creates freshly initialized weights for this configuration, as
+	 * {@link TransformerConfig#createWeights(double, double, Random)} does with the rotary base
+	 * {@link #ROPE_BASE} of the published model.
+	 *
+	 * @param std    standard deviation of the drawn weights
+	 * @param random the source of the drawn weights
+	 * @return the weights, under this configuration's keys
+	 */
+	public StateDictionary createWeights(double std, Random random) {
+		return createWeights(ROPE_BASE, std, random);
 	}
 
 	/**
