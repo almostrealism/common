@@ -295,6 +295,11 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 	 * This computes gradients and updates model parameters according to the
 	 * parameter update strategy set during model construction.
 	 *
+	 * <p>The returned collection belongs to this model: every pass writes into the same one, and
+	 * {@link #destroy()} releases it. A caller that needs the gradient after this model is destroyed
+	 * reads its values out first, for example with {@link PackedCollection#toArray()}; evaluating
+	 * {@code cp(gradient)} does not copy it, but returns the same collection.</p>
+	 *
 	 * @param gradient the gradient of the loss with respect to model output
 	 * @return the gradient with respect to input, or null if not configured to return gradients
 	 */

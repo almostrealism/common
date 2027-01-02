@@ -145,31 +145,11 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	 */
 	@Test(timeout = 240000)
 	public void projectionGradientsMatchDenseMask() {
-		assertProjectionGradientsMatchDenseMask(BATCH, 7, 2, 1);
-	}
-
-	/**
-	 * As {@link #projectionGradientsMatchDenseMask()}, for a single batch entry and a window as long on
-	 * both sides, whose runs overlap so far that a key is read by three blocks.
-	 */
-	@Test(timeout = 240000)
-	public void singleEntryProjectionGradientsMatchDenseMask() {
-		assertProjectionGradientsMatchDenseMask(1, 11, 3, 3);
-	}
-
-	/**
-	 * Asserts that banded attention over keys and values computed by blocks delivers to the query, key
-	 * and value projections, and to the input all three read, the gradients of full attention under the
-	 * dense band mask.
-	 *
-	 * @param batch  the batch size
-	 * @param length the sequence length
-	 * @param before the positions before its own that a query attends to
-	 * @param after  the positions after its own that a query attends to
-	 */
-	private void assertProjectionGradientsMatchDenseMask(int batch, int length, int before, int after) {
+		int length = 7;
+		int before = 2;
+		int after = 1;
 		Random random = new Random(31);
-		TraversalPolicy shape = shape(batch, HEADS, length, DIM_HEAD);
+		TraversalPolicy shape = shape(BATCH, HEADS, length, DIM_HEAD);
 		PackedCollection[] weights = new PackedCollection[3];
 		for (int i = 0; i < weights.length; i++) {
 			weights[i] = randn(shape(DIM_HEAD, DIM_HEAD), 0.0, 0.7, random).evaluate();
@@ -191,6 +171,86 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 			keys.reshape(shape);
 			values.reshape(shape);
 			main.add(windowed ?
+					windowedScaledDotProductAttention(BATCH, length, HEADS, DIM_HEAD,
+							before, after, keys, values, null) :
+					scaledDotProductAttention(BATCH, length, length, HEADS, DIM_HEAD,
+							keys, values, null, 0.0, null, cp(mask)));
+
+			List<PackedCollection> recorded = new ArrayList<>();
+			Model model = new Model(shape, gradientRecorder(recorded));
+			model.add(main);
+			CompiledModel compiled = model.compile(true, true);
+			outputs.add(compiled.forward(input).doubleStream().toArray());
+			compiled.backward(outputGradient);
+			gradients.add(recorded);
+		}
+
+		Assert.assertArrayEquals(outputs.get(0), outputs.get(1), 1e-5);
+		Assert.assertEquals(weights.length, gradients.get(0).size());
+		Assert.assertEquals(weights.length, gradients.get(1).size());
+		for (int i = 0; i < weights.length; i++) {
+			double[] expected = gradients.get(0).get(i).doubleStream().toArray();
+			double[] actual = gradients.get(1).get(i).doubleStream().toArray();
+			double largest = 0.0;
+			for (double value : expected) largest = Math.max(largest, Math.abs(value));
+			Assert.assertTrue("gradient " + i + " is trivially zero", largest > 1e-3);
+			Assert.assertArrayEquals("gradient " + i, expected, actual, 1e-4 * Math.max(1.0, largest));
+		}
+	}
+
+	/**
+	 * As {@link #projectionGradientsMatchDenseMask()}, and the gradient of the input the three
+	 * projections read, for the same batched sequence and window.
+	 */
+	@Test(timeout = 240000)
+	public void projectionAndInputGradientsMatchDenseMask() {
+		assertProjectionGradientsMatchDenseMask(BATCH, 7, 2, 1);
+	}
+
+	/**
+	 * As {@link #projectionAndInputGradientsMatchDenseMask()}, for a single batch entry and a window as
+	 * long on both sides, whose runs overlap so far that a key is read by three blocks.
+	 */
+	@Test(timeout = 240000)
+	public void singleEntryProjectionGradientsMatchDenseMask() {
+		assertProjectionGradientsMatchDenseMask(1, 11, 3, 3);
+	}
+
+	/**
+	 * Asserts that banded attention over keys and values computed by blocks delivers to the query, key
+	 * and value projections, and to the input all three read, the gradients of full attention under the
+	 * dense band mask. Every value is read before the compiled model is closed, since closing it
+	 * releases the input gradient and the memory it shared.
+	 *
+	 * @param batch  the batch size
+	 * @param length the sequence length
+	 * @param before the positions before its own that a query attends to
+	 * @param after  the positions after its own that a query attends to
+	 */
+	private void assertProjectionGradientsMatchDenseMask(int batch, int length, int before, int after) {
+		Random random = new Random(31);
+		TraversalPolicy shape = shape(batch, HEADS, length, DIM_HEAD);
+		PackedCollection[] weights = new PackedCollection[3];
+		for (int i = 0; i < weights.length; i++) {
+			weights[i] = randn(shape(DIM_HEAD, DIM_HEAD), 0.0, 0.7, random).evaluate();
+		}
+		PackedCollection input = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection outputGradient = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection mask = denseMask(length, before, after);
+
+		List<List<double[]>> gradients = new ArrayList<>();
+		List<double[]> outputs = new ArrayList<>();
+		for (boolean windowed : new boolean[]{false, true}) {
+			SequentialBlock main = new SequentialBlock(shape);
+			SequentialBlock keys = main.branch();
+			keys.add(dense(weights[1]));
+			SequentialBlock values = main.branch();
+			values.add(dense(weights[2]));
+			main.add(dense(weights[0]));
+			main.reshape(shape);
+			keys.reshape(shape);
+			values.reshape(shape);
+			main.add(windowed ?
 					windowedScaledDotProductAttention(batch, length, HEADS, DIM_HEAD,
 							before, after, keys, values, null) :
 					scaledDotProductAttention(batch, length, length, HEADS, DIM_HEAD,
@@ -199,19 +259,22 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 			List<PackedCollection> recorded = new ArrayList<>();
 			Model model = new Model(shape, gradientRecorder(recorded));
 			model.add(main);
+			List<double[]> results = new ArrayList<>();
 			try (CompiledModel compiled = model.compile(true, true)) {
 				outputs.add(compiled.forward(input).doubleStream().toArray());
-				recorded.add(cp(compiled.backward(outputGradient)).evaluate());
+				double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+				recorded.forEach(gradient -> results.add(gradient.doubleStream().toArray()));
+				results.add(inputGradient);
 			}
-			gradients.add(recorded);
+			gradients.add(results);
 		}
 
 		Assert.assertArrayEquals(outputs.get(0), outputs.get(1), 1e-5);
 		Assert.assertEquals(weights.length + 1, gradients.get(0).size());
 		Assert.assertEquals(weights.length + 1, gradients.get(1).size());
 		for (int i = 0; i <= weights.length; i++) {
-			double[] expected = gradients.get(0).get(i).doubleStream().toArray();
-			double[] actual = gradients.get(1).get(i).doubleStream().toArray();
+			double[] expected = gradients.get(0).get(i);
+			double[] actual = gradients.get(1).get(i);
 			double largest = 0.0;
 			for (double value : expected) largest = Math.max(largest, Math.abs(value));
 			Assert.assertTrue("gradient " + i + " is trivially zero", largest > 1e-3);
