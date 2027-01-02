@@ -133,7 +133,6 @@ public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFe
 	 * An optimizer that has been destroyed can no longer own the state of an update, so applying
 	 * it is refused, and the state allocated for the refused update is released immediately.
 	 */
-	// TODO(review): still intermittent on Linux until AdamOptimizer.apply stops running kernels on state before refusing
 	@Test(timeout = 60000)
 	public void applyAfterDestroyIsRefused() {
 		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
