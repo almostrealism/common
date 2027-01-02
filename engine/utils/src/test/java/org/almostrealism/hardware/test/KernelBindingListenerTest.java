@@ -21,6 +21,7 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedOperation;
@@ -28,6 +29,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.InstructionCacheCollisionException;
 import org.almostrealism.hardware.KernelBindingListener;
 import org.almostrealism.hardware.arguments.ProcessArgumentMap;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -159,6 +161,105 @@ public class KernelBindingListenerTest extends TestSuiteBase {
 		} finally {
 			AcceleratedOperation.bindingListener = previous;
 		}
+	}
+
+	/**
+	 * Builds the product of the first half of {@code first} with the second half of
+	 * {@code second}, each a {@code (4, 8)} view of a {@code (8, 8)} collection.
+	 */
+	private CollectionProducer halvesProduct(PackedCollection first, PackedCollection second) {
+		TraversalPolicy half = shape(4, 8);
+		return cp(first.range(half, 0)).multiply(cp(second.range(half, 32)));
+	}
+
+	/**
+	 * A kernel compiled for two views of one memory reads a single argument for both, so a
+	 * structurally identical computation over views of two separate memories, at the same
+	 * offsets and of the same lengths, must not reuse it: it compiles its own kernel and reads
+	 * both of its inputs, rather than colliding with the cached aggregate layout or reading one
+	 * input twice.
+	 */
+	@Test(timeout = 120000)
+	public void sharedMemoryIsPartOfTheSignature() {
+		Recorder recorder = new Recorder();
+		KernelBindingListener previous = AcceleratedOperation.bindingListener;
+		AcceleratedOperation.bindingListener = recorder;
+
+		try {
+			Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+			double[] values = new double[64];
+			for (int i = 0; i < values.length; i++) values[i] = i < 32 ? 2.0 : 3.0;
+			PackedCollection halves = new PackedCollection(8, 8);
+			halves.set(0, values);
+			PackedCollection first = new PackedCollection(8, 8).fill(5.0);
+			PackedCollection second = new PackedCollection(8, 8).fill(7.0);
+
+			PackedCollection shared = halvesProduct(halves, halves).evaluate();
+			log("sharedEvents=" + recorder.drain());
+
+			PackedCollection separate = halvesProduct(first, second).evaluate();
+			List<String> events = recorder.drain();
+			log("separateEvents=" + events);
+
+			assertEquals(6.0, shared.toDouble(0));
+			assertEquals(6.0, shared.toDouble(31));
+			assertEquals(35.0, separate.toDouble(0));
+			assertEquals(35.0, separate.toDouble(31));
+			Assert.assertTrue(events.toString(), events.stream().noneMatch(e -> e.startsWith("reused")));
+		} finally {
+			AcceleratedOperation.bindingListener = previous;
+		}
+	}
+
+	/**
+	 * Evaluates two computations of the same structure over leaves of the same layout, after
+	 * emptying the instruction cache, and asserts the value of each.
+	 *
+	 * @param first          the computation evaluated first
+	 * @param firstExpected  the value of every element of the first
+	 * @param second         the computation evaluated second
+	 * @param secondExpected the value of every element of the second
+	 */
+	private void assertBothEvaluate(CollectionProducer first, double firstExpected,
+									CollectionProducer second, double secondExpected) {
+		Hardware.getLocalHardware().getComputer().evictAllInstructions();
+
+		PackedCollection firstResult = first.evaluate();
+		PackedCollection secondResult = second.evaluate();
+		for (int i = 0; i < firstResult.getMemLength(); i++) {
+			assertEquals(firstExpected, firstResult.toDouble(i));
+			assertEquals(secondExpected, secondResult.toDouble(i));
+		}
+	}
+
+	/**
+	 * {@code (a + a) * b} and {@code (a + b) * b} read the leaves {@code (a, a, b)} and
+	 * {@code (a, b, b)}: the same two arguments, in the same order, at different positions of
+	 * one structure. Which leaves repeat is described differently for each, and each compiles
+	 * its own kernel and computes its own value.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedLeavesArePartOfTheSignature() {
+		CollectionProducer a = cp(new PackedCollection(4).fill(2.0));
+		CollectionProducer b = cp(new PackedCollection(4).fill(3.0));
+		CollectionProducer aab = a.add(a).multiply(b);
+		CollectionProducer abb = a.add(b).multiply(b);
+		Assert.assertNotEquals(MemoryDataArgumentMap.describeSharedMemory(Process.asProcess(aab)),
+				MemoryDataArgumentMap.describeSharedMemory(Process.asProcess(abb)));
+		assertBothEvaluate(aab, 12.0, abb, 15.0);
+	}
+
+	/**
+	 * {@code (s + s) * t} and {@code (s + t) * t}, where {@code s} and {@code t} are products
+	 * of two leaves each, repeat a whole subtree rather than a leaf, at different positions of
+	 * one structure. Each compiles its own kernel and computes its own value.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedSubtreesArePartOfTheSignature() {
+		CollectionProducer s = cp(new PackedCollection(4).fill(2.0)).multiply(cp(new PackedCollection(4).fill(3.0)));
+		CollectionProducer t = cp(new PackedCollection(4).fill(5.0)).multiply(cp(new PackedCollection(4).fill(7.0)));
+		assertBothEvaluate(s.add(s).multiply(t), 420.0, s.add(t).multiply(t), 1435.0);
 	}
 
 	/** With no listener installed, compiling and evaluating behaves exactly as before. */

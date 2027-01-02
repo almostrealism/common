@@ -810,26 +810,41 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 
 	/**
 	 * Computes the cosine similarity between two collections of the same shape, treating
-	 * every element of each collection as one component of a flat vector. The dot product
-	 * and both {@link #magnitude(Producer) magnitudes} reduce over all elements, so inputs of
-	 * any rank (for example a {@code [batch, channels, frames]} latent) produce a
-	 * single-element result in [-1, 1]. A small constant (1e-6) is added to the product of
-	 * the magnitudes so a zero vector yields 0 rather than NaN.
-	 *
-	 * <p>Both inputs are re-traversed at axis 0 before reducing, because {@code sum()} and
-	 * {@link #magnitude(Producer)} reduce over each traversal item. An input traversed past
-	 * axis 0 (for example {@code cp(x).traverse(1)} or {@code cp(x).each()}) therefore still
-	 * yields one similarity over all of its elements rather than one per item.</p>
+	 * every element of each collection as one component of a flat vector. This is
+	 * {@link #cosineSimilarity(int, Producer, Producer)} at axis 0: inputs of any rank (for
+	 * example a {@code [batch, channels, frames]} latent) produce a single-element result.
 	 *
 	 * @param a the first collection
 	 * @param b the second collection, with the same shape as {@code a}
 	 * @return a {@link CollectionProducer} computing the single-element cosine similarity
 	 */
 	default CollectionProducer cosineSimilarity(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		CollectionProducer flatA = traverse(0, a);
-		CollectionProducer flatB = traverse(0, b);
-		CollectionProducer dotProduct = multiply(flatA, flatB).sum();
-		return dotProduct.divide(magnitude(flatA).multiply(magnitude(flatB)).add(1e-6));
+		return cosineSimilarity(0, a, b);
+	}
+
+	/**
+	 * Computes the cosine similarity of each pair of corresponding items of two collections of
+	 * the same shape, where an item is everything past the given axis. At axis 1, two
+	 * {@code [rows, columns]} collections give one similarity per row; at axis 0 the whole
+	 * collection is one item. The dot product and both {@link #magnitude(Producer) magnitudes}
+	 * reduce over the elements of each item, so every value is in [-1, 1]. A small constant
+	 * (1e-6) is added to the product of the magnitudes so a zero item yields 0 rather than NaN.
+	 *
+	 * <p>Both inputs are re-traversed at {@code axis} before reducing, because {@code sum()} and
+	 * {@link #magnitude(Producer)} reduce over each traversal item. The traversal axis the inputs
+	 * arrive with (for example {@code cp(x).traverse(1)} or {@code cp(x).each()}) therefore does
+	 * not affect the result.</p>
+	 *
+	 * @param axis the axis at which the items to compare begin
+	 * @param a    the first collection
+	 * @param b    the second collection, with the same shape as {@code a}
+	 * @return a {@link CollectionProducer} computing one cosine similarity per item
+	 */
+	default CollectionProducer cosineSimilarity(int axis, Producer<PackedCollection> a, Producer<PackedCollection> b) {
+		CollectionProducer itemsA = traverse(axis, a);
+		CollectionProducer itemsB = traverse(axis, b);
+		CollectionProducer dotProduct = multiply(itemsA, itemsB).sum();
+		return dotProduct.divide(magnitude(itemsA).multiply(magnitude(itemsB)).add(1e-6));
 	}
 
 	/**
