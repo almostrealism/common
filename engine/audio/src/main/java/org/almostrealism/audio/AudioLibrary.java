@@ -1105,10 +1105,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @param details    the details to find matches for
 	 * @param candidates how many nearest items to score
 	 * @param excluded   identifiers of items to leave out
-	 * @return a map from item identifiers to similarity scores
+	 * @return a map from item identifiers to similarity scores, empty only if no item that
+	 *         is not excluded can be compared with the details
 	 */
 	public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates, Set<String> excluded) {
 		return new SimilaritySearch(this).nearest(details, candidates, excluded);
+	}
+
+	/**
+	 * Returns whether this library's factory can describe a clip yet
+	 * ({@link WaveDetailsFactory#forClip(WaveDataProvider)}): describing needs the factory's
+	 * feature provider, which may not be configured until a feature model has loaded. Checking
+	 * this first tells a library that is not ready apart from a clip that cannot be read.
+	 *
+	 * @return true if a feature provider is configured to describe clips with
+	 */
+	public boolean canDescribeClips() {
+		return factory.getFeatureProvider() != null;
 	}
 
 	/**

@@ -84,7 +84,7 @@ If the context an entry was compiled under â€” or that context's `DataContext` â
 io.almostrealism.uml.Signature (interface)
     |
     +-- ProducerComputationBase.signature()    -- MD5 of name + input signatures
-    +-- ComputationScopeCompiler.signature()   -- Appends &distinct=N and &shared=<md5>;
+    +-- ComputationScopeCompiler.signature()   -- Appends &distinct=N and &sharedMemory=...;
     (individual computation types extend the base signature with the state that
      determines their generated code -- see "Class-specific extensions" below)
 
@@ -246,10 +246,9 @@ if (signature == null) return null;
 
 if (computation instanceof Process<?,?>) {
     Process<?, ?> process = (Process<?, ?>) computation;
-    List<Integer> repeated = process.findRepeatedNodes(
-            node -> MemoryDataArgumentMap.argumentIdentity((Supplier<?>) node));
-    String shared = repeated.isEmpty() ? "" : "&shared=" + Signature.md5(repeated.toString());
-    return signature + "&distinct=" + process.countDistinctNodes() + shared + ";";
+    int distinct = process.countDistinctNodes();
+    return signature + "&distinct=" + distinct
+            + MemoryDataArgumentMap.describeSharedMemory(process) + ";";
 }
 
 return signature;
@@ -257,12 +256,17 @@ return signature;
 
 Appends `&distinct=N;` to distinguish operations with different numbers of unique children (e.g., `add(A, A)` vs `add(A, B)`).
 
-When several places in the computation are read through one kernel argument, `&shared=` follows
-with a digest of which places those are. A compiled kernel obtains each argument from one place and
-reads it in all of them, so `A + 2A + 4B` and `A + 2B + 4B`, which have the same inputs and the same
-number of distinct nodes, are different kernels. Providers share an argument when they provide
-memory with the same root (`MemoryDataArgumentMap.argumentIdentity`), so two regions of one
-collection and the same regions of two collections are different kernels as well.
+When the tree repeats a node (a leaf or a whole subtree), or two provided leaves of it are
+views of the same memory, it also appends `&sharedMemory=` followed by one entry for every
+position of a depth-first walk in child order that descends into each node only once
+(`MemoryDataArgumentMap.describeSharedMemory`): `#n` for a later occurrence of the node first
+reached at step `n`, the number of a provided leaf's memory, or `-` for any other node. A kernel
+argument map resolves every view of one memory, and every occurrence of one node, to the same
+arguments, so which positions repeat decides the argument each position of the kernel reads, how
+many arguments it declares, and its aggregate positions. Without it, `(a + a) * b` and
+`(a + b) * b`, or `(s + s) * t` and `(s + t) * t`, share a signature when their leaves have
+the same layout, and reusing one kernel for the other computes the wrong values or is an
+instruction cache collision.
 
 **Class-specific extensions.** Computation types whose generated code depends on state the
 two stages above cannot see extend the Stage 1 result with that state:
@@ -306,7 +310,7 @@ needed, a new computation is constructed (for example
 The final signature format is:
 
 ```
-<md5hash>&distinct=<N>[&shared=<md5hash>];
+<md5hash>&distinct=<N>[&sharedMemory=<entries>];
 ```
 
 Examples:

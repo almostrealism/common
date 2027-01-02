@@ -102,8 +102,9 @@ Signatures ensure that identical operations compile once and reuse the cached ke
 The signature of an input describes the layout of its memory, not which memory it is. What two
 operations read through the same argument must therefore be told apart by its *place*:
 
-- When inputs of a `Process` share an argument, `ComputationScopeCompiler.signature()` appends a
-  digest (`&shared=`) of the places that do, found with `Tree.findRepeatedNodes`.
+- When a `Process` repeats a node or its provided leaves view the same memory,
+  `ComputationScopeCompiler.signature()` appends the positions that do (`&sharedMemory=`), found
+  with `MemoryDataArgumentMap.describeSharedMemory`.
 - The target of a derivative is read through the argument of the input it matches, but it is not a
   child of the process, so that digest cannot include it. `TraversableDeltaComputation` and
   `ConstantRepeatedDeltaComputation` add the places of the target to their own signature

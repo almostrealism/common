@@ -41,7 +41,6 @@ import org.almostrealism.io.Describable;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.List;
-import java.util.function.Supplier;
 
 /**
  * Compiles {@link Computation} instances into {@link Scope} objects for hardware execution.
@@ -345,13 +344,14 @@ public class ComputationScopeCompiler<T> implements
 	/**
 	 * Generates a unique signature for this compilation.
 	 *
-	 * <p>For {@link Process} computations, the number of distinct nodes is appended, along with a
-	 * digest of {@link Process#findRepeatedNodes the places} that are read through the same
-	 * argument, if there are any. The signature of a computation is composed from those of its
-	 * inputs, which do not identify the memory they provide, so without this an operation on
-	 * (A, A, B) would share the kernel of one on (A, B, B). That kernel obtains each argument from
-	 * one place and reads it in every other place where the operation it was compiled for had the
-	 * same input, so its result for the second operation would be wrong.</p>
+	 * <p>For {@link Process} computations, the number of distinct nodes is appended, along with
+	 * where the tree repeats a node and which provided leaves are views of the same memory
+	 * ({@link MemoryDataArgumentMap#describeSharedMemory(Process)}), if there are any. The
+	 * signature of a computation is composed from those of its inputs, which do not identify the
+	 * memory they provide, so without this an operation on (A, A, B) would share the kernel of one
+	 * on (A, B, B). That kernel obtains each argument from one place and reads it in every other
+	 * place where the operation it was compiled for had the same input, so its result for the
+	 * second operation would be wrong, and its argument count and aggregate positions differ.</p>
 	 *
 	 * @return the signature string, or {@code null} if metadata has no signature
 	 */
@@ -362,10 +362,9 @@ public class ComputationScopeCompiler<T> implements
 
 		if (computation instanceof Process<?,?>) {
 			Process<?, ?> process = (Process<?, ?>) computation;
-			List<Integer> repeated = process.findRepeatedNodes(
-					node -> MemoryDataArgumentMap.argumentIdentity((Supplier<?>) node));
-			String shared = repeated.isEmpty() ? "" : "&shared=" + Signature.md5(repeated.toString());
-			return signature + "&distinct=" + process.countDistinctNodes() + shared + ";";
+			int distinct = process.countDistinctNodes();
+			return signature + "&distinct=" + distinct
+					+ MemoryDataArgumentMap.describeSharedMemory(process) + ";";
 		}
 
 		return signature;
