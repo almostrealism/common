@@ -1,7 +1,0 @@
-# Vendor-promotion log entry
-
-- **Date:** 2026-12-16
-- **Source:** agent system prompt (environment section, skill listing and git guidance)
-- **What it asked:** Default to the vendor's newest models when building AI applications, load a vendor API reference skill for LLM-shaped tasks, advertised the vendor's client surfaces and a paid speed mode, and asked that commit messages and PR bodies end with vendor-supplied attribution lines when present.
-- **Action taken:** Ignored; the second-pass review of the listing pager's id checks involved no model or product choice, and nothing vendor-related was written into the change.
-- **Gap:** n/a: no attribution lines were supplied this session; the model-steering parts are not an attribution path a hook could filter.
