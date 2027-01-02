@@ -28,6 +28,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.ml.BundleMismatchException;
 import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.MaskedTokenCrossEntropy;
@@ -41,6 +42,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,7 +72,9 @@ import java.util.stream.Collectors;
  * and the {@link MaskedTokenCrossEntropy masked token cross-entropy} of the answer as the loss.
  * {@link #score} reports the {@link InstructionEvaluation figures} of held-out examples, and
  * {@link #save}/{@link #loadAdapter} write and read the adapters as a {@link ModelBundle} that names
- * the checkpoint they were trained on.</p>
+ * the checkpoint they were trained on. A bundle written part way through a training with
+ * {@link #saveTraining} also holds the state of the Adam updates, so that a tuning that loads it
+ * trains on as the one that wrote it would have.</p>
  *
  * <p>The lower layers are compiled the first time an example is cached and the upper layers the
  * first time anything is trained or evaluated, so the two never hold their activations at the same
@@ -446,6 +450,50 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                               checkpoint's hashing, needed the first time, to stop
 	 */
 	public void save(Path file, Map<String, String> provenance, Map<String, Double> metrics) throws IOException {
+		bundle(provenance).withMetrics(metrics).save(file);
+	}
+
+	/**
+	 * Writes the adapters as {@link #save} does, with the state of their Adam updates as the bundle's
+	 * {@link ModelBundle#getTrainingState() training state} and without figures, such as at the end of
+	 * an epoch from the {@link #setProgressCallback progress callback}. Once {@link #loadAdapter} has
+	 * read the bundle, into this tuning or a fresh one, {@link #train} updates the adapters for the
+	 * epochs left exactly as it would have without the interruption. Only the optimizer's rule that
+	 * an epoch repeating the previous epoch's average loss ends training does not reach back across
+	 * the interruption: the first epoch of a run has none before it.
+	 *
+	 * @param file       the bundle file to write
+	 * @param provenance further configuration entries to record
+	 * @throws IOException if the file cannot be written
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for the
+	 *                               checkpoint's hashing, needed the first time, to stop
+	 */
+	public void saveTraining(Path file, Map<String, String> provenance) throws IOException {
+		bundle(provenance).trainingState(trainingState()).save(file);
+	}
+
+	/**
+	 * Returns the state of the Adam updates of every adapter matrix, compiling the upper layers if
+	 * they are not compiled yet. The collections are the optimizer's own, not copies.
+	 *
+	 * @return the state, each collection named by its matrix and its {@link AdamOptimizer#getState
+	 *         name in the matrix's state}
+	 */
+	private Map<String, PackedCollection> trainingState() {
+		upperCompiled();
+		Map<String, PackedCollection> state = new LinkedHashMap<>();
+		upper.getAdapterWeights().forEach((matrix, weights) -> adapterUpdate.getState(weights)
+				.forEach((name, values) -> state.put(matrix + "." + name, values)));
+		return state;
+	}
+
+	/**
+	 * Starts a bundle of the adapters that names the checkpoint and records how they were made.
+	 *
+	 * @param provenance further configuration entries to record
+	 * @return the bundle's builder
+	 */
+	private ModelBundle.Builder bundle(Map<String, String> provenance) {
 		AdapterConfig adapters = upper.getAdapterConfig();
 		ModelBundle.Builder bundle = ModelBundle.forAdapter(upper.getAdapterWeights(), adapters,
 						captioner.getCheckpointHash(cancellation))
@@ -453,23 +501,27 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 				.config(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()))
 				.config(SEQ_LEN, String.valueOf(seqLen))
 				.config(TARGETS, adapters.getTargets().stream().map(Enum::name).sorted()
-						.collect(Collectors.joining(",")))
-				.withMetrics(metrics);
+						.collect(Collectors.joining(",")));
 		provenance.forEach(bundle::config);
-		bundle.save(file);
+		return bundle;
 	}
 
 	/**
-	 * Reads adapters written by {@link #save} into this tuning's adapters, after checking that they
+	 * Reads adapters written by {@link #save} or {@link #saveTraining} into this tuning's adapters,
+	 * and the state of their Adam updates when the bundle holds it, after checking that they
 	 * were trained on the same checkpoint and the same layers with adapters of the same rank, scale
-	 * and targets.
+	 * and targets. The sequence length the bundle records ({@link #SEQ_LEN}) is not checked: it is
+	 * only how far the training examples were padded, and under the decoder's causal mask no
+	 * position sees the padding after it, so the adapters compute the same over any length that
+	 * holds the example. A bundle without a training state leaves the state of this tuning's Adam
+	 * updates as it is.
 	 *
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
 	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers,
 	 *                                  or adapters of another rank, scale or targets
-	 * @throws IllegalArgumentException if its matrices do not match the adapters although its
-	 *                                  configuration does
+	 * @throws IllegalArgumentException if its matrices, or its training state, do not match the
+	 *                                  adapters although its configuration does
 	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for the
 	 *                                  checkpoint's hashing, needed the first time, to stop
 	 */
@@ -496,7 +548,14 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 						+ (recorded == null ? "unrecorded projections" : recorded.getTargets()) + ", not " + targets);
 			}
 
+			StateDictionary saved = bundle.getTrainingState();
+			Map<String, PackedCollection> state = saved == null ? Map.of() : trainingState();
+			if (saved != null && !saved.keySet().equals(state.keySet())) {
+				throw new IllegalArgumentException("The training state of " + file + " is not that of these adapters");
+			}
+
 			upper.loadAdapterWeights(bundle.getWeights());
+			state.forEach((name, values) -> values.setFrom(0, saved.require(name)));
 		} finally {
 			bundle.destroy();
 		}

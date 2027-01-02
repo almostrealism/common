@@ -67,4 +67,8 @@ message ModelBundle {
 
   // LoRA adapter configuration (only present for adapter bundles)
   AdapterConfigData adapter_config = 3;
+
+  // What the training that made the weights needs to go on from them, such as the optimizer's
+  // moments (only present for bundles saved part way through a training)
+  CollectionLibraryData training_state = 4;
 }

@@ -241,7 +241,8 @@ public class InstructionDatasetTest extends TestSuiteBase {
 
 	/**
 	 * A tuning whose training is not finite in every epoch, whose training stopped as divergent, or
-	 * whose held-out figures after it are not finite has no metrics to save an adapter with.
+	 * any of whose held-out figures after it is not finite has no metrics to save an adapter with.
+	 * The perplexity is one of those figures, and overflows for a large finite likelihood.
 	 */
 	@Test(timeout = 60000)
 	public void aDivergedTuningHasNoMetrics() {
@@ -251,6 +252,17 @@ public class InstructionDatasetTest extends TestSuiteBase {
 
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> InstructionEvaluation.comparison(before, undefined, training(0.75)));
+		Assert.assertTrue(after.isFinite());
+		for (InstructionEvaluation figures : List.of(undefined,
+				new InstructionEvaluation(5, Double.NaN, 0.6, 1.25),
+				new InstructionEvaluation(5, 0.8, Double.POSITIVE_INFINITY, 1.25),
+				new InstructionEvaluation(5, 0.8, 0.6, Double.POSITIVE_INFINITY),
+				new InstructionEvaluation(5, 0.8, 0.6, 1000.0))) {
+			Assert.assertFalse(figures.toString(), figures.isFinite());
+			Assert.assertThrows(figures.toString(), IllegalArgumentException.class,
+					() -> InstructionEvaluation.comparison(before, figures, training(0.75)));
+		}
+
 		Assert.assertThrows(IllegalArgumentException.class,
 				() -> InstructionEvaluation.comparison(before, after, training(Double.POSITIVE_INFINITY)));
 		Assert.assertThrows(IllegalArgumentException.class,

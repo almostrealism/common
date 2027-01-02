@@ -75,6 +75,16 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	}
 
 	/**
+	 * Returns whether every figure is finite, the {@link #perplexity()} among them, which overflows
+	 * for a mean negative log likelihood that is itself finite but very large.
+	 *
+	 * @return {@code true} if every metric {@link #toMetrics} gives is finite
+	 */
+	public boolean isFinite() {
+		return toMetrics("").values().stream().allMatch(Double::isFinite);
+	}
+
+	/**
 	 * Returns the figures as named metrics, such as a {@link org.almostrealism.ml.ModelBundle}
 	 * records, each name beginning with a prefix.
 	 *
@@ -120,7 +130,7 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	 * metrics as it saves them never saves such adapters. The training diverged when its result is
 	 * not {@link TrainingResult#isFinite() finite} in every epoch or
 	 * {@link TrainingResult#isDiverged() stopped as divergent}; the figures after it diverged when
-	 * their mean negative log likelihood is not finite.
+	 * any of them is not {@link #isFinite() finite}.
 	 *
 	 * @param before   the held-out figures before tuning
 	 * @param after    the held-out figures after tuning
@@ -130,7 +140,7 @@ public record InstructionEvaluation(int examples, double verdictAccuracy, double
 	 */
 	public static Map<String, Double> comparison(InstructionEvaluation before, InstructionEvaluation after,
 												 TrainingResult training) {
-		if (!training.isFinite() || training.isDiverged() || !Double.isFinite(after.meanNegativeLogLikelihood())) {
+		if (!training.isFinite() || training.isDiverged() || !after.isFinite()) {
 			throw new IllegalArgumentException("The tuning diverged: the training is " + training
 					+ " and the held-out figures after it are " + after);
 		}

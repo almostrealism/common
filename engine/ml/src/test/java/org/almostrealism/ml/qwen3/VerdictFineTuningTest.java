@@ -299,6 +299,101 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * Training interrupted after an epoch and resumed in a fresh tuning from the bundle
+	 * {@link InstructionTuning#saveTraining} wrote gives the losses and the adapters of a training
+	 * that was not interrupted, bit for bit, while one resumed from the adapters alone does not. The
+	 * bundle of finished adapters holds no training state.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void resumedTrainingEqualsUninterrupted() throws IOException {
+		InstructionTuning whole = tuning();
+		InstructionTuning first = tuning();
+		InstructionTuning resumed = tuning();
+		InstructionTuning restarted = tuning();
+		InstructionCache training = whole.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path adapters = Files.createTempFile("verdict-adapter", ".pb");
+		try {
+			first.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			List<Double> expected = whole.train(training, 3).getTrainLossHistory();
+
+			List<Double> losses = new ArrayList<>(first.train(training, 1).getTrainLossHistory());
+			first.saveTraining(state, Map.of());
+			first.save(adapters, Map.of(), Map.of());
+			try (ModelBundle bundle = ModelBundle.load(adapters)) {
+				Assert.assertNull(bundle.getTrainingState());
+			}
+
+			resumed.loadAdapter(state);
+			losses.addAll(resumed.train(training, 2).getTrainLossHistory());
+			Assert.assertEquals(expected, losses);
+
+			restarted.loadAdapter(adapters);
+			restarted.train(training, 2);
+
+			Map<String, double[]> restartedMatrices = values(restarted.getUpperModel().getAdapterWeights());
+			Map<String, double[]> matrices = values(resumed.getUpperModel().getAdapterWeights());
+			values(whole.getUpperModel().getAdapterWeights()).forEach((name, values) -> {
+				Assert.assertArrayEquals(name, values, matrices.get(name), 0.0);
+				Assert.assertTrue(name + " depends on the state of the updates",
+						maxDifference(values, restartedMatrices.get(name)) > 1e-4);
+			});
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(adapters);
+			training.destroy();
+			whole.destroy();
+			first.destroy();
+			resumed.destroy();
+			restarted.destroy();
+		}
+	}
+
+	/**
+	 * Adapters trained over one padded length load into a tuning of another and give the held-out
+	 * examples, cached at that length, the figures they gave at their own: the padding comes after
+	 * every position that is scored, which the causal decoder never lets those positions see.
+	 *
+	 * @throws IOException if the bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void adaptersServeAnotherSequenceLength() throws IOException {
+		InstructionTuning tuning = tuning();
+		InstructionTuning longer = new InstructionTuning(captioner(), SEQ_LEN + 16, ADAPTED, adapters(), LEARNING_RATE);
+		List<InstructionCache> caches = new ArrayList<>();
+		Path file = Files.createTempFile("padded-adapter", ".pb");
+		try {
+			InstructionCache training = tuning.cache(trainingExamples());
+			caches.add(training);
+			InstructionCache heldOut = tuning.cache(heldOutExamples());
+			caches.add(heldOut);
+			InstructionCache longerHeldOut = longer.cache(heldOutExamples());
+			caches.add(longerHeldOut);
+
+			InstructionEvaluation untrained = longer.score(longerHeldOut, training);
+			tuning.train(training, 3);
+			tuning.save(file, Map.of(), Map.of());
+			tuning.loadAdapter(file);
+			longer.loadAdapter(file);
+
+			InstructionEvaluation expected = tuning.score(heldOut, training);
+			InstructionEvaluation actual = longer.score(longerHeldOut, training);
+			log("seqLen=" + SEQ_LEN + " " + expected + " seqLen=" + longer.getSeqLen() + " " + actual);
+			Assert.assertEquals(expected.verdictAccuracy(), actual.verdictAccuracy(), 0.0);
+			Assert.assertEquals(expected.meanNegativeLogLikelihood(), actual.meanNegativeLogLikelihood(), 1e-5);
+			Assert.assertTrue("the adapters loaded changed the figures",
+					Math.abs(untrained.meanNegativeLogLikelihood() - actual.meanNegativeLogLikelihood()) > 1e-3);
+		} finally {
+			Files.deleteIfExists(file);
+			caches.forEach(InstructionCache::destroy);
+			tuning.destroy();
+			longer.destroy();
+		}
+	}
+
+	/**
 	 * Cached examples outlive the tuning they were cached through: a fresh tuning of the same
 	 * captioner, made once the first has trained and been released, scores them as the first did
 	 * before it trained, and trains on them.

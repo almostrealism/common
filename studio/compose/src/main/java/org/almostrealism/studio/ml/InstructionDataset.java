@@ -96,7 +96,7 @@ import java.util.function.IntConsumer;
  * on such a folder. The adapters are on the attention projections of the top layers. The lower layers run once
  * per example and their output is cached; only the top layers run during training. The held-out
  * examples are evaluated before and after training, and the bundle records both, the final
- * training loss, the checkpoint's hash, the layers, the rank and the dataset's and template's
+ * training loss, the number of training examples, the checkpoint's hash, the layers, the rank and the dataset's and template's
  * versions. The published checkpoint's decoder needs about 116 GB of memory, so the JVM needs
  * {@code -DAR_HARDWARE_MEMORY_SCALE=10}.</p>
  */
@@ -119,6 +119,9 @@ public class InstructionDataset implements ConsoleFeatures {
 
 	/** The manifest member, and provenance key, of the version of the question template. */
 	public static final String TEMPLATE_VERSION = "template_version";
+
+	/** The metric of a saved adapter that records how many training examples the folder has. */
+	public static final String TRAINING_EXAMPLES = "training_examples";
 
 	/** The manifest member of the format's name. */
 	public static final String FORMAT_MEMBER = "format";
@@ -660,15 +663,29 @@ public class InstructionDataset implements ConsoleFeatures {
 		}
 
 		/**
-		 * Saves the adapters with this folder's {@link #provenance() provenance}; see
-		 * {@link InstructionTuning#save}.
+		 * Saves the adapters with this folder's {@link #provenance() provenance} and the number of its
+		 * training examples ({@link #TRAINING_EXAMPLES}); see {@link InstructionTuning#save}.
 		 *
 		 * @param output  the file to write the adapter bundle to
 		 * @param metrics the figures to record
 		 * @throws IOException if the bundle cannot be written
 		 */
 		public void save(Path output, Map<String, Double> metrics) throws IOException {
-			tuning.save(output, provenance(), metrics);
+			Map<String, Double> recorded = new LinkedHashMap<>(metrics);
+			recorded.put(TRAINING_EXAMPLES, (double) training.size());
+			tuning.save(output, provenance(), recorded);
+		}
+
+		/**
+		 * Saves the adapters part way through a training, with this folder's {@link #provenance()
+		 * provenance} and the state the training needs to go on from them; see
+		 * {@link InstructionTuning#saveTraining}.
+		 *
+		 * @param output the file to write the adapter bundle to
+		 * @throws IOException if the bundle cannot be written
+		 */
+		public void saveTraining(Path output) throws IOException {
+			tuning.saveTraining(output, provenance());
 		}
 
 		/** Releases the caches and the tuning. */

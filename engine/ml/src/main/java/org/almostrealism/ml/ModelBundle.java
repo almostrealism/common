@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.code.Precision;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.AdapterConfig;
@@ -102,6 +103,9 @@ public class ModelBundle implements Destroyable {
 	/** LoRA adapter configuration; non-null only for adapter bundles. */
 	private final AdapterConfig adapterConfig;
 
+	/** What the training that made the weights needs to go on from them; null when it is not stored. */
+	private final StateDictionary trainingState;
+
 	/**
 	 * Constructs a ModelBundle with all fields explicitly specified.
 	 * Use the static factory methods ({@link #forAdapter}, {@link #forBaseModel},
@@ -115,11 +119,12 @@ public class ModelBundle implements Destroyable {
 	 * @param config           string configuration entries; may be null
 	 * @param description      human-readable description; may be null
 	 * @param adapterConfig    LoRA adapter configuration; may be null
+	 * @param trainingState    state of the training that made the weights; may be null
 	 */
 	private ModelBundle(StateDictionary weights, String modelType, String baseModelId,
 						long createdTimestamp, Map<String, Double> metrics,
 						Map<String, String> config, String description,
-						AdapterConfig adapterConfig) {
+						AdapterConfig adapterConfig, StateDictionary trainingState) {
 		this.weights = weights;
 		this.modelType = modelType;
 		this.baseModelId = baseModelId;
@@ -128,6 +133,7 @@ public class ModelBundle implements Destroyable {
 		this.config = config != null ? new HashMap<>(config) : new HashMap<>();
 		this.description = description;
 		this.adapterConfig = adapterConfig;
+		this.trainingState = trainingState;
 	}
 
 	/**
@@ -227,7 +233,19 @@ public class ModelBundle implements Destroyable {
 	}
 
 	/**
-	 * Saves this bundle to a protobuf file.
+	 * Returns what the training that made the weights needs to go on from them, such as the
+	 * optimizer's moments.
+	 *
+	 * @return the state, or null for a bundle that holds only its weights
+	 */
+	public StateDictionary getTrainingState() {
+		return trainingState;
+	}
+
+	/**
+	 * Saves this bundle to a protobuf file. The weights are stored at single precision, except in a
+	 * bundle with a {@link #getTrainingState() training state}, which is stored, weights included, at
+	 * double precision, so that the training goes on from exactly the values it had reached.
 	 *
 	 * @param outputPath Path to write the bundle
 	 * @throws IOException if writing fails
@@ -256,7 +274,12 @@ public class ModelBundle implements Destroyable {
 		bundleBuilder.setMetadata(metadataBuilder.build());
 
 		// Encode weights using StateDictionary
-		bundleBuilder.setWeights(StateDictionary.encode(weights.getAllWeights()));
+		if (trainingState == null) {
+			bundleBuilder.setWeights(StateDictionary.encode(weights.getAllWeights()));
+		} else {
+			bundleBuilder.setWeights(StateDictionary.encode(weights.getAllWeights(), Precision.FP64));
+			bundleBuilder.setTrainingState(StateDictionary.encode(trainingState.getAllWeights(), Precision.FP64));
+		}
 
 		// Add adapter config if present
 		if (adapterConfig != null) {
@@ -281,6 +304,28 @@ public class ModelBundle implements Destroyable {
 		if (weights != null) {
 			weights.destroy();
 		}
+
+		if (trainingState != null) {
+			trainingState.destroy();
+		}
+	}
+
+	/**
+	 * Decodes the collections of a bundle file.
+	 *
+	 * @param library the encoded collections
+	 * @return the collections, by name, owned by the result
+	 */
+	private static StateDictionary decode(Collections.CollectionLibraryData library) {
+		Map<String, PackedCollection> decoded = new HashMap<>();
+		for (Collections.CollectionLibraryEntry entry : library.getCollectionsList()) {
+			PackedCollection collection = CollectionEncoder.decode(entry.getKey(), entry.getCollection(), false);
+			if (collection != null) {
+				decoded.put(entry.getKey(), collection);
+			}
+		}
+
+		return new StateDictionary(decoded);
 	}
 
 	/**
@@ -298,17 +343,6 @@ public class ModelBundle implements Destroyable {
 
 		Model.ModelMetadata metadata = bundle.getMetadata();
 
-		// Decode weights
-		Map<String, PackedCollection> weightsMap = new HashMap<>();
-		for (Collections.CollectionLibraryEntry entry : bundle.getWeights().getCollectionsList()) {
-			PackedCollection collection = CollectionEncoder.decode(entry.getKey(), entry.getCollection(), false);
-			if (collection != null) {
-				weightsMap.put(entry.getKey(), collection);
-			}
-		}
-
-		StateDictionary weights = new StateDictionary(weightsMap);
-
 		// Parse adapter config if present
 		AdapterConfig adapterConfig = null;
 		if (bundle.hasAdapterConfig()) {
@@ -325,14 +359,15 @@ public class ModelBundle implements Destroyable {
 		}
 
 		return new ModelBundle(
-				weights,
+				decode(bundle.getWeights()),
 				metadata.getModelType(),
 				metadata.getBaseModelId(),
 				metadata.getCreatedTimestamp(),
 				metadata.getMetricsMap(),
 				metadata.getConfigMap(),
 				metadata.getDescription(),
-				adapterConfig
+				adapterConfig,
+				bundle.hasTrainingState() ? decode(bundle.getTrainingState()) : null
 		);
 	}
 
@@ -399,6 +434,9 @@ public class ModelBundle implements Destroyable {
 
 		/** Optional LoRA adapter configuration. */
 		private AdapterConfig adapterConfig;
+
+		/** Optional state of the training that made the weights. */
+		private StateDictionary trainingState;
 
 		/**
 		 * Constructs a builder for the specified weights and model type.
@@ -482,6 +520,18 @@ public class ModelBundle implements Destroyable {
 		}
 
 		/**
+		 * Sets what the training that made the weights needs to go on from them; see
+		 * {@link ModelBundle#getTrainingState()}.
+		 *
+		 * @param state the state, by name; not copied
+		 * @return this builder
+		 */
+		public Builder trainingState(Map<String, PackedCollection> state) {
+			this.trainingState = new StateDictionary(state);
+			return this;
+		}
+
+		/**
 		 * Constructs the {@link ModelBundle} with the current builder state.
 		 * The creation timestamp is set to the current time.
 		 *
@@ -496,7 +546,8 @@ public class ModelBundle implements Destroyable {
 					metrics,
 					config,
 					description,
-					adapterConfig
+					adapterConfig,
+					trainingState
 			);
 		}
 

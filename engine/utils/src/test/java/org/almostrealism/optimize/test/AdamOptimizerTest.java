@@ -27,6 +27,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.lang.ref.Reference;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -34,6 +35,45 @@ import java.util.Set;
  * closed-form Adam update with bias correction.
  */
 public class AdamOptimizerTest extends TestSuiteBase implements AllocationTestFeatures {
+	/**
+	 * The state kept for weights, copied into an optimizer applied to a copy of them, makes its next
+	 * step the step the first optimizer takes, while an optimizer without it steps elsewhere. Two
+	 * sets of weights of one shape keep separate states, and weights never updated have none.
+	 */
+	@Test(timeout = 60000)
+	public void copiedStateContinuesTheUpdates() {
+		PackedCollection gradient = PackedCollection.of(0.2, -0.4, 1.0);
+		PackedCollection weights = PackedCollection.of(0.5, -1.0, 2.0);
+		PackedCollection other = PackedCollection.of(0.5, -1.0, 2.0);
+		AdamOptimizer adam = new AdamOptimizer(0.01, 0.9, 0.999);
+		Runnable step = adam.apply("weights", cp(weights).reshape(shape(3)), cp(gradient)).get();
+		Runnable otherStep = adam.apply("other", cp(other), cp(gradient)).get();
+		step.run();
+		step.run();
+		otherStep.run();
+		Assert.assertEquals(2.0, adam.getState(weights).get(AdamOptimizer.STEPS).toDouble(0), 0.0);
+		Assert.assertEquals(1.0, adam.getState(other).get(AdamOptimizer.STEPS).toDouble(0), 0.0);
+
+		PackedCollection resumed = PackedCollection.of(weights.toArray());
+		PackedCollection restarted = PackedCollection.of(weights.toArray());
+		AdamOptimizer next = new AdamOptimizer(0.01, 0.9, 0.999);
+		Runnable resumedStep = next.apply("resumed", cp(resumed), cp(gradient)).get();
+		Runnable restartedStep = next.apply("restarted", cp(restarted), cp(gradient)).get();
+		Map<String, PackedCollection> state = next.getState(resumed);
+		adam.getState(weights).forEach((name, values) -> state.get(name).setFrom(0, values));
+
+		gradient.setFrom(0, PackedCollection.of(-0.1, 0.3, 0.5));
+		step.run();
+		resumedStep.run();
+		restartedStep.run();
+		Assert.assertArrayEquals(weights.toArray(), resumed.toArray(), 0.0);
+		Assert.assertNotEquals(weights.toDouble(0), restarted.toDouble(0), 1e-6);
+		Assert.assertThrows(IllegalArgumentException.class, () -> adam.getState(resumed));
+
+		adam.destroy();
+		next.destroy();
+	}
+
 	/** Two steps of Adam match a reference computed at the test boundary. */
 	@Test(timeout = 60000)
 	public void twoStepsMatchReference() {
