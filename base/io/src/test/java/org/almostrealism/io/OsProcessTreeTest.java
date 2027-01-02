@@ -30,10 +30,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
@@ -130,6 +133,133 @@ public class OsProcessTreeTest {
             background.onExit().get(10, TimeUnit.SECONDS);
             assertFalse("the command has ended", process.isAlive());
         } finally {
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * Ending the group of a leader that kills it as its own last act, and of one
+     * that goes on running, returns only once the whole group has exited, however
+     * many processes are in it, and does not let an interrupt cut that short.
+     */
+    @Test(timeout = 60000)
+    public void endedGroupIsEmpty() throws Exception {
+        for (String last : List.of("kill -KILL -- \"-$$\"", "sleep 60")) {
+            Path pidFile = Files.createTempFile("process-tree-", ".pid");
+            // The outer shell's job control makes the inner one the leader of a group
+            Process launcher = new ProcessBuilder("bash", "-c", "set -m; bash -c '"
+                    + "i=0; while [ $i -lt 50 ]; do sleep 60 & i=$((i + 1)); done; echo $$ > \"$0\"; sleep 1; "
+                    + last + "; exit' \"$0\"; exit", pidFile.toString()).start();
+            try {
+                ProcessHandle leader = ProcessHandle.of(readPid(pidFile)).orElseThrow();
+                List<ProcessHandle> group = leader.children().collect(Collectors.toList());
+                assertTrue("the group is running", group.size() >= 50);
+
+                Thread.currentThread().interrupt();
+                boolean empty;
+                boolean interrupted;
+                try {
+                    empty = OsProcessTree.endGroup(leader, 3, TimeUnit.SECONDS);
+                } finally {
+                    interrupted = Thread.interrupted();
+                }
+                assertTrue("the group is empty", empty);
+                assertTrue("the interrupt is preserved", interrupted);
+                assertFalse("the leader has exited", leader.isAlive());
+                assertEquals("every member has exited", List.of(),
+                        group.stream().filter(ProcessHandle::isAlive).collect(Collectors.toList()));
+            } finally {
+                launcher.destroyForcibly();
+                Files.deleteIfExists(pidFile);
+            }
+        }
+    }
+
+    /**
+     * Ending a running command returns only once the members of the groups it kills
+     * have exited, including those no observation saw, however many there are.
+     */
+    @Test(timeout = 60000)
+    public void endingWaitsForTheGroupsItKills() throws Exception {
+        for (int run = 0; run < 5; run++) {
+            Path pidFile = Files.createTempFile("process-tree-", ".pid");
+            try {
+                Process process = OsProcessTree.startGrouped(new ProcessBuilder("sh", "-c",
+                        "sh -c 'i=0; while [ $i -lt 50 ]; do sleep 60 >/dev/null 2>&1 & echo $! >> \"$0\"; "
+                                + "i=$((i + 1)); done; echo done >> \"$0\"' \"$0\"; sleep 60",
+                        pidFile.toString()));
+                while (!Files.readString(pidFile).endsWith("done\n")) Thread.sleep(10L);
+                List<ProcessHandle> members = Files.readAllLines(pidFile).stream().limit(50)
+                        .map(pid -> ProcessHandle.of(Long.parseLong(pid)).orElseThrow())
+                        .collect(Collectors.toList());
+                while (process.descendants().anyMatch(members::contains)) Thread.sleep(10L);
+
+                List<Long> destroyed = new OsProcessTree(process).end("test");
+                List<ProcessHandle> survivors = members.stream()
+                        .filter(ProcessHandle::isAlive).collect(Collectors.toList());
+                assertEquals("every member has exited when end returns", List.of(), survivors);
+                assertTrue("none of them was observed",
+                        members.stream().map(ProcessHandle::pid).noneMatch(destroyed::contains));
+            } finally {
+                Files.deleteIfExists(pidFile);
+            }
+        }
+    }
+
+    /**
+     * When another process holds the id of a leader that has exited, the leader's
+     * group has ended, and the group of the process that holds the id now is left alone.
+     */
+    @Test(timeout = 30000)
+    public void groupOfAReusedIdIsLeftAlone() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        // The shell's job control makes the command the leader of a group
+        Process launcher = new ProcessBuilder("bash", "-c",
+                "set -m; sleep 60 & echo $! > \"$0\"; wait", pidFile.toString()).start();
+        try {
+            ProcessHandle holder = ProcessHandle.of(readPid(pidFile)).orElseThrow();
+            ProcessHandle exited = (ProcessHandle) Proxy.newProxyInstance(OsProcessTreeTest.class.getClassLoader(),
+                    new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("isAlive")) return false;
+                        if (method.getName().equals("onExit")) return CompletableFuture.completedFuture(proxy);
+                        return method.invoke(holder, args);
+                    });
+            assertTrue("the leader's own group has ended", OsProcessTree.endGroup(exited, 1, TimeUnit.SECONDS));
+            assertTrue("the process that holds the id now is not signalled", holder.isAlive());
+            assertTrue("its group can be ended by its own handle", OsProcessTree.endGroup(holder, 0, TimeUnit.SECONDS));
+            assertFalse("and it has then exited", holder.isAlive());
+        } finally {
+            launcher.destroyForcibly();
+            Files.deleteIfExists(pidFile);
+        }
+    }
+
+    /**
+     * What a leader that exits without ending its group leaves in it is ended, since
+     * the group keeps the leader's id from being given to another process.
+     */
+    @Test(timeout = 30000)
+    public void groupItsLeaderLeftRunningIsEnded() throws Exception {
+        Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        ProcessHandle member = null;
+        try {
+            new ProcessBuilder("bash", "-c", "set -m; bash -c 'sleep 60 >/dev/null 2>&1 & echo $$ $! > \"$0\"; "
+                    + "sleep 1; exit' \"$0\"; exit", pidFile.toString()).start();
+            String text = "";
+            while (!text.endsWith("\n")) {
+                Thread.sleep(20L);
+                text = Files.readString(pidFile, StandardCharsets.UTF_8);
+            }
+            String[] pids = text.trim().split(" ");
+            ProcessHandle leader = ProcessHandle.of(Long.parseLong(pids[0])).orElseThrow();
+            member = ProcessHandle.of(Long.parseLong(pids[1])).orElseThrow();
+
+            leader.onExit().get(10, TimeUnit.SECONDS);
+            assertTrue("the member outlives the leader", member.isAlive());
+            assertTrue("the group is empty", OsProcessTree.endGroup(leader, 5, TimeUnit.SECONDS));
+            assertFalse("its member has exited", member.isAlive());
+        } finally {
+            if (member != null) member.destroyForcibly();
             Files.deleteIfExists(pidFile);
         }
     }
@@ -424,11 +554,14 @@ public class OsProcessTreeTest {
     /**
      * A failure to read the process table costs one observation, not all the
      * later ones: a process started afterwards, whose parent then exits, is
-     * still observed and ended.
+     * still observed and ended. The failures are reported once, in a warning.
      */
     @Test(timeout = 30000)
     public void observationContinuesAfterAFailedScan() throws Exception {
         Path pidFile = Files.createTempFile("process-tree-", ".pid");
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Consumer<String> listener = logged::add;
+        Console.root().addListener(listener);
         try {
             Process process = new ProcessBuilder("sh", "-c",
                     "sleep 1.5; sh -c 'sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"; sleep 1' \"$0\"; sleep 1",
@@ -440,7 +573,10 @@ public class OsProcessTreeTest {
             long background = readPid(pidFile);
             assertTrue("the re-parented process is destroyed", tree.end("test").contains(background));
             assertFalse("the re-parented process must not outlive the tree", isAlive(background));
+            assertEquals("the lost observations are reported once: " + logged, 1, logged.stream()
+                    .filter(line -> line.contains("Could not observe the process tree of pid " + process.pid())).count());
         } finally {
+            Console.root().removeListener(listener);
             Files.deleteIfExists(pidFile);
         }
     }

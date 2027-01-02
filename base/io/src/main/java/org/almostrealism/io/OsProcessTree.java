@@ -100,8 +100,29 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      */
     private static final long TERMINATION_WAIT_MILLIS = 10_000L;
 
-    /** How long {@link #GROUP_RUNNER} waits for the group to empty once it is killed. */
+    /** How long {@link #AWAIT_GROUPS} waits for groups to empty once they are killed. */
     private static final long GROUP_TERMINATION_WAIT_SECONDS = 5;
+
+    /**
+     * Defines the shell function {@code await_groups}, which waits up to
+     * {@link #GROUP_TERMINATION_WAIT_SECONDS} for every process group led by one of
+     * its arguments to empty, and fails when one has not. A group is empty only when
+     * the system says there is no such process: a probe also fails for a group of
+     * processes this user may not signal, and that one is still there. All groups are
+     * probed by one {@code kill}, which reports on each of them, in the form that the
+     * shells of Linux and macOS share.
+     */
+    private static final String AWAIT_GROUPS =
+            "await_groups() {\n"
+                    + "  for group; do set -- \"$@\" \"-$group\"; shift; done\n"
+                    + "  tries=0\n"
+                    + "  until [ \"$(LC_ALL=C; export LC_ALL; kill -s 0 -- \"$@\" 2>&1"
+                    + " | grep -c 'No such process')\" -eq $# ]; do\n"
+                    + "    if [ \"$tries\" -ge " + (GROUP_TERMINATION_WAIT_SECONDS * 20) + " ]; then return 1; fi\n"
+                    + "    sleep 0.05\n"
+                    + "    tries=$((tries + 1))\n"
+                    + "  done\n"
+                    + "}\n";
 
     /**
      * The shell that runs its arguments as a command (see {@link #startGrouped(ProcessBuilder)}).
@@ -113,15 +134,15 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      * process still in that group (a background child the command left behind,
      * which the operating system has re-parented away from it, so
      * {@link ProcessHandle#descendants()} no longer reaches it) is killed by
-     * that recorded group id, and the shell waits up to
-     * {@link #GROUP_TERMINATION_WAIT_SECONDS} for the group to empty before
-     * exiting with the command's status. Only the group of the command this
-     * shell started is signalled; no process is selected by name. The
-     * {@code kill -0} probe uses POSIX semantics available in the bash shipped
-     * by both Linux and macOS, which have no common {@code setsid} command.
+     * that recorded group id, and the shell waits for the group to empty
+     * ({@link #AWAIT_GROUPS}) before exiting with the command's status. Only the
+     * group of the command this shell started is signalled; no process is
+     * selected by name. Job control is used because Linux and macOS have no
+     * common {@code setsid} command.
      */
     private static final String GROUP_RUNNER =
-            "set -m\n"
+            AWAIT_GROUPS
+                    + "set -m\n"
                     + "\"$@\" &\n"
                     + "leader=$!\n"
                     + "set +m\n"
@@ -129,12 +150,7 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
                     + "wait \"$leader\"\n"
                     + "status=$?\n"
                     + "kill -KILL -- \"-$leader\"\n"
-                    + "tries=0\n"
-                    + "while kill -0 -- \"-$leader\" && [ \"$tries\" -lt "
-                    + (GROUP_TERMINATION_WAIT_SECONDS * 20) + " ]; do\n"
-                    + "  sleep 0.05\n"
-                    + "  tries=$((tries + 1))\n"
-                    + "done\n"
+                    + "await_groups \"$leader\"\n"
                     + "exit \"$status\"\n";
 
     /**
@@ -148,6 +164,9 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
     /** Kills the process group led by each process given as an argument, when it leads one. */
     private static final String KILL_GROUPS =
             "for pid; do kill -s KILL -- \"-$pid\"; done; exit 0";
+
+    /** Waits for the process group led by each process given as an argument to empty. */
+    private static final String GROUPS_ENDED = AWAIT_GROUPS + "await_groups \"$@\"\n";
 
     /** Where {@link ProcessBuilder#start()} looks for a program when this JVM has no {@code PATH}. */
     private static final String DEFAULT_PATH = ":/bin:/usr/bin";
@@ -224,7 +243,10 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      * path, so the shell looks nothing up and cannot find a different program.
      * When there is no such executable this fails as {@link ProcessBuilder#start()}
      * does; the shell is never started, so a missing executable cannot look like
-     * a command that ran and failed. The builder holds the same command
+     * a command that ran and failed. An executable that is found, but that the
+     * system then refuses to run, such as a script whose interpreter is missing, is
+     * refused by {@link ProcessBuilder#start()} and not here: it looks like a
+     * command that exited with status 126 or 127. The builder holds the same command
      * afterwards.</p>
      *
      * @param builder the configured builder, holding the command itself
@@ -240,6 +262,46 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
         } finally {
             builder.command(command);
         }
+    }
+
+    /**
+     * Ends the process group of a {@code leader} that was not launched through
+     * {@link #startGrouped(ProcessBuilder)} but, like the shell used there, kills
+     * its own group as its last act. The leader is given {@code grace} to do so, and
+     * then whatever is left in its group is killed from here, as {@link #end(String)}
+     * kills a group, also when the leader has exited without having killed it. An
+     * {@link OsProcessTree} of the leader cannot do this: it has nothing to end once
+     * its root has exited, and {@link #suspend()} states which processes cannot be
+     * its root.
+     *
+     * <p>Returns only once no process is left in the group, or after
+     * {@link #GROUP_TERMINATION_WAIT_SECONDS}: a kill is asynchronous, so the
+     * leader's own exit does not show that the rest of its group has exited.</p>
+     *
+     * <p>A process id is not given to a new process while a group of that id exists,
+     * so when another process holds the leader's id its group has ended, and nothing
+     * is signalled. {@code leader} must be a handle taken while it was running, and
+     * the group must be ended soon after the leader has exited: an id reused by
+     * another group leader that has exited in its turn looks like the leader's own.
+     * The calling thread's interrupt status is preserved but does not cut the ending
+     * short.</p>
+     *
+     * @param leader the process that leads the group
+     * @param grace  how long the leader may take to end the group itself
+     * @param unit   the unit of {@code grace}
+     * @return {@code true} when the group is empty; {@code false} when something
+     *         was still in it when the wait ended: a process that was killed but has
+     *         not been reaped, or one this user may not signal
+     * @throws IllegalStateException if the group was not signalled in time
+     * @throws UncheckedIOException  if the signalling shell cannot be started
+     */
+    public static boolean endGroup(ProcessHandle leader, long grace, TimeUnit unit) {
+        awaitExit(leader, System.nanoTime() + unit.toNanos(grace));
+        Optional<ProcessHandle> holder = ProcessHandle.of(leader.pid());
+        if (holder.isPresent() && !holder.get().equals(leader)) return true;
+
+        signal(KILL_GROUPS, List.of(leader), terminationDeadline());
+        return succeeds(GROUPS_ENDED, List.of(leader), terminationDeadline());
     }
 
     /**
@@ -356,8 +418,9 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      * A survivor the kill could not be delivered to (one the operating system
      * does not let this JVM signal) is still running, and this method throws
      * rather than return as though the tree had ended. A process that was never
-     * observed, but is in a group one of them leads, is killed with them; it is
-     * neither awaited nor returned, because only its group is known.
+     * observed, but is in a group one of them leads, is killed with them, and this
+     * waits for that group to empty. Its id is not returned, because only its group
+     * is known, and a group that is not seen to empty is reported in a warning.
      *
      * <p>Safe to call on a tree that already ended, and from several threads:
      * endings are made one at a time, and a process that exited is skipped, so a
@@ -442,7 +505,10 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      * that is not suspended. A process that starts another between a scan and
      * its own destruction would leave a child that is re-parented at once and
      * found by nothing; a suspended process starts none, so what the last scan
-     * found is the whole tree.
+     * found is the whole tree. That holds only while nothing resumes a process of
+     * the tree, which is not checked, because the JVM cannot see whether a process
+     * is stopped: a tree must not be rooted at a process whose parent resumes it, as
+     * the tmux server does for the process of a pane.
      *
      * @throws IllegalStateException if new processes keep appearing for
      *         {@link #TERMINATION_WAIT_MILLIS}
@@ -478,16 +544,30 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
      * @throws IllegalStateException if the shell did not get through every process
      */
     private static void signal(String script, List<ProcessHandle> handles, long deadline) {
+        if (!succeeds(script, handles, deadline)) {
+            throw new IllegalStateException("The processes of a tree could not all be signalled");
+        }
+    }
+
+    /**
+     * Runs a shell script that signals or probes processes, discarding its output.
+     * An interrupt does not cut it short, and is preserved.
+     *
+     * @param script   the script
+     * @param handles  the processes whose ids are its arguments
+     * @param deadline the {@link System#nanoTime()} by which to stop waiting for it
+     * @return {@code true} when it exited in time with status 0
+     * @throws UncheckedIOException if it cannot be started
+     */
+    private static boolean succeeds(String script, List<ProcessHandle> handles, long deadline) {
         List<String> command = new ArrayList<>(List.of("sh", "-c", script, "process-tree-signal"));
         for (ProcessHandle handle : handles) command.add(String.valueOf(handle.pid()));
         try {
-            Process kill = new ProcessBuilder(command)
+            Process process = new ProcessBuilder(command)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start();
             // Once it has exited, join only waits for the JVM to record the exit status
-            if (!awaitExit(kill.toHandle(), deadline) || kill.onExit().join().exitValue() != 0) {
-                throw new IllegalStateException("The processes of a tree could not all be signalled");
-            }
+            return awaitExit(process.toHandle(), deadline) && process.onExit().join().exitValue() == 0;
         } catch (IOException e) {
             throw new UncheckedIOException("Could not signal a process tree", e);
         }
@@ -496,9 +576,10 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
     /**
      * Destroys every process of the tree that is still alive and waits for each
      * of them to exit; see {@link #end(String)}. The groups they lead are killed
-     * first, while the leaders still hold the group ids. A failure to kill the
-     * groups is thrown only once the processes themselves have been killed and
-     * awaited.
+     * first, while the leaders still hold the group ids, and awaited last, because a
+     * leader that was killed stays in its group until its parent, which may be
+     * suspended, has been killed too. A failure to kill the groups is thrown only
+     * once the processes themselves have been killed and awaited.
      *
      * @param reason why the tree is being ended, for the log
      * @return the ids of the processes that had to be destroyed
@@ -511,7 +592,11 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
         for (ProcessHandle handle : alive) destroyed.add(handle.pid());
         warn("Process tree still running (" + reason + "); destroying pids " + destroyed);
         Try.runAll(List.of(() -> signal(KILL_GROUPS, alive, terminationDeadline()),
-                () -> killAndAwait(alive, reason)));
+                () -> killAndAwait(alive, reason),
+                () -> {
+                    if (succeeds(GROUPS_ENDED, alive, terminationDeadline())) return;
+                    warn("The process groups led by pids " + destroyed + " were not all seen to empty");
+                }));
         return destroyed;
     }
 

@@ -528,7 +528,8 @@ public class OpencodeRunner implements AgentRunner {
 
     /**
      * Runs {@code opencode --version} and returns the trimmed stdout, or
-     * {@code null} when the probe fails. Probe failure does not block runner
+     * {@code null} when the probe fails, which includes a binary that exits with a
+     * failure: what it printed is then an error. Probe failure does not block runner
      * launch — operators can still run jobs with an unknown version. The
      * binary is started through {@link OsProcessTree#startGrouped(ProcessBuilder)}
      * and its tree is ended before this returns, so a background process it
@@ -547,7 +548,7 @@ public class OpencodeRunner implements AgentRunner {
             // Read only once the tree has ended, so nothing left running holds the output open
             byte[] data = p.getInputStream().readAllBytes();
             String text = new String(data, StandardCharsets.UTF_8).trim();
-            return text.isEmpty() ? null : text;
+            return p.waitFor() != 0 || text.isEmpty() ? null : text;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

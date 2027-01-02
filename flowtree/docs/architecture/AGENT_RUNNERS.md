@@ -270,7 +270,10 @@ without requiring a human attached to the terminal.
    pane's own process when that process is suspended. When the agent exits
    by itself, the wrapper records its exit code and then kills the pane's
    process group, which ends a background process that was re-parented too
-   quickly to be observed.
+   quickly to be observed. `close()` kills that group itself when the wrapper
+   did not get to do so, waits for it to empty, and a
+   `close()` after one that failed repeats the whole ending,
+   `tmux kill-session` included.
 3. **Tmux sessions outlive the JVM if the JVM dies abnormally.** The
    `tmux` server is a separate process. A clean `close()` (try-with-
    resources on the `TmuxSession`) tears the session down; a `kill -9` on

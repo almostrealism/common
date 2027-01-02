@@ -140,7 +140,7 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 * end to wait for, since a job runs as long as it needs to.
 	 *
 	 * <p>The command has finished when it exits. One that takes longer than {@code timeout}
-	 * is ended with everything it started, and is reported as not having finished rather
+	 * is ended with its whole {@link OsProcessTree}, and is reported as not having finished rather
 	 * than by the exit status its kill gave it; one still running when the wait for it is
 	 * interrupted is ended the same way. What a command that has exited by itself left
 	 * running is kept, since a command that starts a container machine leaves the machine

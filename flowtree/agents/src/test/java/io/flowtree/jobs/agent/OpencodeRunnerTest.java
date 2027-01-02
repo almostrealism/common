@@ -468,6 +468,20 @@ public class OpencodeRunnerTest extends TestSuiteBase {
         Assert.assertNull(OpencodeRunner.probeVersion(dir.resolve("missing-opencode")));
     }
 
+    /**
+     * A binary that cannot be run, because its interpreter is missing, or that
+     * exits with a failure yields no version rather than the error that was printed.
+     */
+    @Test(timeout = 10000)
+    public void failedVersionProbeReportsNoVersion() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        for (String script : List.of("#!/nonexistent/interpreter\necho 1.2.3\n", "#!/bin/sh\necho broken\nexit 1\n")) {
+            Path binary = Files.writeString(dir.resolve("opencode"), script);
+            assertTrue(binary.toFile().setExecutable(true));
+            Assert.assertNull(OpencodeRunner.probeVersion(binary));
+        }
+    }
+
     /** Asserts that the process whose id the stand-in binary wrote to {@code pidFile} has exited. */
     private void assertBackgroundEnded(Path pidFile) throws Exception {
         long pid = Long.parseLong(Files.readString(pidFile).trim());
