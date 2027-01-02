@@ -33,8 +33,8 @@ its first ``--layers`` layers (an even number, so that sliding and full attentio
   truncated
 - ``DIR/weights/``: every tensor those layers, the embeddings, the final norm and ``lm_head``
   read, under its published name, as StateDictionary protobuf shards. The MXFP4 blocks and scales
-  are written as their byte values, widened to 32-bit floats, since the framework's safetensors
-  reader does not read unsigned bytes yet; ``GptOssCheckpoint`` decodes them.
+  are written as their byte values, widened to 32-bit floats, since the protobuf format has no
+  field for bytes; ``GptOssCheckpoint`` decodes them.
 - ``DIR/reference.json``: the prompt ids and, at every position, the highest logits of this
   truncated decoder
 

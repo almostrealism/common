@@ -476,6 +476,7 @@ public interface RotationFeatures extends PairFeatures, LayerRoutingFeatures {
 					+ originalContext + ", betaFast " + betaFast + ", betaSlow " + betaSlow);
 		}
 
+		// TODO(review): confirm whether upstream YaRN limits low and high to [0, dimHead - 1]
 		double half = dimHead / 2.0;
 		double low = half * Math.log(originalContext / (2 * Math.PI * betaFast)) / Math.log(theta);
 		double high = half * Math.log(originalContext / (2 * Math.PI * betaSlow)) / Math.log(theta);

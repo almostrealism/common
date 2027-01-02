@@ -19,6 +19,7 @@ package org.almostrealism.ml;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
@@ -28,7 +29,6 @@ import org.almostrealism.model.Model;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -44,10 +44,11 @@ import java.util.Map;
  * family of published models: it names the {@link #modelName() PDSL model} that computes its
  * configuration, and adds what else the family has, such as a tokenizer.</p>
  *
- * <p>The weights are not owned: they must outlive the decoder. {@link #destroy()} releases the
- * autoregressive driver, the compiled model, the model it was compiled from (whose layers hold the
- * buffers the build allocated and borrow the weights), and the key and value caches and position
- * they read.</p>
+ * <p>The weights are not owned: they must outlive the decoder. What the decoder builds is held in
+ * {@link Owned} fields, which {@link #destroy()} releases in order: the autoregressive driver, the
+ * compiled model, the model it was compiled from (whose layers hold the buffers the build allocated
+ * and borrow the weights), and the key and value caches and position they read. A destroyed decoder
+ * cannot generate; destroying it again is harmless.</p>
  *
  * @param <C> the type of the decoder's configuration
  * @param <W> the type of the checkpoint the decoder reads its weights from
@@ -63,26 +64,32 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	/** The decoder's weights, under the names the PDSL model reads. */
 	protected final W weights;
 
-	/** The autoregressive driver over the compiled decoder. */
-	protected final AutoregressiveModel<Integer> model;
+	/** The autoregressive driver over the compiled decoder; null once the decoder is destroyed. */
+	@Owned
+	protected AutoregressiveModel<Integer> model;
 
-	/** The index of the current token in the sequence. */
-	private PackedCollection position;
-
-	/** The key caches of every layer, in the configuration's {@link TransformerConfig#keyValueCacheShape() layout}. */
-	private PackedCollection keyCaches;
-
-	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
-	private PackedCollection valueCaches;
+	/** The compiled decoder. */
+	@Owned(order = 1)
+	private CompiledModel compiledModel;
 
 	/**
 	 * The PDSL model {@link #compiledModel} was compiled from. Its layers hold the buffers the
 	 * build allocated and borrow the weights.
 	 */
+	@Owned(order = 2)
 	private Model transformer;
 
-	/** The compiled decoder. */
-	private CompiledModel compiledModel;
+	/** The index of the current token in the sequence. */
+	@Owned(order = 3)
+	private PackedCollection position;
+
+	/** The key caches of every layer, in the configuration's {@link TransformerConfig#keyValueCacheShape() layout}. */
+	@Owned(order = 3)
+	private PackedCollection keyCaches;
+
+	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
+	@Owned(order = 3)
+	private PackedCollection valueCaches;
 
 	/**
 	 * Builds and compiles the decoder.
@@ -90,7 +97,8 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	 * <p>If building or compiling fails, including in a subclass's extension of {@link #model},
 	 * what the build created is released before the failure is rethrown, because a constructor
 	 * that fails leaves no instance for a caller to destroy; a failure to release it is attached
-	 * to the failure as suppressed. The weights are not released.</p>
+	 * to the failure as suppressed. The release is {@link #releaseIncomplete()}, not an overriding
+	 * {@link #destroy()}, which may read fields of a subclass that is not constructed yet.</p>
 	 *
 	 * @param config       the decoder's sizes
 	 * @param weights      the checkpoint, which must outlive the decoder
@@ -105,10 +113,18 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 		try {
 			this.model = model(profile, requirements);
 		} catch (RuntimeException | Error e) {
-			Try.runAfterFailure(e, this::release);
+			Try.runAfterFailure(e, this::releaseIncomplete);
 			throw e;
 		}
 	}
+
+	/**
+	 * Releases what this decoder holds when its construction fails: its {@link Owned} fields, and
+	 * not the weights, which the caller still holds. A subclass that owns its weights extends this
+	 * to release them too. It may run before the fields of a subclass are initialized, so an
+	 * override may read only the fields of this class.
+	 */
+	protected void releaseIncomplete() { Destroyable.super.destroy(); }
 
 	/**
 	 * Returns the name of the PDSL model that computes this decoder, which is also the name of its
@@ -184,37 +200,4 @@ public abstract class CheckpointDecoder<C extends TransformerConfig, W extends W
 	 * @param temperature 0.0 for greedy decoding; higher values increase randomness
 	 */
 	public void setTemperature(double temperature) { model.setTemperature(temperature); }
-
-	/**
-	 * Releases the autoregressive driver, together with the compiled decoder, the model it was
-	 * compiled from and the key and value caches and position it was built with, and then the
-	 * {@link io.almostrealism.lifecycle.Owned owned} fields of a subclass; every release is
-	 * attempted even when an earlier one fails. The weights are not released. This instance cannot
-	 * generate afterwards; a repeated call is harmless.
-	 */
-	@Override
-	public void destroy() {
-		Try.runAll(List.<Runnable>of(this::release, Destroyable.super::destroy));
-	}
-
-	/**
-	 * Releases the autoregressive driver, the compiled decoder, the model it was compiled from, and
-	 * the key and value caches and position, each of which may not have been created yet; every
-	 * release is attempted even when an earlier one fails, and a repeated call is harmless.
-	 */
-	private void release() {
-		Model source = transformer;
-		PackedCollection keys = keyCaches;
-		PackedCollection values = valueCaches;
-		transformer = null;
-		keyCaches = null;
-		valueCaches = null;
-		Try.runAll(List.<Runnable>of(
-				() -> Destroyable.destroy(model),
-				() -> Destroyable.destroy(compiledModel),
-				() -> Destroyable.destroy(source),
-				() -> Destroyable.destroy(keys),
-				() -> Destroyable.destroy(values),
-				() -> Destroyable.destroy(position)));
-	}
 }

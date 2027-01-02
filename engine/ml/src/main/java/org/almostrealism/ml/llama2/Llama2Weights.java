@@ -18,6 +18,7 @@ package org.almostrealism.ml.llama2;
 
 import io.almostrealism.code.Precision;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.ByteBufferTransfer;
 import org.almostrealism.ml.CheckpointDecoder;
@@ -97,6 +98,45 @@ public class Llama2Weights extends StateDictionary {
 	/** The name of the classifier, the projection to one logit per vocabulary entry. */
 	public static final String WCLS = "wcls";
 
+	/** The token embedding table, held as {@link CheckpointDecoder#EMBEDDINGS}. */
+	public final PackedCollection tokenEmbeddings;
+
+	/** The pre-attention RMSNorm scales, held as {@link #RMS_ATT}. */
+	public final PackedCollection rmsAttWeights;
+
+	/** The query projections, held as {@link #WQ}. */
+	public final PackedCollection wq;
+
+	/** The key projections, held as {@link #WK}. */
+	public final PackedCollection wk;
+
+	/** The value projections, held as {@link #WV}. */
+	public final PackedCollection wv;
+
+	/** The output projections, held as {@link #WO}. */
+	public final PackedCollection wo;
+
+	/** The pre-feed-forward RMSNorm scales, held as {@link #RMS_FFN}. */
+	public final PackedCollection rmsFfn;
+
+	/** The SwiGLU gate projections, held as {@link #W1}. */
+	public final PackedCollection w1;
+
+	/** The SwiGLU down projections, held as {@link #W2}. */
+	public final PackedCollection w2;
+
+	/** The SwiGLU up projections, held as {@link #W3}. */
+	public final PackedCollection w3;
+
+	/** The final RMSNorm scale, held as {@link #RMS_FINAL}. */
+	public final PackedCollection rmsFinalWeight;
+
+	/** The rotary frequency table, held as {@link #FREQ_CIS}. */
+	public final PackedCollection freqCis;
+
+	/** The classifier, held as {@link #WCLS}; it may be {@link #tokenEmbeddings} itself. */
+	public final PackedCollection wcls;
+
 	/** The configuration whose sizes the tensors have. */
 	private final Llama2Config config;
 
@@ -109,6 +149,19 @@ public class Llama2Weights extends StateDictionary {
 	public Llama2Weights(Llama2Config config, ByteBuffer buffer) {
 		super(read(config, buffer));
 		this.config = config;
+		this.tokenEmbeddings = require(CheckpointDecoder.EMBEDDINGS);
+		this.rmsAttWeights = require(RMS_ATT);
+		this.wq = require(WQ);
+		this.wk = require(WK);
+		this.wv = require(WV);
+		this.wo = require(WO);
+		this.rmsFfn = require(RMS_FFN);
+		this.w1 = require(W1);
+		this.w2 = require(W2);
+		this.w3 = require(W3);
+		this.rmsFinalWeight = require(RMS_FINAL);
+		this.freqCis = require(FREQ_CIS);
+		this.wcls = require(WCLS);
 	}
 
 	/**
@@ -128,7 +181,8 @@ public class Llama2Weights extends StateDictionary {
 
 	/**
 	 * Reads the tensors of a checkpoint of the given configuration, in the order llama2.c writes
-	 * them, under the names the model reads them by.
+	 * them, under the names the model reads them by. If one cannot be read, as from a truncated
+	 * checkpoint, those already read are released before the failure is rethrown.
 	 *
 	 * @param config the model configuration (defines tensor shapes)
 	 * @param buffer the checkpoint buffer positioned after the header
@@ -136,6 +190,27 @@ public class Llama2Weights extends StateDictionary {
 	 */
 	private static Map<String, PackedCollection> read(Llama2Config config, ByteBuffer buffer) {
 		Map<String, PackedCollection> weights = new HashMap<>();
+
+		try {
+			appendTensors(config, buffer, weights);
+		} catch (RuntimeException | Error e) {
+			weights.values().forEach(tensor -> Try.runAfterFailure(e, tensor::destroy));
+			throw e;
+		}
+
+		return weights;
+	}
+
+	/**
+	 * Reads the tensors of a checkpoint into the given map, adding each as soon as it is read, so
+	 * that the map holds every tensor allocated if a later one cannot be read.
+	 *
+	 * @param config  the model configuration (defines tensor shapes)
+	 * @param buffer  the checkpoint buffer positioned after the header
+	 * @param weights the map the tensors are added to, by name
+	 */
+	private static void appendTensors(Llama2Config config, ByteBuffer buffer,
+									  Map<String, PackedCollection> weights) {
 		PackedCollection embeddings = stage(new TraversalPolicy(config.vocabSize, config.dim), buffer);
 		weights.put(CheckpointDecoder.EMBEDDINGS, embeddings);
 		weights.put(RMS_ATT, stage(new TraversalPolicy(config.layerCount, config.dim), buffer));
@@ -160,7 +235,6 @@ public class Llama2Weights extends StateDictionary {
 
 		weights.put(WCLS, config.sharedWeights ? embeddings
 				: stage(new TraversalPolicy(config.vocabSize, config.dim), buffer));
-		return weights;
 	}
 
 	/**
@@ -170,6 +244,24 @@ public class Llama2Weights extends StateDictionary {
 	 * @return the configuration
 	 */
 	public Llama2Config getConfig() { return config; }
+
+	/**
+	 * Returns the tensors as arguments of the {@code llama2} PDSL model, each under the name of the
+	 * parameter it fills, for a caller that binds them directly instead of giving the model this
+	 * dictionary. The token embedding table is absent: it is looked up per token outside the model
+	 * graph.
+	 *
+	 * @return a new mutable map from PDSL parameter name to weight tensor
+	 */
+	public Map<String, Object> toPdslArguments() {
+		Map<String, Object> args = new HashMap<>();
+		for (String name : keySet()) {
+			args.put(name, require(name));
+		}
+
+		args.remove(CheckpointDecoder.EMBEDDINGS);
+		return args;
+	}
 
 	/**
 	 * Slices the next {@code count} elements off the buffer as an independent

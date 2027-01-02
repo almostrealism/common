@@ -655,9 +655,8 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 		return inputShape -> layer("clamp", inputShape, inputShape, input -> {
 			CollectionProducer value = c(input).each();
-			if (min != null) value = max(value, c(min));
-			if (max != null) value = min(value, c(max));
-			return value;
+			if (min == null) return min(value, c(max));
+			return max == null ? max(value, c(min)) : bound(value, min, max);
 		});
 	}
 

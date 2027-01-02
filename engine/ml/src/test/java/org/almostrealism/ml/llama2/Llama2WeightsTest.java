@@ -25,6 +25,7 @@ import org.junit.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Map;
 
 /**
  * Unit tests for {@link Llama2Weights}.
@@ -32,7 +33,8 @@ import java.nio.ByteOrder;
  * <p>Validates the {@code take} and {@code stage} helpers that move
  * checkpoint regions into {@link PackedCollection} tensors buffer to
  * buffer, without host arrays, and that the checkpoint holds each weight
- * tensor under the name the PDSL model reads it by.</p>
+ * tensor under the name the PDSL model reads it by, both as a dictionary
+ * entry and in its {@code toPdslArguments()} binding.</p>
  *
  * @author Michael Murray
  */
@@ -126,9 +128,54 @@ public class Llama2WeightsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that {@link Llama2Weights#toPdslArguments()} binds every weight tensor to the PDSL
+	 * parameter name the {@code llama2} model reads it as, and binds nothing else: the token
+	 * embedding table is looked up per token outside the model graph, so it is deliberately absent.
+	 * Reading the tensors back by key must return the very tensors the fields hold, so a future
+	 * mix-up of two parameter names is caught here rather than silently mis-binding the model.
+	 */
+	@Test(timeout = 60000)
+	public void testToPdslArgumentsBindsEachTensorByName() {
+		int dim = 4;
+		int hiddenDim = 8;
+		int heads = 2;
+		int vocab = 3;
+		int seqLen = 2;
+
+		int layerWeights = dim + 4 * dim * dim + dim + 3 * hiddenDim * dim;
+		int freqs = 2 * seqLen * (dim / heads / 2);
+		int floats = vocab * dim + layerWeights + dim + freqs;
+
+		ByteBuffer buffer = ByteBuffer.allocate(7 * 4 + floats * 4).order(ByteOrder.LITTLE_ENDIAN);
+		buffer.putInt(dim).putInt(hiddenDim).putInt(1).putInt(heads).putInt(heads)
+				.putInt(vocab).putInt(seqLen);
+		for (int i = 0; i < floats; i++) {
+			buffer.putFloat((float) (0.1 * Math.sin(0.7 * i + 0.3)));
+		}
+		buffer.flip();
+
+		Llama2Weights weights = new Llama2Weights(new Llama2Config(buffer), buffer);
+		Map<String, Object> args = weights.toPdslArguments();
+
+		Assert.assertEquals(12, args.size());
+		Assert.assertSame(weights.rmsAttWeights, args.get("rms_att"));
+		Assert.assertSame(weights.wq, args.get("wq"));
+		Assert.assertSame(weights.wk, args.get("wk"));
+		Assert.assertSame(weights.wv, args.get("wv"));
+		Assert.assertSame(weights.wo, args.get("wo"));
+		Assert.assertSame(weights.rmsFfn, args.get("rms_ffn"));
+		Assert.assertSame(weights.w1, args.get("w1"));
+		Assert.assertSame(weights.w2, args.get("w2"));
+		Assert.assertSame(weights.w3, args.get("w3"));
+		Assert.assertSame(weights.rmsFinalWeight, args.get("rms_final"));
+		Assert.assertSame(weights.freqCis, args.get("freq_cis"));
+		Assert.assertSame(weights.wcls, args.get("wcls"));
+	}
+
+	/**
 	 * Verifies that {@link Llama2Weights} holds every weight tensor under the name the
-	 * {@code llama2} PDSL model reads it by, with the shape the configuration gives it, and holds
-	 * nothing else; the token embedding table is held under
+	 * {@code llama2} PDSL model reads it by, with the shape the configuration gives it and the
+	 * values at its place in the checkpoint, and holds nothing else; the token embedding table is held under
 	 * {@link CheckpointDecoder#EMBEDDINGS}, where the decoder looks up each token's row, and is
 	 * the classifier too when the checkpoint shares them. A future mix-up of two names, or a
 	 * tensor read at the wrong size, is caught here rather than silently mis-binding the model.
@@ -149,7 +196,7 @@ public class Llama2WeightsTest extends TestSuiteBase {
 		buffer.putInt(dim).putInt(hiddenDim).putInt(1).putInt(heads).putInt(heads)
 				.putInt(vocab).putInt(seqLen);
 		for (int i = 0; i < floats; i++) {
-			buffer.putFloat((float) (0.1 * Math.sin(0.7 * i + 0.3)));
+			buffer.putFloat((float) syntheticValue(i));
 		}
 		buffer.flip();
 
@@ -169,9 +216,32 @@ public class Llama2WeightsTest extends TestSuiteBase {
 		Assert.assertEquals(new TraversalPolicy(seqLen, dim / heads / 2, 2),
 				weights.require(Llama2Weights.FREQ_CIS).getShape());
 		Assert.assertSame(weights.require(CheckpointDecoder.EMBEDDINGS), weights.require(Llama2Weights.WCLS));
-		Assert.assertEquals(0.1 * Math.sin(0.3), weights.require(CheckpointDecoder.EMBEDDINGS).toDouble(0), 1e-6);
-		Assert.assertEquals(0.1 * Math.sin(0.7 * vocab * dim + 0.3),
-				weights.require(Llama2Weights.RMS_ATT).toDouble(0), 1e-6);
+
+		String[] order = {CheckpointDecoder.EMBEDDINGS, Llama2Weights.RMS_ATT, Llama2Weights.WQ,
+				Llama2Weights.WK, Llama2Weights.WV, Llama2Weights.WO, Llama2Weights.RMS_FFN,
+				Llama2Weights.W1, Llama2Weights.W2, Llama2Weights.W3, Llama2Weights.RMS_FINAL};
+		int offset = 0;
+		for (String name : order) {
+			PackedCollection tensor = weights.require(name);
+			int last = tensor.getMemLength() - 1;
+			Assert.assertEquals(name, syntheticValue(offset), tensor.toDouble(0), 1e-6);
+			Assert.assertEquals(name, syntheticValue(offset + last), tensor.toDouble(last), 1e-6);
+			offset += tensor.getMemLength();
+		}
+
+		PackedCollection freqCis = weights.require(Llama2Weights.FREQ_CIS);
+		Assert.assertEquals(syntheticValue(offset), freqCis.toDouble(0), 1e-6);
+		Assert.assertEquals(syntheticValue(offset + freqs / 2), freqCis.toDouble(1), 1e-6);
 		Assert.assertEquals("the whole checkpoint is read", 0, buffer.remaining());
+	}
+
+	/**
+	 * Returns the value a synthetic checkpoint holds at a position after its header.
+	 *
+	 * @param index the position, in values
+	 * @return the value, which differs between the positions of any two tensors' first values
+	 */
+	private static double syntheticValue(int index) {
+		return 0.1 * Math.sin(0.7 * index + 0.3);
 	}
 }

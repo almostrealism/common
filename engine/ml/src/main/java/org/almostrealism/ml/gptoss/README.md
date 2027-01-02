@@ -109,7 +109,7 @@ mixture tests fast. gpt-oss-120b follows by configuration once memory permits.
 | MXFP4 decoding | **Added**: `GgmlType.MXFP4` (its planes and `dequantize`), so GGUF MXFP4 tensors are read as `BlockQuantizedTensor`s; the safetensors arrangement (separate `_blocks` and `_scales`) is `BlockQuantizedTensor.mxfp4`, whose code plane is stored as `PlaneStorage.NIBBLES` and split into codes on the device, and dequantises with the same `GgmlType.MXFP4` arithmetic. |
 | Checkpoint key mapping | **Added**: `GptOssCheckpoint`, a `StateDictionary` that owns the decoded experts, presents the published names, with each layer's stacked experts as numbered members that are views of one decoded tensor (so a mixture reads them in place), via `StateDictionary.restructured`. |
 | Tokenizer (`o200k_harmony`) and harmony format | **Not yet**: a later stage. |
-| Reading the released safetensors directly | **Gap**: the safetensors reader does not accept unsigned-byte (`U8`) tensors, so the MXFP4 blocks and scales cannot be read from the released shards. |
+| Reading the released safetensors directly | The reader accepts every type the shards use: unsigned bytes (`U8`) for the MXFP4 blocks and scales, and bfloat16 (`BF16`) for the rest. **Gap**: in a shard too large for one mapping, a tensor longer than `FileMapping.WINDOW_STRIDE` (2<sup>30</sup> bytes) is read only if it happens to lie within one window, and the 20B embedding table and `lm_head` are each about 1.16 GB. No released shard has been read yet. |
 | Holding the full model | **Gap**: decoded to 32-bit floats, gpt-oss-20b's experts alone are about 76 GB (the whole model about 84 GB), against 16 GB in MXFP4. Running the full model needs expert weights kept in a compact form and decoded inside the kernels that read them. |
 
 ### Grouped-query attention for the existing decoders
@@ -125,8 +125,8 @@ equivalent multi-head checkpoint with each key/value head repeated.
 
 ## What the released weight format requires of the loader
 
-1. **Unsigned bytes.** `*_blocks` and `*_scales` are `U8`; the safetensors reader must accept that
-   type (today it rejects it).
+1. **Unsigned bytes.** `*_blocks` and `*_scales` are `U8`, which the safetensors reader reads as
+   the values 0 to 255.
 2. **MXFP4 decoding.** 32 E2M1 values per 16-byte block and one E8M0 scale per block, decoded on
    the device. `BlockQuantizedTensor.mxfp4(...).dequantize()` does this; `GptOssCheckpoint.setup()` decodes each layer once into
    32-bit tensors it owns. That setup is part of the setup of a model built over the checkpoint
@@ -146,7 +146,7 @@ equivalent multi-head checkpoint with each key/value head repeated.
 | Test | What it proves |
 |---|---|
 | `Llama2GroupedQueryAttentionTest` | Grouped-query llama2.c checkpoints load and equal the expanded multi-head model. |
-| `GptOssCheckpointTest` | The published names map to the layout the model reads, on a synthetic checkpoint with the published names and shapes; every decoded expert weight equals the MXFP4 definition computed by hand, and the setup of one layer's group decodes that layer's experts; misshapen tensors are reported; the published `config.json` is read and a non-alternating one rejected. |
+| `GptOssCheckpointTest` | The published names map to the layout the model reads, on a synthetic checkpoint with the published names and shapes; every decoded expert weight equals the MXFP4 definition computed by hand, also when its blocks and scales are read from a safetensors file as unsigned bytes, and the setup of one layer's group decodes that layer's experts; misshapen tensors are reported; the published `config.json` is read and a non-alternating one rejected. |
 | `GptOssBlockTest` | One layer: with zero query/key projections the attention output has a closed form, `n / (n + exp(sink)) * b`, which checks the sinks, a three-row window (`n = min(t + 1, 3)`) and a full layer (`n = t + 1`); a router bias that selects experts 1 and 3 with hand-computed gates; the clamped SwiGLU of two experts computed by hand from the decoded weights, with both clamps taking effect. |
 | `GptOssModelTest` | A two-layer stack (sliding then full) through `GptOss`: finite logits of the vocabulary's size; replaying a sequence after a longer one has filled every cache row gives identical logits, so no position reads a later position's (or an expired) row; a token outside the window still reaches later positions through the full layer. |
 | `GptOssParityTest` | The decoder's five highest logits at every position agree in token, order and value (within 5e-3) with the independent reference script's: on the committed fixture of random weights in every profile, or on the fixture `AR_GPT_OSS_FIXTURE` names. |
@@ -179,8 +179,9 @@ python3 gpt_oss_reference.py /path/to/gpt-oss-20b --layers 2 \
 ```
 
 The fixture holds the first `--layers` layers (an even number, so both attention types appear),
-the embeddings, the final norm and `lm_head` under their published names, with the MXFP4 bytes
-widened to floats so that the framework can read them before it reads `U8`. A two-layer fixture is
+the embeddings, the final norm and `lm_head` under their published names, as StateDictionary
+protobuf shards. That format has no field for bytes, so the MXFP4 bytes are written as 32-bit
+floats, like every other tensor. A two-layer fixture is
 about 8 GB on disk and needs a few times that in memory to write. Then run the test where the
 fixture is:
 
@@ -230,7 +231,8 @@ appeared at these sizes.
 1. **Architecture on synthetic weights** (this stage): grouped-query attention for the existing
    decoders; the gpt-oss layer and stack in PDSL; the checkpoint key mapping and MXFP4 decoding;
    the parity test, reference script and fixture instructions; the cost of one layer.
-2. **Released weights**: read `U8` safetensors; run the parity fixture on a truncated decoder and
+2. **Released weights**: load the released shards, including the tensors longer than one mapping
+   window; run the parity fixture on a truncated decoder and
    then on all 24 layers; correct whatever it shows.
 3. **Memory**: keep expert weights in a compact form (MXFP4 or 16-bit) and decode them inside the
    kernels that read them, so gpt-oss-20b fits the 16 GB its model card states; then gpt-oss-120b.

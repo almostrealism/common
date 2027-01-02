@@ -20,11 +20,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.almostrealism.code.NumberSystem;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.persist.assets.GgmlType;
 import org.almostrealism.persist.assets.test.GgufTestFile;
+import org.almostrealism.persist.assets.test.SafetensorsTestFile;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -164,6 +166,54 @@ public class GptOssCheckpointTest extends TestSuiteBase {
 				checkpoint.destroy();
 			}
 		}
+	}
+
+	/**
+	 * A checkpoint read from a safetensors file whose MXFP4 blocks and scales are unsigned bytes,
+	 * the type the released shards hold them in, decodes like any other: the bytes read are those
+	 * written, and every expert's weights are their MXFP4 values.
+	 */
+	@Test(timeout = 120000)
+	public void unsignedByteSafetensorsDecode() throws IOException {
+		GptOssConfig config = smallConfig();
+		GptOssSyntheticCheckpoint synthetic = new GptOssSyntheticCheckpoint(config, 16);
+
+		try (StateDictionary written = synthetic.toStateDictionary()) {
+			SafetensorsTestFile file = new SafetensorsTestFile();
+			for (String key : written.keySet()) {
+				PackedCollection tensor = written.get(key);
+				file.tensor(key, isMxfp4(key) ? NumberSystem.U8 : NumberSystem.F32, tensor.getShape(), tensor);
+			}
+
+			try (StateDictionary published = new StateDictionary(
+					file.writeDirectory("model.safetensors").toString())) {
+				for (String key : written.keySet()) {
+					if (!isMxfp4(key)) continue;
+					Assert.assertArrayEquals(key, written.get(key).toArray(), published.get(key).toArray(), 0.0);
+				}
+
+				GptOssCheckpoint checkpoint = new GptOssCheckpoint(published, config);
+				try {
+					checkpoint.setup().get().run();
+
+					for (int layer = 0; layer < config.layerCount; layer++) {
+						assertLayerDecoded(config, published, checkpoint, layer);
+					}
+				} finally {
+					checkpoint.destroy();
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns whether a published tensor is one the release stores as unsigned bytes.
+	 *
+	 * @param key the published name
+	 * @return true for the packed blocks and the scales of an expert projection
+	 */
+	private static boolean isMxfp4(String key) {
+		return key.endsWith("_blocks") || key.endsWith("_scales");
 	}
 
 	/**

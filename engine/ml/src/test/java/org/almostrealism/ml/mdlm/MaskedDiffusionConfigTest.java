@@ -16,9 +16,11 @@
 
 package org.almostrealism.ml.mdlm;
 
+import io.almostrealism.code.NumberSystem;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.test.SafetensorsTestFile;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -27,8 +29,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -204,34 +204,16 @@ public class MaskedDiffusionConfigTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Serializes weights in the safetensors format the published checkpoint uses: an eight-byte
-	 * little-endian header length, a JSON header giving each tensor's dtype, shape and byte range,
-	 * and the little-endian single-precision values.
+	 * Serializes weights in the safetensors format the published checkpoint uses, as
+	 * single-precision values.
 	 *
 	 * @param weights the weights
 	 * @param shapes  the tensors to write, with their shapes, in order
 	 * @return the file contents
 	 */
 	private static byte[] safetensors(StateDictionary weights, Map<String, TraversalPolicy> shapes) {
-		StringBuilder header = new StringBuilder("{");
-		long offset = 0;
-		for (Map.Entry<String, TraversalPolicy> entry : shapes.entrySet()) {
-			long size = 4L * entry.getValue().getTotalSize();
-			if (header.length() > 1) header.append(',');
-			header.append('"').append(entry.getKey()).append("\":{\"dtype\":\"F32\",\"shape\":")
-					.append(Arrays.toString(entry.getValue().extent()).replace(" ", ""))
-					.append(",\"data_offsets\":[").append(offset).append(',').append(offset + size).append("]}");
-			offset += size;
-		}
-
-		header.append('}');
-		byte[] json = header.toString().getBytes(StandardCharsets.UTF_8);
-		ByteBuffer buffer = ByteBuffer.allocate((int) (8 + json.length + offset)).order(ByteOrder.LITTLE_ENDIAN);
-		buffer.putLong(json.length).put(json);
-		for (String key : shapes.keySet()) {
-			for (double value : weights.get(key).toArray()) buffer.putFloat((float) value);
-		}
-
-		return buffer.array();
+		SafetensorsTestFile file = new SafetensorsTestFile();
+		shapes.forEach((key, shape) -> file.tensor(key, NumberSystem.F32, shape, weights.get(key)));
+		return file.toByteArray();
 	}
 }
