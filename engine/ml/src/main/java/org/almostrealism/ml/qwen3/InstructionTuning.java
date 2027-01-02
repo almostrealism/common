@@ -458,7 +458,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/**
 	 * Writes the adapters as {@link #save} does, with the state of their Adam updates as the bundle's
 	 * {@link ModelBundle#getTrainingState() training state} and, as its only figure, the average loss
-	 * of the last epoch trained ({@link #AVERAGE_LOSS}), such as at the end of
+	 * of the last epoch trained ({@link #AVERAGE_LOSS}) when it is finite, such as at the end of
 	 * an epoch from the {@link #setProgressCallback progress callback}. Once {@link #loadAdapter} has
 	 * read the bundle, into this tuning or a fresh one, {@link #train} updates the adapters for the
 	 * epochs left exactly as it would have without the interruption, and ends early where it would
@@ -475,7 +475,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	public void saveTraining(Path file, Map<String, String> provenance) throws IOException {
 		ModelBundle.Builder bundle = bundle(provenance).trainingState(trainingState());
 		double loss = optimizer().getLoss();
-		if (loss >= 0) bundle.withMetrics(Map.of(AVERAGE_LOSS, loss));
+		// The progress callback is told of an epoch before the optimizer decides that a non-finite
+		// average ended training as divergent, so only a finite loss is kept to go on from
+		if (Double.isFinite(loss) && loss >= 0) bundle.withMetrics(Map.of(AVERAGE_LOSS, loss));
 		bundle.save(file);
 	}
 

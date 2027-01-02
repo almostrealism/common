@@ -429,6 +429,49 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * A training bundle records the average loss to go on from only when it is a finite figure: an
+	 * untrained tuning has none, and a tuning whose optimizer holds an infinite loss, as it does when a
+	 * diverged epoch is reported to the progress callback, writes a bundle without one.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void aNonFiniteLossIsNotSavedToGoOnFrom() throws IOException {
+		InstructionTuning untrained = tuning();
+		InstructionTuning diverged = tuning();
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path infinite = Files.createTempFile("verdict-infinite", ".pb");
+		Path resaved = Files.createTempFile("verdict-resaved", ".pb");
+		try {
+			untrained.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Assert.assertNotNull(bundle.getTrainingState());
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+
+				ModelBundle.Builder builder = ModelBundle.forAdapter(bundle.getWeights().getAllWeights(),
+						bundle.toAdapterConfig(), bundle.getBaseModelId());
+				bundle.getConfig().forEach(builder::config);
+				builder.trainingState(bundle.getTrainingState().getAllWeights())
+						.withMetrics(Map.of(InstructionTuning.AVERAGE_LOSS, Double.POSITIVE_INFINITY))
+						.save(infinite);
+			}
+
+			diverged.loadAdapter(infinite);
+			diverged.saveTraining(resaved, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(resaved)) {
+				Assert.assertNotNull(bundle.getTrainingState());
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+			}
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(infinite);
+			Files.deleteIfExists(resaved);
+			untrained.destroy();
+			diverged.destroy();
+		}
+	}
+
+	/**
 	 * Adapters trained over one padded length load into a tuning of another and give the held-out
 	 * examples, cached at that length, the figures they gave at their own: the padding comes after
 	 * every position that is scored, which the causal decoder never lets those positions see.
