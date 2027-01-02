@@ -58,20 +58,13 @@ import java.util.function.Consumer;
  * // -> Records profiling data (if enabled)
  * }</pre>
  *
- * <h2>Argument Caching</h2>
+ * <h2>Argument Lifetime</h2>
  *
- * <p>Caches kernel arguments to avoid redundant {@link CL#clSetKernelArg} calls:</p>
- *
- * <pre>{@code
- * // First execution sets all arguments
- * op.accept(args1);  // clSetKernelArg called for all arguments
- *
- * // Subsequent execution with same arguments skips clSetKernelArg
- * op.accept(args1);  // No clSetKernelArg calls
- *
- * // Different arguments update only changed positions
- * op.accept(args2);  // clSetKernelArg only for changed arguments
- * }</pre>
+ * <p>Every dispatch sets every kernel argument, and the operator keeps no reference to them
+ * afterwards. An operator lives as long as its compiled program, usually far longer than the
+ * memory it is dispatched with, and memory that is not destroyed explicitly is released only once
+ * it is unreachable. An operator that remembered its last arguments would keep their device memory
+ * allocated for as long as the program stays compiled.</p>
  *
  * <h2>Kernel Argument Layout</h2>
  *
@@ -120,9 +113,6 @@ public class CLOperator extends HardwareOperator {
 	/** The kernel function name within the program. */
 	private final String name;
 
-	/** Cache of previously set kernel arguments to avoid redundant clSetKernelArg calls. */
-	private final Object argCache[];
-
 	/** The number of arguments this kernel expects. */
 	private final int argCount;
 
@@ -150,7 +140,6 @@ public class CLOperator extends HardwareOperator {
 		this.context = context;
 		this.prog = program;
 		this.name = name;
-		this.argCache = new Object[argCount];
 		this.argCount = argCount;
 		this.profile = profile;
 		this.exceptionProcessor = exceptionProcessor;
@@ -222,9 +211,9 @@ public class CLOperator extends HardwareOperator {
 	 * Enqueues the OpenCL kernel with the provided arguments and returns its completion
 	 * {@link CLSemaphore} without waiting for the kernel to finish.
 	 *
-	 * <p>Lazily creates the kernel on first invocation and sets kernel arguments (using caching
-	 * to skip unchanged arguments). The returned semaphore's {@link CLSemaphore#waitFor() waitFor}
-	 * performs the completion wait (and profiling), and releases the dispatch's memory guard.</p>
+	 * <p>Lazily creates the kernel on first invocation and sets every kernel argument. The
+	 * returned semaphore's {@link CLSemaphore#waitFor() waitFor} performs the completion wait (and
+	 * profiling), and releases the dispatch's memory guard.</p>
 	 *
 	 * <p>{@link #prepareArguments} reallocates every argument into {@link #getSupportedMemory()},
 	 * which for a {@link CLDataContext} is its {@link CLMemoryProvider} alone, so every argument's
@@ -274,34 +263,18 @@ public class CLOperator extends HardwareOperator {
 
 				try {
 					for (int i = 0; i < argCount; i++) {
-						if (data[i] != argCache[i]) {
-							totalSize += mems[i].getSize();
-							CL.clSetKernelArg(kernel, index++, Sizeof.cl_mem, Pointer.to(mems[i].getMem()));
-						} else {
-							index++;
-						}
+						totalSize += mems[i].getSize();
+						CL.clSetKernelArg(kernel, index++, Sizeof.cl_mem, Pointer.to(mems[i].getMem()));
 					}
 
 					for (int i = 0; i < argCount; i++) {
-						if (data[i] != argCache[i]) {
-							CL.clSetKernelArg(kernel, index++, Sizeof.cl_int,
-									Pointer.to(new int[]{data[i].getOffset()})); // Offset
-						} else {
-							index++;
-						}
+						CL.clSetKernelArg(kernel, index++, Sizeof.cl_int,
+								Pointer.to(new int[]{data[i].getOffset()})); // Offset
 					}
 
 					for (int i = 0; i < argCount; i++) {
-						if (data[i] != argCache[i]) {
-							CL.clSetKernelArg(kernel, index++, Sizeof.cl_int,
-									Pointer.to(new int[]{data[i].getAtomicMemLength()})); // Size
-						} else {
-							index++;
-						}
-					}
-
-					for (int i = 0; i < argCount; i++) {
-						argCache[i] = data[i];
+						CL.clSetKernelArg(kernel, index++, Sizeof.cl_int,
+								Pointer.to(new int[]{data[i].getAtomicMemLength()})); // Size
 					}
 				} catch (CLException e) {
 					// TODO  This should use the exception processor also, but theres no way to pass the message details
@@ -368,6 +341,10 @@ public class CLOperator extends HardwareOperator {
 					null, 0, null, event);
 		}
 	}
+
+	/** Returns whether the program this operator dispatches has been destroyed. */
+	@Override
+	public boolean isDestroyed() { return prog.isDestroyed(); }
 
 	/**
 	 * Releases the OpenCL kernel resource.

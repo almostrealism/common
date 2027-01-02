@@ -397,8 +397,9 @@ Scope
 **Queue selection:** Small work sizes use the main command queue; large work sizes
 use a dedicated kernel queue for better GPU utilization.
 
-**Argument caching:** `CLOperator` caches kernel argument bindings to avoid redundant
-`clSetKernelArg` calls when the same buffers are used across invocations.
+**Argument lifetime:** `CLOperator` sets every kernel argument on every dispatch and keeps no
+reference to the arguments afterwards. An operator lives as long as its compiled program, so one
+that remembered its last arguments would keep their device memory from being released.
 
 ### Metal Backend (MetalOperator)
 

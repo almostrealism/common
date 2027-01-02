@@ -349,8 +349,7 @@ public class DeferredMemoryReferenceTest extends TestSuiteBase {
 	/**
 	 * Deferred operator arguments substitute a captured view only for a {@link MemoryData}
 	 * argument that has been destroyed; live arguments are passed through as the same object
-	 * (so a migration in the meantime is observed and the argument cache still matches), and
-	 * entries that are not {@link MemoryData} &mdash; including {@code null} &mdash; are passed
+	 * (so a migration in the meantime is observed), and entries that are not {@link MemoryData} &mdash; including {@code null} &mdash; are passed
 	 * through untouched for argument preparation to report.
 	 */
 	@Test(timeout = 30000)

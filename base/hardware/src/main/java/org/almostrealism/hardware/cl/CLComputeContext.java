@@ -157,7 +157,7 @@ import java.util.function.Consumer;
  *     fastQueue = CL.clCreateCommandQueue(ctx, device, flags, null);
  * }
  *
- * // WARNING: Known issues with argument caching when enabled
+ * // WARNING: Known consistency issues when enabled
  * }</pre>
  *
  * <h2>FP64 Extension</h2>
@@ -253,8 +253,12 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	/** Loader for manually-authored .cl kernel source files (deprecated). */
 	private CLOperatorSources functions;
 
-	/** List of all instruction sets created by this context for cleanup. */
-	private List<CLOperatorMap> instructionSets;
+	/**
+	 * The instruction sets created by this context and not yet destroyed, for cleanup. One may be
+	 * destroyed by a thread other than the one that compiled it, so access is synchronized on
+	 * the list.
+	 */
+	private final List<CLOperatorMap> instructionSets;
 
 	/**
 	 * Creates a new OpenCL compute context for kernel compilation and execution.
@@ -343,7 +347,11 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 			buf.append(enc.apply(scope));
 
 			CLOperatorMap instSet = new CLOperatorMap(this, scope.getMetadata(), buf.toString(), profileFor(scope.getName()));
-			instructionSets.add(instSet);
+
+			synchronized (instructionSets) {
+				instructionSets.add(instSet);
+			}
+
 			return instSet;
 		} finally {
 			recordCompilation(scope, buf::toString, System.nanoTime() - start);
@@ -534,6 +542,18 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	}
 
 	/**
+	 * Forgets a destroyed instruction set, so that its source and metadata do not stay reachable
+	 * for as long as this context. An instruction set this context does not hold is ignored.
+	 *
+	 * @param instructions the destroyed instruction set
+	 */
+	protected void destroyed(CLOperatorMap instructions) {
+		synchronized (instructionSets) {
+			instructionSets.remove(instructions);
+		}
+	}
+
+	/**
 	 * Releases all OpenCL resources held by this context.
 	 * Logs profiling results if profiling was enabled, destroys all instruction sets,
 	 * and releases all command queues.
@@ -542,7 +562,14 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	public void destroy() {
 		super.destroy();
 		if (profiling) logProfiles();
-		this.instructionSets.forEach(InstructionSet::destroy);
+
+		List<CLOperatorMap> toDestroy;
+		synchronized (instructionSets) {
+			toDestroy = new ArrayList<>(instructionSets);
+		}
+
+		toDestroy.forEach(CLOperatorMap::destroy);
+
 		if (queue != null) CL.clReleaseCommandQueue(queue);
 		if (fastQueue != null) CL.clReleaseCommandQueue(fastQueue);
 		if (kernelQueue != null) CL.clReleaseCommandQueue(kernelQueue);

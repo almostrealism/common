@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.cl;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.CompilationInterruptedException;
@@ -60,7 +61,7 @@ import org.jocl.cl_program;
  * @see CLOperatorMap
  * @see CLComputeContext
  */
-public class CLProgram implements OperationInfo {
+public class CLProgram implements OperationInfo, Destroyable {
 	/**
 	 * Stack size, in bytes, of the thread {@link #compile()} builds on.
 	 *
@@ -214,10 +215,14 @@ public class CLProgram implements OperationInfo {
 	 * Releases the OpenCL program resources.
 	 * After calling this method, the program object should not be used.
 	 */
+	@Override
 	public void destroy() {
 		CL.clReleaseProgram(prog);
 		prog = null;
 	}
+
+	/** Returns whether the OpenCL program has been released. */
+	public boolean isDestroyed() { return prog == null; }
 
 	/**
 	 * Returns a human-readable description of this program.
