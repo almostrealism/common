@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.cl;
 
+import org.jocl.cl_command_queue;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
@@ -23,8 +24,9 @@ import org.junit.Test;
 /**
  * The block sizes {@link CLMemoryProvider} accepts. A size OpenCL cannot provide is refused
  * before any bytes are reserved and before the OpenCL context is used, so the provider under
- * test has no context and these tests need no OpenCL device. Like the other tests of this
- * module, this does not extend {@code TestSuiteBase}, which belongs to a module above it.
+ * test has no context, its queue refers to no device's, and these tests need no OpenCL device.
+ * Like the other tests of this module, this does not extend {@code TestSuiteBase}, which belongs
+ * to a module above it.
  */
 public class CLMemoryProviderSizeTest {
 	/** The number of bytes in one element. */
@@ -34,8 +36,8 @@ public class CLMemoryProviderSizeTest {
 	private static final int MAX_ELEMENTS = Integer.MAX_VALUE / NUMBER_SIZE;
 
 	/** The provider under test, with a ceiling that never refuses an allocation. */
-	private final CLMemoryProvider provider = new CLMemoryProvider(null, null, NUMBER_SIZE,
-			Long.MAX_VALUE, CLMemoryProvider.Location.DEVICE);
+	private final CLMemoryProvider provider = new CLMemoryProvider(null, new cl_command_queue(),
+			NUMBER_SIZE, Long.MAX_VALUE, CLMemoryProvider.Location.DEVICE);
 
 	/** Destroys the provider. */
 	@After
@@ -72,6 +74,13 @@ public class CLMemoryProviderSizeTest {
 			Assert.assertThrows(IllegalArgumentException.class, () -> provider.allocate(elements));
 			assertNothingCounted();
 		}
+	}
+
+	/** A provider without the queue it zeroes new buffers on is refused when it is created. */
+	@Test(timeout = 30000)
+	public void missingQueueIsRefused() {
+		Assert.assertThrows(NullPointerException.class, () -> new CLMemoryProvider(null, null,
+				NUMBER_SIZE, Long.MAX_VALUE, CLMemoryProvider.Location.DEVICE));
 	}
 
 	/** Asserts that no block is tracked and that no bytes were ever reserved. */

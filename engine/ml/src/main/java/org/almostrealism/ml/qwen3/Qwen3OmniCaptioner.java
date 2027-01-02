@@ -689,7 +689,6 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private PackedCollection embeddingRows(int[] tokens, int length) {
 		return Try.initialize(new PackedCollection(length), rows -> {
-			rows.clear();
 			int encodingRow = decoder.vocabSize;
 			try (PackedCollection row = new PackedCollection(1)) {
 				for (int p = 0; p < tokens.length; p++) {

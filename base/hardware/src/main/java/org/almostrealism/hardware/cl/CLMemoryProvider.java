@@ -35,6 +35,7 @@ import org.jocl.cl_event;
 import org.jocl.cl_mem;
 
 import java.lang.ref.Reference;
+import java.util.Objects;
 
 /**
  * {@link MemoryProvider} implementation for OpenCL memory management.
@@ -144,7 +145,7 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	/** The OpenCL data context for buffer creation. */
 	private final CLDataContext context;
 
-	/** The command queue for memory transfer operations. */
+	/** The command queue on which memory is transferred and new buffers are zeroed. */
 	private final cl_command_queue queue;
 
 	/** The size in bytes of each numeric element (4 for FP32, 8 for FP64). */
@@ -154,16 +155,18 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 * Creates a new OpenCL memory provider.
 	 *
 	 * @param context    the OpenCL data context for buffer creation
-	 * @param queue      the command queue for memory transfer operations
+	 * @param queue      the command queue on which memory is transferred and every new buffer is
+	 *                   zeroed, such as the context's {@link CLDataContext#getMemoryQueue() memory queue}
 	 * @param numberSize the size in bytes of each numeric element (4 for FP32, 8 for FP64)
 	 * @param memoryMax  the maximum total memory that can be allocated in bytes
 	 * @param location   the memory allocation strategy; only {@link Location#DEVICE} is honored
+	 * @throws NullPointerException if {@code queue} is null, since no buffer could be allocated
 	 */
 	public CLMemoryProvider(CLDataContext context, cl_command_queue queue,
 							int numberSize, long memoryMax, Location location) {
 		super(memoryMax);
 		this.context = context;
-		this.queue = queue;
+		this.queue = Objects.requireNonNull(queue, "A command queue is needed to zero new buffers");
 		this.numberSize = numberSize;
 
 		if (location != Location.DEVICE) {
