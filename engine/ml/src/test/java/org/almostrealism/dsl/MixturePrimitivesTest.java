@@ -169,7 +169,7 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	public void denseRejectsNonMatrixWeightProducer() {
 		PackedCollection vector = new PackedCollection(shape(DIM)).randnFill(new Random(22));
 		try {
-			dense(cp(vector));
+			dense(cp(vector), null);
 			Assert.fail("a one-dimensional weight producer was accepted");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("[nodes, size]"));
@@ -181,7 +181,7 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	public void routerMustBeTwoDimensional() {
 		PackedCollection oneDimensional = new PackedCollection(shape(EXPERTS)).randnFill(new Random(15));
 		try {
-			topKRouting(shape(1, DIM), oneDimensional, 2, true);
+			topKRouting(shape(1, DIM), oneDimensional, null, 2, true);
 			Assert.fail("a one-dimensional router was accepted");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("[members, width]"));
@@ -197,7 +197,7 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	public void routingStageReleasesOwnedState() {
 		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(new Random(16));
 
-		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, 2, true);
+		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, null, 2, true);
 		PackedCollection chosen = routing.getChosen();
 		PackedCollection gates = routing.getGates();
 		Assert.assertFalse("chosen allocated", chosen.isDestroyed());
@@ -219,7 +219,7 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(random);
 		PackedCollection gradient = new PackedCollection(shape(1, DIM)).randnFill(random);
 
-		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, 2, true);
+		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, null, 2, true);
 		Cell.CaptureReceptor<PackedCollection> upstream = new Cell.CaptureReceptor<>();
 		routing.getBackward().setReceptor(upstream);
 		routing.getBackward().push(p(gradient)).get().run();

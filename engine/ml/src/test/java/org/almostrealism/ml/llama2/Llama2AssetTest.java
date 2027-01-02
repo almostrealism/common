@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.RotationFeatures;
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
@@ -177,26 +178,29 @@ public class Llama2AssetTest extends TestSuiteBase implements AttentionFeatures 
 		settings.put("vocab_size", VOCAB);
 		settings.put("seq_len", SEQ_LEN);
 
+		Map<String, PackedCollection> tensors = new HashMap<>();
+		tensors.put(Llama2Weights.RMS_ATT, w.rmsAtt);
+		tensors.put(Llama2Weights.WQ, w.wq);
+		tensors.put(Llama2Weights.WK, w.wk);
+		tensors.put(Llama2Weights.WV, w.wv);
+		tensors.put(Llama2Weights.WO, w.wo);
+		tensors.put(Llama2Weights.RMS_FFN, w.rmsFfn);
+		tensors.put(Llama2Weights.W1, w.w1);
+		tensors.put(Llama2Weights.W2, w.w2);
+		tensors.put(Llama2Weights.W3, w.w3);
+		tensors.put(Llama2Weights.RMS_FINAL, w.rmsFinal);
+		tensors.put(Llama2Weights.FREQ_CIS, w.freqCis);
+		tensors.put(Llama2Weights.WCLS, w.wcls);
+
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", settings);
-		args.put("rms_att", w.rmsAtt);
-		args.put("wq", w.wq);
-		args.put("wk", w.wk);
-		args.put("wv", w.wv);
-		args.put("wo", w.wo);
-		args.put("rms_ffn", w.rmsFfn);
-		args.put("w1", w.w1);
-		args.put("w2", w.w2);
-		args.put("w3", w.w3);
-		args.put("rms_final", w.rmsFinal);
-		args.put("freq_cis", w.freqCis);
-		args.put("wcls", w.wcls);
 		args.put("position", p(w.position));
 		args.put("key_caches", w.keyCaches);
 		args.put("value_caches", w.valueCaches);
 
 		PdslLoader loader = new PdslLoader();
-		return loader.buildModel(loader.parseResource(ASSET), "llama2", shape(1, DIM), args);
+		return loader.buildModel(loader.parseResource(ASSET), "llama2", shape(1, DIM),
+				new StateDictionary(tensors), args);
 	}
 
 	/**

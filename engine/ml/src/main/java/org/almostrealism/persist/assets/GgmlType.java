@@ -17,6 +17,7 @@
 package org.almostrealism.persist.assets;
 
 import io.almostrealism.code.NumberSystem;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 
 import java.nio.ByteBuffer;
@@ -51,7 +52,7 @@ import java.util.stream.Collectors;
  * @see GgufFile
  * @see BlockQuantizedTensor
  */
-public enum GgmlType {
+public enum GgmlType implements CollectionFeatures {
 	/** IEEE single precision. */
 	F32(0, "F32", 1, 4, values("F32")),
 	/** IEEE half precision. */
@@ -144,10 +145,39 @@ public enum GgmlType {
 	F64(28, "F64", 1, 8, values("F64")),
 	/** Brain floating point: the upper 16 bits of an IEEE single-precision value. */
 	BF16(30, "BF16", 1, 2, values("BF16")),
-	/** MX 4-bit floating point blocks of 32; layout known, values not yet decoded. */
-	MXFP4(39, "MXFP4", 32, 17, List.of()),
+	/**
+	 * MX 4-bit floating point (the Open Compute Project Microscaling format): blocks of 32 values
+	 * sharing one power-of-two scale. A block is an exponent byte {@code e} (E8M0, biased by
+	 * 127) and 16 bytes of 4-bit E2M1 codes, the first 16 in the low
+	 * nibbles and the last 16 in the high nibbles; {@code x = fp4(q) 2^(e - 127)}, where
+	 * {@code fp4} is the E2M1 value of a code.
+	 *
+	 * <p>The E2M1 value is computed on the device from the code: the low three bits {@code m}
+	 * give the magnitude, {@code m / 2} for {@code m <= 4}, {@code m - 2} for {@code m} of 5 and
+	 * 6, and 6 for {@code m = 7}, each exact; the high bit is the sign.</p>
+	 *
+	 * <p>The scale factor {@code 2^(e - 127)} is a power of two with an integer exponent, which
+	 * {@link org.almostrealism.collect.ArithmeticFeatures#pow pow} computes exactly (see
+	 * {@link io.almostrealism.expression.PowerOfTwo}).</p>
+	 */
+	MXFP4(39, "MXFP4", 32, 17, List.of(
+			new Plane("e", 1, (data, block, i) -> data.get(block) & 0xFF),
+			new Plane("qs", 32, (data, block, i) -> nibble(data, block + 1, i)))) {
+		@Override
+		public CollectionProducer dequantize(List<CollectionProducer> planes) {
+			CollectionProducer code = planes.get(1);
+			CollectionProducer m = code.mod(8.0);
+			CollectionProducer magnitude = lessThan(m, c(4.0), m.multiply(0.5),
+					lessThan(m, c(6.0), m.subtract(2.0), c(6.0), true), true);
+			return lessThan(code, c(8.0), magnitude, magnitude.minus())
+					.multiply(pow(c(2.0), planes.get(0).subtract(127.0)));
+		}
+	},
 	/** 4-bit floating point blocks of 64 with E4M3 scales; layout known, values not yet decoded. */
 	NVFP4(40, "NVFP4", 64, 36, List.of());
+
+	/** The number of bytes holding the codes of one {@link #MXFP4} block, two codes to a byte. */
+	public static final int MXFP4_BLOCK_BYTES = MXFP4.getBlockSize() / 2;
 
 	/** The {@code ggml_type} code that identifies the type in a tensor descriptor. */
 	private final int code;

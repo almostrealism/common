@@ -18,6 +18,8 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.ml.CheckpointDecoder;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.model.WeightGroup;
 
 import java.util.Map;
@@ -77,11 +79,7 @@ public class Qwen3MoeConfig extends Qwen3Config {
 						  int experts, int expertsPerToken, boolean renormalize, double epsilon) {
 		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen,
 				false, ropeTheta, headSize);
-		if (expertsPerToken <= 0 || expertsPerToken > experts) {
-			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
-					+ experts + " experts");
-		}
-
+		requireExpertChoice(expertsPerToken, experts);
 		this.experts = experts;
 		this.expertsPerToken = expertsPerToken;
 		this.renormalize = renormalize;
@@ -110,7 +108,7 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, int expertsPerToken,
 												boolean renormalize, double ropeTheta,
 												double epsilon, int seqLen) {
-		TraversalPolicy embeddings = weights.require("model.embed_tokens.weight").getShape();
+		TraversalPolicy embeddings = weights.require(CheckpointDecoder.EMBEDDINGS).getShape();
 		WeightGroup layers = weights.group("model.layers");
 		WeightGroup first = layers.group(layers.firstMember("read the decoder sizes from model.layers"));
 		WeightGroup experts = first.group("mlp.experts");
@@ -159,15 +157,13 @@ public class Qwen3MoeConfig extends Qwen3Config {
 
 	/**
 	 * Returns the {@link Qwen3Config#toPdslSettings() Qwen3 entries} together with
-	 * {@code head_size}, {@code experts}, {@code experts_per_token}, {@code renormalize} and
-	 * {@code epsilon}.
+	 * {@code experts}, {@code experts_per_token}, {@code renormalize} and {@code epsilon}.
 	 *
 	 * @return a mutable map from PDSL entry name to value
 	 */
 	@Override
 	public Map<String, Object> toPdslSettings() {
 		Map<String, Object> settings = super.toPdslSettings();
-		settings.put("head_size", headSize);
 		settings.put("experts", experts);
 		settings.put("experts_per_token", expertsPerToken);
 		settings.put("renormalize", renormalize);

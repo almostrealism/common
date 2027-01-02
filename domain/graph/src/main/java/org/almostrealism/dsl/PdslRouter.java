@@ -23,7 +23,8 @@ import org.almostrealism.layers.SequenceTopKRoutingBlock;
 import org.almostrealism.layers.TopKRoutingBlock;
 
 /**
- * The router of a PDSL {@code mixture}: the value of {@code top_k_router(weights, k, renormalize)}.
+ * The router of a PDSL {@code mixture}: the value of {@code top_k_router(weights, k, renormalize)}
+ * or {@code top_k_router(weights, bias, k, renormalize)}.
  * It decides, for each input, which {@code k} members of the mixture receive it and how much each
  * member's output counts, as described by {@link LayerRoutingFeatures#topKRouting}.
  *
@@ -35,6 +36,9 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	/** The router weights, {@code [members, width]}. */
 	private final PackedCollection weights;
 
+	/** The router bias, {@code [members]}, added to every member's score; or {@code null}. */
+	private final PackedCollection bias;
+
 	/** How many members each input is sent to. */
 	private final int k;
 
@@ -45,21 +49,27 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	 * Creates a top-k router.
 	 *
 	 * @param weights     the router weights, {@code [members, width]}
+	 * @param bias        the router bias, {@code [members]}, or {@code null} for none
 	 * @param k           how many members each input is sent to
 	 * @param renormalize whether the gates are normalized over the chosen members only
-	 * @throws PdslParseException if the weights are not two-dimensional or {@code k} is not between
-	 *                            one and the number of members
+	 * @throws PdslParseException if the weights are not two-dimensional, the bias does not hold one
+	 *                            value per member, or {@code k} is not between one and the number
+	 *                            of members
 	 */
-	public PdslRouter(PackedCollection weights, int k, boolean renormalize) {
+	public PdslRouter(PackedCollection weights, PackedCollection bias, int k, boolean renormalize) {
 		if (weights.getShape().getDimensions() != 2) {
 			throw new PdslParseException("top_k_router() weights must be [members, width], not "
 					+ weights.getShape());
 		} else if (k < 1 || k > weights.getShape().length(0)) {
 			throw new PdslParseException("top_k_router() cannot choose " + k + " of "
 					+ weights.getShape().length(0) + " members");
+		} else if (bias != null && bias.getShape().getTotalSize() != weights.getShape().length(0)) {
+			throw new PdslParseException("top_k_router() bias " + bias.getShape()
+					+ " does not hold one value for each of " + weights.getShape().length(0) + " members");
 		}
 
 		this.weights = weights;
+		this.bias = bias;
 		this.k = k;
 		this.renormalize = renormalize;
 	}
@@ -80,7 +90,7 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	 * @return the routing stage, which passes its input through unchanged
 	 */
 	public TopKRoutingBlock routing(TraversalPolicy inputShape) {
-		return topKRouting(inputShape, weights, k, renormalize);
+		return topKRouting(inputShape, weights, bias, k, renormalize);
 	}
 
 	/**
@@ -105,6 +115,6 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	 * @return the routing stage, which passes its input through unchanged
 	 */
 	public SequenceTopKRoutingBlock sequenceRouting(TraversalPolicy inputShape) {
-		return sequenceTopKRouting(inputShape, weights, k, renormalize);
+		return sequenceTopKRouting(inputShape, weights, bias, k, renormalize);
 	}
 }

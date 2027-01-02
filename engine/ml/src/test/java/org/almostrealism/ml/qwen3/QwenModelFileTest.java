@@ -114,10 +114,11 @@ public class QwenModelFileTest extends TestSuiteBase implements AttentionFeature
 		Assert.assertEquals(2, settings.get("layers"));
 		Assert.assertEquals(4, settings.get("heads"));
 		Assert.assertEquals(2, settings.get("kv_heads"));
+		Assert.assertEquals(16, settings.get("head_size"));
 		Assert.assertEquals(100, settings.get("vocab_size"));
 		Assert.assertEquals(16, settings.get("seq_len"));
 		Assert.assertEquals(1000000.0, (Double) settings.get("rope_theta"), 0.0);
-		Assert.assertEquals(8, settings.size());
+		Assert.assertEquals(9, settings.size());
 	}
 
 	/**

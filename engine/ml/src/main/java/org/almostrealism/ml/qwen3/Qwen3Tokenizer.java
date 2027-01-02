@@ -2,6 +2,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.ml.tokenization.ByteLevelBPETokenizer;
 import org.almostrealism.ml.tokenization.RegexPreTokenizer;
 

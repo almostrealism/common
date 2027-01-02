@@ -57,7 +57,7 @@ import java.util.function.Supplier;
  * {@link #getGates() gates} collections are this block's own {@link Owned} state, allocated when it
  * is built and released when it is {@linkplain #destroy() destroyed}.</p>
  *
- * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, int, boolean)
+ * @see LayerRoutingFeatures#sequenceTopKRouting(TraversalPolicy, PackedCollection, PackedCollection, int, boolean)
  */
 public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 
@@ -73,18 +73,20 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 	private PackedCollection gates;
 
 	/**
-	 * Creates the routing stage for an input of the given shape.
+	 * Creates the routing stage for an input of the given shape. A router bias is added to every
+	 * member's score of every row.
 	 *
 	 * @param inputShape  the input shape, whose total size is a whole number of router-width rows
 	 * @param router      the router weights, {@code [members, width]}
+	 * @param bias        the router bias, {@code [members]}, or {@code null} for none
 	 * @param k           how many members each row is routed to
 	 * @param renormalize whether the gates are normalized over each row's chosen members only
 	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
 	 *                                  and the number of members
 	 */
-	public SequenceTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
-									boolean renormalize) {
-		super(inputShape, router, k, renormalize);
+	public SequenceTopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router,
+									PackedCollection bias, int k, boolean renormalize) {
+		super(inputShape, router, bias, k, renormalize);
 
 		if (inputShape.getTotalSize() % getRouterWidth() != 0) {
 			throw new IllegalArgumentException("A router of width " + getRouterWidth()
@@ -154,8 +156,7 @@ public class SequenceTopKRoutingBlock extends AbstractTopKRoutingBlock {
 		CollectionProducer total = perRow(pool.traverse(1).sum());
 
 		OperationList ops = new OperationList("sequence top-" + k + " routing");
-		ops.add(into("routing scores", matmul(p(router), reshape(shape(rows, getRouterWidth()).traverse(1), in))
-				.reshape(shape(rows, members)), p(scores), false));
+		ops.add(into("routing scores", scores(in, rows), p(scores), false));
 		ops.add(into("routing gates", weights.multiply(chosen).divide(total).transpose(),
 				p(gates), false));
 		ops.add(getDownstream().push(in));

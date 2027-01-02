@@ -21,6 +21,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.CheckpointJson;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.time.SpectrogramFeatures;
 

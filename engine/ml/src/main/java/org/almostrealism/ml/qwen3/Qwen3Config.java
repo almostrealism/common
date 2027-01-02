@@ -216,29 +216,22 @@ public class Qwen3Config extends TransformerConfig {
 	}
 
 	/**
-	 * Validates the configuration parameters that are not already checked when the configuration is
-	 * constructed. The attention head size and its relationship to {@link #dim} are validated by
-	 * {@link TransformerConfig}: a derived head size must divide {@code dim} evenly, while an
-	 * explicit head size — which a mixture-of-experts decoder gives when its attention is wider than
-	 * its residual stream — need not. This method therefore does not re-impose that division; it
-	 * checks the grouped-query-attention grouping and that the counts and sizes are positive.
+	 * Requires this configuration to describe a decoder that can be built and run. Every count and
+	 * size, the head size and the grouped-query-attention grouping are already checked by
+	 * {@link TransformerConfig} when the configuration is constructed, which permits zero layers so
+	 * that a configuration can describe an empty layer stack. A Qwen3 decoder with no layers is not a
+	 * usable model, so this method, called on the loading path, additionally requires at least one
+	 * layer.
 	 *
-	 * @throws IllegalStateException if {@code kvHeadCount} does not divide {@code headCount}, or if a
-	 *                               count or size is not positive
+	 * @return this configuration
+	 * @throws IllegalStateException if {@code layerCount} is zero
 	 */
-	public void validate() {
-		if (headCount % kvHeadCount != 0) {
-			throw new IllegalStateException(
-				String.format("headCount (%d) must be divisible by kvHeadCount (%d)",
-				              headCount, kvHeadCount)
-			);
+	public Qwen3Config validate() {
+		if (layerCount <= 0) {
+			throw new IllegalStateException("A Qwen3 decoder needs at least one layer, not " + layerCount);
 		}
-		if (layerCount <= 0 || headCount <= 0 || kvHeadCount <= 0) {
-			throw new IllegalStateException("Layer and head counts must be positive");
-		}
-		if (vocabSize <= 0 || seqLen <= 0) {
-			throw new IllegalStateException("Vocabulary size and sequence length must be positive");
-		}
+
+		return this;
 	}
 
 	/**

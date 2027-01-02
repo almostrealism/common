@@ -16,20 +16,12 @@
 
 package org.almostrealism.ml.llama2;
 
-import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.error.Try;
-import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.profile.OperationProfile;
-import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.io.Console;
-import org.almostrealism.io.ConsoleFeatures;
-import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.ml.AutoregressiveModel;
 import org.almostrealism.ml.BPE;
-import org.almostrealism.model.CompiledModel;
-import org.almostrealism.model.Model;
+import org.almostrealism.ml.CheckpointDecoder;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -38,43 +30,35 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
  * Llama2 transformer implementation using the AR compute pipeline.
  *
- * <p>Loads a binary checkpoint in the llama2.c format and constructs
- * an {@link AutoregressiveModel} backed by the {@link AttentionFeatures}
- * building blocks. Supports greedy and temperature-based sampling with
- * BPE tokenization.</p>
+ * <p>Loads a binary checkpoint in the llama2.c format and decodes it with
+ * {@code /pdsl/llama2.pdsl}, driven one token at a time by an {@link AutoregressiveModel}.
+ * Supports greedy and temperature-based sampling with BPE tokenization.</p>
+ *
+ * <p>Unlike other {@link CheckpointDecoder}s, this one owns its checkpoint: {@link #destroy()}
+ * releases it together with the compiled decoder, and so does a construction that fails.</p>
  *
  * <p>An instance owns what it builds to generate with: {@link #destroy()} releases the generator,
  * then the compiled transformer, the transformer it was compiled from, and the caches and position
- * they read. The checkpoint weights, which the transformer's layers borrow, are not released. An
- * instance cannot generate after it is destroyed; destroying it again is harmless.</p>
+ * they read, and finally the checkpoint. An instance cannot generate after it is destroyed;
+ * destroying it again is harmless.</p>
  *
  * @author Michael Murray
  * @see Llama2Config
  * @see Llama2Weights
  * @see AutoregressiveModel
  */
-public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
+public class Llama2 extends CheckpointDecoder<Llama2Config, Llama2Weights> {
 	static {
 		System.setProperty("AR_HARDWARE_OFF_HEAP_SIZE", "0");
 		System.setProperty("AR_EXPRESSION_WARNINGS", "disabled");
 		System.setProperty("AR_GRAPH_PROPAGATION_WARNINGS", "disabled");
 	}
-
-	/** Classpath location of the model asset defining the Llama 2 forward pass. */
-	private static final String LLAMA2_ASSET = "/pdsl/llama2.pdsl";
-
-	/** Configuration hyperparameters read from the checkpoint header. */
-	private Llama2Config config;
-
-	/** All weight tensors loaded from the checkpoint file. */
-	private Llama2Weights weights;
 
 	/** Vocabulary strings indexed by token ID. */
 	private String[] vocab;
@@ -82,38 +66,8 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	/** BPE merge scores indexed by token ID; higher scores indicate preferred merges. */
 	private float[] vocabScores;
 
-	/** The sequence position the transformer reads, created by {@link #model}. */
-	@Owned(order = 3)
-	private PackedCollection position;
-
-	/**
-	 * The key caches of every layer, {@link Llama2Config#keyValueCacheShape() stacked} along a
-	 * leading layer axis, created by {@link #model} for the transformer to write and read.
-	 */
-	@Owned(order = 3)
-	private PackedCollection keyCaches;
-
-	/** The value caches of every layer, laid out as {@link #keyCaches} are. */
-	@Owned(order = 3)
-	private PackedCollection valueCaches;
-
-	/**
-	 * The transformer {@link #compiled} was compiled from, created by {@link #model}. Its layers
-	 * hold the buffers the build allocated, and borrow the checkpoint weights.
-	 */
-	@Owned(order = 2)
-	private Model transformer;
-
-	/** The compiled transformer the generator decodes with, created by {@link #model}. */
-	@Owned(order = 1)
-	private CompiledModel compiled;
-
-	/** The compiled autoregressive model used for inference. */
-	@Owned
-	private AutoregressiveModel<Integer> model;
-
 	/** Performance profile for tracking kernel execution times. */
-	private OperationProfile profile;
+	private final OperationProfile profile;
 
 	/**
 	 * Entry point for standalone inference.
@@ -151,26 +105,47 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Loads a Llama2 model from a binary checkpoint and tokenizer. If the generator cannot be
-	 * built, what was created for it is released before the failure propagates.
+	 * Loads a Llama2 model from a binary checkpoint and tokenizer. If the decoder cannot be
+	 * compiled or the tokenizer cannot be read, the checkpoint and what was built over it are
+	 * released before the failure is rethrown.
 	 *
 	 * @param checkpoint path to the checkpoint file
 	 * @param tokenizer  path to the tokenizer binary file
 	 * @throws IOException if the checkpoint or tokenizer cannot be read
 	 */
 	public Llama2(String checkpoint, String tokenizer) throws IOException {
-		long start = System.currentTimeMillis();
+		this(Llama2Weights.read(checkpoint), tokenizer, new OperationProfile());
+	}
 
-		try (FileChannel fileChannel = FileChannel.open(Paths.get(checkpoint), StandardOpenOption.READ)) {
-			ByteBuffer bb = fileChannel.map(FileChannel.MapMode.READ_ONLY, 0, fileChannel.size());
-			bb.order(ByteOrder.LITTLE_ENDIAN);
+	/**
+	 * Builds and compiles the decoder of a checkpoint, then reads the tokenizer. The decoder takes
+	 * ownership of the checkpoint immediately: if either step fails, the checkpoint and what was
+	 * built over it are released before the failure is rethrown.
+	 *
+	 * @param weights   the checkpoint, owned and released by this decoder
+	 * @param tokenizer path to the tokenizer binary file
+	 * @param profile   the profile to record the compiled operations in
+	 * @throws IOException if the tokenizer cannot be read
+	 */
+	protected Llama2(Llama2Weights weights, String tokenizer, OperationProfile profile) throws IOException {
+		super(weights.getConfig(), weights, profile);
+		this.profile = profile;
 
-			config = new Llama2Config(bb);
-			weights = new Llama2Weights(config, bb);
-			log("Loaded weights in " + (System.currentTimeMillis() - start) + "ms");
+		try {
+			readTokenizer(tokenizer);
+		} catch (IOException | RuntimeException | Error e) {
+			Try.runAfterFailure(e, this::releaseIncomplete);
+			throw e;
 		}
+	}
 
-		// Load the tokenizer
+	/**
+	 * Reads the vocabulary and its BPE merge scores from a tokenizer binary file.
+	 *
+	 * @param tokenizer path to the tokenizer binary file
+	 * @throws IOException if the file cannot be read
+	 */
+	private void readTokenizer(String tokenizer) throws IOException {
 		vocab = new String[config.vocabSize];
 		vocabScores = new float[config.vocabSize];
 
@@ -187,67 +162,33 @@ public class Llama2 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 				vocab[i] = new String(bytes);
 			}
 		}
-
-		profile = new OperationProfile();
-		Try.initialize(this, llama -> llama.model = llama.model(profile));
 	}
 
 	/**
 	 * Returns the profiling data collected during inference.
+	 *
+	 * @return the profile the decoder was compiled with
 	 */
 	public OperationProfile getProfile() { return profile; }
 
 	/**
-	 * Returns the generator {@link #run} decodes with, which {@link #destroy()} releases.
-	 *
-	 * @return the autoregressive model built from the checkpoint
+	 * Releases what {@link CheckpointDecoder} built, and then the checkpoint this decoder read;
+	 * both releases are attempted even when the first fails. A repeated call is harmless.
 	 */
-	public AutoregressiveModel<Integer> getAutoregressiveModel() { return model; }
-
-	/**
-	 * Sets the sampling temperature.
-	 *
-	 * @param temperature 0.0 for greedy decoding, higher values for more randomness
-	 */
-	public void setTemperature(double temperature) {
-		model.setTemperature(temperature);
+	@Override
+	public void destroy() {
+		Try.runAll(List.<Runnable>of(super::destroy, weights::destroy));
 	}
 
-	/**
-	 * Constructs the autoregressive model from the loaded weights.
-	 *
-	 * <p>The forward-pass structure — the stack of pre-norm transformer layers, the final
-	 * RMSNorm and the vocabulary projection — is defined by the {@value #LLAMA2_ASSET} model
-	 * asset; this method binds the flat checkpoint tensors and the position, builds the model and
-	 * compiles it, then looks up each token's embedding row as the model's input.</p>
-	 *
-	 * <p>The position, the key and value caches, the transformer and its compiled form created here
-	 * belong to this instance, which releases them in {@link #destroy()}.</p>
-	 *
-	 * @param profile      the operation profile to record timing data
-	 * @param requirements optional compute requirements (e.g., GPU)
-	 * @return the compiled autoregressive model
-	 */
-	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
-		position = new PackedCollection(1);
-		keyCaches = keyValueCache(config.keyValueCacheShape());
-		valueCaches = keyValueCache(config.keyValueCacheShape());
-
-		Map<String, Object> args = new HashMap<>();
-		args.put("settings", config.toPdslSettings());
-		args.putAll(weights.toPdslArguments());
-		args.put("position", p(position));
-		args.put("key_caches", keyCaches);
-		args.put("value_caches", valueCaches);
-
-		PdslLoader loader = new PdslLoader();
-		transformer = loader.buildModel(loader.parseResource(LLAMA2_ASSET), "llama2",
-				shape(1, config.dim), args, requirements);
-
-		compiled = transformer.compile(false, profile);
-		return AutoregressiveModel.of(compiled, position,
-				t -> weights.tokenEmbeddings.range(shape(config.dim), t * config.dim));
+	/** Releases what was built so far, and then the checkpoint, which this decoder owns. */
+	@Override
+	protected void releaseIncomplete() {
+		Try.runAll(List.<Runnable>of(super::releaseIncomplete, weights::destroy));
 	}
+
+	/** Returns {@code llama2}. @return the model's name */
+	@Override
+	protected String modelName() { return "llama2"; }
 
 	/**
 	 * Runs autoregressive generation.

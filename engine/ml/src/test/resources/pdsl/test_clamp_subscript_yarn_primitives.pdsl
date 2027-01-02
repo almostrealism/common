@@ -1,0 +1,46 @@
+/**
+ * Fixtures for clamp, weight-group subscripts and the YaRN form of rope_freqs, the general
+ * primitives first needed by the gpt-oss decoder. Each layer runs over one input row.
+ */
+
+/** clamp with both bounds. */
+layer both() { clamp(-1.0, 2.0) }
+
+/** clamp with only an upper bound. */
+layer above() { clamp(null, 1.0) }
+
+/** clamp with only a lower bound. */
+layer below() { clamp(0.5, null) }
+
+/** A weight group subscripted by an index argument. */
+layer pick(weights: checkpoint, i: int) { dense(weights.layers[i].w) }
+
+/** A weight group subscripted by an expression. */
+layer last(weights: checkpoint) { dense(weights.layers[2 * 1].w) }
+
+/** A head of eight rotated through a YaRN frequency table. */
+layer yarn(seq_len: int, position: scalar) {
+    let table = rope_freqs(150000.0, 8, seq_len, 32.0, 4096, 32.0, 1.0)
+    rope_rotation(1, 8, table, position)
+}
+
+/** A head of eight rotated through an ordinary rotary frequency table. */
+layer plain(seq_len: int, position: scalar) {
+    let table = rope_freqs(10000.0, 8, seq_len)
+    rope_rotation(1, 8, table, position)
+}
+
+/** rope_freqs with five arguments, neither of its forms, which is rejected. */
+layer partial_yarn(seq_len: int, position: scalar) {
+    let table = rope_freqs(150000.0, 8, seq_len, 32.0, 4096)
+    rope_rotation(1, 8, table, position)
+}
+
+/** clamp with neither bound, which is rejected. */
+layer unbounded() { clamp(null, null) }
+
+/** clamp whose minimum exceeds its maximum, which is rejected. */
+layer inverted() { clamp(2.0, -1.0) }
+
+/** clamp with one argument, which is rejected. */
+layer single() { clamp(1.0) }

@@ -383,6 +383,43 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * A configuration with no layers can be constructed, but {@link Qwen3Config#validate()} rejects
+	 * it, because a decoder without layers cannot be loaded as a model.
+	 */
+	@Test(timeout = 60000)
+	public void validateRejectsZeroLayers() {
+		Qwen3Config config = new Qwen3Config(16, 48, 0, 4, 2, 100, 16);
+		Assert.assertEquals(0, config.layerCount);
+		try {
+			config.validate();
+			Assert.fail("a configuration with no layers passed validation");
+		} catch (IllegalStateException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("at least one layer"));
+		}
+	}
+
+	/** {@link Qwen3Config#validate()} accepts a single layer and returns the same configuration. */
+	@Test(timeout = 60000)
+	public void validateAcceptsOneLayerAndReturnsConfig() {
+		Qwen3Config config = new Qwen3Config(16, 48, 1, 4, 2, 100, 16);
+		Assert.assertSame(config, config.validate());
+	}
+
+	/**
+	 * Grouped-query attention whose query heads do not group evenly over the key/value heads is
+	 * rejected when the configuration is constructed, before {@link Qwen3Config#validate()} runs.
+	 */
+	@Test(timeout = 60000)
+	public void unevenHeadGroupingIsRejectedAtConstruction() {
+		try {
+			new Qwen3Config(24, 72, 1, 6, 4, 100, 16);
+			Assert.fail("6 query heads over 4 key/value heads was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("cannot be grouped evenly"));
+		}
+	}
+
+	/**
 	 * Builds a mixture-of-experts checkpoint from a dense one: the attention and norms are the
 	 * dense checkpoint's, every expert of a layer holds that layer's dense feed-forward weights, each
 	 * layer has a random router, and the output projection is the embedding table. The tensors other

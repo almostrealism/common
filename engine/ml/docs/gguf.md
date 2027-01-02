@@ -84,7 +84,8 @@ them is rejected by its magic with a message naming the bytes found. The reasons
 | Q4_1 | 3 | 32 | 20 | `x = d q + m` | yes |
 | Q4_K | 12 | 256 | 144 | 8 groups of 32, 6-bit scale and minimum per group (`get_scale_min_k4`), `x = d sc q - dmin m` | yes |
 | Q6_K | 14 | 256 | 210 | 16 groups of 16, int8 scale per group, `x = d sc (q - 32)`, code = 4 low bits from `ql`, 2 high from `qh` | yes |
-| Q5_0, Q5_1, Q2_K, Q3_K, Q5_K, Q8_K, Q8_1, MXFP4, NVFP4 | 6, 7, 10, 11, 13, 15, 9, 39, 40 | see `GgmlType` | | layout known (ggml.c `type_traits`), values not decoded | no |
+| MXFP4 | 39 | 32 | 17 | `x = fp4(q) 2^(e - 127)`, `e` one byte, `q` a 4-bit E2M1 code, low nibbles are elements 0-15, high 16-31 | yes |
+| Q5_0, Q5_1, Q2_K, Q3_K, Q5_K, Q8_K, Q8_1, NVFP4 | 6, 7, 10, 11, 13, 15, 9, 40 | see `GgmlType` | | layout known (ggml.c `type_traits`), values not decoded | no |
 
 Block sizes and byte counts are from ggml.c `type_traits` and the `static_assert`s in common;
 codes from ggml.h. Q4_K and Q6_K are the types of the widely used `Q4_K_M` conversions (Q4_K for
@@ -251,7 +252,7 @@ guessing at an undocumented convention:
    F32/F16/BF16 and the plain integer types, Q8_0, Q4_0, Q4_1, Q4_K and Q6_K dequantised on the
    device, metadata exposed and tested, a fixture writer in the test tree, measurements.
 2. **Remaining quantised types**: Q5_0, Q5_1, Q2_K, Q3_K, Q5_K, then the others published files
-   use (the importance-matrix `IQ*` types and MXFP4), each tested against hand-worked values.
+   use (the importance-matrix `IQ*` types; MXFP4 is already decoded), each tested against hand-worked values.
 3. **Language models from GGUF**: tensor name mapping, configuration and tokenizer from metadata,
    the query/key layout settled against the reference implementation, and a replication (Qwen3
    or a Llama-family model) generating from a published file, compared token by token.

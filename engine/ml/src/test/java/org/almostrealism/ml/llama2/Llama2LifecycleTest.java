@@ -19,8 +19,11 @@ package org.almostrealism.ml.llama2;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.ml.AutoregressiveModel;
+import org.almostrealism.ml.CheckpointDecoder;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -32,8 +35,12 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -105,6 +112,109 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 	}
 
 	/**
+	 * {@link Llama2#Llama2(String, String)} rethrows the failure to read a missing tokenizer after
+	 * releasing what it built, and the checkpoint stays readable for a later, successful load.
+	 */
+	@Test(timeout = 600000)
+	public void loadWithMissingTokenizerFails() throws IOException {
+		Path dir = Files.createTempDirectory("llama2-missing-tokenizer");
+		Path checkpointFile = dir.resolve("model.bin");
+		Path tokenizerFile = dir.resolve("tokenizer.bin");
+		try {
+			String checkpoint = writeCheckpoint(checkpointFile).toString();
+
+			try {
+				new Llama2(checkpoint, tokenizerFile.toString());
+				Assert.fail("a missing tokenizer was accepted");
+			} catch (NoSuchFileException e) {
+				Assert.assertEquals(tokenizerFile.toString(), e.getFile());
+			}
+
+			try (Llama2 llama = new Llama2(checkpoint, writeTokenizer(tokenizerFile).toString())) {
+				Assert.assertFalse(llama.getWeights().get(Llama2Weights.WQ).isDestroyed());
+				Assert.assertEquals(STEPS, generate(llama).size());
+			}
+		} finally {
+			Files.deleteIfExists(checkpointFile);
+			Files.deleteIfExists(tokenizerFile);
+			Files.deleteIfExists(dir);
+		}
+	}
+
+	/**
+	 * A load that fails after the decoder was built, here on a missing tokenizer, releases the
+	 * checkpoint as well as what was built over it: nothing allocated since the load began
+	 * remains. A first load is made and destroyed before the baseline is taken, so that what the
+	 * compiler keeps for every later build is part of it.
+	 */
+	@Test(timeout = 600000)
+	public void failedLoadReleasesCheckpoint() throws IOException {
+		Path dir = Files.createTempDirectory("llama2-failed-load");
+		Path checkpointFile = dir.resolve("model.bin");
+		Path tokenizerFile = dir.resolve("tokenizer.bin");
+		try {
+			String checkpoint = writeCheckpoint(checkpointFile).toString();
+			new Llama2(checkpoint, writeTokenizer(tokenizerFile).toString()).destroy();
+
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			Set<NativeRef<?>> staged = stagedBlocks();
+			Assert.assertThrows(NoSuchFileException.class,
+					() -> new Llama2(checkpoint, dir.resolve("missing.bin").toString()));
+			assertStagedReleased(staged);
+			Assert.assertEquals("the failed load left memory allocated: " + describeAllocatedMemory(5),
+					0, settledAllocatedSince(baseline, 0, 5000));
+		} finally {
+			Files.deleteIfExists(checkpointFile);
+			Files.deleteIfExists(tokenizerFile);
+			Files.deleteIfExists(dir);
+		}
+	}
+
+	/**
+	 * Reading a checkpoint that ends before its last tensor fails, and releases the tensors read
+	 * before the failure, which no caller ever receives.
+	 */
+	@Test(timeout = 60000)
+	public void truncatedCheckpointReleasesTensors() throws IOException {
+		Path file = Files.createTempFile("llama2-truncated", ".bin");
+		try {
+			byte[] complete = Files.readAllBytes(writeCheckpoint(file));
+			Files.write(file, Arrays.copyOf(complete, complete.length - Float.BYTES));
+
+			Set<NativeRef<?>> staged = stagedBlocks();
+			Assert.assertThrows(RuntimeException.class, () -> Llama2Weights.read(file.toString()));
+			assertStagedReleased(staged);
+		} finally {
+			Files.deleteIfExists(file);
+		}
+	}
+
+	/**
+	 * Returns the blocks held by the provider that checkpoint tensors are staged in, which by
+	 * default belongs to no {@link io.almostrealism.code.DataContext} and so is not among the
+	 * providers {@link #allocatedBlocks()} reads.
+	 *
+	 * @return the staged blocks, identified by reference
+	 */
+	private static Set<NativeRef<?>> stagedBlocks() {
+		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
+		blocks.addAll(((HardwareMemoryProvider<?>) Hardware.getLocalHardware()
+				.getNativeBufferMemoryProvider()).getAllocated());
+		return blocks;
+	}
+
+	/**
+	 * Requires every block staged since a baseline to have been released.
+	 *
+	 * @param baseline the blocks staged before the work, from {@link #stagedBlocks()}
+	 */
+	private static void assertStagedReleased(Set<NativeRef<?>> baseline) {
+		Set<NativeRef<?>> blocks = stagedBlocks();
+		blocks.removeIf(baseline::contains);
+		Assert.assertEquals("checkpoint tensors left staged", 0, blocks.size());
+	}
+
+	/**
 	 * Destroying a {@link Llama2} releases everything allocated since its checkpoint was loaded:
 	 * the generator, the compiled transformer, the buffers of the layers it was compiled from, the
 	 * caches and the position. A first instance is built, run and destroyed before the baseline is
@@ -147,22 +257,28 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 
 			List<Llama2> built = new ArrayList<>();
 			List<Set<NativeRef<?>>> baseline = new ArrayList<>();
+			Llama2Weights weights = Llama2Weights.read(checkpoint);
 
-			if (fail) {
-				IllegalStateException failure = Assert.assertThrows("the build did not fail",
-						IllegalStateException.class,
-						() -> buildObserved(checkpoint, tokenizer, true, built, baseline));
-				Assert.assertEquals(INCOMPLETE, failure.getMessage());
-			} else {
-				try (Llama2 llama = buildObserved(checkpoint, tokenizer, false, built, baseline)) {
-					generate(llama);
+			try {
+				if (fail) {
+					IllegalStateException failure = Assert.assertThrows("the build did not fail",
+							IllegalStateException.class,
+							() -> buildObserved(weights, tokenizer, true, built, baseline));
+					Assert.assertEquals(INCOMPLETE, failure.getMessage());
+					Assert.assertTrue("the failed build kept its checkpoint", weights.wq.isDestroyed());
+				} else {
+					try (Llama2 llama = buildObserved(weights, tokenizer, false, built, baseline)) {
+						generate(llama);
+					}
 				}
-			}
 
-			long left = settledAllocatedSince(baseline.get(0), 0, 5000);
-			log("fail=" + fail + " left=" + left);
-			Assert.assertEquals("the instance left memory allocated: " + describeAllocatedMemory(5), 0, left);
-			Reference.reachabilityFence(built);
+				long left = settledAllocatedSince(baseline.get(0), 0, 5000);
+				log("fail=" + fail + " left=" + left);
+				Assert.assertEquals("the instance left memory allocated: " + describeAllocatedMemory(5), 0, left);
+				Reference.reachabilityFence(built);
+			} finally {
+				weights.destroy();
+			}
 		} finally {
 			Files.deleteIfExists(checkpointFile);
 			Files.deleteIfExists(tokenizerFile);
@@ -171,20 +287,54 @@ public class Llama2LifecycleTest extends TestSuiteBase implements AllocationTest
 	}
 
 	/**
-	 * Builds a {@link Llama2} that records itself and the blocks allocated once its weights are
-	 * loaded, before anything else is built, and that optionally fails after its transformer has
+	 * Destroying a {@link Llama2} releases the checkpoint it read, including the embedding table
+	 * that the shared classifier aliases, and a second destroy is harmless even though that table
+	 * appears under two names.
+	 */
+	@Test(timeout = 600000)
+	public void destroyReleasesCheckpoint() throws IOException {
+		Path dir = Files.createTempDirectory("llama2-checkpoint");
+		Path checkpointFile = dir.resolve("model.bin");
+		Path tokenizerFile = dir.resolve("tokenizer.bin");
+		try {
+			Llama2 llama = new Llama2(writeCheckpoint(checkpointFile).toString(),
+					writeTokenizer(tokenizerFile).toString());
+			Llama2Weights checkpoint = llama.getWeights();
+			PackedCollection wq = checkpoint.get(Llama2Weights.WQ);
+			PackedCollection embeddings = checkpoint.get(CheckpointDecoder.EMBEDDINGS);
+			PackedCollection classifier = checkpoint.get(Llama2Weights.WCLS);
+
+			Assert.assertSame("the checkpoint's classifier is not shared", embeddings, classifier);
+			Assert.assertFalse("weights were released before destroy", wq.isDestroyed());
+
+			llama.destroy();
+			Assert.assertTrue("query weights were not released", wq.isDestroyed());
+			Assert.assertTrue("embedding table was not released", embeddings.isDestroyed());
+
+			llama.destroy();
+			Assert.assertTrue(classifier.isDestroyed());
+		} finally {
+			Files.deleteIfExists(checkpointFile);
+			Files.deleteIfExists(tokenizerFile);
+			Files.deleteIfExists(dir);
+		}
+	}
+
+	/**
+	 * Builds a {@link Llama2} over weights already loaded, that records itself and the blocks
+	 * allocated before anything else is built, and that optionally fails after its transformer has
 	 * been compiled.
 	 *
-	 * @param checkpoint the checkpoint file
-	 * @param tokenizer  the tokenizer file
-	 * @param fail       whether to fail with {@link #INCOMPLETE} once the transformer is compiled
-	 * @param built      receives the instance, even when its build fails
-	 * @param baseline   receives the blocks allocated before the transformer is built
+	 * @param weights   the loaded checkpoint, owned by the instance
+	 * @param tokenizer the tokenizer file
+	 * @param fail      whether to fail with {@link #INCOMPLETE} once the transformer is compiled
+	 * @param built     receives the instance, even when its build fails
+	 * @param baseline  receives the blocks allocated before the transformer is built
 	 * @return the instance, owned by the caller
 	 */
-	private Llama2 buildObserved(String checkpoint, String tokenizer, boolean fail,
+	private Llama2 buildObserved(Llama2Weights weights, String tokenizer, boolean fail,
 								 List<Llama2> built, List<Set<NativeRef<?>>> baseline) throws IOException {
-		return new Llama2(checkpoint, tokenizer) {
+		return new Llama2(weights, tokenizer, new OperationProfile()) {
 			@Override
 			protected AutoregressiveModel<Integer> model(OperationProfile profile,
 														 ComputeRequirement... requirements) {
