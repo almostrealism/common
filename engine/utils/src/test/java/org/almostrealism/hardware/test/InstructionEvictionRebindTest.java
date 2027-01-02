@@ -381,13 +381,9 @@ public class InstructionEvictionRebindTest extends TestSuiteBase {
 		KernelBindingListener previousListener = AcceleratedOperation.bindingListener;
 
 		try {
-			Thread dispatcher = new Thread(() -> {
-				try {
-					op.request(new Object[0], pending, result -> { });
-				} catch (Throwable t) {
-					failure.set(t);
-				}
-			}, "failing-dispatch");
+			Thread dispatcher = new Thread(() -> op.request(new Object[0], pending, result -> { }),
+					"failing-dispatch");
+			dispatcher.setUncaughtExceptionHandler((thread, t) -> failure.set(t));
 
 			AcceleratedOperation.bindingListener = new KernelBindingListener() {
 				@Override
