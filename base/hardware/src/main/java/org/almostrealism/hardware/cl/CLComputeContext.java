@@ -41,9 +41,9 @@ import org.jocl.cl_event;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -249,8 +249,11 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	/** Whether profiling is enabled for timing measurements. */
 	private boolean profiling;
 
-	/** Map of profile names to their collected profiling data. */
-	private Map<String, ProfileData> profiles;
+	/**
+	 * Map of profile names to their collected profiling data. Concurrent, because compilations on
+	 * several threads may add to it while {@link #destroy()} logs it.
+	 */
+	private final Map<String, ProfileData> profiles;
 
 	/**
 	 * Loader for manually-authored .cl kernel source files (deprecated). Its instruction sets
@@ -277,7 +280,7 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 		this.enableFp64 = dc.getPrecision() == Precision.FP64;
 		this.ctx = ctx;
 		this.instructionSets = new ArrayList<>();
-		this.profiles = new HashMap<>();
+		this.profiles = new ConcurrentHashMap<>();
 	}
 
 	/**
@@ -511,8 +514,7 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	 * @return a consumer that adds run data to the named profile
 	 */
 	protected Consumer<RunData> profileFor(String name) {
-		if (!profiles.containsKey(name)) profiles.put(name, new ProfileData());
-		return profiles.get(name)::addRun;
+		return profiles.computeIfAbsent(name, n -> new ProfileData())::addRun;
 	}
 
 	/**
@@ -640,21 +642,38 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	/**
 	 * Releases all OpenCL resources held by this context.
 	 * Logs profiling results if profiling was enabled, destroys all instruction sets,
-	 * and releases all command queues.
+	 * and releases all command queues, also when destroying an instruction set fails.
+	 *
+	 * <p>Destroying a context that is already destroyed, or that another thread is destroying,
+	 * does nothing, so no command queue is released twice. The thread that performs the
+	 * destruction is the one that marks this context destroyed, which is decided under the lock
+	 * of {@link #instructionSets} rather than this context's monitor: {@link #getFunctions()}
+	 * holds the monitor while it compiles, and {@link CLDataContext#destroy()} calls this method
+	 * while it holds the lock that compilation waits for. The lock is not held while resources
+	 * are released.</p>
 	 */
 	@Override
 	public void destroy() {
-		super.destroy();
-		if (profiling) logProfiles();
-
 		List<CLOperatorMap> toDestroy;
+
 		synchronized (instructionSets) {
+			if (isDestroyed()) return;
+
+			super.destroy();
 			toDestroy = new ArrayList<>(instructionSets);
 		}
 
-		toDestroy.forEach(CLOperatorMap::destroy);
-		functions = null;
+		try {
+			if (profiling) logProfiles();
+			toDestroy.forEach(CLOperatorMap::destroy);
+		} finally {
+			functions = null;
+			releaseQueues();
+		}
+	}
 
+	/** Releases the command queues. Part of {@link #destroy()}, which runs it once. */
+	private void releaseQueues() {
 		if (queue != null) CL.clReleaseCommandQueue(queue);
 		if (fastQueue != null) CL.clReleaseCommandQueue(fastQueue);
 		if (kernelQueue != null) CL.clReleaseCommandQueue(kernelQueue);

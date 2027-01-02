@@ -22,20 +22,26 @@ import io.almostrealism.code.Precision;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
+import org.almostrealism.hardware.DriverSelection;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.cl.CLComputeContext;
 import org.almostrealism.hardware.cl.CLDataContext;
+import org.almostrealism.hardware.cl.CLInstructionsManager;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.cl.CLOperator;
 import org.almostrealism.hardware.cl.CLOperatorMap;
 import org.almostrealism.hardware.cl.CLOperatorSources;
 import org.almostrealism.hardware.cl.CLProgram;
+import org.almostrealism.hardware.instructions.DefaultExecutionKey;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.profile.RunData;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.util.TestSuiteBase;
 import org.jocl.CL;
 import org.jocl.Pointer;
 import org.jocl.Sizeof;
+import org.jocl.cl_command_queue;
+import org.jocl.cl_device_id;
 import org.jocl.cl_program;
 import org.junit.Assert;
 import org.junit.Assume;
@@ -254,6 +260,32 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The cache of operators for loaded kernels does not hand out an operator whose program was
+	 * released with the compute context that loaded it, but loads it again in a live context.
+	 */
+	@Test(timeout = 120000)
+	public void destroyedOperatorIsNotReused() {
+		CLDataContext context = startContext();
+
+		try {
+			DefaultExecutionKey key = new DefaultExecutionKey("destroyedOperatorIsNotReused", 1);
+			CLComputeContext first = new CLComputeContext(context, context.getClContext());
+			Execution released = new CLInstructionsManager(first, getClass()).getOperator(key);
+			Assert.assertSame(released, new CLInstructionsManager(first, getClass()).getOperator(key));
+
+			first.destroy();
+			Assert.assertTrue(released.isDestroyed());
+
+			CLComputeContext second = (CLComputeContext) context.getComputeContexts().get(0);
+			Execution reloaded = new CLInstructionsManager(second, getClass()).getOperator(key);
+			Assert.assertNotSame(released, reloaded);
+			Assert.assertFalse(reloaded.isDestroyed());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Destroying a program from several threads at once releases its native program exactly once.
 	 * The test holds a reference of its own to the native program, so that the references
 	 * remaining can be counted once every thread has finished.
@@ -293,6 +325,45 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 				Assert.assertEquals(references - 1, referenceCount(handle));
 			} finally {
 				CL.clReleaseProgram(handle);
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a compute context that another thread is already destroying, or that has been
+	 * destroyed, releases none of its command queues again. The second destruction runs while the
+	 * first is releasing instruction sets, before the first reaches the queue. The test holds a
+	 * reference of its own to the queue, so that the references remaining can be counted.
+	 */
+	@Test(timeout = 120000)
+	public void overlappingDestructionReleasesQueueOnce() {
+		CLDataContext context = startContext();
+
+		try {
+			OverlappingDestruction compute = new OverlappingDestruction(context);
+			InstructionSet instructions = compute.deliver(emptyScope("overlapping"));
+			cl_command_queue queue = compute.getClQueue();
+			CL.clRetainCommandQueue(queue);
+
+			try {
+				int references = referenceCount(queue);
+
+				compute.destroy();
+
+				Assert.assertTrue(instructions.isDestroyed());
+				Assert.assertEquals("The overlapping destruction did not finish",
+						Thread.State.TERMINATED, compute.overlappingState);
+				Assert.assertEquals("The overlapping destruction released the queue",
+						references, compute.overlappingReferences);
+				Assert.assertEquals(references - 1, referenceCount(queue));
+				Assert.assertNull(compute.getClQueue());
+
+				compute.destroy();
+				Assert.assertEquals(references - 1, referenceCount(queue));
+			} finally {
+				CL.clReleaseCommandQueue(queue);
 			}
 		} finally {
 			context.destroy();
@@ -359,6 +430,14 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		return count[0];
 	}
 
+	/** Returns the number of references held to a command queue. */
+	private static int referenceCount(cl_command_queue queue) {
+		int[] count = new int[1];
+		CL.clGetCommandQueueInfo(queue, CL.CL_QUEUE_REFERENCE_COUNT, Sizeof.cl_uint,
+				Pointer.to(count), null);
+		return count[0];
+	}
+
 	/**
 	 * Compiles an instruction set and destroys it twice, checking that its operator reports the
 	 * destruction. Nothing here refers to the instruction set once this method returns.
@@ -390,13 +469,20 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 
 	/**
 	 * Starts an OpenCL data context whose memory ceiling is {@link #BLOCKS_PER_CEILING} blocks.
-	 * The test is skipped only where this run started no OpenCL backend; a run that names
-	 * OpenCL as its driver and cannot start it fails when {@link Hardware} is initialized.
+	 * The test is skipped only in a run whose {@code AR_HARDWARE_DRIVER} does not select OpenCL.
+	 * Where it does, by name or through the {@code *} wildcard, a host that could not start
+	 * OpenCL fails the test.
 	 *
 	 * @return the data context, which the caller destroys
 	 */
 	private CLDataContext startContext() {
-		Assume.assumeTrue("requires the OpenCL backend",
+		DriverSelection selection = DriverSelection.parse(
+				SystemUtils.getProperty("AR_HARDWARE_DRIVER", "*"),
+				SystemUtils.isMacOS(), SystemUtils.isAarch64());
+		Assume.assumeTrue("this run does not select the OpenCL backend",
+				selection.getRequirements().stream()
+						.map(ComputeRequirement::resolve).anyMatch(ComputeRequirement.CL::equals));
+		Assert.assertTrue("This run selects the OpenCL backend, but it could not be started",
 				Hardware.getLocalHardware().isAvailable(ComputeRequirement.CL));
 
 		CLDataContext context = dataContext();
@@ -485,6 +571,55 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 			} catch (IllegalStateException e) {
 				refusal = e;
 			}
+		}
+	}
+
+	/**
+	 * A compute context with a command queue that, when an instruction set is released during its
+	 * destruction, is destroyed by another thread as well, and records what that thread did.
+	 */
+	private static class OverlappingDestruction extends CLComputeContext {
+		/** The queue of this context, which stays known here after the context drops it. */
+		private final cl_command_queue queue;
+
+		/** The state of the overlapping destruction's thread when this context stopped waiting. */
+		private Thread.State overlappingState;
+
+		/** The references held to the queue after the overlapping destruction. */
+		private int overlappingReferences;
+
+		/**
+		 * Creates the context, with a queue on the device the data context's own context uses.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		OverlappingDestruction(CLDataContext context) {
+			super(context, context.getClContext());
+
+			cl_device_id[] device = new cl_device_id[1];
+			CL.clGetCommandQueueInfo(((CLComputeContext) context.getComputeContexts().get(0)).getClQueue(),
+					CL.CL_QUEUE_DEVICE, Sizeof.cl_device_id, Pointer.to(device), null);
+			init(device[0], null, false);
+			this.queue = getClQueue();
+		}
+
+		/** Destroys this context on another thread, and waits for that destruction to end. */
+		@Override
+		protected void destroyed(CLOperatorMap instructions) {
+			super.destroyed(instructions);
+
+			Thread overlapping = new Thread(this::destroy, "overlapping destruction");
+			overlapping.setDaemon(true);
+			overlapping.start();
+
+			try {
+				overlapping.join(30000);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+
+			overlappingState = overlapping.getState();
+			overlappingReferences = referenceCount(queue);
 		}
 	}
 

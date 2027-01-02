@@ -84,7 +84,8 @@ public class CLInstructionsManager extends AbstractInstructionSetManager<Default
 
 	/**
 	 * Returns the OpenCL operator for the given execution key.
-	 * Creates a new thread-local operator if one does not exist.
+	 * Creates a new thread-local operator if one does not exist, or if the cached one was
+	 * destroyed with the {@link CLComputeContext} that loaded it.
 	 *
 	 * @param key  the execution key identifying the function name and argument count
 	 * @return the CLOperator for the specified key
@@ -97,7 +98,9 @@ public class CLInstructionsManager extends AbstractInstructionSetManager<Default
 				operators.put(key.getFunctionName(), new ThreadLocal<>());
 			}
 
-			if (operators.get(key.getFunctionName()).get() == null) {
+			CLOperator cached = operators.get(key.getFunctionName()).get();
+
+			if (cached == null || cached.isDestroyed()) {
 				operators.get(key.getFunctionName()).set(getComputeContext()
 						.getFunctions().getOperators(getSourceClass()).get(key.getFunctionName(), key.getArgsCount()));
 			}
