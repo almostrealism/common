@@ -32,7 +32,6 @@ import org.almostrealism.hardware.Input;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.BiFunction;
 import java.util.stream.IntStream;
@@ -115,12 +114,12 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 	@Override
 	public Evaluable<PackedCollection> get() {
 		List<Evaluable<PackedCollection>> colors = new ArrayList<>();
-		List<PackedCollection> offsets = new ArrayList<>();
+		List<double[]> offsets = new ArrayList<>();
 
 		for (int i = 0; i < samples.length; i++) {
 			for (int j = 0; j < samples[i].length; j++) {
 				colors.add((Evaluable<PackedCollection>) Process.optimized(samples[i][j]).get());
-				offsets.add(new Pair((double) i / samples.length, (double) j / samples[i].length));
+				offsets.add(new double[] { (double) i / samples.length, (double) j / samples[i].length });
 			}
 		}
 
@@ -163,12 +162,14 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 	 *
 	 * @param samples  the evaluables of the samples
 	 * @param position the evaluable of the {@link #position() position} of a sample
-	 * @param offsets  the offset of each sample within a pixel, an argument of {@code position}
+	 * @param offsets  the horizontal and vertical offset of each sample within a pixel. They are kept
+	 *                 on the host and copied into an argument of {@code position} only while an
+	 *                 evaluation uses them, so that an evaluable holds no memory between evaluations
 	 * @param average  the evaluable of the {@link #average(int) average} of the samples' colors
 	 */
 	private record Sampling(List<Evaluable<PackedCollection>> samples,
 							Evaluable<PackedCollection> position,
-							List<PackedCollection> offsets,
+							List<double[]> offsets,
 							Evaluable<PackedCollection> average) {
 		/**
 		 * Returns every evaluable used, each of which only this refers to.
@@ -220,7 +221,8 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 		/**
 		 * Writes the average of the samples at the given pixels into {@code destination}. A sample
 		 * that produces no color contributes black: one zero-filled allocation, shared by every
-		 * missing sample. That and {@code position} are destroyed before returning.
+		 * missing sample. That, the offset of each sample and {@code position} are destroyed before
+		 * returning.
 		 *
 		 * @param pixels      the pixel positions
 		 * @param position    memory for the positions of one sample at a time
@@ -232,15 +234,23 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 		private PackedCollection evaluate(Object pixels, PackedCollection position, PackedCollection destination,
 				BiFunction<Evaluable<PackedCollection>, PackedCollection, PackedCollection> color) {
 			PackedCollection[] colors = new PackedCollection[samples.size()];
-			PackedCollection black = null;
+			List<PackedCollection> scratch = new ArrayList<>(List.of(position));
 
 			try {
+				PackedCollection black = null;
+
 				for (int k = 0; k < colors.length; k++) {
-					this.position.into(position).evaluate(pixels, offsets.get(k));
+					Pair offset = new Pair(offsets.get(k)[0], offsets.get(k)[1]);
+					scratch.add(offset);
+					this.position.into(position).evaluate(pixels, offset);
 					colors[k] = color.apply(samples.get(k), position);
 
 					if (colors[k] == null) {
-						if (black == null) black = new PackedCollection(RGB.shape());
+						if (black == null) {
+							black = new PackedCollection(RGB.shape());
+							scratch.add(black);
+						}
+
 						colors[k] = black;
 					}
 				}
@@ -248,7 +258,7 @@ public class SuperSampler implements Producer<PackedCollection>, ConsoleFeatures
 				average.into(destination).evaluate((Object[]) colors);
 				return destination;
 			} finally {
-				Destroyable.destroy(Arrays.asList(position, black));
+				Destroyable.destroy(scratch);
 			}
 		}
 	}

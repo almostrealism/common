@@ -22,19 +22,24 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Pair;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.render.SuperSampler;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.ReleaseCountingEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.ref.Reference;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests that {@link SuperSampler} averages its samples and forwards a release to the
  * evaluables it created from them, which nothing else refers to.
  */
-public class SuperSamplerReleaseTest extends TestSuiteBase {
+public class SuperSamplerReleaseTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/**
 	 * Creates a sample of a single brightness.
@@ -316,5 +321,38 @@ public class SuperSamplerReleaseTest extends TestSuiteBase {
 				}
 			}
 		}
+	}
+
+	/**
+	 * An evaluable of the sampler holds no memory for the offsets of its samples, or for the
+	 * positions it evaluates them at, once an evaluation has finished: evaluating at one pixel and
+	 * into a bank of colors, twice each, leaves no block of the size of a position allocated,
+	 * although the evaluable is still reachable and usable.
+	 */
+	@Test(timeout = 60000)
+	public void evaluationsLeaveNoPositionMemory() {
+		Producer<PackedCollection>[][] samples = new Producer[][] {
+				{ batchSample(0.2), batchSample(0.4) },
+				{ batchSample(0.6), batchSample(0.8) }
+		};
+
+		long bytes = 2L * Hardware.getLocalHardware().getPrecision().bytes();
+		Pair pixel = new Pair(3.0, 7.0);
+		PackedCollection positions = Pair.bank(4);
+		PackedCollection colors = RGB.bank(4);
+		Set<NativeRef<?>> baseline = allocatedBlocks();
+
+		Evaluable<PackedCollection> sampler = new SuperSampler(samples).get();
+
+		for (int r = 0; r < 2; r++) {
+			PackedCollection color = sampler.evaluate(pixel);
+			assertEquals(0.5, color.toDouble(0), 1e-5);
+			sampler.into(colors).evaluate(positions);
+			assertEquals(0.5, colors.toDouble(0), 1e-5);
+		}
+
+		Assert.assertEquals("position memory was kept after evaluation", 0,
+				settledBlocksSince(baseline, size -> size == bytes, 0, 2000));
+		Reference.reachabilityFence(sampler);
 	}
 }
