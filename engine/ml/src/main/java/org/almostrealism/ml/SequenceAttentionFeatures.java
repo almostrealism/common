@@ -491,12 +491,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		contextBranch.reshape(batchSize, contextSeqLen, 2, dim);
 
 		List<Block> kv = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), 0);
-		SequentialBlock k = (SequentialBlock) kv.get(0).reshape(batchSize, contextSeqLen, heads, dimHead);
-		SequentialBlock v = (SequentialBlock) kv.get(1).reshape(batchSize, contextSeqLen, heads, dimHead);
+		SequentialBlock k = (SequentialBlock) kv.get(0);
+		SequentialBlock v = (SequentialBlock) kv.get(1);
 
-		// Permute K and V to (batch, heads, contextSeqLen, dimHead)
-		k.permute(0, 2, 1, 3);
-		v.permute(0, 2, 1, 3);
+		// Lay K and V out as (batch, heads, contextSeqLen, dimHead)
+		k.add(headLayout("split_heads", k.getOutputShape(), contextSeqLen, heads, dimHead));
+		v.add(headLayout("split_heads", v.getOutputShape(), contextSeqLen, heads, dimHead));
 
 		// Apply K normalization (no rotary for context keys/values)
 		k.add(norm(normType, kNormWeight, kNormBias, 1e-6));
@@ -532,20 +532,41 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		TraversalPolicy queryShape = queries.getOutputShape();
 		int batchSize = queryShape.length(0);
 		int seqLen = queryShape.length(1);
-		int inner = queryShape.length(2);
-		int dimHead = headWidth(inner, heads);
+		int dimHead = headWidth(queryShape.length(2), heads);
 
 		SequentialBlock attention = new SequentialBlock(queries.getInputShape());
 		attention.add(queries);
-		attention.reshape(batchSize, seqLen, heads, dimHead);
-		attention.permute(0, 2, 1, 3);
+		attention.add(headLayout("split_heads", queryShape, seqLen, heads, dimHead));
 		if (queryNorm != null) attention.add(queryNorm);
 		attention.add(scaledDotProductAttentionOver(batchSize, seqLen, keys.getOutputShape().length(2),
 				heads, dimHead, keys, values, attentionScores, 0.0, contextMask, null));
-		attention.permute(0, 2, 1, 3);
-		attention.reshape(batchSize, seqLen, inner);
+		attention.add(headLayout("merge_heads", attention.getOutputShape(), seqLen, heads, dimHead));
 		attention.add(output);
 		return attention;
+	}
+
+	/**
+	 * Builds the {@code split_heads} or the {@code merge_heads} layer of
+	 * {@link #SEQUENCE_ATTENTION_ASSET}, the definition of the layout with one row per head that
+	 * self-attention uses as well: {@code [batch, seqLen, heads * dimHead]} to
+	 * {@code [batch, heads, seqLen, dimHead]}, or back.
+	 *
+	 * @param layer      {@code split_heads} or {@code merge_heads}
+	 * @param inputShape the shape of the layer's input, whose first axis is the batch
+	 * @param seqLen     the sequence length
+	 * @param heads      the number of attention heads
+	 * @param dimHead    the width of each head
+	 * @return the block changing the layout
+	 */
+	private Block headLayout(String layer, TraversalPolicy inputShape, int seqLen, int heads, int dimHead) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", inputShape.length(0));
+		args.put("seq_len", seqLen);
+		args.put("heads", heads);
+		args.put("head_dim", dimHead);
+
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_ATTENTION_ASSET), layer, inputShape, args);
 	}
 
 	/**
@@ -674,13 +695,12 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @return the branch producing the projected context, one row per head
 	 * @throws IllegalArgumentException if {@code heads} does not divide {@code inner}
 	 */
-	default Block contextHeads(Block context, int heads, PackedCollection weight, PackedCollection bias) {
-		TraversalPolicy contextShape = context.getOutputShape();
+	private Block contextHeads(Block context, int heads, PackedCollection weight, PackedCollection bias) {
 		int dimHead = headWidth(weight.getShape().length(0), heads);
 		SequentialBlock projected = context.branch();
 		projected.add(dense(weight, bias));
-		projected.reshape(contextShape.length(0), contextShape.length(1), heads, dimHead);
-		projected.permute(0, 2, 1, 3);
+		projected.add(headLayout("split_heads", projected.getOutputShape(),
+				context.getOutputShape().length(1), heads, dimHead));
 		return projected;
 	}
 
