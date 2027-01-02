@@ -85,7 +85,8 @@ public class CLInstructionsManager extends AbstractInstructionSetManager<Default
 	/**
 	 * Returns the OpenCL operator for the given execution key.
 	 * Creates a new thread-local operator if one does not exist, or if the cached one was
-	 * destroyed with the {@link CLComputeContext} that loaded it. The data context is kept alive
+	 * destroyed with the {@link CLComputeContext} that loaded it, which it is from the moment that
+	 * context starts its destruction (see {@link CLOperator#isDestroyed()}). The data context is kept alive
 	 * from before the lock on the cache is taken, so a thread holding that lock never waits for a
 	 * destruction.
 	 *

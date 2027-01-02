@@ -334,6 +334,44 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Once a compute context starts its destruction, its operators report that they are destroyed
+	 * even while their programs have not been released yet, and the cache of operators for loaded
+	 * kernels refuses its cached operator instead of handing it out for a dispatch on queues that
+	 * are being released. Both are checked while the first instruction set is being released,
+	 * before the second instruction set and the loaded kernels are.
+	 */
+	@Test(timeout = 120000)
+	public void destroyingContextRetiresOperators() {
+		CLDataContext context = startContext();
+
+		try {
+			OperatorsDuringDestruction compute = new OperatorsDuringDestruction(context);
+			InstructionSet first = compute.deliver(emptyScope("retiredFirst"));
+			InstructionSet second = compute.deliver(emptyScope("retiredSecond"));
+			compute.pendingInstructions = second;
+			compute.pending = second.get("retiredSecond", 0);
+			Assert.assertFalse(compute.pending.isDestroyed());
+
+			Execution cached = new CLInstructionsManager(compute, getClass()).getOperator(compute.key);
+			Assert.assertFalse(cached.isDestroyed());
+
+			compute.destroy();
+
+			Assert.assertTrue(first.isDestroyed());
+			Assert.assertTrue(second.isDestroyed());
+			Assert.assertFalse("The second program was released before the first",
+					compute.pendingProgramDestroyed);
+			Assert.assertTrue("An operator of a context being destroyed was reported alive",
+					compute.pendingReportedDestroyed);
+			Assert.assertNotNull("A context being destroyed handed out its cached operator", compute.refusal);
+			Assert.assertEquals("Cannot load kernel sources because the compute context has been destroyed",
+					compute.refusal.getMessage());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Destroying a program from several threads at once releases its native program exactly once.
 	 * The test holds a reference of its own to the native program, so that the references
 	 * remaining can be counted once every thread has finished.
@@ -691,6 +729,58 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 
 			try {
 				getFunctions();
+			} catch (IllegalStateException e) {
+				refusal = e;
+			}
+		}
+	}
+
+	/**
+	 * A compute context that, when its first instruction set is released during its destruction,
+	 * records what an operator of a later instruction set reports and asks the cache of operators
+	 * for loaded kernels for the operator it cached earlier on this thread.
+	 */
+	private static class OperatorsDuringDestruction extends CLComputeContext {
+		/** The key of the loaded kernel whose operator is cached. */
+		private final DefaultExecutionKey key = new DefaultExecutionKey("destroyingContextRetiresOperators", 1);
+
+		/** An instruction set that is released after the first. */
+		private InstructionSet pendingInstructions;
+
+		/** An operator of {@link #pendingInstructions}. */
+		private Execution pending;
+
+		/** Whether {@link #pendingInstructions} had been released when the first one was. */
+		private boolean pendingProgramDestroyed;
+
+		/** Whether {@link #pending} reported that it is destroyed when the first was released. */
+		private boolean pendingReportedDestroyed;
+
+		/** The failure of the request for the cached operator, or null if it was handed out. */
+		private IllegalStateException refusal;
+
+		/** Whether the first instruction set has been released. */
+		private boolean observed;
+
+		/**
+		 * Creates the context.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		OperatorsDuringDestruction(CLDataContext context) { super(context, context.getClContext()); }
+
+		/** Records the state of the pending operator and of the cache, once. */
+		@Override
+		protected void destroyed(CLOperatorMap instructions) {
+			super.destroyed(instructions);
+			if (observed) return;
+
+			observed = true;
+			pendingProgramDestroyed = pendingInstructions.isDestroyed();
+			pendingReportedDestroyed = pending.isDestroyed();
+
+			try {
+				new CLInstructionsManager(this, CLOperatorArgumentReleaseTest.class).getOperator(key);
 			} catch (IllegalStateException e) {
 				refusal = e;
 			}

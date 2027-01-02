@@ -342,9 +342,15 @@ public class CLOperator extends HardwareOperator {
 		}
 	}
 
-	/** Returns whether the program this operator dispatches has been destroyed. */
+	/**
+	 * Returns whether this operator can no longer be dispatched: its program has been destroyed,
+	 * or the compute context whose command queues it enqueues on has been destroyed. A context is
+	 * marked destroyed before it releases its programs and queues, so an operator is reported
+	 * destroyed from the moment that teardown starts rather than only once its own program has
+	 * been released.
+	 */
 	@Override
-	public boolean isDestroyed() { return prog.isDestroyed(); }
+	public boolean isDestroyed() { return prog.isDestroyed() || context.isDestroyed(); }
 
 	/**
 	 * Releases the OpenCL kernel resource.
