@@ -125,7 +125,9 @@ public class GreaterThanProgramTests extends TestSuiteBase implements Compilatio
 
 	/**
 	 * Compares the kernels of the two programs on a fixed case, a clipping of 4096 values at a
-	 * threshold, by generated source size and by the time of a run. Both give the same output.
+	 * threshold, by generated source size and by the time of a run. Both give the same output, and
+	 * the comparison, which is the chosen program, generates no more source than the expression.
+	 * The time is logged only, because it varies from run to run.
 	 */
 	@Test(timeout = 120000)
 	public void programsCompared() {
@@ -138,5 +140,6 @@ public class GreaterThanProgramTests extends TestSuiteBase implements Compilatio
 				expressionSelection(cp(values), cp(threshold), cp(values), cp(threshold), false), 50);
 
 		Assert.assertArrayEquals(expression.getOutput().toArray(), chosen.getOutput().toArray(), 0.0);
+		Assert.assertTrue(chosen.getSourceChars() <= expression.getSourceChars());
 	}
 }

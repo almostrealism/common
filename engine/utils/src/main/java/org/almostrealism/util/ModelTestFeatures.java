@@ -18,6 +18,8 @@ package org.almostrealism.util;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.io.CSVReceptor;
 import org.almostrealism.hardware.Hardware;
@@ -114,6 +116,28 @@ public interface ModelTestFeatures extends TestFeatures {
 	 */
 	default GradientRecorder gradientRecorder(List<PackedCollection> recorded) {
 		return new GradientRecorder(recorded);
+	}
+
+	/**
+	 * Compares the positions at which two collections, each read as one vector, hold their largest
+	 * value: the result is one when the positions are the same and zero otherwise, and a tied
+	 * largest value is at its earliest position. A one-hot target and the output of a classifier
+	 * agree when this is one, which is what a test scoring a classifier with
+	 * {@link ModelOptimizer#accuracy} asks of every sample.
+	 *
+	 * <p>Nothing is evaluated here. A test that scores many samples compiles the comparison once,
+	 * over {@link #v(TraversalPolicy, int) arguments} of the output shape, and evaluates that
+	 * program for each sample. A comparison of collections captured with {@code cp(...)} has their
+	 * memory offsets in its signature, so it would be compiled again for a sample at another
+	 * offset.</p>
+	 *
+	 * @param expected the target values
+	 * @param actual   the values to compare with the target
+	 * @return a producer of the single value one or zero
+	 */
+	default CollectionProducer sameMaximumPosition(Producer<PackedCollection> expected,
+												   Producer<PackedCollection> actual) {
+		return equals(indicesOfMax(expected, 1), indicesOfMax(actual, 1), c(1.0), c(0.0));
 	}
 
 	/**

@@ -654,8 +654,9 @@ public class IndicesOfMaxTest extends TestSuiteBase
 	/**
 	 * Compares, on a fixed {@code (64, 64)} case read as one group, the program the shaped
 	 * request builds now (the search over the collection as it is) with the one it built before
-	 * (the search over a reshaped view of it): their kernel sizes and run times are logged, and
-	 * they choose the same position.
+	 * (the search over a reshaped view of it): they choose the same position, and the program built
+	 * now generates no more source. Their run times are logged only, because they vary from run to
+	 * run.
 	 */
 	@Test(timeout = 120000)
 	public void shapedProgramsCompared() {
@@ -665,6 +666,7 @@ public class IndicesOfMaxTest extends TestSuiteBase
 		CompilationMeasurement reshaped = measureProgram("indexOfMax/reshaped",
 				indexOfMax(reshape(shape(64 * 64), cp(grid))), 20);
 		Assert.assertEquals(reshaped.getOutput().toDouble(0), direct.getOutput().toDouble(0), 0.0);
+		Assert.assertTrue(direct.getSourceChars() <= reshaped.getSourceChars());
 	}
 
 	/**

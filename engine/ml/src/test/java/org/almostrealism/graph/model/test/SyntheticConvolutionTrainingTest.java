@@ -17,7 +17,9 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
@@ -220,9 +222,11 @@ public class SyntheticConvolutionTrainingTest extends TestSuiteBase implements M
 			// Calculate accuracy on test set
 			ModelOptimizer testOptimizer = new ModelOptimizer(compiled, () -> testData);
 			testOptimizer.setLossFunction(new NegativeLogLikelihood());
+			TraversalPolicy outputShape = model.getOutputShape();
+			Evaluable<? extends PackedCollection> agreement = Process.optimized(
+					sameMaximumPosition(v(outputShape, 0), v(outputShape, 1))).get();
 			double accuracy = testOptimizer.accuracy((expected, actual) ->
-					equals(indicesOfMax(cp(expected), 1), indicesOfMax(cp(actual), 1),
-							c(1.0), c(0.0)).evaluate().toDouble(0) == 1.0);
+					agreement.evaluate(expected, actual).toDouble(0) == 1.0);
 			log("Test accuracy: " + (accuracy * 100) + "%");
 
 			// Verify reasonable accuracy (random would be 50%)
