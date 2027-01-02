@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.jobs.AgentProcessRunner;
 import io.flowtree.jobs.TmuxSession;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.FileWriter;
 import java.io.IOException;
@@ -527,25 +528,27 @@ public class OpencodeRunner implements AgentRunner {
 
     /**
      * Runs {@code opencode --version} and returns the trimmed stdout, or
-     * {@code null} when the probe fails. Probe failure does not block runner
-     * launch — operators can still run jobs with an unknown version.
+     * {@code null} when the probe fails, which includes a binary that exits with a
+     * failure: what it printed is then an error. Probe failure does not block runner
+     * launch — operators can still run jobs with an unknown version. The
+     * binary is started through {@link OsProcessTree#startGrouped(ProcessBuilder)}
+     * and its tree is ended before this returns, so a background process it
+     * left in its group does not outlive the probe even when no observation saw
+     * it. {@link OsProcessTree} states the one kind of process it cannot find.
      *
      * @param binary the resolved binary path
      * @return the version string or {@code null}
      */
-    private static String probeVersion(Path binary) {
+    static String probeVersion(Path binary) {
         try {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);
-            Process p = pb.start();
-            boolean finished = p.waitFor(5, TimeUnit.SECONDS);
-            if (!finished) {
-                p.destroyForcibly();
-                return null;
-            }
+            Process p = OsProcessTree.startGrouped(pb);
+            if (!new OsProcessTree(p).awaitEnd(5, TimeUnit.SECONDS)) return null;
+            // Read only once the tree has ended, so nothing left running holds the output open
             byte[] data = p.getInputStream().readAllBytes();
             String text = new String(data, StandardCharsets.UTF_8).trim();
-            return text.isEmpty() ? null : text;
+            return p.waitFor() != 0 || text.isEmpty() ? null : text;
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();

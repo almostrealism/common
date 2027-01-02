@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.git.GitOperations;
 import io.flowtree.jobs.agent.AgentRunRequest;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -235,7 +236,22 @@ public final class AgentProcessRunner {
                 loopSignatureExtractor, activityTracker, stdinConsumer, logger);
     }
 
-    /** Runs the command directly as a child {@link Process}. */
+    /**
+     * Runs the command directly as a child {@link Process}.
+     *
+     * <p>Returns, or throws, only once the session's whole process tree has
+     * ended (see {@link OsProcessTree}): a read loop that fails, a wait that
+     * is interrupted, or an unexpected exception ends the tree first, and so
+     * does a launched process that exits leaving a background descendant
+     * running. The caller treats this method's return as the end of the phase,
+     * so it must not return while the agent can still change the working tree.
+     * The command leads a process group of its own, which is killed when it
+     * exits, so a process it leaves there is ended even if it was never
+     * observed. What can still be missed, a process in another group or session
+     * that is re-parented between two observations, is stated by
+     * {@link OsProcessTree}. The process id logged is that of the shell that
+     * owns the group; the agent is its child.</p>
+     */
     private static Result runInProcess(ProcessBuilder pb,
                                        long inactivityTimeoutMillis,
                                        String taskId,
@@ -251,64 +267,69 @@ public final class AgentProcessRunner {
         long startNanos = 0L;
         boolean started = false;
         try {
-            Process process = pb.start();
+            Process process = OsProcessTree.startGrouped(pb);
             startNanos = System.nanoTime();
             started = true;
-            long pid = process.pid();
-            logger.log("Process started (PID: " + pid + ")");
-
-            Runnable killAction = () -> {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
-            };
-
-            if (stdinConsumer != null) {
+            // Whatever ends the read, the session is over only once its whole tree is.
+            try (OsProcessTree session = new OsProcessTree(process)) {
                 try {
-                    stdinConsumer.accept(process.getOutputStream());
-                } catch (RuntimeException e) {
-                    killAction.run();
-                    logger.warn("Streaming stdin setup failed; destroyed child process (PID "
-                            + pid + "): " + e.getMessage());
-                    return new Result(-1, out.toString(), killed.get(), loopKilled.get(),
-                            (System.nanoTime() - startNanos) / 1_000_000L);
+                    long pid = process.pid();
+                    logger.log("Process started (PID: " + pid + ")");
+
+                    Runnable killAction = () -> session.end("the runner stopped the session");
+
+                    if (stdinConsumer != null) {
+                        try {
+                            stdinConsumer.accept(process.getOutputStream());
+                        } catch (RuntimeException e) {
+                            killAction.run();
+                            logger.warn("Streaming stdin setup failed; destroyed child process (PID "
+                                    + pid + "): " + e.getMessage());
+                            return new Result(-1, out.toString(), killed.get(), loopKilled.get(),
+                                    (System.nanoTime() - startNanos) / 1_000_000L);
+                        }
+                    }
+
+                    AtomicLong lastOutputAt = new AtomicLong(System.currentTimeMillis());
+                    monitor = new AgentInactivityMonitor(
+                            process::isAlive, killAction, lastOutputAt, inactivityTimeoutMillis, activityTracker,
+                            idleMillis -> {
+                                killed.set(true);
+                                logger.warn("No Claude output for " + (idleMillis / 1000)
+                                        + "s -- killing process tree (PID " + pid + ")");
+                            },
+                            "claude-inactivity-monitor-" + taskId).start();
+
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                        pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
+                                activityTracker, killAction, loopKilled, logger);
+                    }
+
+                    logger.log("Process output stream closed, waiting for exit...");
+                    exitCode = process.waitFor();
+                    logger.log("Completed with exit code: " + exitCode);
+                } finally {
+                    if (monitor != null) {
+                        monitor.interrupt();
+                    }
                 }
             }
-
-            AtomicLong lastOutputAt = new AtomicLong(System.currentTimeMillis());
-            monitor = new AgentInactivityMonitor(
-                    process::isAlive, killAction, lastOutputAt, inactivityTimeoutMillis, activityTracker,
-                    idleMillis -> {
-                        killed.set(true);
-                        logger.warn("No Claude output for " + (idleMillis / 1000)
-                                + "s -- killing process tree (PID " + pid + ")");
-                    },
-                    "claude-inactivity-monitor-" + taskId).start();
-
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                pumpOutput(reader, out, lastOutputAt, loopSignatureExtractor,
-                        activityTracker, killAction, loopKilled, logger);
-            }
-
-            logger.log("Process output stream closed, waiting for exit...");
-            exitCode = process.waitFor();
-            logger.log("Completed with exit code: " + exitCode);
-        } catch (IOException e) {
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
-        } catch (InterruptedException e) {
-            // Preserve interrupt status so upstream callers can react.
-            Thread.currentThread().interrupt();
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
-        } finally {
-            if (monitor != null) {
-                monitor.interrupt();
-            }
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            accountFor(e, killed.get() || loopKilled.get(), logger);
         }
         long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
         return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
     }
 
-    /** Runs the command inside a {@link TmuxSession} so the child has a real tty. */
+    /**
+     * Runs the command inside a {@link TmuxSession} so the child has a real tty.
+     *
+     * <p>Like {@link #runInProcess}, returns only once the session's whole
+     * process tree has ended: {@link TmuxSession#close()}, which both the
+     * watchdogs' kill action and the end of this method call, ends the
+     * command's whole tree and then kills the session.</p>
+     */
     private static Result runInTmux(ProcessBuilder pb,
                                     long inactivityTimeoutMillis,
                                     String taskId,
@@ -363,11 +384,8 @@ public final class AgentProcessRunner {
             logger.log("Process output stream closed, waiting for exit...");
             exitCode = session.waitFor(-1);
             logger.log("Completed with exit code: " + exitCode);
-        } catch (IOException e) {
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            logIoOrKill(e, killed.get() || loopKilled.get(), logger);
+        } catch (IOException | InterruptedException | RuntimeException | Error e) {
+            accountFor(e, killed.get() || loopKilled.get(), logger);
         } finally {
             if (monitor != null) {
                 monitor.interrupt();
@@ -525,12 +543,32 @@ public final class AgentProcessRunner {
         }
     }
 
-    /** Logs the read-loop exception either as a benign post-kill notice or a real error, per {@code killed}. */
-    private static void logIoOrKill(Exception e, boolean killed, ConsoleFeatures logger) {
+    /**
+     * Accounts for what ended a session's read loop. An unchecked exception or
+     * an error is rethrown unchanged; the session's tree has already been ended
+     * by the time it arrives here. An interrupt is preserved so upstream
+     * callers can react. An I/O failure or interrupt is logged either as a
+     * benign post-kill notice or as a real error, per {@code killed}. When the
+     * session's tree could not be ended either, which closing the session
+     * attached to {@code e} as suppressed, that failure is then thrown: the
+     * caller takes a normal return to mean the agent is no longer running.
+     *
+     * @param e      what ended the read loop
+     * @param killed whether the session had been killed by a watchdog
+     * @param logger target for the notice or error
+     */
+    static void accountFor(Throwable e, boolean killed, ConsoleFeatures logger) {
+        if (e instanceof RuntimeException) throw (RuntimeException) e;
+        if (e instanceof Error) throw (Error) e;
+        if (e instanceof InterruptedException) Thread.currentThread().interrupt();
         if (killed) {
             logger.log("Read loop ended after process termination: " + e.getMessage());
         } else {
             logger.warn("Error: " + e.getMessage(), e);
+        }
+        for (Throwable unended : e.getSuppressed()) {
+            if (unended instanceof RuntimeException) throw (RuntimeException) unended;
+            if (unended instanceof Error) throw (Error) unended;
         }
     }
 }

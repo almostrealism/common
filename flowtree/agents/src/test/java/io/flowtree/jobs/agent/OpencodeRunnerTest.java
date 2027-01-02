@@ -366,6 +366,130 @@ public class OpencodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * A version probe whose binary exits normally does not leave behind a
+     * process the binary started in the background, and reports the version.
+     */
+    @Test(timeout = 10000)
+    public void versionProbeEndsWhatTheBinaryStarted() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 > /dev/null 2>&1 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "sleep 1\n"
+                + "echo 1.2.3\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
+     * A process the binary leaves running with the probe's output still open
+     * does not hold up the probe, which reports the version and ends it.
+     */
+    @Test(timeout = 10000)
+    public void versionProbeIsNotHeldOpenByWhatTheBinaryStarted() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "sleep 1\n"
+                + "echo 1.2.3\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
+     * Interrupting the version probe ends the binary with what it started,
+     * reports no version, and leaves the caller's interrupt status set.
+     */
+    @Test(timeout = 30000)
+    public void interruptedVersionProbeEndsTheBinary() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Path pidFile = dir.resolve("background.pid");
+        Path binary = dir.resolve("opencode");
+        Files.writeString(binary, "#!/bin/sh\n"
+                + "sleep 300 > /dev/null 2>&1 &\n"
+                + "echo $! > " + pidFile + "\n"
+                + "wait\n");
+        assertTrue(binary.toFile().setExecutable(true));
+
+        String[] version = {"unset"};
+        boolean[] interrupted = new boolean[1];
+        Thread caller = new Thread(() -> {
+            version[0] = OpencodeRunner.probeVersion(binary);
+            interrupted[0] = Thread.currentThread().isInterrupted();
+        });
+        caller.start();
+        while (!Files.exists(pidFile) || Files.readString(pidFile).isBlank()) Thread.sleep(50);
+        Thread.sleep(500);
+        caller.interrupt();
+        caller.join();
+
+        Assert.assertNull("an interrupted probe reports no version", version[0]);
+        assertTrue("the interrupt status is preserved", interrupted[0]);
+        assertBackgroundEnded(pidFile);
+    }
+
+    /**
+     * A binary that starts a background process ignoring {@code SIGHUP} and
+     * exits at once, before any observation of its tree could see that process,
+     * still leaves nothing running once the probe returns. Repeated so the race
+     * with the first observation is lost on some run.
+     */
+    @Test(timeout = 60000)
+    public void versionProbeEndsAnUnobservedBackgroundProcess() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Path pidFile = dir.resolve("background-" + attempt + ".pid");
+            Path binary = dir.resolve("opencode-" + attempt);
+            Files.writeString(binary, "#!/bin/sh\n"
+                    + "trap '' HUP\n"
+                    + "sleep 300 > /dev/null 2>&1 &\n"
+                    + "echo $! > " + pidFile + "\n"
+                    + "echo 1.2.3\n");
+            assertTrue(binary.toFile().setExecutable(true));
+
+            Assert.assertEquals("1.2.3", OpencodeRunner.probeVersion(binary));
+            assertBackgroundEnded(pidFile);
+        }
+    }
+
+    /** A binary that does not exist yields no version rather than a shell's error text. */
+    @Test(timeout = 10000)
+    public void versionProbeOfAMissingBinaryReportsNoVersion() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        Assert.assertNull(OpencodeRunner.probeVersion(dir.resolve("missing-opencode")));
+    }
+
+    /**
+     * A binary that cannot be run, because its interpreter is missing, or that
+     * exits with a failure yields no version rather than the error that was printed.
+     */
+    @Test(timeout = 10000)
+    public void failedVersionProbeReportsNoVersion() throws Exception {
+        Path dir = Files.createTempDirectory("opencode-probe-test-");
+        for (String script : List.of("#!/nonexistent/interpreter\necho 1.2.3\n", "#!/bin/sh\necho broken\nexit 1\n")) {
+            Path binary = Files.writeString(dir.resolve("opencode"), script);
+            assertTrue(binary.toFile().setExecutable(true));
+            Assert.assertNull(OpencodeRunner.probeVersion(binary));
+        }
+    }
+
+    /** Asserts that the process whose id the stand-in binary wrote to {@code pidFile} has exited. */
+    private void assertBackgroundEnded(Path pidFile) throws Exception {
+        long pid = Long.parseLong(Files.readString(pidFile).trim());
+        assertFalse("the background process " + pid + " has been ended",
+                ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+    }
+
+    /**
      * The synthesized config reaches opencode in {@code OPENCODE_CONFIG_CONTENT},
      * which opencode merges after the project's own {@code .opencode/opencode.json}.
      * Passed as an {@code OPENCODE_CONFIG} file instead, a project that declares

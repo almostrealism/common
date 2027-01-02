@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.git.GitOperations;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.File;
 import java.io.IOException;
@@ -285,9 +286,11 @@ class PostCompletionCommandRule implements EnforcementRule {
      *
      * <p>The command runs in the job's managed environment
      * ({@link EnvironmentManagedJob#applyEnvironmentTo}), so a Maven build it
-     * starts resolves what the agent installed for this job. On a timeout the
-     * whole process tree is killed, so nothing the command started keeps
-     * running into that space after the job releases it.</p>
+     * starts resolves what the agent installed for this job. However the command
+     * ends — finished, timed out or interrupted — its whole {@link OsProcessTree}
+     * is ended with it, so nothing the command started, in the foreground or the
+     * background, keeps running into that space after the job releases it.
+     * {@link OsProcessTree} states the one kind of process it cannot find.</p>
      *
      * @param job the job providing the fallback working directory and the
      *            managed environment
@@ -306,18 +309,16 @@ class PostCompletionCommandRule implements EnforcementRule {
             GitOperations.augmentPath(pb);
             job.applyEnvironmentTo(pb.environment());
 
-            Process process = pb.start();
+            Process process = OsProcessTree.startGrouped(pb);
             lastTimedOut = false;
 
-            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            boolean finished = new OsProcessTree(process).awaitEnd(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
-                process.descendants().forEach(ProcessHandle::destroyForcibly);
-                process.destroyForcibly();
                 lastTimedOut = true;
                 lastExitCode = 1;
                 lastOutput = readOutputFile(outputFile);
             } else {
-                lastExitCode = process.exitValue();
+                lastExitCode = process.waitFor();
                 lastOutput = readOutputFile(outputFile);
             }
         } catch (IOException e) {

@@ -615,7 +615,8 @@ fireJobCompleted(error)
     +-- event.withGitInfo(branch, commit, staged, skipped, pushed)
     +-- event.withPullRequestUrl(url)
     +-- populateEventDetails(event) -> subclass extras (CodingAgentJob's event is already populated by createEvent)
-    +-- postStatusEvent(event) -> HTTP POST to workstreamUrl
+    +-- startedAt / finishedAt <- the JobRun's own record of the execution
+    +-- HTTP POST to workstreamUrl
 ```
 
 ### Full Lifecycle Diagram
@@ -653,7 +654,7 @@ run()
  |       createEvent() -> ClaudeCodeJobEvent
  |       withGitInfo(), withPullRequestUrl()
  |       populateEventDetails()
- |       postStatusEvent() -> HTTP POST
+ |       HTTP POST (with the JobRun's true start and finish)
  |
  +-- future.complete(null)
 ```
@@ -726,14 +727,12 @@ fields from both `JobCompletionEvent` and `ClaudeCodeJobEvent`:
 
 The serialized JSON is POSTed to the `workstreamUrl` via a fire-and-forget HTTP request:
 
-```java
-private void postStatusEvent(JobCompletionEvent event) {
-    if (workstreamUrl == null || workstreamUrl.isEmpty()) return;
+`fireJobCompleted(error)` builds the event, then:
 
-    String baseUrl = resolveWorkstreamUrl();
-    String json = buildEventJson(event);
-    postJson(baseUrl, json);
-}
+```java
+if (workstreamUrl == null || workstreamUrl.isEmpty()) return;
+String baseUrl = resolveWorkstreamUrl();
+postJson(baseUrl, event.toJson());
 ```
 
 The `resolveWorkstreamUrl()` method replaces the `0.0.0.0` placeholder with the real

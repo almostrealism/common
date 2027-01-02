@@ -51,7 +51,9 @@ final class CorrectionSession {
     /**
      * Runs a correction session on {@code job} with the given prompt and
      * activity tag, restoring the job's prompt, activity, and (when
-     * appropriate) commit message afterward.
+     * appropriate) commit message afterward. The activity is the session's one
+     * label: {@link CodingAgentJob#executeSingleRun()} derives the job's
+     * {@link JobRun} stage from it.
      *
      * @param job              the job whose agent session is being corrected
      * @param correctionPrompt the focused prompt for this session

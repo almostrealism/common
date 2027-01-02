@@ -30,7 +30,6 @@ import org.almostrealism.util.KeyUtils;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -756,13 +755,13 @@ public class CodingAgentJob extends GitManagedJob {
     Instant getSessionStartedAt() { return sessionStartedAt; }
 
     /**
-     * Overrides the job's start instant.
+     * Overrides the instant at which the job's agent work began.
      *
      * <p>Exists so a test can age a job past the wall-clock ceiling without
      * waiting for real time to pass; {@link #doWork()} stamps this itself in
      * normal operation.</p>
      *
-     * @param sessionStartedAt the instant to treat as the job's start
+     * @param sessionStartedAt the instant to treat as the start of the agent work
      */
     void setSessionStartedAt(Instant sessionStartedAt) {
         this.sessionStartedAt = sessionStartedAt;
@@ -1219,6 +1218,11 @@ public class CodingAgentJob extends GitManagedJob {
      * {@link RestartGovernor#stopLaunching(String)} — every further session
      * would configure the same server and find it missing again — and the work
      * the earlier phases produced still reaches the commit.</p>
+     *
+     * <p>While the session runs, the job's {@link JobRun} stage names its
+     * {@link Phase}, as {@link #resolveCurrentPhase()} gives it; it returns to
+     * the previous stage only when the session ends normally, so a failure
+     * that ends the job here is recorded as having ended it in this session.</p>
      */
     void executeSingleRun() {
         if (!restartGovernor.beginSession()) {
@@ -1227,15 +1231,7 @@ public class CodingAgentJob extends GitManagedJob {
             return;
         }
 
-        Path staleCommitFile = resolveWorkingPath("commit.txt");
-        if (staleCommitFile != null && Files.exists(staleCommitFile)) {
-            try {
-                Files.delete(staleCommitFile);
-                log("Removed stale commit.txt");
-            } catch (IOException e) {
-                warn("Failed to remove stale commit.txt: " + e.getMessage());
-            }
-        }
+        CommitMessageBuilder.deleteStaleCommitTxt(this);
 
         File outputDir = new File(FlowtreeArtifacts.OUTPUT_CAPTURE_DIRECTORY);
         if (!outputDir.exists()) outputDir.mkdirs();
@@ -1243,6 +1239,7 @@ public class CodingAgentJob extends GitManagedJob {
         Path outputCapturePath = Path.of(outputFile);
 
         Phase currentPhase = resolveCurrentPhase();
+        String previousStage = execution().enter("running the " + currentPhase.wireName() + " session");
         AgentRunner runner = resolveRunner(currentPhase);
         String placement = describePlacement();
         PhaseConfig effective = resolveEffectivePhaseConfig(currentPhase);
@@ -1288,6 +1285,7 @@ public class CodingAgentJob extends GitManagedJob {
                     + finalResult.describeUnavailableRequiredMcpServers());
             harnessStatus().unusual(currentPhase.wireName() + " phase lost a required MCP server;"
                     + " no further phase will run and the primary session's work is kept");
+            execution().enter(previousStage);
             return;
         }
 
@@ -1295,6 +1293,7 @@ public class CodingAgentJob extends GitManagedJob {
             getOutputConsumer().accept(new CodingAgentJobOutput(
                 getTaskId(), prompt, accumulator.getOutput(), accumulator.getSessionId(), accumulator.getExitCode()));
         }
+        execution().enter(previousStage);
     }
 
     /**

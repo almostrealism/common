@@ -759,4 +759,81 @@ public class JobStatsStoreLifecycleTest extends TestSuiteBase {
                 store.recordJobCompletedUnlessCancelled("ws-1",
                         JobCompletionEvent.success("job-x", "job")));
     }
+
+    /**
+     * A completion for a job the store has no row for — a node that runs
+     * without this controller having seen it start — is recorded with the
+     * start and finish the job itself reported, not with a start equal to
+     * the moment the completion arrived. A reported start later than the
+     * finish is not believed, and the finish stands in for it.
+     */
+    @Test(timeout = 30000)
+    public void completionWithoutAStartRowKeepsTheReportedStart() throws Exception {
+        File dir = Files.createTempDirectory("lifecycle-reported-start").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = newStore(dir);
+        try {
+            Instant started = Instant.parse("2026-08-22T12:00:00Z");
+            Instant finished = started.plusSeconds(2000);
+            JobCompletionEvent event = JobCompletionEvent.failed("job-1", "job", "the review session failed", null);
+            event.setStartedAt(started);
+            event.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", event);
+
+            JobCompletionEvent recorded = store.getJob("job-1");
+            Assert.assertEquals("the job's own start is recorded", started, recorded.getStartedAt());
+            Assert.assertEquals(JobCompletionEvent.Status.FAILED, recorded.getStatus());
+
+            JobCompletionEvent backwards = JobCompletionEvent.success("job-2", "job");
+            backwards.setStartedAt(finished.plusSeconds(60));
+            backwards.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", backwards);
+            Assert.assertEquals("a start after the finish is not recorded",
+                    finished, store.getJob("job-2").getStartedAt());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A completion's reported start replaces the placeholder start of a row
+     * still {@code SUBMITTED}, but never moves the start of a row the job's own
+     * {@code STARTED} event already recorded; both rows take the reported finish.
+     */
+    @Test(timeout = 30000)
+    public void reportedStartReplacesOnlyASubmittedPlaceholder() throws Exception {
+        File dir = Files.createTempDirectory("lifecycle-reported-start-rows").toFile();
+        dir.deleteOnExit();
+        JobStatsStore store = newStore(dir);
+        try {
+            Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
+            Instant reportedStart = submittedAt.plusSeconds(300);
+            Instant finished = submittedAt.plusSeconds(2000);
+
+            store.recordJobSubmitted("job-s", "ws-1", "job", null, null, submittedAt, null, null);
+            JobCompletionEvent fromSubmitted = JobCompletionEvent.success("job-s", "job");
+            fromSubmitted.setStartedAt(reportedStart);
+            fromSubmitted.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", fromSubmitted);
+            JobCompletionEvent submittedRow = store.getJob("job-s");
+            Assert.assertEquals("the reported start replaces the submission placeholder",
+                    reportedStart, submittedRow.getStartedAt());
+            Assert.assertEquals(finished, submittedRow.getFinishedAt());
+            Assert.assertEquals(JobCompletionEvent.Status.SUCCESS, submittedRow.getStatus());
+
+            Instant recordedStart = submittedAt.plusSeconds(60);
+            store.recordJobSubmitted("job-r", "ws-1", "job", null, null, submittedAt, null, null);
+            store.recordJobStarted("job-r", "ws-1", "job", "node-a", recordedStart);
+            JobCompletionEvent fromStarted = JobCompletionEvent.success("job-r", "job");
+            fromStarted.setStartedAt(reportedStart);
+            fromStarted.setFinishedAt(finished);
+            store.recordJobCompleted("ws-1", fromStarted);
+            JobCompletionEvent startedRow = store.getJob("job-r");
+            Assert.assertEquals("a STARTED row keeps the start it already recorded",
+                    recordedStart, startedRow.getStartedAt());
+            Assert.assertEquals(finished, startedRow.getFinishedAt());
+        } finally {
+            store.close();
+        }
+    }
 }

@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.git.GitOperations;
 import io.flowtree.job.Job;
+import org.almostrealism.io.OsProcessTree;
 import org.almostrealism.io.Truncation;
 
 import java.io.File;
@@ -212,10 +213,13 @@ public class ShellCommandJob extends GitManagedJob {
 	 * <p>The command is launched with this job's managed environment
 	 * ({@link #applyEnvironmentTo(java.util.Map)}), so a {@code mvn} run by the
 	 * command installs into and resolves from this job's own
-	 * {@link MavenInstallSpace} rather than the node's shared repository. On a
-	 * timeout the whole process tree is killed, not only the {@code sh} wrapper,
-	 * so no {@code mvn} it started outlives the job and keeps writing into that
-	 * space after {@link #releaseEnvironment()} has deleted it.</p>
+	 * {@link MavenInstallSpace} rather than the node's shared repository. However
+	 * the command ends — finished, timed out or interrupted — its whole
+	 * {@link OsProcessTree} is ended with it, not only the {@code sh} wrapper, so no
+	 * {@code mvn} it started, in the foreground or the background, outlives the
+	 * job and keeps writing into that space after {@link #releaseEnvironment()}
+	 * has deleted it. {@link OsProcessTree} states the one kind of process it
+	 * cannot find.</p>
 	 */
 	@Override
 	protected void doWork() {
@@ -246,16 +250,15 @@ public class ShellCommandJob extends GitManagedJob {
 			GitOperations.augmentPath(pb);
 			applyEnvironmentTo(pb.environment());
 
-			Process process = pb.start();
-			boolean finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			Process process = OsProcessTree.startGrouped(pb);
+			// Nothing the command started may keep running, or keep writing, once the job reports it.
+			boolean finished = new OsProcessTree(process).awaitEnd(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			stdout = readCapped(outFile);
 			if (finished) {
-				exitCode = process.exitValue();
+				exitCode = process.waitFor();
 				stderr = readCapped(errFile);
 				log("Command completed with exit code " + exitCode);
 			} else {
-				process.descendants().forEach(ProcessHandle::destroyForcibly);
-				process.destroyForcibly();
 				exitCode = -1;
 				stderr = "Command timed out after " + DEFAULT_TIMEOUT_SECONDS
 						+ " seconds (process killed).\n" + readCapped(errFile);

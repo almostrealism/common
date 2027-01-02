@@ -38,6 +38,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
@@ -52,6 +55,7 @@ import javax.sound.sampled.SourceDataLine;
  *   <li>macOS-specific paths (Application Support, Caches, Shared Containers)</li>
  *   <li>File downloading with optional digest verification that rejects a mismatch</li>
  *   <li>Directory creation utilities</li>
+ *   <li>Finding a program in the directories of a {@code PATH}</li>
  * </ul>
  *
  * <h2>Property Access</h2>
@@ -571,5 +575,33 @@ public class SystemUtils {
 		}
 
 		return path;
+	}
+
+	/**
+	 * Returns whether {@code path} is a regular file this process may execute.
+	 *
+	 * @param path the path to check
+	 * @return {@code true} when it can be run as a program
+	 */
+	public static boolean isExecutableFile(Path path) {
+		return Files.isRegularFile(path) && Files.isExecutable(path);
+	}
+
+	/**
+	 * Searches the directories of a {@code PATH} value, in order, for the program
+	 * {@code name}. As for any {@code PATH}, an empty entry is the working directory,
+	 * and a relative entry is relative to it.
+	 *
+	 * @param name       the file name of the program
+	 * @param path       the {@code PATH} value to search
+	 * @param directory  the working directory
+	 * @param executable whether a candidate can be run, usually {@link #isExecutableFile(Path)}
+	 * @return the first candidate that can be run, or empty when there is none
+	 */
+	public static Optional<Path> findOnPath(String name, String path, Path directory,
+											Predicate<Path> executable) {
+		return Stream.of(path.split(Pattern.quote(File.pathSeparator), -1))
+				.map(entry -> directory.resolve(entry).resolve(name))
+				.filter(executable).findFirst();
 	}
 }

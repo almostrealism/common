@@ -20,6 +20,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -104,6 +106,59 @@ public class JobCompletionEventTest extends TestSuiteBase {
 
 		assertTrue("the auto-publish marker must survive reconstruction",
 				rebuilt.isAutoPublishWhenDegraded());
+	}
+
+	/**
+	 * The start and finish a job reports for its own execution survive a
+	 * {@code toJson()} -> {@link JobCompletionEvent#fromStatusBody} round trip,
+	 * so the receiver records when the job actually ran; an event that reports
+	 * neither reconstructs with neither.
+	 */
+	@Test(timeout = 30000)
+	public void reportedStartAndFinishSurviveRoundTrip() {
+		JobCompletionEvent original = JobCompletionEvent.failed("job-t", "timed", "the review session failed", null);
+		original.setStartedAt(Instant.parse("2026-08-22T12:00:00Z"));
+		original.setFinishedAt(Instant.parse("2026-08-22T12:33:20Z"));
+
+		JobCompletionEvent rebuilt = JobCompletionEvent.fromStatusBody(
+				"job-t", JobCompletionEvent.Status.FAILED, "timed", original.toJson());
+		assertEquals(original.getStartedAt(), rebuilt.getStartedAt());
+		assertEquals(original.getFinishedAt(), rebuilt.getFinishedAt());
+
+		JobCompletionEvent untimed = JobCompletionEvent.fromStatusBody("job-u", JobCompletionEvent.Status.SUCCESS,
+				"untimed", JobCompletionEvent.success("job-u", "untimed").toJson());
+		Assert.assertNull(untimed.getStartedAt());
+		Assert.assertNull(untimed.getFinishedAt());
+	}
+
+	/**
+	 * A status post whose start or finish is present but not an ISO-8601 instant
+	 * is refused, naming the unreadable text, rather than read as reporting no
+	 * time: only a job's own defect can produce one. An empty time is an absent
+	 * one, and a readable field beside it is still read.
+	 */
+	@Test(timeout = 30000)
+	public void unreadableReportedInstantsAreRefused() {
+		try {
+			JobCompletionEvent.fromStatusBody("job-g", JobCompletionEvent.Status.FAILED,
+					"garbled", "{\"startedAt\":\"yesterday afternoon\",\"finishedAt\":\"2026-08-22T12:33:20Z\"}");
+			Assert.fail("an unreadable start must be refused");
+		} catch (DateTimeParseException e) {
+			assertEquals("yesterday afternoon", e.getParsedString());
+		}
+
+		try {
+			JobCompletionEvent.fromStatusBody("job-f", JobCompletionEvent.Status.FAILED,
+					"garbled", "{\"finishedAt\":\"2026-13-45T99:00:00Z\"}");
+			Assert.fail("an unreadable finish must be refused");
+		} catch (DateTimeParseException e) {
+			assertEquals("2026-13-45T99:00:00Z", e.getParsedString());
+		}
+
+		JobCompletionEvent empty = JobCompletionEvent.fromStatusBody("job-e", JobCompletionEvent.Status.FAILED,
+				"empty", "{\"startedAt\":\"\",\"finishedAt\":\"2026-08-22T12:33:20Z\"}");
+		Assert.assertNull(empty.getStartedAt());
+		assertEquals(Instant.parse("2026-08-22T12:33:20Z"), empty.getFinishedAt());
 	}
 
 	/**

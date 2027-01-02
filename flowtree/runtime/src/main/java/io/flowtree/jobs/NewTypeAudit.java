@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.uml.Signature;
 import io.flowtree.git.GitOperations;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.File;
 import java.io.IOException;
@@ -317,7 +318,11 @@ class NewTypeAudit {
     }
 
     /**
-     * Runs the scanner and returns its standard output.
+     * Runs the scanner and returns its standard output. The scanner is started
+     * through {@link OsProcessTree#startGrouped(ProcessBuilder)} and its tree is
+     * ended however the run ends, including a background process it left in its
+     * group before any observation saw it. {@link OsProcessTree} states the one
+     * kind of process it cannot find.
      *
      * @param command the command line
      * @param root    the directory to run in
@@ -325,19 +330,17 @@ class NewTypeAudit {
      * @throws IOException          when the scanner cannot run, fails, or times out
      * @throws InterruptedException when interrupted while waiting
      */
-    private static String run(List<String> command, File root)
+    static String run(List<String> command, File root)
             throws IOException, InterruptedException {
         Path output = Files.createTempFile("type_equivalence", ".json");
         try {
-            Process process = new ProcessBuilder(command).directory(root)
+            Process process = OsProcessTree.startGrouped(new ProcessBuilder(command).directory(root)
                     .redirectOutput(output.toFile())
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
-                    .start();
-            if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+                    .redirectError(ProcessBuilder.Redirect.DISCARD));
+            if (!new OsProcessTree(process).awaitEnd(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
             }
-            if (process.exitValue() != 0) {
+            if (process.waitFor() != 0) {
                 throw new IOException("scanner exited with " + process.exitValue());
             }
             return Files.readString(output, StandardCharsets.UTF_8);

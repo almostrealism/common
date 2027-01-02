@@ -450,7 +450,23 @@ class JobWorkOutcome {
                     + " of them reached the tree";
         }
         return "Nothing was committed or pushed, but the job produced work: " + produced
-                + ". The work is still in the working directory on the agent host, unpublished.";
+                + ". " + describeWhyNotCommitted()
+                + " The work is still in the working directory on the agent host, unpublished.";
+    }
+
+    /**
+     * Says why the job's work was not committed, so that a job which produced
+     * work and published none never reports that without a cause: either the
+     * commit step's own account of what it found
+     * ({@link GitCommitHandler#describeCommitStep()}), or, when the commit step
+     * never ran, where the job's execution ended ({@link JobRun#describeEnding()}).
+     *
+     * @return one or two sentences naming the cause
+     */
+    String describeWhyNotCommitted() {
+        GitCommitHandler handler = job.commitHandler();
+        if (handler != null) return handler.describeCommitStep();
+        return "The commit step never ran. " + job.execution().describeEnding();
     }
 
     /**

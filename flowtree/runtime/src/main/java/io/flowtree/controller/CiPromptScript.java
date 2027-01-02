@@ -16,18 +16,15 @@
 
 package io.flowtree.controller;
 
+import org.almostrealism.io.OsProcessTree;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.stream.Collectors;
 
 /**
  * One of CI's agent-prompt builder scripts in {@code tools/ci/prompts} (for
@@ -54,38 +51,6 @@ public final class CiPromptScript {
 
     /** How long a builder may run before it is abandoned. */
     private static final long TIMEOUT_SECONDS = 30;
-
-    /** How long an abandoned builder is given to exit once it has been killed. */
-    private static final long TERMINATION_WAIT_SECONDS = 5;
-
-    /**
-     * The shell that runs a builder, given the builder as {@code $1} and the
-     * output file as {@code $2}. Job control ({@code set -m}) starts the
-     * builder as the leader of its own process group, whose id is its process
-     * id. Once the builder exits, every process still in that group (a
-     * background child the builder left behind, which the operating system
-     * has reparented away from it, so {@link Process#descendants()} no longer
-     * reaches it) is killed by that recorded group id, and the shell waits
-     * up to {@link #TERMINATION_WAIT_SECONDS} for the group to empty before
-     * exiting with the builder's status. Only the group of the builder this
-     * shell started is signalled; no process is selected by name. The
-     * {@code kill -0} probe uses POSIX semantics available in the bash shipped
-     * by both Linux and macOS, which have no common {@code setsid} command.
-     */
-    private static final String GROUP_RUNNER =
-            "set -m\n"
-                    + "bash \"$1\" \"$2\" &\n"
-                    + "builder=$!\n"
-                    + "wait \"$builder\"\n"
-                    + "status=$?\n"
-                    + "kill -KILL -- \"-$builder\" 2>/dev/null\n"
-                    + "tries=0\n"
-                    + "while kill -0 -- \"-$builder\" 2>/dev/null && [ \"$tries\" -lt "
-                    + (TERMINATION_WAIT_SECONDS * 20) + " ]; do\n"
-                    + "  sleep 0.05\n"
-                    + "  tries=$((tries + 1))\n"
-                    + "done\n"
-                    + "exit \"$status\"\n";
 
     /** The builder script. */
     private final Path script;
@@ -142,18 +107,17 @@ public final class CiPromptScript {
         }
         Path output = Files.createTempFile(temporaryDirectory, "ci-prompt-", ".txt");
         Path transcript = Files.createTempFile(temporaryDirectory, "ci-prompt-log-", ".txt");
-        Process process = null;
         try {
-            ProcessBuilder builder = new ProcessBuilder("bash", "-c", GROUP_RUNNER,
-                    "ci-prompt-builder", script.toString(), output.toString());
+            ProcessBuilder builder = new ProcessBuilder("bash", script.toString(), output.toString());
             builder.environment().putAll(environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(transcript.toFile());
-            process = builder.start();
-            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+            Process process = OsProcessTree.startGrouped(builder);
+            // Ended before the files are deleted below, so no process of its tree can recreate one.
+            if (!new OsProcessTree(process).awaitEnd(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Prompt builder timed out: " + script.getFileName());
             }
-            if (process.exitValue() != 0) {
+            if (process.waitFor() != 0) {
                 throw new IOException("Prompt builder " + script.getFileName() + " exited with "
                         + process.exitValue() + ": "
                         + new String(Files.readAllBytes(transcript), StandardCharsets.UTF_8).trim());
@@ -163,47 +127,8 @@ public final class CiPromptScript {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while running " + script.getFileName(), e);
         } finally {
-            if (process != null) terminate(process);
             Files.deleteIfExists(output);
             Files.deleteIfExists(transcript);
-        }
-    }
-
-    /**
-     * Kills {@code process} and every process it started, if any is still
-     * running, and waits briefly for each of them to exit, so that none can
-     * recreate a temporary file after the caller deletes it. Forcible
-     * destruction is asynchronous, so the descendants are awaited as well as
-     * the builder; all of them share one {@link #TERMINATION_WAIT_SECONDS}
-     * deadline. A pending interrupt of the calling thread does not cut the
-     * wait short and is preserved. A process that has already exited needs
-     * nothing here: {@link #GROUP_RUNNER} kills what its builder left running
-     * before it exits.
-     *
-     * @param process the builder process
-     */
-    private static void terminate(Process process) {
-        if (!process.isAlive()) return;
-        List<ProcessHandle> tree = new ArrayList<>(process.descendants().collect(Collectors.toList()));
-        tree.add(process.toHandle());
-        tree.forEach(ProcessHandle::destroyForcibly);
-
-        boolean interrupted = Thread.interrupted();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TERMINATION_WAIT_SECONDS);
-        try {
-            for (ProcessHandle handle : tree) {
-                long remaining = deadline - System.nanoTime();
-                if (remaining <= 0) break;
-                try {
-                    handle.onExit().get(remaining, TimeUnit.NANOSECONDS);
-                } catch (InterruptedException e) {
-                    interrupted = true;
-                } catch (ExecutionException | TimeoutException e) {
-                    break;
-                }
-            }
-        } finally {
-            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 

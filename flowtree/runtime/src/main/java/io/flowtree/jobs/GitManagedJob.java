@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.error.Try;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.TransientGitException;
 import io.flowtree.job.Job;
@@ -219,6 +220,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
     /** Reports what became of this job's work: committed, dropped, or left behind. */
     private JobWorkOutcome workOutcome = new JobWorkOutcome(this);
+
+    /** This job's one execution: its stage, and its true start and finish. */
+    private final JobRun execution = new JobRun();
 
     /**
      * Test-only hook: injects the result of a {@link GitCommitHandler} run
@@ -425,11 +429,16 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      *
      * <p>Regardless of success or failure, {@link #fireJobCompleted(Exception)}
      * is called in the {@code finally} block and the {@link #future} is
-     * completed so that waiters are always unblocked.</p>
+     * completed so that waiters are always unblocked. Whatever ends the work —
+     * an {@link Error} as much as an exception — is recorded as the job's
+     * failure, because the {@code finally} block finalises the job either way
+     * and a failure it does not know about reads as a job that simply
+     * delivered nothing. An {@link Error} is rethrown once the job is
+     * finalised, so the worker thread still sees it.</p>
      */
     @Override
     public final void run() {
-        Exception error = null;
+        execution.begin();
         WorkspaceLock workspaceLock = new WorkspaceLock(taskId);
         // False when no lock was taken at all, and when one was attempted and
         // failed; see JobWorkOutcome#capture(boolean, Exception).
@@ -449,6 +458,7 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                         eventMapper.createObjectNode().put("text", HostFingerprint.describe()).toString());
             }
 
+            execution.enter("preparing the workspace");
             // Apply server-wide workspace override if configured.
             String serverWorkDir = System.getProperty(JobWorker.WORKING_DIRECTORY_PROPERTY);
             if (serverWorkDir != null && !serverWorkDir.isEmpty()) {
@@ -501,7 +511,9 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
 
             // Perform the actual work.
             workOutcome.recordPreWorkState();
+            execution.enter("running the job's work");
             doWork();
+            execution.enter("checking the work for tampering and invalid files");
 
             // Handle git operations if a target branch is specified.
             if (targetBranch != null && !targetBranch.isEmpty()) {
@@ -517,36 +529,42 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
                 if (!performsGitOperations()) {
                     log("This job does not commit; skipping git operations");
                 } else {
+                    execution.enter("validating the changes");
                     if (!validateChanges()) {
                         throw new IllegalStateException(workOutcome.describeValidationFailure());
                     }
 
+                    execution.enter("committing and pushing the work");
                     commitHandler = new GitCommitHandler(this);
                     commitHandler.handle(repoSetup);
                     commitHandler.handleDependentRepos(repoSetup);
                 }
             }
 
-        } catch (Exception e) {
-            warn("Error: " + e.getMessage(), e);
-            error = e;
+        } catch (Exception | Error e) {
+            execution.fail(e);
+            warn("Error: " + execution.failure().getMessage(), e);
         } finally {
             // Last thing inside the lock: the completion event is built after
             // it is released, by which time the tree may belong to another job.
-            // Capture is isolated so its failure cannot skip the cleanup below.
+            boolean locked = workspaceHeld;
             try {
-                workOutcome.capture(workspaceHeld, error);
-            } catch (RuntimeException e) {
-                warn("Could not capture the job's work outcome: " + e.getMessage(), e);
-                if (error == null) {
-                    error = e;
-                }
+                Try.runAll(List.of(() -> workOutcome.capture(locked, execution.failure()),
+                        this::releaseEnvironment, workspaceLock::release));
+            } catch (RuntimeException | Error e) {
+                warn("Could not capture the job's outcome and release its workspace: " + e.getMessage(), e);
+                execution.fail(e);
             }
-            releaseEnvironment();
-            workspaceLock.release();
-            fireJobCompleted(error);
-            heartbeat.stop();
-            future.complete(null);
+            execution.finish();
+            try {
+                Try.runAll(List.of(() -> fireJobCompleted(execution.failure()),
+                        heartbeat::stop, () -> future.complete(null)));
+            } catch (RuntimeException | Error e) {
+                warn("Could not report the job's completion: " + e.getMessage(), e);
+                execution.fail(e);
+                if (execution.fatal() == null) throw e;
+            }
+            if (execution.fatal() != null) throw execution.fatal();
         }
     }
 
@@ -565,17 +583,16 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Fires the job completed event by POSTing to the workstream URL.
-     * The controller's notification system receives this event and
-     * formats an appropriate message, so no separate message
-     * is sent from here.
+     * Fires the job completed event by POSTing to the workstream URL, with the
+     * execution's true start and finish ({@link JobRun}). Fire-and-forget: a
+     * failed post is logged and does not fail the job. The controller's
+     * notification system formats the message, so none is sent from here.
+     *
+     * @param error the failure the job ended with, or {@code null}
      */
     protected void fireJobCompleted(Exception error) {
         JobCompletionEvent event = createEvent(error);
-
-        // The git-info population reads only the handler's own state, so it
-        // lives on the handler (GitCommitHandler.describe). A job that never ran
-        // git operations has no handler and reports only its target branch.
+        // A job that never ran git operations has no handler and reports only its target branch.
         if (commitHandler != null) {
             commitHandler.describe(event, targetBranch);
         } else {
@@ -583,7 +600,12 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
         }
         workOutcome.describe(event);
         populateEventDetails(event);
-        postStatusEvent(event);
+        event.setStartedAt(execution.startedAt());
+        event.setFinishedAt(execution.finishedAt());
+        if (workstreamUrl == null || workstreamUrl.isEmpty()) return;
+        String baseUrl = resolveWorkstreamUrl();
+        log("Posting status event (" + event.getStatus() + ") to " + baseUrl);
+        postJson(baseUrl, event.toJson());
     }
 
     /**
@@ -653,16 +675,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Returns whether git tampering was detected after the last
-     * {@link #doWork()} execution.
-     *
-     * @return true if the agent tampered with the git repository
-     */
-    protected boolean isGitTamperingDetected() {
-        return tampering != null && tampering.isDetected();
-    }
-
-    /**
      * Returns a human-readable description of the git tampering that
      * was detected, or null if no tampering occurred.
      *
@@ -670,14 +682,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     protected String getTamperingDescription() {
         return tampering != null ? tampering.getDescription() : null;
-    }
-
-    /**
-     * Resets the git tampering detection state.
-     * Called before each doWork() invocation when retrying.
-     */
-    protected void resetTamperingState() {
-        if (tampering != null) tampering.reset();
     }
 
     /**
@@ -1268,6 +1272,16 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
+     * Returns this job's execution record: its stage, and its true start and
+     * finish; see {@link JobRun}.
+     *
+     * @return the execution record; never {@code null}
+     */
+    JobRun execution() {
+        return execution;
+    }
+
+    /**
      * Returns the commit message the agent authored for its own changes, or
      * {@code null} when it authored none.
      *
@@ -1303,24 +1317,6 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     // ==================== Status Reporting ====================
-
-    /**
-     * POSTs a job status event as JSON to the {@link #workstreamUrl}.
-     * Fire-and-forget: errors are logged but do not fail the job.
-     *
-     * @param event the event to report
-     */
-    private void postStatusEvent(JobCompletionEvent event) {
-        if (workstreamUrl == null || workstreamUrl.isEmpty()) {
-            return;
-        }
-
-        String baseUrl = resolveWorkstreamUrl();
-        String json = event.toJson();
-
-        log("Posting status event (" + event.getStatus() + ") to " + baseUrl);
-        postJson(baseUrl, json);
-    }
 
     /**
      * Resolves the workstream URL, replacing the {@code 0.0.0.0} placeholder

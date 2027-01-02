@@ -127,6 +127,14 @@ public class ApiErrorResponseTest extends FlowTreeApiSubmitTestBase {
                 "Invalid status: BOGUS");
     }
 
+    /** A status event whose reported start is not an ISO-8601 instant is rejected, naming it. */
+    @Test(timeout = 10000)
+    public void statusEventWithInvalidTime() throws IOException {
+        assertRejected(openPost("/api/workstreams/ws-1/jobs/job-1",
+                        "{\"jobId\":\"job-1\",\"status\":\"SUCCESS\",\"startedAt\":\"yesterday\"}"),
+                "Invalid time: yesterday");
+    }
+
     /** A message posted to a workstream that was never registered is rejected. */
     @Test(timeout = 10000)
     public void messageUnknownWorkstream() throws IOException {

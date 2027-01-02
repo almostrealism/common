@@ -78,6 +78,9 @@ class GitCommitHandler implements ConsoleFeatures {
     /** Full SHA-1 hash of the commit created by this handler, or {@code null}. */
     private String commitHash;
 
+    /** The primary repository's committer's account of its run; see {@link #describeCommitStep()}. */
+    private String primaryOutcome;
+
     /** Whether the primary repository's branch reached {@code origin}. */
     private boolean primaryPushed;
 
@@ -217,6 +220,7 @@ class GitCommitHandler implements ConsoleFeatures {
             // Record what was staged even when the commit fails, so the failure report is complete.
             stagedFiles.addAll(committer.getStagedFiles());
             skippedFiles.addAll(committer.getSkippedFiles());
+            primaryOutcome = committer.describeOutcome();
         }
         commitHash = committer.getCommitHash();
 
@@ -436,6 +440,19 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     String getCommitHash() {
         return commitHash;
+    }
+
+    /**
+     * Describes what the commit step did in the primary repository, for a job
+     * whose work was not published: what the committer found and did there,
+     * or that it did not finish.
+     *
+     * @return a sentence beginning "The commit step"
+     */
+    String describeCommitStep() {
+        return primaryOutcome != null
+                ? "The commit step ran: " + primaryOutcome + "."
+                : "The commit step began but did not finish in the primary repository.";
     }
 
     /**

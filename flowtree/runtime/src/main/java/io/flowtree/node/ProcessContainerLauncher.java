@@ -16,14 +16,20 @@
 
 package io.flowtree.node;
 
+import io.almostrealism.error.Try;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -48,11 +54,11 @@ import java.util.concurrent.TimeUnit;
 public abstract class ProcessContainerLauncher implements ContainerLauncher, ConsoleFeatures {
 
 	/**
-	 * How long a command run by {@link #execute(List, String)} may take. The first container
-	 * of an image under a new user mapping can make the runtime copy the image's layers,
-	 * which takes minutes for a large image.
+	 * How long a command that is not a job's worker may take. The first container of an
+	 * image under a new user mapping can make the runtime copy the image's layers, which
+	 * takes minutes for a large image.
 	 */
-	private static final long COMMAND_TIMEOUT_MINUTES = 15;
+	static final Duration COMMAND_TIMEOUT = Duration.ofMinutes(15);
 
 	/**
 	 * Returns the command line that starts the worker for a request. The worker must read
@@ -86,23 +92,46 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	public ContainerSession launch(ContainerRequest request) throws IOException {
 		prepare(request);
 
-		ProcessBuilder builder = new ProcessBuilder(runCommand(request));
-		builder.environment().putAll(request.env());
-		builder.redirectErrorStream(true);
-		Process process = builder.start();
-
+		Process process = start(runCommand(request), request.env(), ProcessBuilder.Redirect.PIPE);
 		CompletableFuture<Void> delivered = feedInput(request, process.getOutputStream(),
 				() -> kill(request.name()));
 		return new ProcessContainerSession(request.name(), process, delivered);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The command that stops the worker runs on a thread of its own, which nothing
+	 * interrupts, because a worker is often stopped by a thread that is itself being
+	 * interrupted. This returns once the command has ended, with the caller's interrupt
+	 * status preserved.</p>
+	 */
 	@Override
 	public void kill(String name) {
-		try {
-			execute(killCommand(name), "");
-		} catch (IOException e) {
-			warn("Could not stop worker " + name, e);
-		}
+		CompletableFuture.runAsync(() -> {
+			try {
+				execute(killCommand(name), "", COMMAND_TIMEOUT);
+			} catch (IOException e) {
+				warn("Could not stop worker " + name, e);
+			}
+		}).join();
+	}
+
+	/**
+	 * Starts a host command: a job's worker, or one run by
+	 * {@link #execute(List, String, Duration)}.
+	 *
+	 * @param command      the command line, starting with the executable.
+	 * @param environment  the variables to add to the command's environment.
+	 * @param output       where the command's output goes, with its error output merged into it.
+	 * @return  the started process.
+	 * @throws IOException  If the command cannot be started.
+	 */
+	Process start(List<String> command, Map<String, String> environment,
+			ProcessBuilder.Redirect output) throws IOException {
+		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(output);
+		builder.environment().putAll(environment);
+		return builder.start();
 	}
 
 	/**
@@ -110,22 +139,37 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 * or one that asks the runtime something. {@link #launch(ContainerRequest)} has no such
 	 * end to wait for, since a job runs as long as it needs to.
 	 *
+	 * <p>The command has finished when it exits. One that takes longer than {@code timeout}
+	 * is ended with its whole {@link OsProcessTree}, and is reported as not having finished rather
+	 * than by the exit status its kill gave it; one still running when the wait for it is
+	 * interrupted is ended the same way. What a command that has exited by itself left
+	 * running is kept, since a command that starts a container machine leaves the machine
+	 * behind on purpose. For that reason the command is neither started with
+	 * {@link OsProcessTree#startGrouped(ProcessBuilder)} nor awaited with
+	 * {@link OsProcessTree#awaitEnd(long, TimeUnit)}, which both end what it left.</p>
+	 *
+	 * <p>The output goes to a temporary file rather than a pipe, so everything the command
+	 * wrote is there when it exits even if something it left running holds the output open,
+	 * and a command this JVM may not kill cannot hold the caller.</p>
+	 *
 	 * @param command  the command line, starting with the executable.
 	 * @param input    what the command reads from standard input; short enough to fit in a
-	 *                 pipe, since it is written before the output is read.
+	 *                 pipe, since it is written before the command is waited for.
+	 * @param timeout  how long the command may take.
 	 * @return  the command's combined output.
 	 * @throws IOException  If the command cannot be started, exits with a failure, or does
-	 *         not finish in {@link #COMMAND_TIMEOUT_MINUTES}; the message carries its output.
+	 *         not finish in {@code timeout}; the message carries its output. A failure to
+	 *         end the command is the cause of the exception that reports it as unfinished,
+	 *         and is attached as suppressed to the one that reports an interrupt.
 	 */
-	String execute(List<String> command, String input) throws IOException {
-		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {
-			process.descendants().forEach(ProcessHandle::destroyForcibly);
-			// Not process.destroyForcibly(), which closes the output still being read
-			process.toHandle().destroyForcibly();
-		}, CompletableFuture.delayedExecutor(COMMAND_TIMEOUT_MINUTES, TimeUnit.MINUTES));
+	String execute(List<String> command, String input, Duration timeout) throws IOException {
+		String name = command.get(0);
+		Path captured = Files.createTempFile("host-command-", ".log");
 
 		try {
+			Process process = start(command, Map.of(), ProcessBuilder.Redirect.to(captured.toFile()));
+			OsProcessTree tree = new OsProcessTree(process);
+
 			IOException undelivered = null;
 			try (OutputStream stdin = process.getOutputStream()) {
 				stdin.write(input.getBytes(StandardCharsets.UTF_8));
@@ -133,22 +177,38 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 				undelivered = e;
 			}
 
-			String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-			int exit = process.waitFor();
-			if (!deadline.cancel(false)) {
-				throw new IOException(command.get(0) + " did not finish in "
-						+ COMMAND_TIMEOUT_MINUTES + " minutes: " + output.trim());
+			boolean finished;
+			try {
+				finished = process.waitFor(timeout.toNanos(), TimeUnit.NANOSECONDS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				IOException interrupted = new IOException("Interrupted while waiting for " + name, e);
+				if (!process.isAlive()) throw interrupted;
+				throw Try.runAfterFailure(interrupted, () -> tree.end("the wait for it was interrupted"));
 			}
-			if (exit != 0) {
-				throw new IOException(command.get(0) + " exited with " + exit + ": "
+
+			String unfinished = name + " did not finish in " + timeout.toSeconds() + " seconds";
+			RuntimeException unended = null;
+			if (!finished) {
+				try {
+					tree.end(unfinished);
+				} catch (RuntimeException e) {
+					unfinished += " and could not be ended";
+					unended = e;
+				}
+			}
+
+			String output = new String(Files.readAllBytes(captured), StandardCharsets.UTF_8);
+			if (!finished) {
+				throw new IOException(output.isBlank() ? unfinished : unfinished + ": " + output.trim(), unended);
+			}
+			if (process.exitValue() != 0) {
+				throw new IOException(name + " exited with " + process.exitValue() + ": "
 						+ output.trim(), undelivered);
 			}
 			return output;
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
-			throw new IOException("Interrupted while waiting for " + command.get(0), e);
 		} finally {
-			deadline.cancel(false);
+			Files.deleteIfExists(captured);
 		}
 	}
 

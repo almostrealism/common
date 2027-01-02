@@ -16,14 +16,15 @@
 
 package io.flowtree.jobs.agent;
 
-import java.io.File;
-import java.nio.file.Files;
+import org.almostrealism.io.SystemUtils;
+
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
-import java.util.regex.Pattern;
+import java.util.function.Predicate;
 
 /**
  * Resolves the path to the {@code opencode} CLI binary on the executor host.
@@ -55,11 +56,11 @@ final class OpencodeBinaryLocator {
     private final Function<String, String> propertyLookup;
 
     /** Override for {@code PATH} probing; overrideable for tests. */
-    private final Function<Path, Boolean> isExecutableFile;
+    private final Predicate<Path> isExecutableFile;
 
     /** Constructs a locator that consults the live process environment and filesystem. */
     OpencodeBinaryLocator() {
-        this(System::getenv, System::getProperty, OpencodeBinaryLocator::defaultIsExecutableFile);
+        this(System::getenv, System::getProperty, SystemUtils::isExecutableFile);
     }
 
     /**
@@ -72,7 +73,7 @@ final class OpencodeBinaryLocator {
      */
     OpencodeBinaryLocator(Function<String, String> envLookup,
                           Function<String, String> propertyLookup,
-                          Function<Path, Boolean> isExecutableFile) {
+                          Predicate<Path> isExecutableFile) {
         this.envLookup = envLookup;
         this.propertyLookup = propertyLookup;
         this.isExecutableFile = isExecutableFile;
@@ -92,7 +93,7 @@ final class OpencodeBinaryLocator {
         if (envValue != null && !envValue.isEmpty()) {
             Path p = Paths.get(envValue);
             checked.add(ENV_OPENCODE_BIN + "=" + envValue);
-            if (Boolean.TRUE.equals(isExecutableFile.apply(p))) {
+            if (isExecutableFile.test(p)) {
                 return p;
             }
         } else {
@@ -103,54 +104,22 @@ final class OpencodeBinaryLocator {
         if (home != null && !home.isEmpty()) {
             Path managed = Paths.get(home, ".flowtree", "bin", BINARY_NAME);
             checked.add(managed.toString());
-            if (Boolean.TRUE.equals(isExecutableFile.apply(managed))) {
+            if (isExecutableFile.test(managed)) {
                 return managed;
             }
         }
 
-        Path onPath = lookupOnPath();
+        String path = envLookup.apply("PATH");
         checked.add("PATH (" + BINARY_NAME + ")");
-        if (onPath != null) {
-            return onPath;
+        if (path != null && !path.isEmpty()) {
+            Optional<Path> onPath = SystemUtils.findOnPath(BINARY_NAME, path,
+                    Path.of("").toAbsolutePath(), isExecutableFile);
+            if (onPath.isPresent()) return onPath.get();
         }
 
         throw new AgentRunnerNotAvailableException(
                 "opencode binary not found. Checked: " + String.join(", ", checked)
                         + ". Set " + ENV_OPENCODE_BIN + " or install opencode under ~/.flowtree/bin/"
                         + " or place it on PATH.");
-    }
-
-    /**
-     * Searches the {@code PATH} environment variable for an executable named
-     * {@link #BINARY_NAME}.
-     *
-     * @return the first matching path, or {@code null} when none is found
-     */
-    private Path lookupOnPath() {
-        String pathEnv = envLookup.apply("PATH");
-        if (pathEnv == null || pathEnv.isEmpty()) {
-            return null;
-        }
-        String separator = File.pathSeparator;
-        for (String dir : pathEnv.split(Pattern.quote(separator))) {
-            if (dir.isEmpty()) continue;
-            Path candidate = Paths.get(dir, BINARY_NAME);
-            if (Boolean.TRUE.equals(isExecutableFile.apply(candidate))) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Default check that {@code path} points to a regular, executable file.
-     *
-     * @param path the candidate path
-     * @return {@code true} when the file exists, is regular, and is executable
-     */
-    private static boolean defaultIsExecutableFile(Path path) {
-        if (path == null) return false;
-        File f = path.toFile();
-        return f.isFile() && f.canExecute() && Files.isRegularFile(path);
     }
 }

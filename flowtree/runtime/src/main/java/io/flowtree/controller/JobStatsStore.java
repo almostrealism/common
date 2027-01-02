@@ -540,13 +540,28 @@ public class JobStatsStore extends ControllerDatabase {
     /**
      * Convenience overload that records job completion from a {@link JobCompletionEvent}.
      *
+     * <p>A start the job reported is recorded first through
+     * {@link #recordJobStarted(String, String, String, Instant)}, so a job whose
+     * row is still {@code SUBMITTED}, or that has no row at all, is recorded with
+     * its own start rather than its submission or completion time. A row already
+     * {@code STARTED} keeps its start. A reported start later than the finish is
+     * not recorded.</p>
+     *
      * @param workstreamId the workstream this job belongs to
      * @param event        the completion event
      */
     public synchronized void recordJobCompleted(String workstreamId, JobCompletionEvent event) {
+        Instant finishedAt = event.getFinishedAt() != null ? event.getFinishedAt() : event.getTimestamp();
+        Instant startedAt = event.getStartedAt();
+        if (startedAt != null && !startedAt.isAfter(finishedAt)) {
+            recordJobStarted(event.getJobId(), workstreamId, event.getDescription(), startedAt);
+        } else if (startedAt != null) {
+            warn("Job " + event.getJobId() + " reported a start " + startedAt
+                    + " after its finish " + finishedAt + "; the start is not recorded");
+        }
         recordJobCompleted(
-            event.getJobId(), workstreamId, event.getStatus().name(),
-            event.getTimestamp(), event.getDescription(),
+            event.getJobId(), workstreamId, event.getStatus().name(), finishedAt,
+            event.getDescription(),
             event.getDurationMs(), event.getDurationApiMs(),
             event.getCostUsd(), event.getNumTurns(), event.getSessionId(),
             event.getExitCode(), event.getSubtype(), event.isSessionError(),

@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.git.GitOperations;
+import org.almostrealism.io.OsProcessTree;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -110,8 +111,10 @@ public class MavenInstallation {
      * Runs {@code mvn --version}, bounded by {@link #PROBE_TIMEOUT_SECONDS}.
      *
      * <p>The output goes to a temporary file rather than a pipe, so a hung
-     * {@code mvn} cannot block a read past the timeout; on timeout the process
-     * is destroyed and no output is reported.</p>
+     * {@code mvn} cannot block a read past the timeout; on timeout no output
+     * is reported. The probe is started through
+     * {@link OsProcessTree#startGrouped(ProcessBuilder)}, and however it ends,
+     * its process tree is ended with it.</p>
      *
      * @return the installation the output identifies; one that supports
      *         nothing when {@code mvn} could not be run or did not finish in time
@@ -125,9 +128,8 @@ public class MavenInstallation {
                     .redirectErrorStream(true)
                     .redirectOutput(output.toFile());
             GitOperations.augmentPath(pb);
-            Process p = pb.start();
-            if (!p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                p.destroyForcibly();
+            Process p = OsProcessTree.startGrouped(pb);
+            if (!new OsProcessTree(p).awaitEnd(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 return new MavenInstallation(null);
             }
             return new MavenInstallation(Files.readString(output, StandardCharsets.UTF_8));

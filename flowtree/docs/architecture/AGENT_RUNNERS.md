@@ -222,7 +222,7 @@ it the same way.
 
 | Backend | Selected by | Where the child runs |
 |---------|-------------|----------------------|
-| Direct `Process` | `useTmux=false` (default) | A direct child of the JVM. `stdin` is redirected from `/dev/null`; `stdout`/`stderr` are merged into a single pipe that the runner reads line-by-line. |
+| Direct `Process` | `useTmux=false` (default) | Run as the leader of its own process group by a small shell, the JVM's child, that kills the group once the agent exits; the reported PID is that shell's. `stdin` is redirected from `/dev/null`; `stdout`/`stderr` are merged into a single pipe that the runner reads line-by-line. |
 | `TmuxSession` | `useTmux=true` | The child is launched inside a `tmux` session (one pane per attempt). The pane is connected to a real pty; pane output is captured by `tmux pipe-pane` into a tail log that the runner reads line-by-line. |
 
 `ClaudeCodeRunner` selects the backend at runtime based on the
@@ -259,12 +259,21 @@ without requiring a human attached to the terminal.
    the agent command, and records its exit code. The PID in the runner's
    `Process started (PID: …)` log line is the wrapper's; the agent binary
    is its child.
-2. **The kill signal is `SIGHUP`, not `SIGKILL`.** The inactivity
-   watchdog and the lifecycle `close()` call kill the session via
-   `tmux kill-session`, which sends `SIGHUP` to the pane's process group.
-   `claude` and `opencode` both respond to that the same way they respond
-   to a `Ctrl-C`. Anything that catches `SIGHUP` and refuses to exit will
-   leak.
+2. **A kill ends the agent's whole process tree with `SIGKILL`.** The
+   inactivity watchdog and the lifecycle `close()` call end the agent's
+   `OsProcessTree` first and only then run `tmux kill-session`, whose
+   `SIGHUP` alone would miss a process that ignores it, that runs in a
+   session or process group of its own, or that was re-parented. The order
+   matters: killing the session first ends the agent's process, and with it
+   the means of finding what it had just started. The tree is rooted at the
+   agent and not at the wrapper, because the `tmux` server resumes the
+   pane's own process when that process is suspended. When the agent exits
+   by itself, the wrapper records its exit code and then kills the pane's
+   process group, which ends a background process that was re-parented too
+   quickly to be observed. `close()` kills that group itself when the wrapper
+   did not get to do so, waits for it to empty, and a
+   `close()` after one that failed repeats the whole ending,
+   `tmux kill-session` included.
 3. **Tmux sessions outlive the JVM if the JVM dies abnormally.** The
    `tmux` server is a separate process. A clean `close()` (try-with-
    resources on the `TmuxSession`) tears the session down; a `kill -9` on

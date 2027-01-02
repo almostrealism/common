@@ -102,6 +102,9 @@ class RepositoryCommitter implements ConsoleFeatures {
     /** Full SHA-1 of the commit this committer created, or {@code null} when none was. */
     private String commitHash;
 
+    /** What {@link #stageAndCommit()} found and did, or {@code null} before it ran. */
+    private String outcome;
+
     /**
      * The commit message to use instead of the job's own, or {@code null} to
      * use {@link GitManagedJob#getCommitMessage(String)}.
@@ -195,6 +198,7 @@ class RepositoryCommitter implements ConsoleFeatures {
 
             List<String> changedFiles = findChangedFiles();
             if (changedFiles.isEmpty()) {
+                outcome = "git status listed no changed file in " + repoPath;
                 log("No changes to commit in " + repoPath);
                 return;
             }
@@ -202,12 +206,29 @@ class RepositoryCommitter implements ConsoleFeatures {
             stageFiles(changedFiles);
 
             if (stagedFiles.isEmpty()) {
+                outcome = "none of the " + changedFiles.size() + " changed files in " + repoPath
+                        + " passed the staging guardrails (" + String.join("; ", skippedFiles) + ")";
                 log("No files passed guardrails in " + repoPath + ", nothing to commit");
                 return;
             }
         }
 
         commit();
+        outcome = commitHash != null ? "committed " + commitHash + " in " + repoPath
+                : "dry run: the commit in " + repoPath + " was not made";
+    }
+
+    /**
+     * Describes what {@link #stageAndCommit()} found and did: the commit it
+     * made, or why it made none — git listed no change, or no changed file
+     * passed the staging guardrails. A job that ends without publishing work
+     * reports this, so the reason is in its record rather than only in a log.
+     *
+     * @return the description, or {@code null} when {@link #stageAndCommit()}
+     *         has not completed
+     */
+    String describeOutcome() {
+        return outcome;
     }
 
     /**

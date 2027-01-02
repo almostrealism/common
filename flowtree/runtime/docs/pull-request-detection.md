@@ -380,7 +380,7 @@ protected void fireJobCompleted(Exception error) {
     if (pullRequestUrl != null) {
         event.withPullRequestUrl(pullRequestUrl);
     }
-    postStatusEvent(event);
+    // ... stamp the start and finish, then POST event.toJson() to the workstream URL ...
 }
 ```
 
