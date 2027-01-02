@@ -670,6 +670,36 @@ public class IndicesOfMaxTest extends TestSuiteBase
 	}
 
 	/**
+	 * The source compiled for a consumer of the largest position of each row is bounded for every
+	 * row size. The embedded search doubles with every element, so the optimizer isolates a search
+	 * of more than a few elements: rows of 9 to 16 elements, which the general iteration threshold
+	 * would embed, compile to no more source than rows of 17, up to the length of generated names.
+	 * Every size gives the positions a host search gives.
+	 */
+	@Test(timeout = 120000)
+	public void sourceIsBoundedForEveryRowSize() {
+		int rows = 5;
+		long isolated = 0;
+
+		for (int size = 17; size >= 2; size--) {
+			PackedCollection values = new PackedCollection(shape(rows, size)).randFill();
+			CompilationMeasurement measurement = measureCompilation("rows of " + size,
+					() -> indexOfMax(cp(values).traverse(1)).multiply(2.0).add(1.0).evaluate());
+
+			double[] positions = measurement.getOutput().toArray();
+			for (int r = 0; r < rows; r++) {
+				int expected = argmax(values.range(shape(size), r * size).toArray());
+				Assert.assertEquals("row " + r + " of size " + size, 2.0 * expected + 1.0, positions[r], 0.0);
+			}
+
+			if (size == 17) isolated = measurement.getSourceChars();
+			long limit = size > 8 ? isolated + 200 : 50000;
+			Assert.assertTrue("size " + size + " compiled " + measurement.getSourceChars() + " characters",
+					measurement.getSourceChars() <= limit);
+		}
+	}
+
+	/**
 	 * Edge values of the top-k search, which the host-side {@code topK(double[], int)} for
 	 * host-computed values handles differently: negative infinities are chosen like any other
 	 * value, after every finite value, so exactly {@code k} distinct positions are always

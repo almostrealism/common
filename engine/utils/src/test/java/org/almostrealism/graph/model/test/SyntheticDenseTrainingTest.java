@@ -16,9 +16,6 @@
 
 package org.almostrealism.graph.model.test;
 
-import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.OutputFeatures;
@@ -253,11 +250,7 @@ public class SyntheticDenseTrainingTest extends TestSuiteBase implements ModelTe
 				(result.isEarlyStopped() ? " (early stopped)" : ""));
 
 		// Calculate classification accuracy
-		TraversalPolicy outputShape = model.getOutputShape();
-		Evaluable<? extends PackedCollection> agreement = Process.optimized(
-				sameMaximumPosition(v(outputShape, 0), v(outputShape, 1))).get();
-		double accuracy = optimizer.accuracy((expected, actual) ->
-				agreement.evaluate(expected, actual).toDouble(0) == 1.0);
+		double accuracy = optimizer.accuracy(sameMaximumPosition(model.getOutputShape()));
 		log("Accuracy: " + (accuracy * 100) + "%");
 
 		// Verify reasonable accuracy (random would be 50% for binary)

@@ -16,18 +16,21 @@
 
 package org.almostrealism.util;
 
-import io.almostrealism.compute.Process;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.mem.NativeRef;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * Tests {@link ModelTestFeatures#sameMaximumPosition}, the comparison classification tests evaluate
  * for each sample they score with {@link org.almostrealism.optimize.ModelOptimizer#accuracy}.
  */
 public class ModelTestFeaturesTest extends TestSuiteBase
-		implements ModelTestFeatures, CompilationMeasurementFeatures {
+		implements ModelTestFeatures, CompilationMeasurementFeatures, AllocationTestFeatures {
 
 	/** Collections agree by the position of their largest value, whatever that value is. */
 	@Test(timeout = 60000)
@@ -64,7 +67,7 @@ public class ModelTestFeaturesTest extends TestSuiteBase
 	}
 
 	/**
-	 * The comparison compiled over arguments, as the training tests use it, scores every sample with
+	 * The predicate compiled for an output shape, as the training tests use it, scores every sample with
 	 * the kernels of the first. The samples here are rows of one collection, at different memory
 	 * offsets, and the targets have another shape than the argument they are passed for.
 	 */
@@ -72,17 +75,86 @@ public class ModelTestFeaturesTest extends TestSuiteBase
 	public void scoringSamplesCompilesOnce() {
 		try (PackedCollection targets = pack(1.0, 0.0, 0.0, 1.0, 1.0, 0.0);
 			 PackedCollection outputs = pack(0.9, 0.1, 0.8, 0.2, 0.6, 0.4)) {
-			Evaluable<? extends PackedCollection> agreement = Process.optimized(sameMaximumPosition(
-					v(shape(1, 2).traverse(1), 0), v(shape(1, 2).traverse(1), 1))).get();
-			double[] expected = { 1.0, 0.0, 1.0 };
+			BiPredicate<PackedCollection, PackedCollection> agreement =
+					sameMaximumPosition(shape(1, 2).traverse(1));
+			boolean[] expected = { true, false, true };
 
 			for (int i = 0; i < expected.length; i++) {
 				PackedCollection target = targets.range(shape(2), 2 * i);
 				PackedCollection output = outputs.range(shape(1, 2), 2 * i).traverse(1);
-				CompilationMeasurement sample = measureWarmCompilation("sample" + i,
-						() -> agreement.evaluate(target, output));
-				Assert.assertEquals("sample " + i, expected[i], sample.getOutput().toDouble(0), 0.0);
-				if (i > 0) Assert.assertEquals("kernels of sample " + i, 0, sample.getKernels());
+				String label = "sample " + i;
+				boolean agrees = expected[i];
+				CompilationMeasurement sample = measureWarmCompilation(label, () -> {
+					Assert.assertEquals(label, agrees, agreement.test(target, output));
+					return output;
+				});
+				if (i > 0) Assert.assertEquals("kernels of " + label, 0, sample.getKernels());
+			}
+		}
+	}
+
+	/**
+	 * Scoring releases the collection each comparison produces: after a first run has compiled the
+	 * program, further runs leave no memory allocated, and the collections compared stay usable.
+	 */
+	@Test(timeout = 60000)
+	public void scoringSamplesLeavesNothingAllocated() {
+		try (PackedCollection target = pack(0.0, 1.0, 0.0);
+			 PackedCollection output = pack(0.25, 0.75, 0.5)) {
+			BiPredicate<PackedCollection, PackedCollection> agreement = sameMaximumPosition(shape(3));
+			Assert.assertTrue(agreement.test(target, output));
+
+			Set<NativeRef<?>> baseline = allocatedBlocks();
+			for (int i = 0; i < 20; i++) {
+				Assert.assertTrue(agreement.test(target, output));
+			}
+
+			Assert.assertEquals(0, settledAllocatedSince(baseline, 0, 5000));
+			Assert.assertArrayEquals(new double[] { 0.0, 1.0, 0.0 }, target.toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { 0.25, 0.75, 0.5 }, output.toArray(), 0.0);
+		}
+	}
+
+	/**
+	 * A collection of another size than the output shape is rejected, whichever side it is on and
+	 * whether it is smaller or larger, rather than compared on part of its values or on memory
+	 * past its end.
+	 */
+	@Test(timeout = 60000)
+	public void otherSizesAreRejected() {
+		try (PackedCollection output = pack(0.25, 0.75, 0.5);
+			 PackedCollection smaller = pack(0.0, 1.0);
+			 PackedCollection larger = pack(0.0, 1.0, 0.0, 0.0, 0.0, 9.0)) {
+			BiPredicate<PackedCollection, PackedCollection> agreement = sameMaximumPosition(shape(3));
+			for (PackedCollection other : List.of(smaller, larger)) {
+				Assert.assertThrows(IllegalArgumentException.class, () -> agreement.test(other, output));
+				Assert.assertThrows(IllegalArgumentException.class, () -> agreement.test(output, other));
+			}
+		}
+	}
+
+	/**
+	 * Building the predicate again for the same shape, as a test that validates after every epoch
+	 * does, compiles nothing and leaves no memory allocated, for an output whose searches are
+	 * embedded in the comparison (3 classes) and for one whose searches are isolated (10 classes).
+	 */
+	@Test(timeout = 60000)
+	public void repeatedPredicatesShareTheProgram() {
+		for (int classes : new int[] { 3, 10 }) {
+			try (PackedCollection target = integers(0, classes).evaluate();
+				 PackedCollection output = integers(0, classes).multiply(0.1).evaluate()) {
+				Assert.assertTrue(sameMaximumPosition(shape(classes)).test(target, output));
+
+				Set<NativeRef<?>> baseline = allocatedBlocks();
+				CompilationMeasurement repeated = measureWarmCompilation("repeated/" + classes, () -> {
+					for (int i = 0; i < 20; i++) {
+						Assert.assertTrue(sameMaximumPosition(shape(classes)).test(target, output));
+					}
+					return output;
+				});
+
+				Assert.assertEquals("kernels for " + classes, 0, repeated.getKernels());
+				Assert.assertEquals("allocated for " + classes, 0, settledAllocatedSince(baseline, 0, 5000));
 			}
 		}
 	}

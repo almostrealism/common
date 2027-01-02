@@ -333,14 +333,15 @@ public class CompilationMeasurement {
 	}
 
 	/**
-	 * The median of one quantity over several measurements.
+	 * The median of one quantity over several measurements, or over the samples taken for one
+	 * measurement, such as the times of its repeated runs.
 	 *
+	 * @param <T>          the type of a measurement or sample
 	 * @param measurements the measurements
 	 * @param quantity     the quantity to take from each
 	 * @return the median value, the lower of the two middle values for an even count
 	 */
-	public static long median(List<CompilationMeasurement> measurements,
-							  ToLongFunction<CompilationMeasurement> quantity) {
+	public static <T> long median(List<T> measurements, ToLongFunction<T> quantity) {
 		List<Long> values = measurements.stream().map(quantity::applyAsLong).sorted()
 				.collect(Collectors.toList());
 		return values.get((values.size() - 1) / 2);

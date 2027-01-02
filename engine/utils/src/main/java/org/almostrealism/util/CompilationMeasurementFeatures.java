@@ -29,7 +29,6 @@ import org.almostrealism.hardware.ctx.AbstractComputeContext;
 import org.junit.Assert;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -103,14 +102,14 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 			return compiled.get().evaluate();
 		});
 
-		long[] nanos = new long[runs];
+		List<Long> nanos = new ArrayList<>(runs);
 		try (PackedCollection destination = new PackedCollection(measurement.getOutput().getShape())) {
 			CompilationMeasurement timed = measureWarmCompilation(label + "/timed", () -> {
 				Evaluable<? extends PackedCollection> program = compiled.get().into(destination);
 				for (int i = 0; i < runs; i++) {
 					long start = System.nanoTime();
 					program.evaluate();
-					nanos[i] = System.nanoTime() - start;
+					nanos.add(System.nanoTime() - start);
 				}
 				return destination;
 			});
@@ -120,8 +119,8 @@ public interface CompilationMeasurementFeatures extends TestFeatures {
 					measurement.getOutput().toArray(), destination.toArray(), 0.0);
 		}
 
-		Arrays.sort(nanos);
-		log(measurement.summary() + " medianRunMicros=" + String.format("%.1f", nanos[runs / 2] / 1e3));
+		log(measurement.summary() + " medianRunMicros="
+				+ String.format("%.1f", CompilationMeasurement.median(nanos, Long::longValue) / 1e3));
 		return measurement;
 	}
 

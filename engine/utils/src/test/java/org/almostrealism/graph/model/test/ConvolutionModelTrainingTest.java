@@ -17,9 +17,7 @@
 package org.almostrealism.graph.model.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationProfileNode;
-import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -265,11 +263,7 @@ public class ConvolutionModelTrainingTest extends TestSuiteBase implements Model
 	 */
 	public double validate(CompiledModel model, Supplier<Dataset<?>> data) {
 		ModelOptimizer optimizer = new ModelOptimizer(model, data);
-		TraversalPolicy outputShape = model.getOutputShape();
-		Evaluable<? extends PackedCollection> agreement = Process.optimized(
-				sameMaximumPosition(v(outputShape, 0), v(outputShape, 1))).get();
-		double accuracy = optimizer.accuracy((expected, actual) ->
-				agreement.evaluate(expected, actual).toDouble(0) == 1.0);
+		double accuracy = optimizer.accuracy(sameMaximumPosition(model.getOutputShape()));
 		log("Accuracy: " + accuracy);
 		return accuracy;
 	}
