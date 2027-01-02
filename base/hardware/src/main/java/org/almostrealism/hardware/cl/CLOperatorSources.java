@@ -34,6 +34,8 @@ import java.util.Map;
  * <p>Loads .cl files from resources and compiles them to {@link CLOperatorMap}.
  * This approach is deprecated in favor of generating OpenCL code from {@link io.almostrealism.scope.Scope}.</p>
  *
+ * <p>The operator maps belong to the {@link CLComputeContext}, which releases them when it is destroyed.</p>
+ *
  * @deprecated Use {@link CLComputeContext#deliver(io.almostrealism.scope.Scope)} for code generation
  * @see CLComputeContext
  */
@@ -58,7 +60,7 @@ public class CLOperatorSources {
 		context = ctx;
 
 		String src = loadSource();
-		base = new CLOperatorMap(context,
+		base = context.compile(
 				new OperationMetadata("AcceleratedFunctions", "Built in functions"), src, null);
 		extensions = new HashMap<>();
 	}
@@ -66,18 +68,25 @@ public class CLOperatorSources {
 	/**
 	 * Returns the operator map for the given class.
 	 * Loads class-specific .cl resources if available, otherwise returns the base operator map.
+	 * As in {@link CLComputeContext#getFunctions()}, the data context is kept alive from before the
+	 * monitor is taken, so a thread holding the monitor never waits for a destruction.
 	 *
 	 * @param c  the class to get operators for (looks for {@code ClassName.cl} resource)
 	 * @return the operator map containing kernels for the class, or the base map if no class-specific resource exists
 	 */
-	public synchronized CLOperatorMap getOperators(Class c) {
+	public CLOperatorMap getOperators(Class c) {
+		return context.getDataContext().whileAlive("load kernel sources with", () -> loadOperators(c));
+	}
+
+	/** Returns the operator map for the given class, loading it if it has not been requested before. */
+	private synchronized CLOperatorMap loadOperators(Class c) {
 		if (!extensions.containsKey(c)) {
 			InputStream in = c.getResourceAsStream(c.getSimpleName() + ".cl");
 			if (in == null) {
 				extensions.put(c, base);
 			} else {
 				boolean replaceDouble = context.getDataContext().getPrecision() != Precision.FP64;
-				extensions.put(c, new CLOperatorMap(context,
+				extensions.put(c, context.compile(
 						new OperationMetadata(c.getSimpleName(), "Custom CL Code"),
 						loadSource(in, true, replaceDouble), null));
 			}

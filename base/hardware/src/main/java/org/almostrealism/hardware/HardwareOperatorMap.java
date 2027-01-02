@@ -17,6 +17,7 @@
 package org.almostrealism.hardware;
 
 import io.almostrealism.code.InstructionSet;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -24,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The {@link InstructionSet} for one compiled program of a hardware backend, handing each
@@ -78,9 +80,15 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 	 * @param key      the operator key
 	 * @param argCount the number of arguments the kernel expects
 	 * @return this thread's operator for the key
+	 * @throws IllegalStateException if this map has been destroyed
 	 */
 	@Override
 	public synchronized O get(String key, int argCount) {
+		if (isDestroyed()) {
+			throw new IllegalStateException("Cannot get " + key +
+					" because the instruction set " + name + " has been destroyed");
+		}
+
 		Map<String, O> ops = operators.get();
 		if (ops == null) {
 			ops = new HashMap<>();
@@ -127,25 +135,31 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 
 	/**
 	 * Releases the program and every operator, then reports the release through
-	 * {@link #destroyed()}. Destroying a map a second time does nothing.
+	 * {@link #destroyed()}. Destroying a map a second time does nothing, so each of these is
+	 * attempted even when an earlier one fails; the first failure is rethrown afterwards, with any
+	 * later ones suppressed (see {@link Try#runAll(Iterable)}).
 	 */
 	@Override
 	public void destroy() {
-		if (release()) {
-			destroyed();
-		}
+		AtomicBoolean released = new AtomicBoolean();
+
+		Try.runAll(List.of(() -> release(released)), () -> {
+			if (released.get()) destroyed();
+		});
 	}
 
 	/**
 	 * Releases the program and operators, if they have not been released already.
 	 *
-	 * @return true if this call released the program
+	 * @param released set to true if this call is the one that releases the program, also when
+	 *                 the release fails
 	 */
-	private synchronized boolean release() {
-		boolean released = prog != null;
+	private synchronized void release(AtomicBoolean released) {
+		List<Runnable> releases = new ArrayList<>();
 
-		if (released) {
-			prog.destroy();
+		if (prog != null) {
+			released.set(true);
+			releases.add(prog::destroy);
 			prog = null;
 		}
 
@@ -155,10 +169,10 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 		}
 
 		if (allOperators != null) {
-			allOperators.forEach(this::destroyOperator);
+			allOperators.forEach(operator -> releases.add(() -> destroyOperator(operator)));
 			allOperators = null;
 		}
 
-		return released;
+		Try.runAll(releases);
 	}
 }

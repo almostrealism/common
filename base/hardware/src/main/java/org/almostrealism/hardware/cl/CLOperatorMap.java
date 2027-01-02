@@ -20,15 +20,11 @@ import io.almostrealism.code.InstructionSet;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.CompilationInterruptedException;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.HardwareOperatorMap;
 import org.almostrealism.hardware.profile.RunData;
-import org.almostrealism.io.ConsoleFeatures;
 import org.jocl.CLException;
 import org.jocl.cl_program;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
@@ -41,11 +37,11 @@ import java.util.function.Consumer;
  * <h2>Basic Usage</h2>
  *
  * <pre>{@code
- * CLOperatorMap map = new CLOperatorMap(context, metadata, source, profile);
- * // Compiles source to cl_program during construction
+ * InstructionSet map = context.deliver(scope);
+ * // Compiles to a cl_program that the context releases when it is destroyed
  *
  * // Get operator for kernel function
- * CLOperator matmul = map.get("matmul", 3);  // 3 arguments
+ * Execution matmul = map.get("matmul", 3);  // 3 arguments
  * matmul.accept(args);
  *
  * // Thread-local operators
@@ -82,21 +78,13 @@ import java.util.function.Consumer;
  * @see CLProgram
  * @see InstructionSet
  */
-public class CLOperatorMap implements InstructionSet, BiFunction<String, CLException, HardwareException>, ConsoleFeatures {
+public class CLOperatorMap extends HardwareOperatorMap<CLProgram, CLOperator>
+		implements BiFunction<String, CLException, HardwareException> {
 	/** The compute context for OpenCL operations. */
-	private CLComputeContext context;
-
-	/** The compiled OpenCL program. */
-	private CLProgram prog;
-
-	/** Thread-local map of operator name to CLOperator instances. */
-	private ThreadLocal<Map<String, CLOperator>> operators;
-
-	/** List of all created operators for cleanup during destroy. */
-	private List<CLOperator> allOperators;
+	private final CLComputeContext context;
 
 	/** Consumer for recording execution timing data. */
-	private Consumer<RunData> profile;
+	private final Consumer<RunData> profile;
 
 	/**
 	 * Creates a new CLOperatorMap from OpenCL source code.
@@ -105,26 +93,25 @@ public class CLOperatorMap implements InstructionSet, BiFunction<String, CLExcep
 	 * @param metadata  metadata describing the operation
 	 * @param src       the OpenCL C source code to compile
 	 * @param profile   consumer for recording execution timing, or null to skip profiling
+	 * @throws CompilationInterruptedException if the calling thread is interrupted, in which case
+	 *                                         no {@link cl_program} is created for a cancelled
+	 *                                         compilation
 	 */
 	public CLOperatorMap(CLComputeContext ctx, OperationMetadata metadata, String src, Consumer<RunData> profile) {
+		super(metadata.getDisplayName(), CLProgram.create(ctx, metadata, src));
 		this.context = ctx;
-		this.operators = new ThreadLocal<>();
-		this.allOperators = new ArrayList<>();
 		this.profile = profile;
 		init(metadata, src);
 	}
 
 	/**
-	 * Compiles the OpenCL source code and creates the program.
+	 * Compiles the OpenCL program.
 	 *
-	 * <p>If the calling thread has been interrupted, no {@link cl_program} is created and a
-	 * {@link CompilationInterruptedException} is thrown with the interrupt status left set.
-	 * If the build fails for any other reason, the program that was created for it (see
-	 * {@link #createProgram(OperationMetadata, String)}) is destroyed before the failure is
-	 * rethrown, so a failed build does not leak a native program. This happens only once
+	 * <p>If the build fails, or is refused because the calling thread has been interrupted, this
+	 * map is {@link #destroy() destroyed} before the failure is rethrown, releasing the program,
+	 * so a failed build does not leak a native program. This happens only once
 	 * {@link CLProgram#compile()} has returned, so no build is outstanding against the program
-	 * and releasing it cannot race with the compiler; the {@link #prog} field is cleared so
-	 * that {@link #destroy()} does not release the same program a second time.</p>
+	 * and releasing it cannot race with the compiler.</p>
 	 *
 	 * @param metadata  metadata describing the operation
 	 * @param src       the OpenCL C source code to compile
@@ -132,8 +119,6 @@ public class CLOperatorMap implements InstructionSet, BiFunction<String, CLExcep
 	 * @throws RuntimeException if compilation fails
 	 */
 	protected void init(OperationMetadata metadata, String src) {
-		CompilationInterruptedException.throwIfInterrupted(metadata.getDisplayName());
-
 		if (CLOperator.enableLog) {
 			log("HardwareOperatorMap: init " + metadata.getDisplayName());
 		}
@@ -147,32 +132,16 @@ public class CLOperatorMap implements InstructionSet, BiFunction<String, CLExcep
 			log(src);
 		}
 
-		prog = createProgram(metadata, src);
-
 		try {
-			prog.compile();
+			getProgram().compile();
 		} catch (RuntimeException e) {
 			if (CLOperator.enableLog) {
 				log("Error compiling:\n" + src);
 			}
 
-			prog.destroy();
-			prog = null;
+			destroy();
 			throw e;
 		}
-	}
-
-	/**
-	 * Creates the (not yet built) {@link CLProgram} this map compiles and owns. Called by
-	 * {@link #init(OperationMetadata, String)} only after the interrupt check has passed,
-	 * so no program is created for a cancelled compilation.
-	 *
-	 * @param metadata  metadata describing the operation
-	 * @param src       the OpenCL C source code of the program
-	 * @return the new program, owned by this map
-	 */
-	protected CLProgram createProgram(OperationMetadata metadata, String src) {
-		return CLProgram.create(context, metadata, src);
 	}
 
 	/**
@@ -187,29 +156,16 @@ public class CLOperatorMap implements InstructionSet, BiFunction<String, CLExcep
 	}
 
 	/**
-	 * Returns the operator for the specified kernel function.
-	 * Creates a new thread-local operator if one does not exist for the current thread.
+	 * Creates the operator that dispatches the specified kernel function. Its OpenCL failures
+	 * are converted by {@link #apply(String, CLException)}.
 	 *
 	 * @param key       the kernel function name
 	 * @param argCount  the number of arguments the kernel expects
-	 * @return the CLOperator for executing the kernel
+	 * @return the new operator
 	 */
 	@Override
-	public CLOperator get(String key, int argCount) {
-		Map<String, CLOperator> ops = operators.get();
-
-		if (ops == null) {
-			ops = new HashMap<>();
-			operators.set(ops);
-		}
-
-		if (!ops.containsKey(key)) {
-			CLOperator op = new CLOperator(context, prog, key, argCount, profile, this);
-			ops.put(key, op);
-			allOperators.add(op);
-		}
-
-		return ops.get(key);
+	protected CLOperator createOperator(String key, int argCount) {
+		return new CLOperator(context, getProgram(), key, argCount, profile, this);
 	}
 
 	/**
@@ -217,47 +173,35 @@ public class CLOperatorMap implements InstructionSet, BiFunction<String, CLExcep
 	 *
 	 * @param name  the kernel function name that caused the exception
 	 * @param e     the original OpenCL exception
-	 * @return a HardwareException containing error details and source code for debugging
+	 * @return a HardwareException containing error details and source code for debugging, or one
+	 *         that names the destruction of this map as the reason if it has been destroyed
 	 */
 	@Override
 	public HardwareException apply(String name, CLException e) {
-		if ("CL_INVALID_KERNEL_NAME".equals(e.getMessage())) {
-			return new HardwareException("\"" + name + "\" is not a valid kernel name", e, prog.getSource());
+		CLProgram program = getProgram();
+
+		if (program == null) {
+			return new HardwareException("\"" + name + "\" belongs to a destroyed instruction set", e);
+		} else if ("CL_INVALID_KERNEL_NAME".equals(e.getMessage())) {
+			return new HardwareException("\"" + name + "\" is not a valid kernel name", e, program.getSource());
 		} else {
-			return new HardwareException(e.getMessage(), e, prog.getSource());
+			return new HardwareException(e.getMessage(), e, program.getSource());
 		}
 	}
 
 	/**
-	 * Returns whether this operator map has been destroyed.
+	 * Releases the kernel of an operator.
 	 *
-	 * @return true if {@link #destroy()} has been called, false otherwise
+	 * @see CLOperator#destroy()
 	 */
 	@Override
-	public boolean isDestroyed() {
-		return operators == null;
+	protected void destroyOperator(CLOperator operator) {
+		operator.destroy();
 	}
 
-	/**
-	 * Release the {@link cl_program} and the {@link ThreadLocal}
-	 * that stores the {@link CLOperator}s, destroying all
-	 * {@link CLOperator}s in the process.
-	 *
-	 * @see  CLProgram#destroy()
-	 * @see  CLOperator#destroy()
-	 */
+	/** Removes this instruction set from the context that compiled it. */
 	@Override
-	public void destroy() {
-		if (prog != null) prog.destroy();
-
-		if (operators != null) {
-			operators.remove();
-			operators = null;
-		}
-
-		if (allOperators != null) {
-			allOperators.forEach(CLOperator::destroy);
-			allOperators = null;
-		}
+	protected void destroyed() {
+		context.destroyed(this);
 	}
 }

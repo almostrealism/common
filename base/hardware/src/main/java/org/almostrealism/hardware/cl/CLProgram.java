@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.cl;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import org.almostrealism.hardware.CompilationInterruptedException;
@@ -60,7 +61,7 @@ import org.jocl.cl_program;
  * @see CLOperatorMap
  * @see CLComputeContext
  */
-public class CLProgram implements OperationInfo {
+public class CLProgram implements OperationInfo, Destroyable {
 	/**
 	 * Stack size, in bytes, of the thread {@link #compile()} builds on.
 	 *
@@ -76,8 +77,8 @@ public class CLProgram implements OperationInfo {
 	/** The compute context this program belongs to. */
 	private CLComputeContext ctx;
 
-	/** The underlying OpenCL program object. */
-	private cl_program prog;
+	/** The underlying OpenCL program object, or null once it has been released. */
+	private volatile cl_program prog;
 
 	/** Metadata describing this operation. */
 	private final OperationMetadata metadata;
@@ -211,13 +212,30 @@ public class CLProgram implements OperationInfo {
 	}
 
 	/**
-	 * Releases the OpenCL program resources.
-	 * After calling this method, the program object should not be used.
+	 * Releases the OpenCL program resources. The native program is released exactly once, even
+	 * when several threads destroy this program at the same time (for example a caller and the
+	 * {@link CLOperatorMap} or {@link CLComputeContext} that owns it): the handle is taken and
+	 * cleared atomically, and only the thread that took it releases it. Destroying a program a
+	 * second time does nothing. After calling this method, the program object should not be used.
 	 */
+	@Override
 	public void destroy() {
-		CL.clReleaseProgram(prog);
-		prog = null;
+		cl_program released;
+
+		synchronized (this) {
+			released = prog;
+			prog = null;
+		}
+
+		if (released != null) {
+			CL.clReleaseProgram(released);
+		}
+
+		Destroyable.super.destroy();
 	}
+
+	/** Returns whether the OpenCL program has been released. */
+	public boolean isDestroyed() { return prog == null; }
 
 	/**
 	 * Returns a human-readable description of this program.
@@ -230,15 +248,20 @@ public class CLProgram implements OperationInfo {
 	}
 
 	/**
-	 * Creates a new CLProgram from OpenCL source code.
+	 * Creates a new CLProgram from OpenCL source code. If the calling thread has been interrupted,
+	 * no {@link cl_program} is created, since {@link #compile()} would refuse to build it.
 	 *
 	 * @param ctx      the compute context to create the program in
 	 * @param metadata the operation metadata (may be null)
 	 * @param src      the OpenCL source code
 	 * @return a new uncompiled CLProgram
+	 * @throws CompilationInterruptedException if the calling thread is interrupted, whose
+	 *                                         interrupt status is left set
 	 * @throws HardwareException if program creation fails
 	 */
 	public static CLProgram create(CLComputeContext ctx, OperationMetadata metadata, String src) {
+		CompilationInterruptedException.throwIfInterrupted(metadata == null ? null : metadata.getDisplayName());
+
 		int[] result = new int[1];
 		cl_program prog = CL.clCreateProgramWithSource(ctx.getCLContext(), 1, new String[] { src }, null, result);
 		if (result[0] != 0) throw new HardwareException("Error creating HardwareOperatorMap: " + result[0]);

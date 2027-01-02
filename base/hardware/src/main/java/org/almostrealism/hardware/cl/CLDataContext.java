@@ -22,6 +22,7 @@ import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.jni.NativeCompiler;
@@ -47,6 +48,7 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -313,9 +315,14 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * scope in progress on any thread cannot have its context destroyed underneath it.
 	 * {@link #createContext(ComputeRequirement...)} and {@link #computeContext(Callable, ComputeRequirement...)}
 	 * hold the read lock for as long as a context they created may still be dispatched
-	 * through (shared, so unrelated calls on other threads still run concurrently);
+	 * through (shared, so unrelated calls on other threads still run concurrently), and
+	 * {@link #whileAlive(String, Supplier)} holds it while a {@link CLComputeContext} compiles;
 	 * {@link #destroy()} takes the write lock, which cannot be granted until every such
 	 * call has finished, so teardown never runs while a scope is still starting or running.
+	 *
+	 * <p>A monitor held by work that takes the read lock is acquired after it, never before: new
+	 * readers wait behind a waiting {@link #destroy()}, which in turn waits for existing readers,
+	 * one of which may be waiting for that monitor.</p>
 	 */
 	private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
 
@@ -512,24 +519,49 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * @return a new {@link ComputeContext} configured for the specified requirements
 	 */
 	private ComputeContext createContext(ComputeRequirement... expectations) {
+		return whileAlive("create a compute context for", () -> {
+			ComputeContext<MemoryData> context = newContext(expectations);
+			allComputeContexts.add(context);
+			return context;
+		});
+	}
+
+	/**
+	 * Runs work that uses the OpenCL resources of this data context, holding the read side of
+	 * {@link #lifecycleLock} throughout, so that {@link #destroy()} waits for the work to finish
+	 * instead of releasing what it uses. The read side is shared and reentrant, so the work may
+	 * call other methods that take it, and unrelated work on other threads runs concurrently.
+	 *
+	 * @param <T>    the type of the result
+	 * @param action what the work does, as it reads in "Cannot <i>action</i> <i>name</i>"
+	 * @param work   the work to run
+	 * @return the result of the work
+	 * @throws IllegalStateException if this data context has already been destroyed, in which
+	 *                               case the work is not run
+	 */
+	<T> T whileAlive(String action, Supplier<T> work) {
 		lifecycleLock.readLock().lock();
 
 		try {
 			if (destroyed) {
-				throw new IllegalStateException("Cannot create a compute context for " +
-						name + " because the data context has been destroyed");
+				throw new IllegalStateException("Cannot " + action + " " + name +
+						" because the data context has been destroyed");
 			}
 
-			ComputeContext<MemoryData> context = newContext(expectations);
-			allComputeContexts.add(context);
-			return context;
+			return work.get();
 		} finally {
 			lifecycleLock.readLock().unlock();
 		}
 	}
 
-	/** Builds a compute context for the given requirements without recording it. */
-	private ComputeContext<MemoryData> newContext(ComputeRequirement... expectations) {
+	/**
+	 * Builds a compute context for the given requirements without recording it. The caller records
+	 * it, so that {@link #destroy()} destroys it.
+	 *
+	 * @param expectations the compute requirements influencing context creation
+	 * @return the new compute context
+	 */
+	protected ComputeContext<MemoryData> newContext(ComputeRequirement... expectations) {
 		Optional<ComputeRequirement> cReq = Stream.of(expectations).filter(ComputeRequirement.C::equals).findAny();
 		Optional<ComputeRequirement> pReq = Stream.of(expectations).filter(ComputeRequirement.PROFILING::equals).findAny();
 
@@ -566,22 +598,15 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * @throws IllegalStateException if this data context has already been destroyed
 	 */
 	private void ensureStarted() {
-		lifecycleLock.readLock().lock();
-
-		try {
-			if (destroyed) {
-				throw new IllegalStateException("Cannot use " + name +
-						" because the data context has been destroyed");
-			}
-
+		whileAlive("use", () -> {
 			if (start != null) {
 				synchronized (startLock) {
 					if (start != null) start.run();
 				}
 			}
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+
+			return null;
+		});
 	}
 
 	/**
@@ -729,9 +754,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 */
 	@Override
 	public List<ComputeContext<MemoryData>> getComputeContexts() {
-		lifecycleLock.readLock().lock();
-
-		try {
+		return whileAlive("create a compute context for", () -> {
 			List<ComputeContext<MemoryData>> current = computeContexts.get();
 
 			if (!current.isEmpty() && current.stream().anyMatch(ComputeContext::isDestroyed)) {
@@ -749,15 +772,15 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 			}
 
 			return current;
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+		});
 	}
 
 	/**
 	 * Executes the given callable within a temporary compute context configured
 	 * with the specified requirements. The temporary context is destroyed after
-	 * execution, and the previous context is restored.
+	 * execution, and the previous context is restored, whether or not destroying the temporary
+	 * one fails. Such a failure is reported, but never in place of a failure of the callable, to
+	 * which it is attached as suppressed.
 	 *
 	 * @param <T>          the return type of the callable
 	 * @param exec         the callable to execute
@@ -770,35 +793,43 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 		// Held for the whole scope, not just creation, so destroy() (which takes the
 		// write lock) cannot retire the context this scope is about to dispatch through
 		// between its creation here and its use inside exec.call().
-		lifecycleLock.readLock().lock();
-
-		try {
+		return whileAlive("create a compute context for", () -> {
 			List<ComputeContext<MemoryData>> current = computeContexts.get();
 			List<ComputeContext<MemoryData>> next = List.of(createContext(expectations));
 
-			String ccName = next.toString();
-			if (ccName.contains(".")) {
-				ccName = ccName.substring(ccName.lastIndexOf('.') + 1);
-			}
+			T result;
 
 			try {
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Start " + ccName);
+				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Start " + next.get(0));
 				computeContexts.set(next);
-				return exec.call();
-			} catch (RuntimeException e) {
+				result = exec.call();
+			} catch (RuntimeException | Error e) {
+				Try.runAfterFailure(e, () -> endScope(next.get(0), current));
 				throw e;
 			} catch (Exception e) {
-				throw new RuntimeException(e);
-			} finally {
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: End " + ccName);
-				allComputeContexts.remove(next.get(0));
-				next.get(0).destroy();
-				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Destroyed " + ccName);
-				computeContexts.set(current);
+				throw Try.runAfterFailure(new RuntimeException(e), () -> endScope(next.get(0), current));
 			}
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+
+			endScope(next.get(0), current);
+			return result;
+		});
+	}
+
+	/**
+	 * Ends a {@link #computeContext(Callable, ComputeRequirement...)} scope on the current thread.
+	 * The previous contexts are restored before the temporary one is destroyed, so a failure to
+	 * destroy it does not leave the thread holding a destroyed context in place of the contexts an
+	 * enclosing scope asked for.
+	 *
+	 * @param temporary the compute context created for the scope, which is destroyed
+	 * @param previous  the compute contexts the thread had before the scope
+	 */
+	private void endScope(ComputeContext<MemoryData> temporary, List<ComputeContext<MemoryData>> previous) {
+		if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: End " + temporary);
+		computeContexts.set(previous);
+		allComputeContexts.remove(temporary);
+		temporary.destroy();
+		if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Destroyed " + temporary);
 	}
 
 	/**
@@ -839,6 +870,9 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * {@link HardwareMemoryProvider#onFullyReleased(Runnable)} reports every retained block
 	 * actually gone (immediately, if none were retained).</p>
 	 *
+	 * <p>Every release is attempted even when an earlier one fails; the first failure is rethrown
+	 * afterwards, with any later ones suppressed (see {@link Try#runAll(Iterable)}).</p>
+	 *
 	 * <p>A {@link ReentrantReadWriteLock} cannot upgrade a held read lock to the write lock, so a
 	 * thread that calls this while inside {@link #getComputeContexts()} or
 	 * {@link #computeContext(Callable, ComputeRequirement...)} (which hold the read lock across
@@ -853,6 +887,31 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 					" from within a compute-context scope on the same thread");
 		}
 
+		List<Runnable> releases = new ArrayList<>();
+		releases.add(this::destroyComputeContexts);
+		if (altRam != null) releases.add(altRam::destroy);
+
+		// Read when it runs, since a scope the destruction waits for may still start OpenCL
+		releases.add(() -> {
+			if (mainRam != null) mainRam.destroy();
+		});
+
+		releases.add(() -> {
+			if (mainRam != null) {
+				mainRam.onFullyReleased(this::releaseClContext);
+			} else {
+				releaseClContext();
+			}
+		});
+
+		Try.runAll(releases);
+	}
+
+	/**
+	 * Marks this data context destroyed and destroys every compute context created for it, once no
+	 * work holds the read side of {@link #lifecycleLock}. Part of {@link #destroy()}.
+	 */
+	private void destroyComputeContexts() {
 		lifecycleLock.writeLock().lock();
 
 		try {
@@ -860,19 +919,10 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 			start = null;
 
 			computeContexts.remove();
-			allComputeContexts.forEach(ComputeContext::destroy);
-			allComputeContexts.clear();
+			Try.runAll(allComputeContexts.stream().map(context -> (Runnable) context::destroy).toList());
 		} finally {
+			allComputeContexts.clear();
 			lifecycleLock.writeLock().unlock();
-		}
-
-		if (altRam != null) altRam.destroy();
-
-		if (mainRam != null) {
-			mainRam.destroy();
-			mainRam.onFullyReleased(this::releaseClContext);
-		} else {
-			releaseClContext();
 		}
 	}
 

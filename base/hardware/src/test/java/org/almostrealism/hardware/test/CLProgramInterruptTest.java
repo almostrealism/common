@@ -31,6 +31,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.jocl.CL;
 import org.jocl.Pointer;
 import org.jocl.Sizeof;
+import org.jocl.cl_context;
 import org.jocl.cl_device_id;
 import org.jocl.cl_kernel;
 import org.jocl.cl_program;
@@ -324,14 +325,16 @@ public class CLProgramInterruptTest {
 
 	/**
 	 * A {@link CLOperatorMap} constructed on an interrupted thread does not create or build
-	 * a program, and reports the cancellation rather than a compile failure.
+	 * a program, and reports the cancellation rather than a compile failure. The OpenCL context
+	 * is never asked for, so no program was created and then abandoned before the map existed.
 	 */
 	@Test(timeout = 60000)
 	public void operatorMapOnInterruptedThreadCreatesNoProgram() {
+		RecordingComputeContext recording = new RecordingComputeContext(dataContext);
 		Thread.currentThread().interrupt();
 
 		try {
-			new RecordingOperatorMap(computeContext,
+			new RecordingOperatorMap(recording,
 					new OperationMetadata("interruptedMap", "Interrupt test kernel"),
 					kernelSource("interruptedMap", 4));
 			Assert.fail("CLOperatorMap compiled on an interrupted thread");
@@ -342,13 +345,17 @@ public class CLProgramInterruptTest {
 		}
 
 		Assert.assertNull("A program was created for a cancelled compile", created.get());
+		Assert.assertEquals("The OpenCL context was used for a cancelled compile",
+				0, recording.contextRequests);
 	}
 
 	/** A {@link CLOperatorMap} whose build fails releases the program it created for the build. */
 	@Test(timeout = 60000)
 	public void failedCompileReleasesProgram() {
+		RecordingComputeContext recording = new RecordingComputeContext(dataContext);
+
 		try {
-			new RecordingOperatorMap(computeContext,
+			new RecordingOperatorMap(recording,
 					new OperationMetadata("invalidMap", "Interrupt test kernel"),
 					"__kernel void invalidMap(__global float *a) { this is not OpenCL C; }\n");
 			Assert.fail("An invalid program compiled");
@@ -360,7 +367,32 @@ public class CLProgramInterruptTest {
 
 		CLProgram program = created.get();
 		Assert.assertNotNull("No program was created for the failed build", program);
+		Assert.assertEquals("Creating the program did not ask for the OpenCL context",
+				1, recording.contextRequests);
 		Assert.assertNull("The program of the failed build was not destroyed", program.getProgram());
+	}
+
+	/**
+	 * A compute context that counts the requests for its OpenCL context, which
+	 * {@link CLProgram#create} makes once for each program it creates.
+	 */
+	private static class RecordingComputeContext extends CLComputeContext {
+		/** The number of times the OpenCL context was requested. */
+		private int contextRequests;
+
+		/**
+		 * Creates the compute context.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		RecordingComputeContext(CLDataContext context) { super(context, context.getClContext()); }
+
+		/** Counts the request. */
+		@Override
+		protected cl_context getCLContext() {
+			contextRequests++;
+			return super.getCLContext();
+		}
 	}
 
 	/**
@@ -380,12 +412,11 @@ public class CLProgramInterruptTest {
 			super(ctx, metadata, src, null);
 		}
 
-		/** Creates the program and records it. */
+		/** Records the program this map was created with, and then compiles it. */
 		@Override
-		protected CLProgram createProgram(OperationMetadata metadata, String src) {
-			CLProgram program = super.createProgram(metadata, src);
-			created.set(program);
-			return program;
+		protected void init(OperationMetadata metadata, String src) {
+			created.set(getProgram());
+			super.init(metadata, src);
 		}
 	}
 }

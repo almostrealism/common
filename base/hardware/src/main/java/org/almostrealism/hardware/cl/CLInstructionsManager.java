@@ -21,14 +21,11 @@ import io.almostrealism.code.Execution;
 import org.almostrealism.hardware.instructions.AbstractInstructionSetManager;
 import org.almostrealism.hardware.instructions.DefaultExecutionKey;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
  * {@link org.almostrealism.hardware.instructions.InstructionSetManager} for OpenCL backend.
  *
- * <p>Manages {@link CLOperator} instances indexed by {@link DefaultExecutionKey} (function name + arg count),
- * with thread-local caching for thread-safe execution.</p>
+ * <p>Provides the {@link CLOperator} for a {@link DefaultExecutionKey} (function name + arg count) from
+ * the {@link CLOperatorMap} its compute context loaded, which gives each thread its own operator.</p>
  *
  * <h2>Basic Usage</h2>
  *
@@ -48,9 +45,6 @@ import java.util.Map;
  * @see org.almostrealism.hardware.instructions.InstructionSetManager
  */
 public class CLInstructionsManager extends AbstractInstructionSetManager<DefaultExecutionKey> {
-	/** Global cache mapping function names to thread-local CLOperator instances. */
-	private static final Map<String, ThreadLocal<CLOperator>> operators = new HashMap<>();
-
 	/** The class containing the source operations managed by this instance. */
 	private Class<?> sourceClass;
 
@@ -83,26 +77,21 @@ public class CLInstructionsManager extends AbstractInstructionSetManager<Default
 	public Class<?> getSourceClass() { return sourceClass; }
 
 	/**
-	 * Returns the OpenCL operator for the given execution key.
-	 * Creates a new thread-local operator if one does not exist.
+	 * Returns this thread's OpenCL operator for the given execution key, loading the kernels of the
+	 * {@link #getSourceClass() source class} if they have not been loaded before.
+	 *
+	 * <p>The operators are cached by the {@link CLOperatorMap} that this manager's compute context
+	 * loaded for the source class, and nowhere else. An operator is therefore always bound to the
+	 * compute context of this manager, and functions of the same name from different source classes
+	 * do not collide.</p>
 	 *
 	 * @param key  the execution key identifying the function name and argument count
 	 * @return the CLOperator for the specified key
+	 * @throws IllegalStateException if the compute context or its data context has been destroyed
 	 */
 	@Override
 	public Execution getOperator(DefaultExecutionKey key) {
-		// TODO  This needs to be by class in addition to function, as function names may collide
-		synchronized (CLInstructionsManager.class) {
-			if (operators.get(key.getFunctionName()) == null) {
-				operators.put(key.getFunctionName(), new ThreadLocal<>());
-			}
-
-			if (operators.get(key.getFunctionName()).get() == null) {
-				operators.get(key.getFunctionName()).set(getComputeContext()
-						.getFunctions().getOperators(getSourceClass()).get(key.getFunctionName(), key.getArgsCount()));
-			}
-		}
-
-		return operators.get(key.getFunctionName()).get();
+		return getComputeContext().getFunctions().getOperators(getSourceClass())
+				.get(key.getFunctionName(), key.getArgsCount());
 	}
 }
