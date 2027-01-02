@@ -415,7 +415,7 @@ a batched rotating dataset, and the held-out loss of batched windows equals the 
 windows scored one at a time.
 
 **The causal mask was wrong for every batch of more than one window.**
-`SequenceAttentionFeatures.causalLogitMask` built its query and key indices with
+`SequenceAttentionFeatures` built the query and key indices with
 `integers(0, n).repeat(batch)`, which repeats along the traversal axis and lays the indices out
 interleaved across the batch; `broadcast` then read them as one row per window, so a window's mask
 compared the wrong positions (a row such as `0, 0, 0, 1` instead of `0, 1, 2, 3`). A batch of one is

@@ -20,11 +20,13 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * A general, reusable <em>learned-resampling transformer block</em>: a transformer that changes the
@@ -106,6 +108,9 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 
 	/** Name of the {@link #RESAMPLING_TRANSFORMER_ASSET} layer that {@link #resamplingLayerBlock} builds. */
 	String RESAMPLING_TRANSFORMER_LAYER = "resampling_transformer_layer";
+
+	/** Name of the {@link #RESAMPLING_TRANSFORMER_ASSET} layer that gates a feed-forward with {@code sin(pi x)}. */
+	String SINE_GATE_LAYER = "sine_gate";
 
 	/**
 	 * Builds the complete learned-resampling block as a {@link Block}: a {@link SequentialBlock} of
@@ -259,7 +264,9 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * bias, returning the channels-first mapped output. Each tap is a {@link #resamplingLinear} matmul
 	 * over a contiguous window of {@code paddedChannelsLast}; when that input is a materialized leaf the
 	 * matmul reductions never embed the padding {@code concat}, which is what keeps the compiled kernel
-	 * bounded at full SAME dimensions.
+	 * bounded at full SAME dimensions. The weight is read at the shape
+	 * {@link ResamplingConfig#weightShapes} gives it, so a {@code 1x1} mapping stored without its
+	 * trailing kernel dimension, which {@link StateDictionary#requireShapes} accepts, is supported.
 	 *
 	 * @param paddedChannelsLast the padded channels-last sequence;
 	 *                           {@code [batch, L + 2 * (mappingKernel / 2), inChannels]}
@@ -281,7 +288,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 
 		PackedCollection weight = weights.get(keyPrefix + ".mapping.weight");
 		PackedCollection bias = weights.get(keyPrefix + ".mapping.bias");
-		CollectionProducer w = cp(weight);
+		CollectionProducer w = cp(weight.range(shape(outChannels, inChannels, kernel)));
 
 		CollectionProducer accumulated = null;
 		for (int k = 0; k < kernel; k++) {
@@ -341,6 +348,11 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * chunks {@code [numChunks, effChunk, dim]}; the reshapes between segmented and chunked space are
 	 * metadata-only {@link #reshape(TraversalPolicy, TraversalPolicy) reshape blocks}.
 	 *
+	 * <p>With {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention the chunk is
+	 * each batch entry's whole segmented sequence, one attention batch element, and every layer
+	 * restricts each position to its {@link ResamplingConfig#getAttentionWindow(int) window}; the
+	 * layers {@link ResamplingConfig#isSinusoidal(int)} selects use the sinusoidal feed-forward.</p>
+	 *
 	 * <p>When {@link ResamplingConfig#isChunkMidpointShift()} is set, the first half of the layers run
 	 * on the standard contiguous chunks and the second half run on chunks shifted by half the effective
 	 * chunk size (the sequence is symmetrically padded by a half-chunk of repeated edge content, then
@@ -357,9 +369,9 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 											   StateDictionary weights, String keyPrefix) {
 		int dim = config.getDim();
 		int depth = config.getDepth();
-		int effChunk = config.getEffectiveChunkSize();
 		int segLen = block.getOutputShape().length(1);
 
+		int effChunk = config.getAttentionLength(segLen);
 		TraversalPolicy segmentedShape = shape(batchSize, segLen, dim);
 		int numChunks = (batchSize * segLen) / effChunk;
 		TraversalPolicy chunkShape = shape(numChunks, effChunk, dim);
@@ -367,7 +379,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		if (!config.isChunkMidpointShift()) {
 			block.add(reshape(segmentedShape, chunkShape));
 			for (int i = 0; i < depth; i++) {
-				block.add(resamplingLayerBlock(numChunks, config, weights, layerKey(keyPrefix, i)));
+				block.add(resamplingLayerBlock(numChunks, effChunk, i, config, weights, layerKey(keyPrefix, i)));
 			}
 			block.add(reshape(chunkShape, segmentedShape));
 			return;
@@ -383,7 +395,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 		// First half: standard chunks.
 		block.add(reshape(segmentedShape, chunkShape));
 		for (int i = 0; i < split; i++) {
-			block.add(resamplingLayerBlock(numChunks, config, weights, layerKey(keyPrefix, i)));
+			block.add(resamplingLayerBlock(numChunks, effChunk, i, config, weights, layerKey(keyPrefix, i)));
 		}
 		block.add(reshape(chunkShape, segmentedShape));
 
@@ -397,7 +409,7 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 
 		// Second half: shifted chunks.
 		for (int i = split; i < depth; i++) {
-			block.add(resamplingLayerBlock(numChunksShifted, config, weights, layerKey(keyPrefix, i)));
+			block.add(resamplingLayerBlock(numChunksShifted, effChunk, i, config, weights, layerKey(keyPrefix, i)));
 		}
 		block.add(reshape(shiftedChunkShape, shiftedShape));
 
@@ -411,37 +423,54 @@ public interface TransformerResamplingFeatures extends SequenceAttentionFeatures
 	 * of {@link #RESAMPLING_TRANSFORMER_ASSET}: {@code x = x + selfAttn(DyT(x))} followed by
 	 * {@code x = x + ff(DyT(x))}, where the self-attention is differential attention over the sections
 	 * {@code Q1, K1, V, Q2, K2} of the fused projection with a lambda of one, and the feed-forward is a
-	 * SwiGLU gated linear unit.
+	 * gated linear unit.
 	 *
 	 * <p>The structure is not assembled here: the asset composes the stages. This method binds the
-	 * chunk geometry, the layer's group of {@code weights} (from which every stage reads its tensors by
-	 * their path), the groups of the two feed-forward projections, which sit at numeric module indices a
-	 * PDSL field path cannot name, and an all-ones mask for the attention maps, since the chunks carry no
-	 * padding.</p>
+	 * attention geometry, the layer's group of {@code weights} (from which every stage reads its tensors
+	 * by their path), the groups of the two feed-forward projections, which sit at numeric module indices
+	 * a PDSL field path cannot name, an all-ones mask for the attention maps, since the chunks carry no
+	 * padding, the window of each position and the gate of the feed-forward. The window is
+	 * {@link ResamplingConfig#getAttentionWindow(int)}: with
+	 * {@link ResamplingConfig.AttentionWindow#CHUNKED chunked} attention it spans the chunk, so it masks
+	 * nothing; with {@link ResamplingConfig.AttentionWindow#SLIDING sliding-window} attention it is the
+	 * configured window, which
+	 * {@link #windowedScaledDotProductAttention(int, int, int, int, int, int, Block, Block,
+	 * io.almostrealism.relation.Producer) windowed attention} scores in blocks, so that the memory grows with the length of the sequence. The
+	 * gate is {@code sin(pi x)} (the asset's {@value #SINE_GATE_LAYER}) for the layers
+	 * {@link ResamplingConfig#isSinusoidal(int)} selects and SiLU for every other.</p>
 	 *
-	 * @param numChunks the attention chunk count (the batch dimension of the per-chunk attention)
+	 * @param numChunks the attention batch: the chunk count, or the batch size for a sliding window
+	 * @param chunkLen  the attention sequence length: the effective chunk size, or the whole segmented
+	 *                  sequence for a sliding window
+	 * @param layer     the index of the layer in its stack, which selects its feed-forward gate
 	 * @param config    the resampling configuration
 	 * @param weights   the loaded weights
 	 * @param key       the weight key prefix for this layer (e.g. {@code "encoder.layers.0.transformers.0"})
-	 * @return the transformer-layer block; input and output shape {@code [numChunks, effChunk, dim]}
+	 * @return the transformer-layer block; input and output shape {@code [numChunks, chunkLen, dim]}
 	 */
-	default Block resamplingLayerBlock(int numChunks, ResamplingConfig config,
+	default Block resamplingLayerBlock(int numChunks, int chunkLen, int layer, ResamplingConfig config,
 									   StateDictionary weights, String key) {
-		int effChunk = config.getEffectiveChunkSize();
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parseResource(RESAMPLING_TRANSFORMER_ASSET);
+
 		Map<String, Object> args = new HashMap<>();
 		args.put("chunks", numChunks);
-		args.put("chunk_len", effChunk);
+		args.put("chunk_len", chunkLen);
 		args.put("heads", config.getHeads());
 		args.put("head_dim", config.getDimHead());
 		args.put("inner_dim", config.getInnerFfDim());
 		args.put("weights", weights.group(key));
 		args.put("ff_in", weights.group(key + ".ff.ff.0.proj"));
 		args.put("ff_out", weights.group(key + ".ff.ff.2"));
-		args.put("every_position", everyPositionValid(numChunks, effChunk));
+		args.put("every_position", everyPositionValid(numChunks, chunkLen));
+		args.put("window", config.getAttentionWindow(chunkLen));
+		Function<TraversalPolicy, ? extends Block> gate = config.isSinusoidal(layer)
+				? gated -> loader.buildLayer(program, SINE_GATE_LAYER, gated, new HashMap<>())
+				: silu();
+		args.put("gate_activation", gate);
 
-		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(RESAMPLING_TRANSFORMER_ASSET), RESAMPLING_TRANSFORMER_LAYER,
-				shape(numChunks, effChunk, config.getDim()), args);
+		return loader.buildLayer(program, RESAMPLING_TRANSFORMER_LAYER,
+				shape(numChunks, chunkLen, config.getDim()), args);
 	}
 
 	/**

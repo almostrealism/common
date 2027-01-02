@@ -16,16 +16,21 @@
 
 package org.almostrealism.graph.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.graph.PassThroughCell;
 import org.almostrealism.graph.Receptor;
+import org.almostrealism.graph.TimeCell;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.layers.BackPropagationCell;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -141,5 +146,62 @@ public class ReceptorReplacementWarningTest extends TestSuiteBase {
 				(gradient, input, next) -> new OperationList());
 
 		assertEquals(warningsOnReplacement(gated), warningsOnReplacement(backprop));
+	}
+
+	/**
+	 * Every cell that keeps its receptor, or hands it to another cell, reports it from
+	 * {@link Cell#getReceptor()}: a caller that extends a graph chains the receptor it finds there,
+	 * and would disconnect one that is not reported.
+	 */
+	@Test(timeout = 30000)
+	public void cellsReportTheReceptorTheyHold() {
+		TraversalPolicy shape = shape(4);
+		SequentialBlock aux = new SequentialBlock(shape);
+		aux.add(scale(shape, 0.5));
+
+		List<Cell<PackedCollection>> cells = List.of(new PassThroughCell<>(), new TimeCell(),
+				new BackPropagationCell("test", (gradient, input, next) -> new OperationList()),
+				new SequentialBlock(shape).getBackward(), product(shape, aux).getBackward());
+
+		for (Cell<PackedCollection> cell : cells) {
+			Assert.assertNull(cell.getReceptor());
+			assertReportsReceptor(cell);
+		}
+	}
+
+	/**
+	 * The backward cell of a chain that holds blocks reports the receptor of its first block. Until
+	 * another is set, that is the one the chain gave the block, which passes the gradient on to the
+	 * receptor the chain was given while it was empty.
+	 */
+	@Test(timeout = 30000)
+	public void chainReportsTheReceptorOfItsFirstBlock() {
+		TraversalPolicy shape = shape(4);
+		List<Producer<PackedCollection>> received = new ArrayList<>();
+		SequentialBlock chain = new SequentialBlock(shape);
+		chain.getBackward().setReceptor(gradient -> {
+			received.add(gradient);
+			return new OperationList();
+		});
+		chain.add(scale(shape, 0.5));
+		chain.add(scale(shape, 2.0));
+
+		Producer<PackedCollection> gradient = cp(new PackedCollection(shape));
+		Assert.assertSame(chain.firstBlock().getBackward().getReceptor(), chain.getBackward().getReceptor());
+		chain.getBackward().getReceptor().push(gradient);
+		Assert.assertEquals(List.of(gradient), received);
+
+		assertReportsReceptor(chain.getBackward());
+	}
+
+	/**
+	 * Asserts that a cell reports the receptor it is given.
+	 *
+	 * @param cell the cell
+	 */
+	private void assertReportsReceptor(Cell<PackedCollection> cell) {
+		Receptor<PackedCollection> receptor = receptor();
+		cell.setReceptor(receptor);
+		Assert.assertSame(receptor, cell.getReceptor());
 	}
 }

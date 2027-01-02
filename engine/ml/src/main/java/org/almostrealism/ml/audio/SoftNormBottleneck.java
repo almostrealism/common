@@ -23,6 +23,10 @@ import org.almostrealism.layers.LayerFeatures;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
 /**
  * A {@link Bottleneck} that applies a learned per-channel affine transform to the encoder output.
  *
@@ -52,6 +56,15 @@ import org.almostrealism.model.Block;
  * @see VAEBottleneck
  */
 public class SoftNormBottleneck implements Bottleneck, LayerFeatures {
+
+	/** Weight key of the per-channel scale. */
+	private static final String SCALING_FACTOR = "bottleneck.scaling_factor";
+
+	/** Weight key of the per-channel shift. */
+	private static final String BIAS = "bottleneck.bias";
+
+	/** Weight key of the running standard deviation, which a checkpoint may omit. */
+	private static final String RUNNING_STD = "bottleneck.running_std";
 
 	/** Latent channel dimensionality; identical on input and output. */
 	private final int dim;
@@ -84,9 +97,38 @@ public class SoftNormBottleneck implements Bottleneck, LayerFeatures {
 	 * @param dim     the latent channel dimensionality (input and output)
 	 */
 	public SoftNormBottleneck(StateDictionary weights, int dim) {
-		this(dim, weights.get("bottleneck.scaling_factor"), weights.get("bottleneck.bias"),
-				weights.containsKey("bottleneck.running_std") ?
-						weights.get("bottleneck.running_std") : null);
+		this(dim, requireWeights(weights, dim).get(SCALING_FACTOR), weights.get(BIAS),
+				weights.containsKey(RUNNING_STD) ? weights.get(RUNNING_STD) : null);
+	}
+
+	/**
+	 * Requires a checkpoint to hold the parameters {@link #weightShapes(int)} lists at those shapes; the
+	 * running standard deviation may be absent.
+	 *
+	 * @param weights loaded weights under the reference key layout
+	 * @param dim     the latent channel dimensionality
+	 * @return {@code weights}
+	 * @throws IllegalArgumentException if a weight is missing or has another shape
+	 */
+	private static StateDictionary requireWeights(StateDictionary weights, int dim) {
+		weights.requireShapes(weightShapes(dim), Set.of(RUNNING_STD));
+		return weights;
+	}
+
+	/**
+	 * The parameters {@link #SoftNormBottleneck(StateDictionary, int)} reads from a checkpoint, mapped
+	 * from the key to the shape the checkpoint stores: the per-channel scale and shift, and the running
+	 * standard deviation, which a checkpoint trained without auto-scaling omits.
+	 *
+	 * @param dim the latent channel dimensionality
+	 * @return weight key to shape, insertion-ordered
+	 */
+	public static Map<String, TraversalPolicy> weightShapes(int dim) {
+		Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+		shapes.put(SCALING_FACTOR, new TraversalPolicy(1, dim, 1));
+		shapes.put(BIAS, new TraversalPolicy(1, dim, 1));
+		shapes.put(RUNNING_STD, new TraversalPolicy(1));
+		return shapes;
 	}
 
 	/**

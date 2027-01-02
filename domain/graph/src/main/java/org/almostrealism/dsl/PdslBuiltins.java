@@ -255,7 +255,9 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	/**
 	 * Builds a scaling block factory. With one argument every element of the input is multiplied
 	 * by the same factor; the factor is normalised to a shape-{@code [1]} producer so a numeric
-	 * literal, a {@link PackedCollection}, or a {@link Producer} are all accepted uniformly. With
+	 * literal, a {@link PackedCollection}, or a {@link Producer} are all accepted uniformly, and the
+	 * stage is {@link org.almostrealism.layers.LayerFeatures#scale(TraversalPolicy, Producer,
+	 * List, io.almostrealism.compute.ComputeRequirement...)}, a pass-through for the constant one. With
 	 * two arguments, {@code scale(factors, axis)}, each position along {@code axis} has a factor of
 	 * its own (see {@link #callScaleAlongAxis(List)}).
 	 *
@@ -296,9 +298,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 
 		CollectionProducer factor = normalizeToProducer(args.get(0),
 				shape(1), "scale() factor");
-		return (inputShape ->
-				layer("scale", inputShape, inputShape,
-						input -> multiply(c(input).each(), factor)));
+		return inputShape -> scale(inputShape, factor, List.of());
 	}
 
 	/**
@@ -1147,18 +1147,35 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		}
 		boolean transpose = (Boolean) args.get(1);
 		if (args.get(0) instanceof Block) {
-			Block branch = (Block) args.get(0);
-			if (!consumedBranchOperands.add(branch)) {
-				throw new PdslParseException("scaled_dot_product() operand is a branch already consumed"
-						+ " by another product; a branch feeds one product, so split a separate branch"
-						+ " for each product that reads it");
-			}
+			Block branch = claimBranch("scaled_dot_product() operand", (Block) args.get(0),
+					consumedBranchOperands);
 			return reportingAs("scaled_dot_product()", scaledDotProduct(branch, transpose));
 		}
 
 		CollectionProducer other =
 				normalizeToProducer(args.get(0), null, "scaled_dot_product() other");
 		return reportingAs("scaled_dot_product()", scaledDotProduct(other, transpose));
+	}
+
+	/**
+	 * Records that a product reads a branch as its operand, rejecting a branch another product
+	 * already reads. The check {@code scaled_dot_product} makes, and the one a registered primitive
+	 * makes through {@link PdslPrimitiveContext#claimBranch}.
+	 *
+	 * @param contextName            human-readable identifier of the operand, for the error message
+	 * @param branch                 the branch
+	 * @param consumedBranchOperands the branches already consumed as an operand in this build, to
+	 *                               which the branch is added
+	 * @return the branch
+	 * @throws PdslParseException if the branch is already consumed by another product
+	 */
+	Block claimBranch(String contextName, Block branch, Set<Block> consumedBranchOperands) {
+		if (!consumedBranchOperands.add(branch)) {
+			throw new PdslParseException(contextName + " is a branch already consumed"
+					+ " by another product; a branch feeds one product, so split a separate branch"
+					+ " for each product that reads it");
+		}
+		return branch;
 	}
 
 	/**

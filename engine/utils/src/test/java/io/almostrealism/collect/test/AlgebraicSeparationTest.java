@@ -17,11 +17,15 @@
 package io.almostrealism.collect.test;
 
 import io.almostrealism.collect.Algebraic;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionSumComputation;
+import org.almostrealism.collect.computations.EpsilonConstantComputation;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -122,5 +126,130 @@ public class AlgebraicSeparationTest extends TestSuiteBase {
 		PackedCollection x = pack(1.0, 2.0, 3.0, 4.0);
 		Assert.assertTrue(CollectionProducer.isReduction(new CollectionSumComputation(cp(x))));
 		Assert.assertFalse(CollectionProducer.isReduction(cp(x)));
+	}
+
+	/**
+	 * {@link Algebraic#getConstant(Object)} reports the exact constant of an {@link Algebraic}
+	 * value that has one, and nothing for a computation with no known constant, a non-algebraic
+	 * value and {@code null}.
+	 */
+	@Test(timeout = 30000)
+	public void getConstantReportsOnlyTheKnownConstant() {
+		assertConstant(1.0, c(1.0));
+		assertConstant(2.5, c(2.5).repeat(4));
+		assertConstant(0.5, c(0.5));
+		assertConstant(Math.nextUp(1.0), c(Math.nextUp(1.0)));
+
+		Assert.assertFalse(Algebraic.getConstant(cp(pack(1.0, 1.0, 1.0))).isPresent());
+		Assert.assertFalse(Algebraic.getConstant(new Computable() { }).isPresent());
+		Assert.assertFalse(Algebraic.getConstant((Producer<String>) () -> args -> "dog").isPresent());
+		Assert.assertFalse(Algebraic.getConstant(null).isPresent());
+	}
+
+	/**
+	 * A single value is the identity of multiplication only when it is known to be exactly one,
+	 * which a reshape of it does not alter.
+	 */
+	@Test(timeout = 30000)
+	public void singleValueIdentityIsExactlyOne() {
+		Assert.assertTrue(Algebraic.isIdentity(1, c(1.0)));
+		Assert.assertTrue(Algebraic.isIdentity(1, new ReshapeProducer(shape(1, 1), c(1.0))));
+
+		Assert.assertFalse(Algebraic.isIdentity(1, c(0.5)));
+		Assert.assertFalse(Algebraic.isIdentity(1, c(Math.nextUp(1.0))));
+		Assert.assertFalse(Algebraic.isIdentity(1, cp(pack(1.0))));
+		Assert.assertFalse(Algebraic.isIdentity(1, null));
+	}
+
+	/**
+	 * Repeating a constant gives a constant of the repeated shape, whether it is repeated directly
+	 * or through a {@link ReshapeProducer} over it.
+	 */
+	@Test(timeout = 30000)
+	public void repeatKeepsTheConstantOfAReshape() {
+		CollectionProducer repeated = repeat(3, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4)));
+		assertConstant(2.5, repeated);
+		Assert.assertEquals(repeat(3, cp(new PackedCollection(shape(2, 2)))).getShape(), repeated.getShape());
+
+		double[] values = repeated.evaluate().toArray();
+		Assert.assertEquals(12, values.length);
+		for (double value : values) Assert.assertEquals(2.5, value, 0.0);
+	}
+
+	/**
+	 * Repeating an epsilon gives an epsilon of the repeated shape, whether it is repeated directly or
+	 * through a {@link ReshapeProducer} over it, rather than the zero its nominal value would give.
+	 */
+	@Test(timeout = 30000)
+	public void repeatKeepsAnEpsilon() {
+		TraversalPolicy expected = repeat(3, cp(new PackedCollection(shape(2, 2)))).getShape();
+
+		for (Producer<?> epsilon : List.<Producer<?>>of(
+				new EpsilonConstantComputation(shape(2, 2)),
+				new ReshapeProducer(shape(2, 2), new EpsilonConstantComputation(shape(4))))) {
+			CollectionProducer repeated = repeat(3, epsilon);
+			Assert.assertTrue(repeated instanceof EpsilonConstantComputation);
+			Assert.assertEquals(expected, repeated.getShape());
+		}
+	}
+
+	/**
+	 * A {@link ReshapeProducer} reports the constant of the producer it reshapes, and none when that
+	 * producer has none.
+	 */
+	@Test(timeout = 30000)
+	public void reshapeKeepsTheConstant() {
+		assertConstant(2.5, new ReshapeProducer(shape(2, 2), c(2.5).repeat(4)));
+		Assert.assertFalse(Algebraic.getConstant(
+				new ReshapeProducer(shape(2, 2), cp(new PackedCollection(shape(4))))).isPresent());
+	}
+
+	/**
+	 * A {@link ReshapeProducer} whose explicit shape carries an ordering of its own reports no
+	 * constant, even when the producer it reshapes is one.
+	 */
+	@Test(timeout = 30000)
+	public void orderedReshapeReportsNoConstant() {
+		TraversalPolicy reversed = shape(4).withOrder(SplitIndexTraversalOrdering.of(3, 2, 1, 0));
+		Assert.assertFalse(Algebraic.getConstant(new ReshapeProducer(reversed, c(2.5).repeat(4))).isPresent());
+	}
+
+	/**
+	 * A {@link ReshapeProducer} is the identity its producer is, but one whose explicit shape carries
+	 * an ordering of its own reads the entries from other positions: the identity with its columns
+	 * exchanged is not classified as an identity, diagonal or row-monomial matrix, so a product with
+	 * it is not folded into the operand. Zeros read in another order are still zeros.
+	 */
+	@Test(timeout = 30000)
+	public void orderedReshapeReportsNoMatrixStructure() {
+		TraversalPolicy exchanged = shape(2, 2).withOrder(SplitIndexTraversalOrdering.of(1, 0, 3, 2));
+		ReshapeProducer plain = new ReshapeProducer(shape(2, 2), identity(2));
+		ReshapeProducer ordered = new ReshapeProducer(exchanged, identity(2));
+
+		Assert.assertTrue(Algebraic.isIdentity(2, plain));
+		Assert.assertTrue(Algebraic.isDiagonal(2, plain));
+
+		Assert.assertFalse(Algebraic.isIdentity(2, ordered));
+		Assert.assertFalse(Algebraic.isDiagonal(2, ordered));
+		Assert.assertFalse(Algebraic.isRowMonomial(ordered));
+		Assert.assertFalse(Algebraic.getDiagonalScalar(2, ordered).isPresent());
+
+		CollectionProducer operand = cp(pack(1.0, 2.0, 3.0, 4.0)).reshape(2, 2);
+		Assert.assertNotSame(operand, matmul(ordered, operand));
+
+		Assert.assertTrue(Algebraic.isZero(new ReshapeProducer(exchanged, zeros(shape(2, 2)))));
+		assertConstant(0.0, new ReshapeProducer(exchanged, zeros(shape(2, 2))));
+	}
+
+	/**
+	 * Asserts that a value is known to be exactly one constant.
+	 *
+	 * @param expected the constant
+	 * @param value    the value to check
+	 */
+	private void assertConstant(double expected, Object value) {
+		OptionalDouble constant = Algebraic.getConstant(value);
+		Assert.assertTrue(constant.isPresent());
+		Assert.assertEquals(expected, constant.getAsDouble(), 0.0);
 	}
 }

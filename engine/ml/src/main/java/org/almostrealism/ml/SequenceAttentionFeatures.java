@@ -29,6 +29,7 @@ import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.SequentialBlock;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -485,43 +486,167 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 		// 1. Project main input to queries
 		crossAttention.add(projectionFactory.create(queryShape, toQWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_Q));
-		crossAttention.reshape(batchSize, querySeqLen, heads, dimHead);
-		crossAttention.permute(0, 2, 1, 3); // (batch, heads, querySeqLen, dimHead)
 
-		// 2. Apply Q normalization
-		crossAttention.add(norm(normType, qNormWeight, qNormBias, 1e-6));
+		// 2. Project the context on a branch into normalized keys and values, one row per head
+		List<Block> kv = crossAttentionOperands(batchSize, contextSeqLen, dim, heads, toKvWeight,
+				1, kNormWeight, kNormBias, contextInput, projectionFactory, normType);
 
-		// 3. Process context input through separate branch for K and V
-		SequentialBlock contextBranch = contextInput.branch();
-		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
-				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
-		contextBranch.reshape(batchSize, contextSeqLen, 2, dim);
+		// 3. Attend over the context, with K and V as gradient-carrying graph operands
+		crossAttention.add(crossAttentionMap(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
+				qNormWeight, qNormBias, normType, kv.get(0), kv.get(1), attentionScores));
 
-		List<Block> kv = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim), 0);
-		SequentialBlock k = (SequentialBlock) kv.get(0).reshape(batchSize, contextSeqLen, heads, dimHead);
-		SequentialBlock v = (SequentialBlock) kv.get(1).reshape(batchSize, contextSeqLen, heads, dimHead);
-
-		// 4. Permute K and V to (batch, heads, contextSeqLen, dimHead)
-		k.permute(0, 2, 1, 3);
-		v.permute(0, 2, 1, 3);
-
-		// 5. Apply K normalization (no rotary for context keys/values)
-		k.add(norm(normType, kNormWeight, kNormBias, 1e-6));
-
-		// 6. Attend over the context, with K and V as gradient-carrying graph operands
-		crossAttention.add(scaledDotProductAttention(
-				batchSize, querySeqLen, contextSeqLen,
-				heads, dimHead, k, v, attentionScores));
-
-		// 7. Rearrange back to (batch, querySeqLen, dim)
+		// 4. Rearrange back to (batch, querySeqLen, dim)
 		crossAttention.permute(0, 2, 1, 3)
 				.reshape(batchSize, querySeqLen, dim);
 
-		// 8. Output projection
+		// 5. Output projection
 		crossAttention.add(projectionFactory.create(queryShape, toOutWeight,
 				AdapterConfig.TargetLayer.CROSS_ATTENTION_OUT));
 
 		return crossAttention;
+	}
+
+	/**
+	 * Builds one cross-attention map, {@code softmax(norm(Q) Kᵀ / √d) V}: the projected queries
+	 * {@code [batch, querySeqLen, heads * dimHead]} are laid out one row per head, each row normalized
+	 * with the query normalization (and not rotated, since context positions carry no order the queries
+	 * could be rotated against), and attended over the given keys and values with
+	 * {@link #scaledDotProductAttention(int, int, int, int, int, Block, Block, Receptor)}. The output is
+	 * {@code [batch, heads, querySeqLen, dimHead]}.
+	 *
+	 * <p>This is the single definition of a cross-attention map: {@link #sequenceCrossAttention} runs
+	 * one, and differential cross-attention
+	 * ({@link DifferentialAttentionFeatures#differentialCrossAttention}) runs two and combines them, so
+	 * both build the same computation for a map.</p>
+	 *
+	 * @param batchSize       batch dimension
+	 * @param querySeqLen     query sequence length
+	 * @param contextSeqLen   context sequence length
+	 * @param heads           number of attention heads
+	 * @param dimHead         dimension per head
+	 * @param qNormWeight     query normalization weights
+	 * @param qNormBias       query normalization biases ({@code null} for none)
+	 * @param normType        family of the query normalization
+	 * @param keys            block producing the keys, {@code [batch, heads, contextSeqLen, dimHead]}
+	 * @param values          block producing the values, {@code [batch, heads, contextSeqLen, dimHead]}
+	 * @param attentionScores optional receptor to capture the attention weights; may be {@code null}
+	 * @return the map, {@code [batch, querySeqLen, heads * dimHead]} to
+	 *         {@code [batch, heads, querySeqLen, dimHead]}
+	 */
+	default Block crossAttentionMap(int batchSize, int querySeqLen, int contextSeqLen, int heads, int dimHead,
+									PackedCollection qNormWeight, PackedCollection qNormBias,
+									NormalizationType normType, Block keys, Block values,
+									Receptor<PackedCollection> attentionScores) {
+		SequentialBlock map = new SequentialBlock(shape(batchSize, querySeqLen, heads * dimHead));
+		map.reshape(batchSize, querySeqLen, heads, dimHead);
+		map.permute(0, 2, 1, 3);
+		map.add(norm(normType, qNormWeight, qNormBias, 1e-6));
+		map.add(scaledDotProductAttention(batchSize, querySeqLen, contextSeqLen,
+				heads, dimHead, keys, values, attentionScores));
+		return map;
+	}
+
+	/**
+	 * Projects the context of a cross-attention into the per-head operands its products read: on a
+	 * {@link Block#branch() branch} of {@code contextInput}, the fused context projection
+	 * {@code toKvWeight} (whose rows hold {@code toKvWeight.length(0) / dim} sections of width
+	 * {@code dim}, the keys of each attention map and then the values) is applied and split into its
+	 * sections, and each becomes a block of shape {@code [batch, heads, contextSeqLen, dimHead]}; the
+	 * first {@code keys} of them are normalized with the key normalization (context positions are not
+	 * rotated). The blocks are graph operands, so a backward pass reaches the context projection. A
+	 * section that several products read is given to the others through its {@link Block#branch()}.
+	 *
+	 * @param batchSize         batch dimension
+	 * @param contextSeqLen     context sequence length
+	 * @param dim               model dimension, the width of each section
+	 * @param heads             number of attention heads
+	 * @param toKvWeight        fused context projection weights, {@code [sections * dim, contextDim]}
+	 * @param keys              how many leading sections are keys, to be normalized; at least one
+	 * @param kNormWeight       key normalization weights
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param contextInput      context block to attend over
+	 * @param projectionFactory factory for creating the context projection
+	 * @param normType          family of the key normalization
+	 * @return the operand blocks, in the order of the sections of the projection
+	 * @throws IllegalArgumentException if the projection is not a whole number of sections of width
+	 *                                  {@code dim}, or does not hold at least one key section and a value
+	 *                                  section after them
+	 */
+	default List<Block> crossAttentionOperands(int batchSize, int contextSeqLen, int dim, int heads,
+											   PackedCollection toKvWeight, int keys,
+											   PackedCollection kNormWeight, PackedCollection kNormBias,
+											   Block contextInput, ProjectionFactory projectionFactory,
+											   NormalizationType normType) {
+		int dimHead = dim / heads;
+		int sections = toKvWeight.getShape().length(0) / dim;
+		if (sections * dim != toKvWeight.getShape().length(0) || keys < 1 || keys >= sections) {
+			throw new IllegalArgumentException("Context projection " + toKvWeight.getShape()
+					+ " does not hold " + keys + " key section(s) and the values in sections of width " + dim);
+		}
+
+		SequentialBlock contextBranch = contextInput.branch();
+		contextBranch.add(projectionFactory.create(contextInput.getOutputShape(), toKvWeight,
+				AdapterConfig.TargetLayer.CROSS_ATTENTION_KV));
+		contextBranch.reshape(batchSize, contextSeqLen, sections, dim);
+
+		List<Block> split = contextBranch.split(shape(batchSize, contextSeqLen, 1, dim));
+		List<Block> blocks = new ArrayList<>();
+		for (int i = 0; i < split.size(); i++) {
+			Block operand = split.get(i).reshape(batchSize, contextSeqLen, heads, dimHead).permute(0, 2, 1, 3);
+			if (i < keys) {
+				operand = operand.andThen(norm(normType, kNormWeight, kNormBias, 1e-6));
+			}
+			blocks.add(operand);
+		}
+
+		return blocks;
+	}
+
+	/**
+	 * Creates the cross-attention sub-block for the requested {@link AttentionVariant}: the
+	 * cross-attention counterpart of {@link AttentionFeatures#selfAttention}, which the shared
+	 * transformer-block builder calls so that a variant can change both attentions of a block without
+	 * forking it. {@link AttentionVariant#STANDARD} and {@link AttentionVariant#DIFFERENTIAL} (whose
+	 * cross-attention is standard) build {@link #sequenceCrossAttention}; a variant with a cross-attention
+	 * of its own is supplied by the sub-interface that implements it, which overrides this method.
+	 *
+	 * @param variant           the attention variant ({@code null} is treated as {@link AttentionVariant#STANDARD})
+	 * @param batchSize         batch dimension
+	 * @param querySeqLen       query sequence length
+	 * @param contextSeqLen     context sequence length
+	 * @param dim               model dimension
+	 * @param heads             number of attention heads
+	 * @param toQWeight         query projection weights (width defined by the variant)
+	 * @param toKvWeight        fused context projection weights (width defined by the variant)
+	 * @param toOutWeight       output projection weights
+	 * @param qNormWeight       query normalization weights
+	 * @param qNormBias         query normalization biases ({@code null} for none)
+	 * @param kNormWeight       key normalization weights
+	 * @param kNormBias         key normalization biases ({@code null} for none)
+	 * @param contextInput      context block to attend over
+	 * @param attentionScores   optional receptor to capture attention weights (standard attention only)
+	 * @param projectionFactory factory for creating projection layers
+	 * @param normType          family of the query/key normalization
+	 * @return the cross-attention block
+	 * @throws UnsupportedOperationException if the variant's cross-attention is not available here
+	 */
+	default Block crossAttention(AttentionVariant variant, int batchSize, int querySeqLen, int contextSeqLen,
+								 int dim, int heads,
+								 PackedCollection toQWeight, PackedCollection toKvWeight,
+								 PackedCollection toOutWeight,
+								 PackedCollection qNormWeight, PackedCollection qNormBias,
+								 PackedCollection kNormWeight, PackedCollection kNormBias,
+								 Block contextInput, Receptor<PackedCollection> attentionScores,
+								 ProjectionFactory projectionFactory, NormalizationType normType) {
+		if (variant == AttentionVariant.PAIRED_DIFFERENTIAL) {
+			throw new UnsupportedOperationException("The cross-attention of " + variant
+					+ " is not available here; implement DifferentialAttentionFeatures to use it");
+		}
+
+		return sequenceCrossAttention(batchSize, querySeqLen, contextSeqLen, dim, heads,
+				toQWeight, toKvWeight, toOutWeight,
+				qNormWeight, qNormBias, kNormWeight, kNormBias,
+				contextInput, attentionScores, projectionFactory, normType);
 	}
 
 	/**
@@ -641,7 +766,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 											boolean causal) {
 		return scaledDotProductAttention(batchSize, querySeqLen, contextSeqLen, heads, dimHead,
 				cp(k), cp(v), attentionScores, logitSoftcap, keyMask,
-				causal ? causalLogitMask(shape(batchSize, heads, querySeqLen, contextSeqLen)) : null);
+				causal ? causalLogitMask(shape(querySeqLen, contextSeqLen)) : null);
 	}
 
 	/**
@@ -915,7 +1040,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 		if ((long) blocks * blockLength * contextLength >= (long) seqLen * seqLen) {
 			Producer<PackedCollection> band = Math.min(lead, trail) == seqLen - 1 ? null :
-					bandedLogitMask(shape(batchSize, heads, seqLen, seqLen), -lead, trail);
+					bandedLogitMask(shape(seqLen, seqLen), -lead, trail);
 			return scaledDotProductAttentionOver(batchSize, seqLen, seqLen, heads, dimHead,
 					k, v, null, 0.0, keyMask, band);
 		}
@@ -929,8 +1054,7 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 						.reshape(batchSize, 1, seqLen, 1))
 				.reshape(batchSize * blocks, contextLength));
 		// Query i of a block has the keys of its window at positions i to i + lead + trail of the run
-		args.put("window_mask", bandedLogitMask(shape(1, blockLength, contextLength), 0, lead + trail)
-				.reshape(blockLength, contextLength));
+		args.put("window_mask", bandedLogitMask(shape(blockLength, contextLength), 0, lead + trail));
 		args.put("batch", batchSize);
 		args.put("heads", heads);
 		args.put("seq_len", seqLen);
@@ -992,23 +1116,23 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 
 	/**
 	 * Continues the block that computes keys, or values, with the stage that cuts them into the runs
-	 * that the blocks of banded attention read, as the producer-valued overload does.
+	 * that the blocks of banded attention read, as the producer-valued overload does. The stage is
+	 * appended with {@link Block#andThen(Block)}, which leaves the block's place in the graph as it is,
+	 * so the gradient of the runs still reaches whatever feeds the block. A new chain around the block
+	 * would take its input gradient instead.
 	 *
 	 * @param seqLen   the sequence length
 	 * @param before   number of positions before its own that a query attends to
 	 * @param after    number of positions after its own that a query attends to
 	 * @param sequence block producing the keys or values, output shape
 	 *                 {@code (batch, heads, seqLen, dimHead)}
-	 * @return a block computing the runs from the input of {@code sequence}
+	 * @return the block whose output is the runs
 	 * @throws IllegalArgumentException if either side of the window is negative
 	 */
 	private Block attentionRuns(int seqLen, int before, int after, Block sequence) {
 		int blockLength = attentionBlockLength(before, after);
-		SequentialBlock runs = new SequentialBlock(sequence.getInputShape());
-		runs.add(sequence);
-		runs.add(sequenceWindows(sequence.getOutputShape(), attentionBlockCount(seqLen, blockLength),
+		return sequence.andThen(sequenceWindows(sequence.getOutputShape(), attentionBlockCount(seqLen, blockLength),
 				before + blockLength + after, blockLength, before));
-		return runs;
 	}
 
 	/**
@@ -1100,31 +1224,42 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * producers broadcast over the query and key axes, and is the same for every batch and head. A
 	 * side of the band that no key lies beyond takes no comparison.
 	 *
-	 * @param scoresShape the logit shape, whose first axis is the batch and whose last two are the
-	 *                    query and key positions
+	 * <p>Attention that adds the mask to its logits builds it over the query and key axes alone,
+	 * {@code (queries, keys)}, which every batch entry and head then share: a mask of the full logit
+	 * shape would occupy the memory of the logits again.</p>
+	 *
+	 * <p>The band is built over the query and key axes, and repeated over any axes before them, so the
+	 * mask has the same definition at every rank.</p>
+	 *
+	 * @param scoresShape the logit shape, of at least two axes, whose last two are the query and key
+	 *                    positions
 	 * @param first       the first key of the band, relative to the query
 	 * @param last        the last key of the band, relative to the query
 	 * @return a producer of the mask with shape {@code scoresShape}
 	 */
 	default CollectionProducer bandedLogitMask(TraversalPolicy scoresShape, int first, int last) {
-		int queryAxis = scoresShape.getDimensions() - 2;
-		int keyAxis = scoresShape.getDimensions() - 1;
-		int batch = scoresShape.length(0);
-		CollectionProducer queryIndex = broadcast(scoresShape, queryAxis,
-				integers(0, scoresShape.length(queryAxis)).repeat(0, batch));
-		CollectionProducer keyIndex = broadcast(scoresShape, keyAxis,
-				integers(0, scoresShape.length(keyAxis)).repeat(0, batch));
+		int leading = scoresShape.getDimensions() - 2;
+		int queries = scoresShape.length(leading);
+		int keys = scoresShape.length(leading + 1);
+		CollectionProducer queryIndex = integers(0, queries).repeat(1, keys);
+		CollectionProducer keyIndex = integers(0, keys).repeat(0, queries);
 
 		CollectionProducer mask = null;
-		if (last < scoresShape.length(keyAxis) - 1) {
+		if (last < keys - 1) {
 			mask = greaterThan(keyIndex, queryIndex.add(c((double) last)),
 					c(-MASKED_LOGIT_PENALTY), c(0.0));
 		}
-		if (first > 1 - scoresShape.length(queryAxis)) {
+		if (first > 1 - queries) {
 			mask = greaterThan(queryIndex.add(c((double) first)), keyIndex,
 					c(-MASKED_LOGIT_PENALTY), mask == null ? c(0.0) : mask);
 		}
 
-		return mask == null ? zeros(scoresShape) : mask;
+		if (mask == null) return zeros(scoresShape);
+
+		for (int axis = leading - 1; axis >= 0; axis--) {
+			mask = mask.repeat(0, scoresShape.length(axis));
+		}
+
+		return mask.reshape(scoresShape);
 	}
 }

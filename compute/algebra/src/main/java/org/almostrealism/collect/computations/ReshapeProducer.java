@@ -53,6 +53,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -426,8 +427,10 @@ public class ReshapeProducer
 
 	/**
 	 * Returns whether this reshape operation represents a zero value,
-	 * which is the case exactly when the underlying producer does.
-	 * 
+	 * which is the case exactly when the underlying producer does. This holds for a
+	 * reshape with an {@link #getOwnOrder() ordering of its own} too, since zeros read
+	 * in any order are zeros.
+	 *
 	 * @return true if the reshaped collection represents zero values
 	 */
 	@Override
@@ -435,24 +438,67 @@ public class ReshapeProducer
 		return Algebraic.isZero(producer);
 	}
 
+	/**
+	 * Returns whether the underlying producer is the identity. A reshape with an
+	 * {@link #getOwnOrder() ordering of its own} reads the entries of that producer from other
+	 * positions, so nothing is known about where its non-zero entries are.
+	 *
+	 * @param width the dimension of the vector space
+	 * @return true if this is known to be the identity for the given width
+	 */
 	@Override
 	public boolean isIdentity(int width) {
-		return Algebraic.isIdentity(width, producer);
+		return getOwnOrder() == null && Algebraic.isIdentity(width, producer);
 	}
 
+	/**
+	 * Returns whether the underlying producer is diagonal, which is unknown for a reshape with an
+	 * {@link #getOwnOrder() ordering of its own}, as it is for {@link #isIdentity(int)}.
+	 *
+	 * @param width the dimension of the vector space
+	 * @return true if this is known to be diagonal for the given width
+	 */
 	@Override
 	public boolean isDiagonal(int width) {
-		return Algebraic.isDiagonal(width, producer);
+		return getOwnOrder() == null && Algebraic.isDiagonal(width, producer);
 	}
 
+	/**
+	 * Returns whether the underlying producer is row-monomial, which is unknown for a reshape with
+	 * an {@link #getOwnOrder() ordering of its own}, as it is for {@link #isIdentity(int)}.
+	 *
+	 * @return true if this is known to have at most one non-zero entry per row
+	 */
 	@Override
 	public boolean isRowMonomial() {
-		return Algebraic.isRowMonomial(producer);
+		return getOwnOrder() == null && Algebraic.isRowMonomial(producer);
 	}
 
+	/**
+	 * Returns the factor by which the underlying producer scales the identity, if there is one. None
+	 * is known for a reshape with an {@link #getOwnOrder() ordering of its own}, as it is for
+	 * {@link #isIdentity(int)}.
+	 *
+	 * @param width the dimension of the vector space
+	 * @return the diagonal scalar, or empty if none is known
+	 */
 	@Override
 	public Optional<Computable> getDiagonalScalar(int width) {
-		return Algebraic.getDiagonalScalar(width, producer);
+		return getOwnOrder() == null ? Algebraic.getDiagonalScalar(width, producer) : Optional.empty();
+	}
+
+	/**
+	 * Returns the constant the underlying producer holds everywhere, which no change of shape
+	 * alters. A reshape with an {@link #getOwnOrder() ordering of its own} reports only what
+	 * {@link #isZero()} reports, since positions that ordering does not contain are not values of
+	 * the producer, but zeros read in any order are zeros.
+	 *
+	 * @return the constant value of every element, or empty if none is known
+	 */
+	@Override
+	public OptionalDouble getConstant() {
+		return getOwnOrder() == null ? Algebraic.getConstant(producer)
+				: TraversableExpression.super.getConstant();
 	}
 
 	@Override

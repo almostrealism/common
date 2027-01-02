@@ -26,6 +26,7 @@ import org.almostrealism.ml.StateDictionary;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.function.Function;
 
 /**
  * Builds a small {@link SAMEAutoEncoder} over synthetic weights: two audio channels folded two
@@ -53,15 +54,54 @@ public class SAMEAutoEncoderFixture implements CodeFeatures {
 	 */
 	private static final long WEIGHT_SEED = 1927L;
 
+	/** Whether the resampling blocks have the SAME-L structure rather than the SAME-S one. */
+	private final boolean sliding;
+
+	/** A fixture of the SAME-S structure: chunked attention with midpoint shift. */
+	public SAMEAutoEncoderFixture() {
+		this(false);
+	}
+
 	/**
-	 * The resampling configuration of one side of the small autoencoder: the same small
-	 * configuration the standalone resampling tests use, so both exercise one set of dimensions.
+	 * A fixture of either released structure at the same small dimensions.
+	 *
+	 * @param sliding {@code true} for the SAME-L structure: sliding-window attention of one latent
+	 *                frame, a {@code 1x1} mapping on both sides and, on the decoder, a sine-gated
+	 *                feed-forward in the last layer
+	 */
+	public SAMEAutoEncoderFixture(boolean sliding) {
+		this.sliding = sliding;
+	}
+
+	/**
+	 * A released autoencoder over the zero-filled parameters of its bottleneck and no other weight, for
+	 * reading its manifest and its alignment, neither of which needs a checkpoint.
+	 *
+	 * @param release the factory of the release, {@link SAMEAutoEncoder#small} or {@link SAMEAutoEncoder#large}
+	 * @return the autoencoder
+	 */
+	public static SAMEAutoEncoder unloaded(Function<StateDictionary, SAMEAutoEncoder> release) {
+		Map<String, PackedCollection> bottleneck = new HashMap<>();
+		SoftNormBottleneck.weightShapes(SAMEAutoEncoder.LATENT_DIM)
+				.forEach((key, shape) -> bottleneck.put(key, new PackedCollection(shape)));
+		return release.apply(new StateDictionary(bottleneck));
+	}
+
+	/**
+	 * The resampling configuration of one side of the small autoencoder. The SAME-S structure is the
+	 * small configuration the standalone resampling tests use, so both exercise one set of
+	 * dimensions; the SAME-L structure has the same widths, heads, stride and depth.
 	 *
 	 * @param encoder whether to configure the encoder (downsampling) or the decoder side
 	 * @return the configuration
 	 */
 	public ResamplingConfig config(boolean encoder) {
-		return SAMEResamplingTestBase.smallConfig(encoder);
+		if (!sliding) {
+			return SAMEResamplingTestBase.smallConfig(encoder);
+		}
+
+		return encoder ? ResamplingConfig.sliding(4, 8, 2, 4, 2, 2, true, true, 2.0, 1, 1, 0)
+				: ResamplingConfig.sliding(8, 4, 2, 4, 2, 2, false, true, 2.0, 1, 1, 2);
 	}
 
 	/**
@@ -87,9 +127,9 @@ public class SAMEAutoEncoderFixture implements CodeFeatures {
 	public StateDictionary weights(double outputGain) {
 		Map<String, PackedCollection> w = new HashMap<>();
 		config(true).weightShapes("encoder.layers.0").forEach((key, dims) ->
-				w.put(key, randn(key, shape(dims))));
+				w.put(key, randn(key, dims)));
 		config(false).weightShapes("decoder.layers.3").forEach((key, dims) -> {
-			PackedCollection weight = randn(key, shape(dims));
+			PackedCollection weight = randn(key, dims);
 			w.put(key, writesResidual(key) ? cp(weight).multiply(outputGain).evaluate() : weight);
 		});
 

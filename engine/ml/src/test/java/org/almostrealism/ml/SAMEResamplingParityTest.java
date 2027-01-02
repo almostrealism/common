@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.SequentialBlock;
 import org.junit.Test;
@@ -120,8 +121,8 @@ public class SAMEResamplingParityTest extends SAMEResamplingTestBase {
 
 		// Stage 3: one transformer layer (fed the real chunked activation), via the materializing block.
 		// TODO(review): use layerKey(prefix, 0) here for consistency with decoderParity (functionally identical)
-		PackedCollection layer = evalBlock(resamplingLayerBlock(
-				layerInput.getShape().length(0), config, weights, prefix + ".transformers.0"), layerInput);
+		PackedCollection layer = evalBlock(resamplingLayerBlock(layerInput.getShape().length(0),
+				config.getEffectiveChunkSize(), 0, config, weights, prefix + ".transformers.0"), layerInput);
 		report("encoder layer0", layer, refLayer);
 		assertWithin("encoder layer0", layer, refLayer, TOL_LAYER);
 
@@ -215,8 +216,8 @@ public class SAMEResamplingParityTest extends SAMEResamplingTestBase {
 		// first half, chunk count 3) and the midpoint-shifted second-half layers 3/4/5 (chunk count 4).
 		// Each reproduces its captured output to ~1e-4 in isolation, proving the per-layer computation is
 		// faithful independent of the ill-conditioned chaining (see the method javadoc).
-		PackedCollection layer0 = evalBlock(resamplingLayerBlock(
-				layerInput.getShape().length(0), config, weights, layerKey(prefix, 0)), layerInput);
+		PackedCollection layer0 = evalBlock(resamplingLayerBlock(layerInput.getShape().length(0),
+				config.getEffectiveChunkSize(), 0, config, weights, layerKey(prefix, 0)), layerInput);
 		report("decoder layer0", layer0, refLayer);
 
 		List<PackedCollection> shiftedOut = new ArrayList<>();
@@ -225,8 +226,8 @@ public class SAMEResamplingParityTest extends SAMEResamplingTestBase {
 		for (int li : shiftedIdx) {
 			PackedCollection in = loadShaped(refDir, "dec_layer" + li + "_input", 4, 34, 768);
 			float[] out = loadFlat(refDir, "dec_layer" + li + "_output");
-			PackedCollection res = evalBlock(resamplingLayerBlock(
-					in.getShape().length(0), config, weights, layerKey(prefix, li)), in);
+			PackedCollection res = evalBlock(resamplingLayerBlock(in.getShape().length(0),
+					config.getEffectiveChunkSize(), li, config, weights, layerKey(prefix, li)), in);
 			report("decoder layer" + li, res, out);
 			shiftedOut.add(res);
 			shiftedRef.add(out);
@@ -266,8 +267,8 @@ public class SAMEResamplingParityTest extends SAMEResamplingTestBase {
 	 */
 	protected StateDictionary loadBlockWeights(File dir, ResamplingConfig config, String prefix) throws IOException {
 		Map<String, PackedCollection> w = new HashMap<>();
-		for (Map.Entry<String, int[]> entry : blockWeightShapes(config, prefix).entrySet()) {
-			w.put(entry.getKey(), loadShaped(dir, entry.getKey(), entry.getValue()));
+		for (Map.Entry<String, TraversalPolicy> entry : blockWeightShapes(config, prefix).entrySet()) {
+			w.put(entry.getKey(), loadShaped(dir, entry.getKey(), entry.getValue().extent()));
 		}
 		return new StateDictionary(w);
 	}

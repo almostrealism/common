@@ -1,0 +1,22 @@
+// Test fixtures for the pass-through of a scale by the constant one.
+//
+// A scale whose factor is known to be one builds no operation; any other
+// factor computes. PairedDifferentialAttentionTest builds each layer and
+// checks whether its forward cell passes the input through unchanged.
+
+// Scale of the whole input by the literal one: a pass-through.
+layer unit() {
+    scale(1.0)
+}
+
+// Scale of the whole input by one half: computes.
+layer half() {
+    scale(0.5)
+}
+
+// Per-head scale along axis 1 by a producer parameter, as the paired
+// differential attention layers receive their lambda. A constant lambda of
+// one is a pass-through; q and k are the weights a learnable lambda uses.
+layer weighted(batch: int, heads: int, lambda: producer([batch, heads]), q: weight, k: weight) {
+    scale(lambda, 1, q, k)
+}

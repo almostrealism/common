@@ -22,6 +22,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.TransformerBlockFeatures;
 import org.almostrealism.ml.DiffusionFeatures;
+import org.almostrealism.ml.DifferentialAttentionFeatures;
 import org.almostrealism.ml.LearnedTokenFeatures;
 import org.almostrealism.model.Block;
 
@@ -34,7 +35,9 @@ import java.util.Map;
  *
  * <p>Implementations of this interface can construct the conditioning inputs used
  * by {@link DiffusionTransformer}: Fourier projections for continuous timesteps
- * and a two-layer MLP that maps Fourier features to the transformer embedding dimension.</p>
+ * and a two-layer MLP that maps Fourier features to the transformer embedding dimension.
+ * It includes {@link DifferentialAttentionFeatures}, so the transformer blocks it assembles can use
+ * any {@link org.almostrealism.ml.AttentionVariant}.</p>
  *
  * <p>Like all {@code Features} interfaces, this is a mixin: a type that needs these
  * operations should <em>implement</em> this interface (the methods are stateless
@@ -44,7 +47,8 @@ import java.util.Map;
  * @see DiffusionTransformer
  * @see org.almostrealism.ml.TransformerBlockFeatures
  */
-public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, DiffusionFeatures, LearnedTokenFeatures {
+public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, DifferentialAttentionFeatures,
+		DiffusionFeatures, LearnedTokenFeatures {
 
 	/** Classpath location of the Fourier feature projection asset. */
 	String FOURIER_FEATURES_ASSET = "/pdsl/fourier_features.pdsl";

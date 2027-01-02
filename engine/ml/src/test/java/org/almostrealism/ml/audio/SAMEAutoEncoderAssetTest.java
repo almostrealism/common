@@ -246,8 +246,8 @@ public class SAMEAutoEncoderAssetTest extends SAMEResamplingTestBase {
 	private void assertProjectionRejected(StateDictionary weights, boolean encoder, String key) {
 		SAMEAutoEncoder autoencoder = fixture.autoencoder(weights);
 		int width = fixture.config(encoder).getOutChannels();
-		String required = encoder ? "[" + LATENT + ", " + width + "]"
-				: "[" + fixture.config(false).getInChannels() + ", " + LATENT + "]";
+		String required = encoder ? "(" + LATENT + ", " + width + ")"
+				: "(" + fixture.config(false).getInChannels() + ", " + LATENT + ")";
 
 		try {
 			if (encoder) {
@@ -256,7 +256,10 @@ public class SAMEAutoEncoderAssetTest extends SAMEResamplingTestBase {
 				autoencoder.decoder(1, LATENT_LEN);
 			}
 		} catch (IllegalArgumentException e) {
-			assertEquals(key + ".weight must have shape " + required, e.getMessage());
+			PackedCollection weight = weights.get(key + ".weight");
+			String expected = weight == null ? "Missing weight " + key + ".weight of shape " + required
+					: "Weight " + key + ".weight has shape " + weight.getShape() + ", not " + required;
+			assertEquals(expected, e.getMessage());
 			return;
 		}
 

@@ -199,6 +199,90 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	}
 
 	/**
+	 * As {@link #projectionGradientsMatchDenseMask()}, and the gradient of the input the three
+	 * projections read, for the same batched sequence and window.
+	 */
+	@Test(timeout = 240000)
+	public void projectionAndInputGradientsMatchDenseMask() {
+		assertProjectionGradientsMatchDenseMask(BATCH, 7, 2, 1);
+	}
+
+	/**
+	 * As {@link #projectionAndInputGradientsMatchDenseMask()}, for a single batch entry and a window as
+	 * long on both sides, whose runs overlap so far that a key is read by three blocks.
+	 */
+	@Test(timeout = 240000)
+	public void singleEntryProjectionGradientsMatchDenseMask() {
+		assertProjectionGradientsMatchDenseMask(1, 11, 3, 3);
+	}
+
+	/**
+	 * Asserts that banded attention over keys and values computed by blocks delivers to the query, key
+	 * and value projections, and to the input all three read, the gradients of full attention under the
+	 * dense band mask. Every value is read before the compiled model is closed, since closing it
+	 * releases the input gradient and the memory it shared.
+	 *
+	 * @param batch  the batch size
+	 * @param length the sequence length
+	 * @param before the positions before its own that a query attends to
+	 * @param after  the positions after its own that a query attends to
+	 */
+	private void assertProjectionGradientsMatchDenseMask(int batch, int length, int before, int after) {
+		Random random = new Random(31);
+		TraversalPolicy shape = shape(batch, HEADS, length, DIM_HEAD);
+		PackedCollection[] weights = new PackedCollection[3];
+		for (int i = 0; i < weights.length; i++) {
+			weights[i] = randn(shape(DIM_HEAD, DIM_HEAD), 0.0, 0.7, random).evaluate();
+		}
+		PackedCollection input = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection outputGradient = randn(shape, 0.0, 1.0, random).evaluate();
+		PackedCollection mask = denseMask(length, before, after);
+
+		List<List<double[]>> gradients = new ArrayList<>();
+		List<double[]> outputs = new ArrayList<>();
+		for (boolean windowed : new boolean[]{false, true}) {
+			SequentialBlock main = new SequentialBlock(shape);
+			SequentialBlock keys = main.branch();
+			keys.add(dense(weights[1]));
+			SequentialBlock values = main.branch();
+			values.add(dense(weights[2]));
+			main.add(dense(weights[0]));
+			main.reshape(shape);
+			keys.reshape(shape);
+			values.reshape(shape);
+			main.add(windowed ?
+					windowedScaledDotProductAttention(batch, length, HEADS, DIM_HEAD,
+							before, after, keys, values, null) :
+					scaledDotProductAttention(batch, length, length, HEADS, DIM_HEAD,
+							keys, values, null, 0.0, null, cp(mask)));
+
+			List<PackedCollection> recorded = new ArrayList<>();
+			Model model = new Model(shape, gradientRecorder(recorded));
+			model.add(main);
+			List<double[]> results = new ArrayList<>();
+			try (CompiledModel compiled = model.compile(true, true)) {
+				outputs.add(compiled.forward(input).doubleStream().toArray());
+				double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+				recorded.forEach(gradient -> results.add(gradient.doubleStream().toArray()));
+				results.add(inputGradient);
+			}
+			gradients.add(results);
+		}
+
+		Assert.assertArrayEquals(outputs.get(0), outputs.get(1), 1e-5);
+		Assert.assertEquals(weights.length + 1, gradients.get(0).size());
+		Assert.assertEquals(weights.length + 1, gradients.get(1).size());
+		for (int i = 0; i <= weights.length; i++) {
+			double[] expected = gradients.get(0).get(i);
+			double[] actual = gradients.get(1).get(i);
+			double largest = 0.0;
+			for (double value : expected) largest = Math.max(largest, Math.abs(value));
+			Assert.assertTrue("gradient " + i + " is trivially zero", largest > 1e-3);
+			Assert.assertArrayEquals("gradient " + i, expected, actual, 1e-4 * Math.max(1.0, largest));
+		}
+	}
+
+	/**
 	 * Memory grows with the length of the sequence and not with its square: doubling a long sequence
 	 * at most little more than doubles the memory that compiling and running the attention adds, and
 	 * that memory is a small part of what the scores of full attention alone would occupy. Most of
@@ -223,7 +307,8 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 
 	/**
 	 * Measures the most memory in use while banded attention over a random sequence is built,
-	 * compiled and run, beyond what was in use before.
+	 * compiled and run, beyond what was in use before. The memory of what earlier tests left behind is
+	 * collected first, so that its release is not counted against the attention.
 	 *
 	 * @param length the sequence length
 	 * @param reach  the positions each query attends to on either side of its own
@@ -236,7 +321,8 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 		PackedCollection v = new PackedCollection(shape).randnFill();
 
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long initial = sampler.trackedBytes();
+			long initial = sampler.settle().tracked();
+			sampler.resetPeaks();
 			Model model = new Model(shape);
 			model.add(windowedScaledDotProductAttention(1, length, 1, DIM_HEAD,
 					reach, reach, cp(k), cp(v), null));

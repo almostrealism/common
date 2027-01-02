@@ -254,39 +254,28 @@ PackedCollection inputGradient = compiled.backward(gradient);</code></pre>
                 </div>
 
                 <h3>Custom Cells</h3>
-                <p>Extend CachedStateCell for stateful processing:</p>
+                <p>Extend CollectionCachedStateCell for stateful processing:</p>
 
                 <div class="code-example">
 <pre><code class="language-java">import org.almostrealism.graph.*;
 
-// Stateful cell (maintains internal state)
-public class CustomCell extends CachedStateCell&lt;PackedCollection&gt; {
-    @Override
-    public Supplier&lt;Runnable&gt; setup() {
-        // Initialize state
-        return () -> () -> {
-            getCached().setMem(0, initialValue);
-        };
+// Stateful cell: accumulates the energy (sum of squares) of what is pushed between ticks
+public class EnergyCell extends CollectionCachedStateCell {
+    public EnergyCell(TraversalPolicy shape) {
+        super(shape);   // the cached and output values, each allocated when first used
     }
 
     @Override
-    public Supplier&lt;Runnable&gt; push(Producer&lt;PackedCollection&gt; protein) {
-        // Process input and update state
-        return () -> () -> {
-            double value = protein.get().evaluate().toDouble(0);
-            getCached().setMem(0, transform(value));
-        };
-    }
-
-    @Override
-    public Supplier&lt;Runnable&gt; tick() {
-        // Propagate state to output
-        return () -> () -> {
-            getOutput().setMem(0, getCached().toDouble(0));
-        };
+    public Supplier&lt;Runnable&gt; push(Producer&lt;PackedCollection&gt; input) {
+        // Describe the update of the cached state; it is compiled, not run in Java
+        Producer&lt;PackedCollection&gt; energy = p(getCachedValue());
+        return assign(energy, add(energy, multiply(input, input)));
     }
 }</code></pre>
                 </div>
+                <p><code>setup()</code> clears both values, and <code>tick()</code> sends the cached value to the receptor and resets it, so a
+                cell normally overrides only <code>push</code>. A cell for another type of value extends <code>CachedStateCell</code> itself
+                and implements <code>createValue()</code>, which allocates one blank value, along with <code>assign</code> and <code>reset</code>.</p>
 
                 <h3>Custom Layer with Backpropagation</h3>
                 <p>Implement CellularPropagation for trainable custom layers:</p>

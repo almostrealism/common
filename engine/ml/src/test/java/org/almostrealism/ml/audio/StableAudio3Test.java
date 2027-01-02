@@ -19,6 +19,7 @@ package org.almostrealism.ml.audio;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.NormalizationType;
+import org.almostrealism.ml.AttentionVariant;
 import org.almostrealism.ml.DiffusionTransformerWeightFixture;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerResamplingShapeTest;
@@ -253,6 +254,35 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 	}
 
 	/**
+	 * A generator of the medium model's structure — the transformer with
+	 * {@link AttentionVariant#PAIRED_DIFFERENTIAL paired differential} self- and cross-attention and
+	 * an autoencoder of the SAME-L structure (sliding-window attention, a sine-gated decoder layer) —
+	 * produces a clip of the requested length that is finite, within the clamp and not silent, through
+	 * the same conditioner, sampler and padding mask as the small structure.
+	 */
+	@Test(timeout = 240000)
+	public void mediumStructureGeneratesRequestedDuration() {
+		SAMEAutoEncoderFixture slidingAutoencoders = new SAMEAutoEncoderFixture(true);
+		SAMEAutoEncoder autoencoder = slidingAutoencoders.autoencoder(slidingAutoencoders.weights(DECODER_GAIN));
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder, AttentionVariant.PAIRED_DIFFERENTIAL)
+				.setSteps(2).setVerbose(false);
+		try {
+			assertEquals(7, model.validFrames(0.15));
+
+			PackedCollection audio = model.generate(7, new long[]{5, 7, 9}, 0.15).evaluate();
+			assertEquals(SAMEAutoEncoderFixture.CHANNELS, audio.getShape().length(0));
+			assertEquals(15, audio.getShape().length(1));
+			assertFinite(audio);
+
+			double peak = cp(audio).flatten().abs().max().evaluate().toDouble();
+			assertTrue("audio must stay within the clamp", peak <= 1.0);
+			assertTrue("audio must not be silent", peak > 0.0);
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
 	 * A duration beyond the one the model was built for is rejected.
 	 */
 	@Test(timeout = 240000)
@@ -298,6 +328,57 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 			throw new AssertionError("a maximum duration beyond the decoder length must be rejected");
 		} catch (IllegalArgumentException e) {
 			assertTrue(e.getMessage().contains(String.valueOf(tooLong)));
+		}
+	}
+
+	/**
+	 * The longest clip is a property of the released model, not a single constant: a generator built
+	 * for models whose longest clip is shorter than the requested maximum plus headroom (here 29
+	 * samples against the 30 that 0.2 seconds with 0.1 seconds of headroom cover at 100 Hz) is
+	 * rejected, and the message names that model's bound rather than {@link StableAudio3#MAX_SAMPLES}.
+	 * A bound at the aligned length of those 30 samples is accepted and caps the decoded clip.
+	 */
+	@Test(timeout = 240000)
+	public void maximumBeyondTheModelsLongestClipIsRejected() {
+		int covered = (int) ((MAX_SECONDS + HEADROOM) * SAMPLE_RATE);
+		assertEquals(30, covered);
+		try {
+			smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoders.autoencoder(), AttentionVariant.STANDARD, covered - 1);
+			throw new AssertionError("a maximum duration beyond the model's longest clip must be rejected");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage(), e.getMessage().contains("beyond the " + (covered - 1) + " "));
+			assertFalse(e.getMessage(), e.getMessage().contains(String.valueOf(StableAudio3.MAX_SAMPLES)));
+		}
+
+		SAMEAutoEncoder autoencoder = autoencoders.autoencoder();
+		int bound = autoencoder.alignedAudioLength(covered);
+		StableAudio3 model = smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoder, AttentionVariant.STANDARD, bound);
+		try {
+			assertEquals(bound, model.getAudioLength());
+			assertEquals(autoencoder.latentLength(bound), model.getLatentLength());
+		} finally {
+			model.destroy();
+		}
+	}
+
+	/**
+	 * A longest clip that is not an aligned length of the autoencoder would clamp the decoder to an
+	 * unaligned latent length; it is rejected at construction with the aligned length to use, even
+	 * though it covers the requested maximum and headroom.
+	 */
+	@Test(timeout = 240000)
+	public void unalignedLongestClipIsRejected() {
+		int covered = (int) ((MAX_SECONDS + HEADROOM) * SAMPLE_RATE);
+		int aligned = autoencoders.autoencoder().alignedAudioLength(covered);
+		int unaligned = aligned + 1;
+		int next = autoencoders.autoencoder().alignedAudioLength(unaligned);
+		assertTrue("the fixture has an alignment step above one sample", next > unaligned);
+		try {
+			smallModel(MAX_SECONDS, SAMPLE_RATE, autoencoders.autoencoder(), AttentionVariant.STANDARD, unaligned);
+			throw new AssertionError("an unaligned longest clip must be rejected");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage(), e.getMessage().contains("maxSamples " + unaligned + " is not an aligned length"));
+			assertTrue(e.getMessage(), e.getMessage().endsWith("use " + next));
 		}
 	}
 
@@ -791,6 +872,37 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 	 * @return the model
 	 */
 	private StableAudio3 smallModel(double maxSeconds, double sampleRate, SAMEAutoEncoder autoencoder) {
+		return smallModel(maxSeconds, sampleRate, autoencoder, AttentionVariant.STANDARD);
+	}
+
+	/**
+	 * The small pipeline over the given autoencoder, with the transformer's attention of the given
+	 * variant.
+	 *
+	 * @param maxSeconds  the longest duration the model is compiled for
+	 * @param sampleRate  the audio sample rate the model is compiled for
+	 * @param autoencoder the autoencoder whose decoder the model compiles
+	 * @param variant     the attention variant of the transformer
+	 * @return the model
+	 */
+	private StableAudio3 smallModel(double maxSeconds, double sampleRate, SAMEAutoEncoder autoencoder,
+									AttentionVariant variant) {
+		return smallModel(maxSeconds, sampleRate, autoencoder, variant, StableAudio3.MAX_SAMPLES);
+	}
+
+	/**
+	 * The small pipeline over the given autoencoder, with the transformer's attention of the given
+	 * variant, for models whose longest clip is {@code maxSamples} samples.
+	 *
+	 * @param maxSeconds  the longest duration the model is compiled for
+	 * @param sampleRate  the audio sample rate the model is compiled for
+	 * @param autoencoder the autoencoder whose decoder the model compiles
+	 * @param variant     the attention variant of the transformer
+	 * @param maxSamples  the longest clip the models produce, in samples
+	 * @return the model
+	 */
+	private StableAudio3 smallModel(double maxSeconds, double sampleRate, SAMEAutoEncoder autoencoder,
+									AttentionVariant variant, int maxSamples) {
 		T5GemmaWeightFixture prompts = new T5GemmaWeightFixture();
 		T5GemmaConfig encoderConfig = prompts.smallConfig(PROMPT_LENGTH);
 		Random random = new Random(21);
@@ -807,10 +919,11 @@ public class StableAudio3Test extends TransformerResamplingShapeTest {
 				.withLocalAddCondDim(SAMEAutoEncoderFixture.LATENT + 1)
 				.withTimestepEncoding(TimestepEncoding.EXPO)
 				.withNormalization(NormalizationType.RMS)
-				.withPaddingMask(true);
+				.withPaddingMask(true)
+				.withAttentionVariant(variant);
 		StateDictionary transformerWeights = new StateDictionary(new DiffusionTransformerWeightFixture().weights(config));
 
 		return new StableAudio3(config, transformerWeights, conditioner, autoencoder,
-				sampleRate, maxSeconds, HEADROOM);
+				sampleRate, maxSeconds, HEADROOM, maxSamples);
 	}
 }

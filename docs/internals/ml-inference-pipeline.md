@@ -894,8 +894,11 @@ In `DiffusionTransformer`, cross-attention uses fused KV projection for the cont
 
 ```java
 // DiffusionTransformer
-crossKv = createWeight("...cross_attn.to_kv.weight", 2 * dim, dim);
+crossKv = createWeight("...cross_attn.to_kv.weight");
 ```
+
+`createWeight` reads the expected shape of each key, here `(2 * dim, dim)`, from the
+configuration's weight manifest (`DiffusionTransformerConfig.weightShapes()`).
 
 The fused KV weight projects the context to `2 * dim`, which is then split into
 separate K and V tensors:
@@ -981,9 +984,10 @@ The differential variant (`DifferentialAttentionFeatures.differentialSequenceAtt
 with `AttentionVariant.DIFFERENTIAL`) is a layer of `engine/ml/src/main/resources/pdsl/differential_attention.pdsl`:
 its fused projection holds five sections, `Q1 K1 K2 V Q2`; an `attention_map` layer forms each of
 the two attention maps from its query, key and value sections with the same `sdpa.pdsl` halves; and
-`accum_blocks` sums the two maps, the second weighted by each head's lambda (and negated) so the sum
-subtracts it, before the heads are merged and projected. `differentialSequenceAttention` binds the
-same arguments as `sequenceAttention` (`sequenceAttentionArguments`) plus the lambda.
+the `differential_maps` layer, which every form of differential attention shares, sums the two maps
+with `accum_blocks`, the second weighted by the `scale` stage its caller gives it (each head's lambda,
+or `scale(1)` for a lambda of one) and negated so the sum subtracts it, then merges
+the heads and projects them. `differentialSequenceAttention` binds the same arguments as `sequenceAttention` (`sequenceAttentionArguments`) plus the lambda.
 
 The T5Gemma text encoder calls these layers from an asset of its own,
 `engine/ml/src/main/resources/pdsl/t5gemma_encoder.pdsl`: each encoder layer is an `accum` around
@@ -995,14 +999,21 @@ the key mask) and an all-ones value mask, and builds that layer once per layer.
 The learned-resampling transformer of the SAME autoencoder
 (`TransformerResamplingFeatures.resamplingLayerBlock`) is a layer of
 `engine/ml/src/main/resources/pdsl/resampling_transformer.pdsl`: a `dynamic_tanh` pre-norm and the
-fused projection of five sections laid out `Q1 K1 V Q2 K2`, then `accum_blocks` over two
-`attention_map_qk_dyt` maps of `differential_attention.pdsl` (the second negated, a lambda of one),
-the head merge and the output projection, all inside an `accum`; then an `accum` around a
-`dynamic_tanh` norm and the `glu_feed_forward` layer of `feed_forward.pdsl` with a SiLU gate. Every
-attention chunk is a batch entry of the attention. `resamplingLayerBlock` binds the chunk geometry,
-the layer's group of the checkpoint (each stage reads its tensors by path), the groups of the two
-feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one layer per
-layer, the second half of them over chunks shifted by half a chunk.
+fused projection of five sections laid out `Q1 K1 V Q2 K2`, then the `differential_maps` layer of
+`differential_attention.pdsl` over two of its `attention_map_qk_dyt` maps with a lambda of one, which
+includes the head merge and the output projection, all inside an `accum`; then an `accum` around a
+`dynamic_tanh` norm and the `glu_feed_forward` layer of `feed_forward.pdsl` with the gate the caller
+binds (SiLU, or `sine_gate` for the sinusoidal layers of SAME-L). Every attention chunk is a batch
+entry of the attention, and each map restricts a position to a window of keys: a chunked block binds
+a window spanning its chunk, which masks nothing, and a sliding-window block makes the whole sequence
+one chunk with the reference's window. The maps attend through the `windowed_attention` stage
+(`SequenceAttentionFeatures.windowedScaledDotProductAttention`), which scores a sequence much longer
+than its window in blocks as long as the window, each query against the keys of its own block and of
+the two next to it, so the memory of the scores grows with the sequence rather than with its square. `resamplingLayerBlock` binds the chunk geometry, the window,
+the gate, the layer's group of the checkpoint (each stage reads its tensors by path), the groups of
+the two feed-forward projections and an all-ones mask; `addResamplingTransformerStack` builds one
+layer per layer, for a chunked block with midpoint shift the second half of them over chunks shifted
+by half a chunk.
 
 ---
 

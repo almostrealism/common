@@ -254,8 +254,10 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * 
 	 * <h4>Optimization Notes:</h4>
 	 * <ul>
-	 * <li>Constant collections ({@link SingleConstantComputation}) are optimized using reshape operations,
-	 *     which keeps the constant's value and type (a {@code c(0.0)} stays a floating-point constant)</li>
+	 * <li>Constant collections ({@link SingleConstantComputation}), including a reshaped constant that
+	 *     {@link #reshape(TraversalPolicy, Producer)} gives back as one, are optimized using reshape
+	 *     operations, which keeps the constant's value and type (a {@code c(0.0)} stays a floating-point
+	 *     constant, an epsilon stays an epsilon)</li>
 	 * <li>Any other zero collection ({@link Algebraic#isZero(Object)}) collapses to a zeros of the repeated shape</li>
 	 * <li>Regular collections use the full {@link PackedCollectionRepeat} implementation</li>
 	 * <li>The output shape is automatically computed based on the input</li>
@@ -270,8 +272,10 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see SingleConstantComputation#reshape(TraversalPolicy)
 	 */
 	default CollectionProducerComputation repeat(int repeat, Producer<?> collection) {
-		if (collection instanceof SingleConstantComputation) {
-			return ((SingleConstantComputation) collection)
+		Producer<?> source = Algebraic.getConstant(collection).isPresent() ?
+				reshape(shape(collection), collection) : collection;
+		if (source instanceof SingleConstantComputation) {
+			return ((SingleConstantComputation) source)
 					.reshape(PackedCollectionRepeat.shape(repeat, shape(collection)));
 		}
 

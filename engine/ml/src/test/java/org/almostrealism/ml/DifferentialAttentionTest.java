@@ -84,10 +84,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
-				w.invFreq, lambda(0.0)), input);
+				w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection standardOut = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,
@@ -114,10 +115,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
-				w.invFreq, lambda(lambdaValue)), input);
+				w.invFreq, lambda(lambdaValue), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection s1 = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,
@@ -187,10 +189,11 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		PackedCollection input = gaussian(inputShape());
 
 		PackedCollection diffOut = run(differentialSequenceAttention(
-				BATCH, SEQ_LEN, DIM, HEADS,
+				BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 				w.toQkv5, w.toOut,
 				null, null, null, null,
-				w.invFreq, lambda(0.0)), input);
+				w.invFreq, lambda(0.0), ProjectionFactory.dense(),
+				NormalizationType.LAYER, null), input);
 
 		PackedCollection standardOut = run(sequenceAttention(
 				BATCH, SEQ_LEN, DIM, HEADS,
@@ -215,7 +218,7 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		Weights w = new Weights();
 
 		try {
-			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS,
+			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 					w.toQkv5, w.toOut,
 					w.qNormWeight, w.qNormBias, null, null,
 					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
@@ -226,7 +229,7 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 		}
 
 		try {
-			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS,
+			differentialSequenceAttention(BATCH, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
 					w.toQkv5, w.toOut,
 					null, null, w.kNormWeight, w.kNormBias,
 					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
@@ -238,23 +241,53 @@ public class DifferentialAttentionTest extends TestSuiteBase implements Differen
 	}
 
 	/**
-	 * Differential attention accepts only a batch of one. Standard sequence attention now accepts
-	 * larger batches, so the guard lives on the differential path alone; this pins that a batch of
-	 * two is still refused there instead of being built with the single-batch layout.
+	 * Every entry of a batch gets the output it has alone, both with one lambda per head, which the
+	 * entries share, and with a lambda for each head of each entry. The entries' lambdas differ in the
+	 * second case, so an entry given the lambda of the other would not match.
 	 */
-	@Test(timeout = 120000)
-	public void differentialRejectsBatchesLargerThanOne() {
+	@Test(timeout = 240000)
+	public void batchedDifferentialMatchesEachEntryAlone() {
+		int batch = 2;
+		int size = SEQ_LEN * DIM;
 		Weights w = new Weights();
+		PackedCollection input = gaussian(shape(batch, SEQ_LEN, DIM));
+		PackedCollection perHead = PackedCollection.of(0.3, 0.9);
+		PackedCollection perEntry = PackedCollection.of(0.3, 0.9, -0.4, 0.6);
 
-		try {
-			differentialSequenceAttention(2, SEQ_LEN, DIM, HEADS,
-					w.toQkv5, w.toOut,
-					w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
-					w.invFreq, lambda(0.0), ProjectionFactory.dense(),
-					NormalizationType.LAYER, null);
-			Assert.fail("differential attention should reject a batch of two");
-		} catch (UnsupportedOperationException expected) {
-			assertTrue(expected.getMessage().contains("Batches of more than 1"));
+		double[] shared = runDifferential(batch, w, cp(perHead), input);
+		double[] separate = runDifferential(batch, w, cp(perEntry).reshape(batch, HEADS), input);
+		assertEquals(batch * size, shared.length);
+		assertEquals(batch * size, separate.length);
+
+		for (int b = 0; b < batch; b++) {
+			PackedCollection entry = input.range(shape(1, SEQ_LEN, DIM), b * size);
+			double[] sharedAlone = runDifferential(1, w, cp(perHead), entry);
+			double[] separateAlone = runDifferential(1, w, cp(perEntry.range(shape(HEADS), b * HEADS)), entry);
+			for (int i = 0; i < size; i++) {
+				assertEquals(sharedAlone[i], shared[b * size + i], 1e-5);
+				assertEquals(separateAlone[i], separate[b * size + i], 1e-5);
+			}
+		}
+	}
+
+	/**
+	 * Runs LayerNorm-normalized differential attention over a batch.
+	 *
+	 * @param batch  the batch entries
+	 * @param w      the weights
+	 * @param lambda the lambda, one per head or one per head of each entry
+	 * @param input  the sequences, {@code [batch, SEQ_LEN, DIM]}
+	 * @return the output values
+	 */
+	private double[] runDifferential(int batch, Weights w, Producer<PackedCollection> lambda, PackedCollection input) {
+		Model model = new Model(shape(batch, SEQ_LEN, DIM));
+		model.add(differentialSequenceAttention(batch, SEQ_LEN, DIM, HEADS, AttentionVariant.DIFFERENTIAL,
+				w.toQkv5, w.toOut,
+				w.qNormWeight, w.qNormBias, w.kNormWeight, w.kNormBias,
+				w.invFreq, lambda, ProjectionFactory.dense(),
+				NormalizationType.LAYER, null));
+		try (CompiledModel compiled = model.compile(false)) {
+			return compiled.forward(input).toArray();
 		}
 	}
 

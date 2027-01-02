@@ -19,6 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.AttentionFeatures;
+import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
@@ -28,12 +29,13 @@ import org.junit.Test;
 import java.util.HashMap;
 import java.util.Map;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 
 /**
- * Standalone tests of the {@code scaled_dot_product}, {@code key_mask} and
- * {@code sequence_causal_mask} PDSL primitives, each exercised by its own small fixture layer and
- * compared against a pure-Java reference. Operands the caller binds are exercised by
+ * Standalone tests of the {@code scaled_dot_product}, {@code key_mask}, {@code sequence_causal_mask},
+ * {@code sequence_windows} and {@code windowed_attention} PDSL primitives, each exercised by its own
+ * small fixture layer and compared against a pure-Java reference. Operands the caller binds are exercised by
  * {@code /pdsl/test_sdpa_primitives.pdsl}; operands a full-sequence attention layer derives from
  * its own input (a branch as the operand of {@code scaled_dot_product}, and the causal mask of the
  * full score tensor) by {@code /pdsl/test_sdpa_sequence_primitives.pdsl}. These pin the primitives
@@ -65,6 +67,12 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 
 	/** Dimension per head of the fixtures. */
 	private static final int DIM = 5;
+
+	/** Batch size of the windowed-attention fixtures, so that sequences mixed across it would show. */
+	private static final int WINDOW_BATCH = 2;
+
+	/** Sequence length of the window fixtures: not a multiple of their block lengths. */
+	private static final int POSITIONS = 7;
 
 	/** The factor the branch fixtures scale their input by to form the product's operand. */
 	private static final double BRANCH_FACTOR = 2.0;
@@ -480,6 +488,248 @@ public class SdpaPrimitivesTest extends TestSuiteBase implements AttentionFeatur
 		} catch (PdslParseException expected) {
 			// expected
 		}
+	}
+
+	/**
+	 * {@code windowed_attention(keys, values, key_mask, before, after)} gives each query the softmax
+	 * weighted sum of the values within its window alone, over keys and values the caller binds and over
+	 * branches of the calling layer. The windows are asymmetric, so swapped sides would be detected; two
+	 * are short enough to be scored in blocks, the last of them incomplete, and one is not.
+	 */
+	@Test(timeout = 240000)
+	public void windowedAttentionAttendsWithinTheWindow() {
+		assertWindowedAttention(0, 1);
+		assertWindowedAttention(2, 1);
+		assertWindowedAttention(4, 2);
+	}
+
+	/** A window that reaches every key from every query removes only the keys the key mask does. */
+	@Test(timeout = 120000)
+	public void windowedAttentionSpanningEveryKeyIsFullAttention() {
+		assertWindowedAttention(POSITIONS - 1, POSITIONS - 1);
+	}
+
+	/**
+	 * {@code windowed_attention} takes both sides of the window, neither of them negative, and queries,
+	 * keys and values of one four-axis shape; the keys and values are both branches or both tensors.
+	 */
+	@Test(timeout = 60000)
+	public void windowedAttentionRejectsInvalidArgumentsAndShapes() {
+		TraversalPolicy rows = shape(WINDOW_BATCH, HEADS, POSITIONS, DIM);
+		PackedCollection sequence = new PackedCollection(rows);
+		Map<String, Object> args = new HashMap<>();
+		args.put("k", sequence);
+		args.put("v", sequence);
+		args.put("key_mask", new PackedCollection(shape(WINDOW_BATCH, POSITIONS)).fill(1.0));
+		args.put("before", 1);
+		assertRejected("windowed_with_one_side", rows, args, "expects 5 arguments");
+
+		args.put("after", 1);
+		assertRejected("windowed", shape(HEADS, POSITIONS, DIM), args, "[batch, heads, seq_len, head_dim]");
+		assertRejected("windowed", shape(WINDOW_BATCH, HEADS, POSITIONS - 1, DIM), args, "of one shape");
+
+		args.put("v", new PackedCollection(shape(WINDOW_BATCH, HEADS, POSITIONS + 1, DIM)));
+		assertRejected("windowed", rows, args, "of one shape");
+
+		args.put("v", sequence);
+		args.put("after", -1);
+		Assert.assertThrows(IllegalArgumentException.class, () -> buildFixture("windowed", rows, args));
+	}
+
+	/**
+	 * A branch feeds one product, whichever stage builds it: {@code windowed_attention} rejects one
+	 * branch as both keys and values, and {@code scaled_dot_product} a branch it already reads.
+	 */
+	@Test(timeout = 60000)
+	public void windowedAttentionClaimsItsBranches() {
+		TraversalPolicy rows = shape(WINDOW_BATCH, HEADS, POSITIONS, DIM);
+		Map<String, Object> args = factorArgument();
+		args.put("key_mask", new PackedCollection(shape(WINDOW_BATCH, POSITIONS)).fill(1.0));
+		assertRejected("windowed_branch_reused", rows, args, "already consumed by another product");
+		assertRejected("windowed_then_product", rows, args, "already consumed by another product");
+	}
+
+	/**
+	 * {@code sequence_windows(windows, size, stride, lead)} makes each window of the rows a batch entry,
+	 * with zero rows beyond the sequence: with a lead, without one (where only the rows completing the
+	 * last window are zero), and over a batch of two, so that sequences are not mixed across the batch.
+	 */
+	@Test(timeout = 120000)
+	public void sequenceWindowsHoldTheRowsOfEachWindow() {
+		assertSequenceWindows(1, 3, 1);
+		assertSequenceWindows(1, 3, 0);
+		assertSequenceWindows(2, 2, 1);
+	}
+
+	/**
+	 * A single window of the whole sequence is the sequence itself, and {@code merge_sequence_windows}
+	 * after {@code sequence_windows} without a lead recovers the sequence, dropping the rows that
+	 * completed the last window.
+	 */
+	@Test(timeout = 120000)
+	public void mergeSequenceWindowsRecoversTheSequence() {
+		PackedCollection input = new PackedCollection(shape(2, HEADS, POSITIONS, DIM)).randnFill();
+		double[] in = input.doubleStream().toArray();
+		assertArrayEquals("single window", in, run(SEQUENCE_FIXTURE, "windows", input.getShape(),
+				windowArguments(1, POSITIONS, POSITIONS, 0), input), 0.0);
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("blocks", 3);
+		args.put("block", 3);
+		args.put("batch", 2);
+		args.put("heads", HEADS);
+		args.put("positions", POSITIONS);
+		args.put("dim", DIM);
+		assertArrayEquals("merged windows", in,
+				run(SEQUENCE_FIXTURE, "windows_merged", input.getShape(), args, input), 0.0);
+	}
+
+	/**
+	 * {@code sequence_windows} rejects windows that are empty, do not advance, start after the sequence
+	 * does or end before it does, and rows without four axes.
+	 */
+	@Test(timeout = 60000)
+	public void sequenceWindowsRejectInvalidArgumentsAndShapes() {
+		TraversalPolicy rows = shape(BATCH, HEADS, POSITIONS, DIM);
+		int[][] invalid = {{0, 3, 3, 0}, {3, 0, 3, 0}, {3, 3, 0, 0}, {3, 3, 3, -3}, {2, 3, 3, 0}};
+		for (int[] w : invalid) {
+			Assert.assertThrows(IllegalArgumentException.class, () ->
+					buildFixture("windows", rows, windowArguments(w[0], w[1], w[2], w[3])));
+		}
+
+		assertRejected("windows", shape(HEADS, POSITIONS, DIM), windowArguments(3, 3, 3, 0),
+				"[batch, heads, seq_len, head_dim]");
+	}
+
+	/**
+	 * Builds a layer of {@link #SEQUENCE_FIXTURE}.
+	 *
+	 * @param layer      the fixture layer name
+	 * @param inputShape the layer's input shape
+	 * @param args       the layer's arguments
+	 * @return the layer
+	 */
+	private Block buildFixture(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(SEQUENCE_FIXTURE), layer, inputShape, args);
+	}
+
+	/**
+	 * Asserts that building a layer of {@link #SEQUENCE_FIXTURE} is rejected with a message containing
+	 * {@code expected}.
+	 *
+	 * @param layer      the fixture layer name
+	 * @param inputShape the layer's input shape
+	 * @param args       the layer's arguments
+	 * @param expected   text the rejection's message must contain
+	 */
+	private void assertRejected(String layer, TraversalPolicy inputShape, Map<String, Object> args, String expected) {
+		PdslParseException rejection = Assert.assertThrows(PdslParseException.class,
+				() -> buildFixture(layer, inputShape, args));
+		Assert.assertTrue(rejection.getMessage(), rejection.getMessage().contains(expected));
+	}
+
+	/**
+	 * The arguments of the {@code windows} fixture.
+	 *
+	 * @param windows the number of windows
+	 * @param size    the positions in each window
+	 * @param stride  the positions between the starts of consecutive windows
+	 * @param lead    the positions of the first window that precede the sequence
+	 * @return the argument map
+	 */
+	private static Map<String, Object> windowArguments(int windows, int size, int stride, int lead) {
+		return new HashMap<>(Map.of("count", windows, "size", size, "stride", stride, "lead", lead));
+	}
+
+	/**
+	 * Runs {@code sequence_windows} over random rows of {@link #POSITIONS} positions, for windows that
+	 * hold a block of positions and its neighbours, and compares every element with the definition.
+	 *
+	 * @param batch the batch dimension of the rows
+	 * @param block the number of positions between windows
+	 * @param halo  how many neighbouring blocks each window holds on either side of its own
+	 */
+	private void assertSequenceWindows(int batch, int block, int halo) {
+		PackedCollection input = new PackedCollection(shape(batch, HEADS, POSITIONS, DIM)).randnFill();
+		double[] in = input.doubleStream().toArray();
+
+		int windows = (POSITIONS + block - 1) / block;
+		int size = (1 + 2 * halo) * block;
+		double[] actual = run(SEQUENCE_FIXTURE, "windows", input.getShape(),
+				windowArguments(windows, size, block, halo * block), input);
+		assertEquals("length", batch * windows * HEADS * size * DIM, actual.length);
+		for (int idx = 0; idx < actual.length; idx++) {
+			int f = idx % DIM;
+			int n = (idx / DIM) % size;
+			int h = (idx / (DIM * size)) % HEADS;
+			int k = (idx / (DIM * size * HEADS)) % windows;
+			int b = idx / (DIM * size * HEADS * windows);
+			int position = k * block - halo * block + n;
+			double expected = position < 0 || position >= POSITIONS ? 0.0
+					: in[((b * HEADS + h) * POSITIONS + position) * DIM + f];
+			assertEquals("windows (" + block + ", " + halo + ") batch " + batch + " element " + idx,
+					expected, actual[idx], 0.0);
+		}
+	}
+
+	/**
+	 * Runs {@code windowed_attention} over random queries with one key of the second batch entry masked,
+	 * once over bound keys and values and once over branches that compute the same ones, and compares
+	 * every element with attention computed on the host from the definition of the window.
+	 *
+	 * @param before how many keys before the query's position are attended
+	 * @param after  how many keys after the query's position are attended
+	 */
+	private void assertWindowedAttention(int before, int after) {
+		double keyFactor = 0.5;
+		double valueFactor = -2.0;
+		int masked = POSITIONS + 2;
+		TraversalPolicy rows = shape(WINDOW_BATCH, HEADS, POSITIONS, DIM);
+		PackedCollection input = new PackedCollection(rows).randnFill();
+		PackedCollection valid = new PackedCollection(shape(WINDOW_BATCH, POSITIONS)).fill(1.0);
+		valid.setMem(masked, 0.0);
+
+		double[] q = input.doubleStream().toArray();
+		double[] expected = new double[q.length];
+		for (int row = 0; row < WINDOW_BATCH * HEADS; row++) {
+			for (int i = 0; i < POSITIONS; i++) {
+				double[] weights = new double[POSITIONS];
+				double total = 0.0;
+				for (int j = Math.max(0, i - before); j <= Math.min(POSITIONS - 1, i + after); j++) {
+					if (row / HEADS * POSITIONS + j == masked) continue;
+					double dot = 0.0;
+					for (int d = 0; d < DIM; d++) {
+						dot += q[(row * POSITIONS + i) * DIM + d] * keyFactor * q[(row * POSITIONS + j) * DIM + d];
+					}
+					weights[j] = Math.exp(dot / Math.sqrt(DIM));
+					total += weights[j];
+				}
+				for (int j = 0; j < POSITIONS; j++) {
+					for (int d = 0; d < DIM; d++) {
+						expected[(row * POSITIONS + i) * DIM + d] +=
+								weights[j] / total * valueFactor * q[(row * POSITIONS + j) * DIM + d];
+					}
+				}
+			}
+		}
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("key_mask", valid);
+		args.put("before", before);
+		args.put("after", after);
+		args.put("key_factor", keyFactor);
+		args.put("value_factor", valueFactor);
+		String window = "window (" + before + ", " + after + ") over ";
+		assertArrayEquals(window + "branches", expected,
+				run(SEQUENCE_FIXTURE, "windowed_branches", rows, args, input), 1e-4);
+
+		args.remove("key_factor");
+		args.remove("value_factor");
+		args.put("k", cp(input).multiply(keyFactor).evaluate());
+		args.put("v", cp(input).multiply(valueFactor).evaluate());
+		assertArrayEquals(window + "tensors", expected,
+				run(SEQUENCE_FIXTURE, "windowed", rows, args, input), 1e-4);
 	}
 
 	/**

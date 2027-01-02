@@ -18,6 +18,7 @@ package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.model.Block;
 
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
 
@@ -27,7 +28,8 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
  * environment on demand and routes argument normalisation through the interpreter's
  * {@link PdslBuiltins} via
  * {@link PdslBuiltins#normalizeToProducer(Object, TraversalPolicy, String)} and
- * {@link PdslBuiltins#axisValues(String, Object, int)}.
+ * {@link PdslBuiltins#axisValues(String, Object, int)}. A branch operand is claimed in the
+ * {@link PdslProgramScope} of the build, which the built-ins share.
  */
 class PdslEnvContext implements PdslPrimitiveContext {
 	/** The interpreter's environment from the layer being built. */
@@ -82,5 +84,10 @@ class PdslEnvContext implements PdslPrimitiveContext {
 	@Override
 	public PdslAxisValues toAxisValues(String contextName, Object value, int axis) {
 		return builtins.axisValues(contextName, value, axis);
+	}
+
+	@Override
+	public Block claimBranch(String contextName, Block branch) {
+		return builtins.claimBranch(contextName, branch, env.programScope().consumedBranchOperands());
 	}
 }

@@ -857,7 +857,7 @@ public interface TransformerBlockFeatures extends AttentionFeatures {
 				throw new IllegalArgumentException("Context block cannot be null for cross-attention");
 			}
 
-			Block crossAttention = sequenceCrossAttention(
+			Block crossAttention = crossAttention(variant,
 					batchSize, seqLen, contextSeqLen, dim, heads,
 					crossWq, crossKv, crossWo,
 					crossQNormWeight, crossQNormBias,

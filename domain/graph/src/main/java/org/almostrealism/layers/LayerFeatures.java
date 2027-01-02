@@ -16,6 +16,7 @@
 
 package org.almostrealism.layers;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.lifecycle.Destroyable;
@@ -37,6 +38,7 @@ import org.almostrealism.model.DefaultBlock;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.OptionalDouble;
 import java.util.Random;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -1272,9 +1274,9 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 *
 	 * @param scale        the scalar multiplier applied to all input elements
 	 * @param requirements optional compute requirements
-	 * @return a function that creates the scaling {@link CellularLayer} for any input shape
+	 * @return a function that creates the scaling {@link Block} for any input shape
 	 */
-	default Function<TraversalPolicy, CellularLayer> scale(double scale, ComputeRequirement... requirements) {
+	default Function<TraversalPolicy, Block> scale(double scale, ComputeRequirement... requirements) {
 		return shape -> scale(shape, scale, requirements);
 	}
 
@@ -1285,10 +1287,46 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param shape        the input and output shape
 	 * @param scale        the scalar multiplier applied to all input elements
 	 * @param requirements optional compute requirements
-	 * @return the constructed scaling {@link CellularLayer}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         {@code scale} is one
 	 */
-	default CellularLayer scale(TraversalPolicy shape, double scale, ComputeRequirement... requirements) {
-		return layer("scale", shape, shape, input -> multiply(c(input).each(), c(scale)), requirements);
+	default Block scale(TraversalPolicy shape, double scale, ComputeRequirement... requirements) {
+		return scale(shape, c(scale), Collections.emptyList(), requirements);
+	}
+
+	/**
+	 * Creates the scaling layer every scale builds: {@code factor} multiplies the input, either as a
+	 * single value applied to each element or element-wise when it has as many values as the input,
+	 * and {@code weights}, the collections it is built from, are registered as the layer's learnable
+	 * parameters. Without weights, a factor {@link Algebraic#getConstant(Object) known to be the
+	 * constant} one changes nothing, so the result is a pass-through that builds no operation of its
+	 * own. The per-axis form {@link #scale(TraversalPolicy, int, Producer, List, ComputeRequirement...)}
+	 * broadcasts its factors to the input and builds its layer here. The product is taken over each
+	 * element of the input whatever the size of the factor, so a constant compiles to the same kernel
+	 * whether it is given once or for every position of an axis.
+	 *
+	 * @param shape        the input and output shape
+	 * @param factor       the factor, a producer of a single value or of one value per input element
+	 * @param weights      the learnable parameters of the factor (empty for a fixed factor)
+	 * @param requirements optional compute requirements
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         {@code factor} is the constant one and there are no {@code weights}
+	 * @throws IllegalArgumentException if {@code factor} is neither a single value nor the size of
+	 *                                  {@code shape}
+	 */
+	default Block scale(TraversalPolicy shape, Producer<PackedCollection> factor,
+						List<PackedCollection> weights, ComputeRequirement... requirements) {
+		long size = shape(factor).getTotalSizeLong();
+		if (size != 1 && size != shape.getTotalSizeLong()) {
+			throw new IllegalArgumentException("scale must be a single value or match " + shape
+					+ ", not " + shape(factor));
+		}
+
+		if (weights.isEmpty() && Algebraic.getConstant(factor).equals(OptionalDouble.of(1.0))) {
+			return passThrough(shape);
+		}
+
+		return layer("scale", shape, shape, input -> multiply(c(input).each(), factor), weights, requirements);
 	}
 
 	/**
@@ -1302,16 +1340,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when {@code scale} is {@code null}
 	 */
 	default Block scale(TraversalPolicy shape, PackedCollection scale, ComputeRequirement... requirements) {
-		if (scale == null) {
-			return passThrough(shape);
-		}
-
-		if (scale.getShape().getTotalSize() != 1) {
-			throw new IllegalArgumentException("scale must be a single value, not " + scale.getShape());
-		}
-
-		return layer("scale", shape, shape, input -> multiply(c(input).each(), cp(scale)),
-				List.of(scale), requirements);
+		return scale == null ? passThrough(shape) : scale(shape, cp(scale), List.of(scale), requirements);
 	}
 
 	/**
@@ -1323,10 +1352,11 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param axis         the axis the factors index (never the batch axis)
 	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
 	 * @param requirements optional compute requirements
-	 * @return the constructed scaling {@link CellularLayer}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         the factors are the constant one
 	 */
-	default CellularLayer scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
-								ComputeRequirement... requirements) {
+	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
+						ComputeRequirement... requirements) {
 		return scale(shape, axis, factors, Collections.emptyList(), requirements);
 	}
 
@@ -1345,18 +1375,21 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * it the factors are captured as a constant and the re-parameterization never trains. Passing an
 	 * empty list reproduces the weightless overload exactly.</p>
 	 *
+	 * <p>Factors {@link Algebraic#getConstant(Object) known to be the constant} one change nothing, so
+	 * without weights the result is a pass-through that builds no operation of its own.</p>
+	 *
 	 * @param shape        the input and output shape, whose first axis is the batch
 	 * @param axis         the axis the factors index (never the batch axis)
 	 * @param factors      the factors, shape {@code (batch, shape.length(axis))}
 	 * @param weights      the collections {@code factors} is built from, registered as the layer's
 	 *                     learnable parameters (empty for the weightless behaviour)
 	 * @param requirements optional compute requirements
-	 * @return the constructed scaling {@link CellularLayer}
+	 * @return the scaling {@link Block}, or a {@link #passThrough(TraversalPolicy) pass-through} when
+	 *         the factors are the constant one and there are no {@code weights}
 	 */
-	default CellularLayer scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
-								List<PackedCollection> weights, ComputeRequirement... requirements) {
-		return layer("scaleAlongAxis", shape, shape,
-				input -> c(input).multiply(broadcast(shape, axis, factors)), weights, requirements);
+	default Block scale(TraversalPolicy shape, int axis, Producer<PackedCollection> factors,
+						List<PackedCollection> weights, ComputeRequirement... requirements) {
+		return scale(shape, broadcast(shape, axis, factors), weights, requirements);
 	}
 
 	/**

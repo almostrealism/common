@@ -622,21 +622,44 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Checks that this dictionary holds a weight of the expected shape under every given key, as a
 	 * model checks a checkpoint against its configuration before it is built, so that an
 	 * incompatible checkpoint is rejected then rather than when the model is run. Entries the
-	 * expectation does not name are ignored.
+	 * expectation does not name are ignored. A weight is checked by its {@link #shapeOf(String) shape}
+	 * whichever form it is held in, block-quantised weights included.
+	 *
+	 * <p>Trailing dimensions of length one that the expectation declares may be missing from the
+	 * stored weight ({@link TraversalPolicy#trim()}): a convolution with a kernel of one is expected
+	 * as {@code (out, in, 1)}, and may be stored as {@code (out, in)}. Any other difference in shape
+	 * is a mismatch, including one that leaves the number of values the same and a trailing dimension
+	 * the expectation does not declare.</p>
 	 *
 	 * @param shapes the expected shape of each weight, by key
 	 * @throws IllegalArgumentException if a weight is missing or has another shape
 	 */
 	public void requireShapes(Map<String, TraversalPolicy> shapes) {
+		requireShapes(shapes, Set.of());
+	}
+
+	/**
+	 * Checks that this dictionary holds a weight of the expected shape under every given key, as
+	 * {@link #requireShapes(Map)} does, except that a key in {@code optional} may be absent: a
+	 * checkpoint that leaves out such a weight (a bias some exports omit, for example) is accepted,
+	 * while one that stores it must store it at the expected shape.
+	 *
+	 * @param shapes   the expected shape of each weight, by key
+	 * @param optional the keys of {@code shapes} a checkpoint may leave out
+	 * @throws IllegalArgumentException if a weight that is not optional is missing, or a weight that is
+	 *                                  present has another shape
+	 */
+	public void requireShapes(Map<String, TraversalPolicy> shapes, Set<String> optional) {
 		shapes.forEach((key, expected) -> {
-			PackedCollection weight = weights.get(key);
-			if (weight == null) {
-				throw new IllegalArgumentException("Missing weight " + key);
+			if (!containsKey(key)) {
+				if (optional.contains(key)) return;
+				throw new IllegalArgumentException("Missing weight " + key + " of shape " + expected);
 			}
 
-			if (!Arrays.equals(expected.extent(), weight.getShape().extent())) {
-				throw new IllegalArgumentException("Weight " + key + " has shape " + weight.getShape() +
-						", not " + expected);
+			TraversalPolicy shape = shapeOf(key);
+			int[] stored = shape.extent();
+			if (!Arrays.equals(expected.extent(), stored) && !Arrays.equals(expected.trim().extent(), stored)) {
+				throw new IllegalArgumentException("Weight " + key + " has shape " + shape + ", not " + expected);
 			}
 		});
 	}

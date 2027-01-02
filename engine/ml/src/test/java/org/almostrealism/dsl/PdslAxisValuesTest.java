@@ -16,6 +16,7 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -26,7 +27,7 @@ import org.junit.Test;
 /**
  * Tests of {@link PdslAxisValues}, the tensor argument that holds one value per batch entry and
  * position of an axis of a stage's input. The values are handed to the stage only when they are
- * exactly {@code [batch, length(axis)]} for its input; an axis that is not a non-batch axis of the
+ * exactly {@code [batch, length(axis)]} for its input, or a single value shared by all; an axis that is not a non-batch axis of the
  * input, and values of any other layout, including a transposed or flat tensor with the right
  * number of values, are rejected with a {@link PdslParseException}.
  */
@@ -42,6 +43,26 @@ public class PdslAxisValuesTest extends TestSuiteBase {
 		CollectionProducer perPosition = values(2, 3);
 		Assert.assertSame(perChannel, new PdslAxisValues("test() values", perChannel, 2).forInput(INPUT));
 		Assert.assertSame(perPosition, new PdslAxisValues("test() values", perPosition, 1).forInput(INPUT));
+	}
+
+	/**
+	 * A single value is shared by every batch entry and position, and one that is a constant is
+	 * still a constant once it is expanded, so a stage can simplify by it.
+	 */
+	@Test(timeout = 60000)
+	public void forInputSharesASingleValue() {
+		CollectionProducer bound = new PdslAxisValues("test() values",
+				cp(PackedCollection.of(0.5)), 2).forInput(INPUT);
+		Assert.assertEquals(shape(2, 4), shape(bound));
+
+		PackedCollection expanded = bound.evaluate();
+		for (int i = 0; i < 8; i++) {
+			assertEquals(0.5, expanded.toDouble(i));
+		}
+
+		CollectionProducer constant = new PdslAxisValues("test() values", c(1.0), 1).forInput(INPUT);
+		Assert.assertEquals(shape(2, 3), shape(constant));
+		assertEquals(1.0, Algebraic.getConstant(constant).orElseThrow());
 	}
 
 	/**

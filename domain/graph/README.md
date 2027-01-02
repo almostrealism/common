@@ -122,34 +122,24 @@ pending = compiled.submitForward(pending, nextInput);  // ordered after the para
 ```java
 import org.almostrealism.graph.*;
 
-// Stateful cell (maintains internal state)
-public class CustomCell extends CachedStateCell<PackedCollection<?>> {
-    @Override
-    public Supplier<Runnable> setup() {
-        // Initialize state
-        return () -> () -> {
-            getCached().setMem(0, initialValue);
-        };
+// Stateful cell: accumulates the energy (sum of squares) of what is pushed between ticks
+public class EnergyCell extends CollectionCachedStateCell {
+    public EnergyCell(TraversalPolicy shape) {
+        super(shape);   // the cached and output values, each allocated when first used
     }
 
     @Override
-    public Supplier<Runnable> push(Producer<PackedCollection<?>> protein) {
-        // Process input and update state
-        return () -> () -> {
-            double value = protein.get().evaluate().toDouble(0);
-            getCached().setMem(0, transform(value));
-        };
-    }
-
-    @Override
-    public Supplier<Runnable> tick() {
-        // Propagate state to output
-        return () -> () -> {
-            getOutput().setMem(0, getCached().toDouble(0));
-        };
+    public Supplier<Runnable> push(Producer<PackedCollection> input) {
+        // Describe the update of the cached state; it is compiled, not run in Java
+        Producer<PackedCollection> energy = p(getCachedValue());
+        return assign(energy, add(energy, multiply(input, input)));
     }
 }
 ```
+
+`setup()` clears both values, and `tick()` sends the cached value to the receptor and resets it, so a
+cell normally overrides only `push`. A cell for another type of value extends `CachedStateCell` itself
+and implements `createValue()`, which allocates one blank value, along with `assign` and `reset`.
 
 ### 4. Temporal Processing
 

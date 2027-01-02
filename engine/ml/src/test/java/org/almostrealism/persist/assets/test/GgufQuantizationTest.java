@@ -267,6 +267,27 @@ public class GgufQuantizationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A quantised tensor is present and has a shape, so {@link StateDictionary#requireShapes} accepts
+	 * it at that shape and refuses it at another, whether or not it is optional: an optional weight
+	 * that is stored in a quantised form is not mistaken for one that was left out.
+	 */
+	@Test(timeout = 120000)
+	public void quantisedTensorIsCheckedByItsShape() throws IOException {
+		StateDictionary weights = load(GgmlType.Q8_0, new long[] { 32, 2 }, new byte[68]);
+		try {
+			weights.requireShapes(Map.of("w", new TraversalPolicy(2, 32)));
+
+			for (Set<String> optional : List.of(Set.<String>of(), Set.of("w"))) {
+				IllegalArgumentException e = Assert.assertThrows(IllegalArgumentException.class,
+						() -> weights.requireShapes(Map.of("w", new TraversalPolicy(32, 2)), optional));
+				Assert.assertTrue(e.getMessage(), e.getMessage().startsWith("Weight w has shape"));
+			}
+		} finally {
+			weights.destroy();
+		}
+	}
+
+	/**
 	 * Every operation that represents the whole dictionary as collections refuses one holding a
 	 * quantised tensor, rather than silently writing or returning a model that lacks it: the map
 	 * of all weights, saving the dictionary, and saving a {@link ModelBundle} of it.

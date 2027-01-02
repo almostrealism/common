@@ -13,7 +13,19 @@
  *   causal_scores()                sequence_causal_mask on [batch, heads, queries, keys] scores
  *   causal_weights()               sequence_causal_mask then softmax: causal attention weights
  *   causal_with_argument()         sequence_causal_mask given an argument, rejected
+ *   windowed(k, v, key_mask, before, after)
+ *                                  windowed_attention over keys and values the caller binds
+ *   windowed_branches(...)         windowed_attention over branches of the same input, scaled
+ *   windowed_with_one_side(...)    windowed_attention given one side of the window, rejected
+ *   windowed_branch_reused(...)    windowed_attention over one branch as keys and values, rejected
+ *   windowed_then_product(...)     a product reading a branch windowed_attention reads, rejected
+ *   windows(count, size, stride, lead)
+ *                                  sequence_windows on [batch, heads, positions, features] rows
+ *   windows_merged(...)            sequence_windows then the merge_sequence_windows of sdpa.pdsl:
+ *                                  the rows of the sequence again
  */
+
+import "/pdsl/sdpa.pdsl"
 
 layer sdp_branch_keys(factor: float) {
     branch keys {
@@ -55,4 +67,49 @@ layer causal_weights() {
 
 layer causal_with_argument() {
     sequence_causal_mask(1)
+}
+
+layer windowed(k: weight, v: weight, key_mask: weight, before: int, after: int) {
+    windowed_attention(k, v, key_mask, before, after)
+}
+
+layer windowed_branches(key_factor: float, value_factor: float, key_mask: weight, before: int, after: int) {
+    branch keys {
+        scale(key_factor)
+    }
+    branch values {
+        scale(value_factor)
+    }
+    windowed_attention(keys, values, key_mask, before, after)
+}
+
+layer windowed_with_one_side(k: weight, v: weight, key_mask: weight, before: int) {
+    windowed_attention(k, v, key_mask, before)
+}
+
+layer windowed_branch_reused(factor: float, key_mask: weight) {
+    branch keys {
+        scale(factor)
+    }
+    windowed_attention(keys, keys, key_mask, 1, 1)
+}
+
+layer windowed_then_product(factor: float, key_mask: weight) {
+    branch keys {
+        scale(factor)
+    }
+    branch values {
+        scale(factor)
+    }
+    windowed_attention(keys, values, key_mask, 1, 1)
+    scaled_dot_product(values, true)
+}
+
+layer windows(count: int, size: int, stride: int, lead: int) {
+    sequence_windows(count, size, stride, lead)
+}
+
+layer windows_merged(blocks: int, block: int, batch: int, heads: int, positions: int, dim: int) {
+    sequence_windows(blocks, block, block, 0)
+    merge_sequence_windows(batch, heads, positions, dim, blocks, block)
 }
