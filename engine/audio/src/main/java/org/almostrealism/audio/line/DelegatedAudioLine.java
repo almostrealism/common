@@ -17,7 +17,10 @@
 package org.almostrealism.audio.line;
 
 import io.almostrealism.relation.Delegated;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+
+import java.util.function.Supplier;
 
 /**
  * A delegating implementation of {@link AudioLine} that forwards input and output operations
@@ -164,6 +167,23 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 		}
 	}
 
+	/**
+	 * Returns an operation that runs the input delegate's own {@link InputLine#read(Producer)}
+	 * operation, so a delegate that cannot be read immediately works through this line.
+	 *
+	 * <p>The delegate's operation is compiled when this one is. Because the delegate can be
+	 * replaced while the operation is in use, each run checks for a change, and the first run
+	 * after one compiles the operation of the new delegate. A run with no input delegate
+	 * leaves the destination unchanged.</p>
+	 *
+	 * @param destination a Producer yielding the buffer into which audio data will be read
+	 * @return the operation that reads from whichever input delegate is set when it is run
+	 */
+	@Override
+	public Supplier<Runnable> read(Producer<PackedCollection> destination) {
+		return () -> new DelegatedRead(destination);
+	}
+
 	@Override
 	public void write(PackedCollection sample) {
 		if (outputDelegate != null) {
@@ -211,5 +231,42 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 	public void reset() {
 		OutputLine out = outputDelegate;
 		if (out != null) out.reset();
+	}
+
+	/** Runs the read operation of the current input delegate, compiling it when the delegate changes. */
+	private final class DelegatedRead implements Runnable {
+		/** Yields the buffer every delegate reads into. */
+		private final Producer<PackedCollection> destination;
+
+		/** The delegate that {@link #operation} reads from, or null if there is none. */
+		private InputLine source;
+
+		/** The compiled read operation of {@link #source}, or null if there is no delegate. */
+		private Runnable operation;
+
+		/**
+		 * Compiles the read operation of the current input delegate, if there is one.
+		 *
+		 * @param destination yields the buffer to read into
+		 */
+		private DelegatedRead(Producer<PackedCollection> destination) {
+			this.destination = destination;
+			update();
+		}
+
+		/** Compiles the operation of the current input delegate if it is not the one in use. */
+		private void update() {
+			InputLine current = inputDelegate;
+			if (current == source) return;
+
+			operation = current == null ? null : current.read(destination).get();
+			source = current;
+		}
+
+		@Override
+		public void run() {
+			update();
+			if (operation != null) operation.run();
+		}
 	}
 }
