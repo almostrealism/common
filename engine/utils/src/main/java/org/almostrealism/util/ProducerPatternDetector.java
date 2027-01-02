@@ -45,8 +45,8 @@ import java.util.stream.Collectors;
  *   <li>{@code HOST_COMPUTATION_IN_FUNC_LAMBDA} — {@code .evaluate(}, {@code .toDouble(},
  *       {@code .doubleStream(} or {@code .toArray(} inside the arguments of a {@code func(}
  *       call, in every main source tree. A {@code func} lambda is never a pipeline boundary,
- *       so no allow-list below applies to it; a line it reports is not reported again under
- *       the two rules above.</li>
+ *       so no allow-list below applies to it; a call it judges is not judged again under
+ *       the two rules above, while any other call on the same line still is.</li>
  *   <li>{@code HIDDEN_OPERATION_LAMBDA} — a compiled operation ({@code .get().run()})
  *       wrapped in a lambda so it masquerades as a plain Java atom, hiding it from
  *       {@code Process} optimization (checked in all sources, including tests)</li>
@@ -264,11 +264,10 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	);
 
 	/** The start of a {@code func(} call that is not a member of another object. */
-	private static final Pattern FUNC_CALL = Pattern.compile("(?<![\\w$.])func\\s*\\(");
+	private static final Pattern FUNC_CALL = HostMathDetector.pattern("FUNC_CALL");
 
 	/** A call that computes or reads collection contents on the host. */
-	private static final Pattern HOST_CALL = Pattern.compile(
-			"\\.\\s*(evaluate|toDouble|doubleStream|toArray)\\s*\\(");
+	private static final Pattern HOST_CALL = HostMathDetector.pattern("HOST_CALL");
 
 	/**
 	 * Detects a compiled operation hidden inside a lambda: a lambda that yields
@@ -325,8 +324,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			// .toDouble() at the test-method boundary (top of the call stack)
 			// are legitimate per the project policy.
 			if (!isTestSource(file)) {
-				Set<Integer> funcLines = checkHostCallsInFuncLambdas(file, content);
-				checkProducerPatternViolations(file, lines, funcLines);
+				String unjudged = checkHostCallsInFuncLambdas(file, content);
+				checkProducerPatternViolations(file, lines, unjudged.lines().collect(Collectors.toList()));
 			}
 		} catch (IOException e) {
 			warn("Could not read file " + file, e);
@@ -375,19 +374,24 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	 *
 	 * @param file     the file being checked
 	 * @param content  the file content
-	 * @return the 1-based numbers of the lines this rule judged, reported or grandfathered,
-	 *         which the {@code .evaluate()}/{@code .toDouble()} rules then leave alone
+	 * @return the content with the method name of each call this rule judged, reported or
+	 *         grandfathered, replaced by spaces, so that the {@code .evaluate()}/{@code .toDouble()}
+	 *         rules leave those calls alone and still judge the others on the same line
 	 */
-	private Set<Integer> checkHostCallsInFuncLambdas(Path file, String content) {
-		Set<Integer> found = new TreeSet<>();
-		if (!file.toString().replace('\\', '/').contains(MAIN_SOURCE_FRAGMENT)) return found;
+	private String checkHostCallsInFuncLambdas(Path file, String content) {
+		if (!file.toString().replace('\\', '/').contains(MAIN_SOURCE_FRAGMENT)) return content;
 
+		Set<Integer> found = new TreeSet<>();
+		StringBuilder unjudged = new StringBuilder(content);
 		String masked = maskCommentsAndStrings(content);
 		Matcher func = FUNC_CALL.matcher(masked);
 		while (func.find()) {
 			int close = matchingParen(masked, func.end());
 			Matcher call = HOST_CALL.matcher(masked).region(func.end(), close < 0 ? masked.length() : close);
-			while (call.find()) found.add(countLines(masked, call.start(1)));
+			while (call.find()) {
+				found.add(countLines(masked, call.start(1)));
+				unjudged.replace(call.start(1), call.end(1), " ".repeat(call.end(1) - call.start(1)));
+			}
 		}
 
 		for (int lineNum : found) {
@@ -399,7 +403,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 							"the top of the call stack."));
 		}
 
-		return found;
+		return unjudged.toString();
 	}
 
 	/**
@@ -427,11 +431,11 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	 * They are only acceptable at pipeline boundaries (test methods, main methods,
 	 * autoregressive loop boundaries, data loading).</p>
 	 *
-	 * @param file       the file being checked
-	 * @param lines      the file content split into lines
-	 * @param funcLines  the lines {@link #FUNC_RULE} already judged, which are not judged again
+	 * @param file      the file being checked
+	 * @param lines     the file content split into lines
+	 * @param unjudged  the same lines without the calls {@link #FUNC_RULE} already judged
 	 */
-	private void checkProducerPatternViolations(Path file, List<String> lines, Set<Integer> funcLines) {
+	private void checkProducerPatternViolations(Path file, List<String> lines, List<String> unjudged) {
 		String pathStr = file.toString().replace('\\', '/');
 
 		boolean inComputationTree = false;
@@ -477,8 +481,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 
 			if (trimmedLine.startsWith("/**")) inJavadoc = true;
 			if (trimmedLine.contains("*/")) { inJavadoc = false; continue; }
-			if (inJavadoc || trimmedLine.startsWith("*") || trimmedLine.startsWith("//")
-					|| funcLines.contains(lineNum)) {
+			if (inJavadoc || trimmedLine.startsWith("*") || trimmedLine.startsWith("//")) {
 				continue;
 			}
 
@@ -493,7 +496,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			boolean toDoubleMethodExempt = boundary || fileToDoubleMethods.contains(methodName);
 
 			if (!evaluateAllowed && !evaluateMethodExempt
-					&& EVALUATE_CALL.matcher(line).find()
+					&& EVALUATE_CALL.matcher(unjudged.get(i)).find()
 					&& !baseline.consume(EVALUATE_RULE, file, trimmedLine)) {
 				violations.add(new Violation(file, lineNum, line,
 						EVALUATE_RULE,
@@ -501,7 +504,7 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 								"Return a CollectionProducer instead and let the caller evaluate at the pipeline boundary."));
 			}
 
-			if (!toDoubleAllowed && !toDoubleMethodExempt && TODOUBLE_CALL.matcher(line).find()
+			if (!toDoubleAllowed && !toDoubleMethodExempt && TODOUBLE_CALL.matcher(unjudged.get(i)).find()
 					&& !baseline.consume(TODOUBLE_RULE, file, trimmedLine)) {
 				violations.add(new Violation(file, lineNum, line,
 						TODOUBLE_RULE,

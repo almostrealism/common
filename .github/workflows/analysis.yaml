@@ -437,6 +437,7 @@ jobs:
             'tools/ci/submit-agent-job.sh' 'tools/ci/workstream-idle.sh' \
             'tools/ci/wait-for-idle-workstream.sh' \
             'flowtree/runtime/src/main/java/io/flowtree/jobs/HpcRiskGate.java' \
+            'engine/utils/src/main/resources/org/almostrealism/util/host-math-patterns.tsv' \
             'engine/utils/src/test/resources/org/almostrealism/util/host-math-cases.tsv' \
             | filter_ignored)
           if [ -n "$PY_FILES" ]; then
@@ -1140,6 +1141,7 @@ jobs:
             "engine/utils/src/main/java/org/almostrealism/util/SetMemLiteralsDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/ProducerPatternDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/HostMathDetector.java"
+            "engine/utils/src/main/resources/org/almostrealism/util/host-math-patterns.tsv"
             "engine/utils/src/main/java/org/almostrealism/util/ViolationBaseline.java"
             "engine/utils/src/main/java/org/almostrealism/util/NamingConventionDetector.java"
             "engine/utils/src/main/java/org/almostrealism/util/DuplicateCodeDetector.java"

@@ -17,11 +17,15 @@
 package org.almostrealism.util;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -41,18 +45,17 @@ import java.util.regex.Pattern;
  *       with one argument on a receiver (the Producer forms take both operands);
  *       {@code add}, {@code subtract}, {@code multiply}, {@code divide}, {@code minus} or
  *       {@code normalize} on a receiver known to be a {@code Vector} — a name the file
- *       declares with that type or an element of an array it declares, a
- *       {@code new Vector(...)}, or a static {@code Vector} factory; and any static
+ *       declares with that type or its subclass {@code Vertex}, or an element of an array it
+ *       declares, a {@code new Vector(...)}, or a static {@code Vector} factory; and any static
  *       {@code double[]} arithmetic of {@code VectorMath}.</li>
- *   <li>{@link #COMPONENT_RULE} — arithmetic ({@code + - * / %}, a compound assignment or a
- *       negation) on a {@code getX()}/{@code getY()}/{@code getZ()} result, or on
- *       {@code length()} or an alias accessor such as {@code x()} or {@code getA()} of a name
- *       the file declares as a {@code Vector} or {@code Pair}. A {@code +} beside a string
- *       literal is concatenation and is not judged. In a file that imports an input-event
- *       type, a receiver named like an input event ({@code e}, {@code evt}, {@code event},
- *       {@code ...Event}) holds pixel coordinates unless the file declares it as a
- *       {@code Vector} or {@code Pair}, so it is not judged; without such an import the name
- *       alone exempts nothing.</li>
+ *   <li>{@link #COMPONENT_RULE} — arithmetic ({@code + - * / %}, a compound assignment, a
+ *       negation or a {@code Math} method, through any primitive cast) on a
+ *       {@code getX()}/{@code getY()}/{@code getZ()} result, or on {@code length()} or an alias
+ *       accessor such as {@code x()} or {@code getA()} of a name the file declares as a
+ *       {@code Vector} or {@code Pair}. A {@code +} beside a string literal is concatenation and
+ *       is not judged. Neither is a receiver the file declares with an input-event type
+ *       ({@code MouseEvent e}), whose coordinates are pixels; only the declared type exempts
+ *       it, so an untyped lambda parameter is judged whatever its name.</li>
  * </ul>
  *
  * <p>Host computation inside a {@code func(...)} lambda is the
@@ -60,16 +63,16 @@ import java.util.regex.Pattern;
  * every {@code .evaluate()}/{@code .toDouble()} rule, so a line is judged under one rule code.</p>
  *
  * <p>A file without a finding is not certified free of host math: detection is textual.
- * It does not follow a component into a local variable or a method argument
- * ({@code double x = v.getX(); x * x}, {@code Math.sqrt(v.getX())}), does not know the type
- * a method returns ({@code getNormal().subtract(v)}), and does not judge test sources.</p>
+ * It does not follow a component into a local variable or an argument of any other method
+ * ({@code double x = v.getX(); x * x}), does not know the type a method returns
+ * ({@code getNormal().subtract(v)}), and does not judge test sources.</p>
  *
  * <p>The PreToolUse hook {@code .claude/hooks/block-host-math.sh} judges the lines an agent's
  * edit adds, for these two rules and {@link ProducerPatternDetector#FUNC_RULE}, so that a
- * violation is refused before it is written. It matches one added line at a time and knows
- * fewer shapes than the detectors, which are the backstop for those and for every other
- * route a change can take. Both are tested against one table of cases,
- * {@code host-math-cases.tsv}, which records each shape the hook does not refuse.</p>
+ * violation is refused before it is written. It runs before every edit, without a compiled
+ * classpath, so it is a separate program; the policy itself is {@link #PATTERNS_RESOURCE},
+ * which both read, and both are tested against one table of cases,
+ * {@code host-math-cases.tsv}. This detector covers every other route a change can take.</p>
  *
  * <p>Violations already on the main branch when this detector is merged are grandfathered in
  * {@link #BASELINE_RESOURCE}; from that merge on the ledger may only shrink, and anything
@@ -88,6 +91,12 @@ public class HostMathDetector extends PolicyViolationDetector {
 	 */
 	public static final String BASELINE_RESOURCE = "/org/almostrealism/util/host-math-violation-baseline.tsv";
 
+	/**
+	 * Classpath location of the regular expressions of the policy, one {@code NAME<TAB>REGEX}
+	 * row each. The edit hook reads the same file, so neither program holds a copy.
+	 */
+	public static final String PATTERNS_RESOURCE = "/org/almostrealism/util/host-math-patterns.tsv";
+
 	/** Rule code for host arithmetic through {@code Vector} or {@code VectorMath} methods. */
 	public static final String VECTOR_RULE = "VECTOR_HOST_ARITHMETIC";
 
@@ -103,70 +112,39 @@ public class HostMathDetector extends PolicyViolationDetector {
 	/** Path fragment identifying a main Java source tree. */
 	private static final String MAIN_SOURCE_FRAGMENT = "/src/main/java/";
 
+	/** The expressions of {@link #PATTERNS_RESOURCE} by name, references to earlier rows expanded. */
+	private static final Map<String, String> EXPRESSIONS = loadExpressions();
+
 	/** How far before and after a component call an operator is looked for, across line breaks. */
-	private static final int OPERATOR_WINDOW = 200;
+	private static final int OPERATOR_WINDOW = Integer.parseInt(expression("OPERATOR_WINDOW"));
 
-	/** {@code Vector} arithmetic method names no Producer type declares; any receiver. */
-	private static final Pattern VECTOR_ONLY = Pattern.compile(
-			"\\.\\s*(addTo|subtractFrom|multiplyBy|divideBy)\\s*\\(");
+	/** The calls that are host arithmetic whatever their arguments; group 1 is the method. */
+	private static final List<Pattern> VECTOR_CALLS = List.of(
+			pattern("VECTOR_ONLY"), pattern("VECTOR_MATH"), pattern("VECTOR_EXPRESSION_CALL"));
 
-	/** The static {@code double[]} arithmetic of {@code VectorMath}; {@code clone} only copies. */
-	private static final Pattern VECTOR_MATH = Pattern.compile(
-			"\\bVectorMath\\s*\\.\\s*(?!clone\\b)(\\w+)\\s*\\(");
+	/** {@code dotProduct}/{@code crossProduct} on a receiver; group 2 is the method. */
+	private static final Pattern RECEIVER_PRODUCT = pattern("RECEIVER_PRODUCT");
 
-	/** {@code dotProduct}/{@code crossProduct} on a receiver. */
-	private static final Pattern RECEIVER_PRODUCT = Pattern.compile(
-			"([\\w$]+|[)\\]])\\s*\\.\\s*(dotProduct|crossProduct)\\s*\\(");
-
-	/** A call of a method whose name the Producer, Expression and {@code java.nio.file.Path} APIs share. */
-	private static final String SHARED_CALL =
-			"\\s*\\.\\s*(add|subtract|multiply|divide|minus|normalize)\\s*\\(";
-
-	/** A constructed or factory-made {@code Vector} used directly as a receiver. */
-	private static final Pattern VECTOR_EXPRESSION_CALL = Pattern.compile(
-			"(?:\\bnew\\s+Vector\\s*\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)|\\bVector\\s*\\.\\s*\\w+\\s*\\([^()]*\\))"
-					+ SHARED_CALL);
-
-	/** One or more array indices. */
-	private static final String ELEMENT = "(?:\\s*\\[[^\\[\\]]*\\])+";
-
-	/**
-	 * A field, local, parameter or loop variable declared as a {@code Vector} or {@code Pair},
-	 * or an array of them: group 1 is the type, 2 and 4 any array marker, 3 the name.
-	 */
-	private static final Pattern VALUE_DECLARATION = Pattern.compile(
-			"(?<![\\w$.<])(Vector|Pair(?:\\s*<[^<>;]*>)?)((?:\\s*\\[\\s*\\]|\\s*\\.\\.\\.)*)"
-					+ "\\s+([A-Za-z_$][\\w$]*)((?:\\s*\\[\\s*\\])*)\\s*(?=[=;,):])");
-
-	/** A name, a call or an array element, as one segment of a receiver expression. */
-	private static final String SEGMENT = "[A-Za-z_$][\\w$]*(?:\\s*\\([^()]*\\)|" + ELEMENT + ")?";
+	/** A declaration of a {@code Vector}, {@code Pair} or array of them: 1 type, 2 and 4 array marker, 3 name. */
+	private static final Pattern VALUE_DECLARATION = pattern("VALUE_DECLARATION");
 
 	/** A component accessor call: group 1 is any qualifier, 2 the receiver, 3 the accessor. */
-	private static final Pattern COMPONENT = Pattern.compile(
-			"(?:((?:" + SEGMENT + "\\s*\\.\\s*)*)(" + SEGMENT + ")\\s*\\.\\s*|[)\\]]\\s*\\.\\s*|(?<![\\w$.]))"
-					+ "(get[XYZ]|getA|getB|getLeft|getRight|getTheta|getPhi|length"
-					+ "|x|y|a|b|left|right|theta|phi|r|i|_1|_2)\\s*\\(\\s*\\)");
+	private static final Pattern COMPONENT = pattern("COMPONENT");
 
 	/** The accessors judged on any receiver; the others only on a declared {@code Vector} or {@code Pair}. */
-	private static final Pattern COMPONENT_ANY_RECEIVER = Pattern.compile("^get[XYZ]$");
+	private static final Pattern COMPONENT_ANY_RECEIVER = pattern("COMPONENT_ANY_RECEIVER");
 
-	/** An arithmetic operator that follows a component call, closing parentheses skipped. */
-	private static final Pattern OPERATOR_AFTER = Pattern.compile(
-			"^\\s*\\)*\\s*(?:[*/%]|\\+(?!\\+)|-(?![->]))");
+	/** An arithmetic operator that follows a component call. */
+	private static final Pattern OPERATOR_AFTER = pattern("OPERATOR_AFTER");
 
 	/** An arithmetic operator, or a negation, that precedes a component call. */
-	private static final Pattern OPERATOR_BEFORE = Pattern.compile(
-			"(?:[*/%]|(?<!\\+)\\+|(?<!-)-)=?\\s*\\(*\\s*$");
+	private static final Pattern OPERATOR_BEFORE = pattern("OPERATOR_BEFORE");
 
-	/**
-	 * Receivers whose {@code getX()}/{@code getY()} are pixels, in a file that imports an input-event
-	 * type and does not declare the name as a {@code Vector} or {@code Pair}.
-	 */
-	private static final Pattern EVENT_RECEIVER = Pattern.compile("^(?:e|evt|event|\\w*Event)$");
+	/** A {@code Math} call of which a component call is a direct argument. */
+	private static final Pattern MATH_BEFORE = pattern("MATH_BEFORE");
 
-	/** An import of an input-event type: a member of an {@code event} package, or a type named {@code ...Event}. */
-	private static final Pattern EVENT_IMPORT = Pattern.compile(
-			"(?m)^\\s*import\\s+[\\w.]*(?:\\.event\\.[\\w.*]+|\\.\\w*Event)\\s*;");
+	/** A name declared with an input-event type; group 1 is the name. */
+	private static final Pattern EVENT_DECLARATION = pattern("EVENT_DECLARATION");
 
 	/** The grandfathered violations still tolerated; spent as the scan finds them. */
 	private final ViolationBaseline baseline;
@@ -191,6 +169,56 @@ public class HostMathDetector extends PolicyViolationDetector {
 	public HostMathDetector(Path rootDir, ViolationBaseline baseline) {
 		super(rootDir);
 		this.baseline = baseline;
+	}
+
+	/**
+	 * Reads {@link #PATTERNS_RESOURCE}, replacing each reference to an earlier row by its expression.
+	 *
+	 * @return the expressions by name
+	 */
+	private static Map<String, String> loadExpressions() {
+		Map<String, String> expressions = new LinkedHashMap<>();
+
+		try (InputStream in = HostMathDetector.class.getResourceAsStream(PATTERNS_RESOURCE)) {
+			if (in == null) throw new IllegalStateException("Missing " + PATTERNS_RESOURCE);
+
+			for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+				if (line.startsWith("#")) continue;
+				String[] row = line.split("\t", 2);
+				String expression = row[1];
+				for (Map.Entry<String, String> earlier : expressions.entrySet()) {
+					expression = expression.replace("{{" + earlier.getKey() + "}}", earlier.getValue());
+				}
+				expressions.put(row[0], expression);
+			}
+		} catch (IOException e) {
+			throw new RuntimeException("Could not read " + PATTERNS_RESOURCE, e);
+		}
+
+		return expressions;
+	}
+
+	/**
+	 * Returns the expression {@link #PATTERNS_RESOURCE} holds under a name.
+	 *
+	 * @param name  the row name
+	 * @return the expression
+	 * @throws IllegalArgumentException if there is no such row
+	 */
+	private static String expression(String name) {
+		String expression = EXPRESSIONS.get(name);
+		if (expression == null) throw new IllegalArgumentException("No host-math pattern " + name);
+		return expression;
+	}
+
+	/**
+	 * Returns the compiled pattern {@link #PATTERNS_RESOURCE} holds under a name.
+	 *
+	 * @param name  the row name
+	 * @return the pattern
+	 */
+	static Pattern pattern(String name) {
+		return Pattern.compile(expression(name));
 	}
 
 	/**
@@ -236,16 +264,17 @@ public class HostMathDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Returns the names the masked source declares as a {@code Vector} or {@code Pair}, or as
-	 * an array of them.
+	 * Returns the names the masked source declares with a type that a declaration pattern matches.
 	 *
-	 * @param masked  the comment- and string-masked source
+	 * @param masked       the comment- and string-masked source
+	 * @param declaration  the declaration pattern
+	 * @param group        the group of the pattern that holds the name
 	 * @return the declared names
 	 */
-	private static Set<String> declaredNames(String masked) {
+	private static Set<String> declaredNames(String masked, Pattern declaration, int group) {
 		Set<String> names = new HashSet<>();
-		Matcher m = VALUE_DECLARATION.matcher(masked);
-		while (m.find()) names.add(m.group(3));
+		Matcher m = declaration.matcher(masked);
+		while (m.find()) names.add(m.group(group));
 		return names;
 	}
 
@@ -260,13 +289,13 @@ public class HostMathDetector extends PolicyViolationDetector {
 		Set<String> receivers = new TreeSet<>();
 		Matcher m = VALUE_DECLARATION.matcher(masked);
 		while (m.find()) {
-			if (!"Vector".equals(m.group(1))) continue;
+			if (m.group(1).startsWith("Pair")) continue;
 			boolean array = !m.group(2).isEmpty() || !m.group(4).isEmpty();
-			receivers.add(Pattern.quote(m.group(3)) + (array ? ELEMENT : ""));
+			receivers.add(Pattern.quote(m.group(3)) + (array ? expression("ELEMENT") : ""));
 		}
 
-		return receivers.isEmpty() ? null : Pattern.compile("(?<![\\w$.])(?:this\\s*\\.\\s*)?(?:" +
-				String.join("|", receivers) + ")" + SHARED_CALL);
+		return receivers.isEmpty() ? null : Pattern.compile(expression("VECTOR_RECEIVER_CALL")
+				.replace("{{RECEIVERS}}", String.join("|", receivers)));
 	}
 
 	/**
@@ -285,9 +314,7 @@ public class HostMathDetector extends PolicyViolationDetector {
 		}
 
 		List<Matcher> calls = new ArrayList<>();
-		for (Pattern call : List.of(VECTOR_ONLY, VECTOR_MATH, VECTOR_EXPRESSION_CALL)) {
-			calls.add(call.matcher(masked));
-		}
+		for (Pattern call : VECTOR_CALLS) calls.add(call.matcher(masked));
 
 		Pattern receivers = vectorReceiverCalls(masked);
 		if (receivers != null) calls.add(receivers.matcher(masked));
@@ -309,11 +336,11 @@ public class HostMathDetector extends PolicyViolationDetector {
 	 */
 	private Set<Integer> componentArithmeticLines(String masked) {
 		Set<Integer> found = new TreeSet<>();
-		Set<String> declared = declaredNames(masked);
-		boolean inputEvents = EVENT_IMPORT.matcher(masked).find();
+		Set<String> declared = declaredNames(masked, VALUE_DECLARATION, 3);
+		Set<String> events = declaredNames(masked, EVENT_DECLARATION, 1);
 		Matcher m = COMPONENT.matcher(masked);
 		while (m.find()) {
-			if (!isComponent(m.group(1), m.group(2), m.group(3), declared, inputEvents)) continue;
+			if (!isComponent(m.group(1), m.group(2), m.group(3), declared, events)) continue;
 
 			String after = masked.substring(m.end(), Math.min(masked.length(), m.end() + OPERATOR_WINDOW));
 			String before = masked.substring(Math.max(0, m.start() - OPERATOR_WINDOW), m.start());
@@ -324,34 +351,38 @@ public class HostMathDetector extends PolicyViolationDetector {
 
 	/**
 	 * Whether an accessor call reads a component this rule judges: {@code getX()},
-	 * {@code getY()} or {@code getZ()} on anything but an input event of a file that imports
-	 * input-event types, or any other accessor on a name of the file declared as a
-	 * {@code Vector} or {@code Pair}.
+	 * {@code getY()} or {@code getZ()} on anything but a name the file declares only with an
+	 * input-event type, or any other accessor on a name it declares as a {@code Vector} or
+	 * {@code Pair}.
 	 *
-	 * @param qualifier    what precedes the receiver, such as {@code this.}; may be {@code null}
-	 * @param receiver     the receiver; {@code null} when there is none or it is not a plain name
-	 * @param accessor     the accessor name
-	 * @param declared     the names the file declares as a {@code Vector} or {@code Pair}
-	 * @param inputEvents  whether the file imports an input-event type
+	 * @param qualifier  what precedes the receiver, such as {@code this.}; may be {@code null}
+	 * @param receiver   the receiver; {@code null} when there is none or it is not a plain name
+	 * @param accessor   the accessor name
+	 * @param declared   the names the file declares as a {@code Vector} or {@code Pair}
+	 * @param events     the names the file declares with an input-event type
 	 * @return whether the call is judged
 	 */
 	private static boolean isComponent(String qualifier, String receiver, String accessor,
-									   Set<String> declared, boolean inputEvents) {
+									   Set<String> declared, Set<String> events) {
 		String name = receiver == null ? "" : receiver.replaceAll("(?s)\\s*[(\\[].*", "");
 		String owner = qualifier == null ? "" : qualifier.replaceAll("\\s", "");
-		if (declared.contains(name) && (owner.isEmpty() || "this.".equals(owner))) return true;
-		if (!COMPONENT_ANY_RECEIVER.matcher(accessor).find()) return false;
-		return !inputEvents || !EVENT_RECEIVER.matcher(name).find();
+		boolean own = owner.isEmpty() || "this.".equals(owner);
+		if (own && declared.contains(name)) return true;
+		return COMPONENT_ANY_RECEIVER.matcher(accessor).find() && !(own && events.contains(name));
 	}
 
 	/**
-	 * Whether the text around a component call makes it an operand of arithmetic.
+	 * Whether the text around a component call makes it an operand of arithmetic, or a direct
+	 * argument of a {@code Math} method.
 	 *
 	 * @param before  the masked text preceding the call
 	 * @param after   the masked text following the call
-	 * @return whether an arithmetic operator, other than string concatenation, applies to it
+	 * @return whether a {@code Math} method, or an arithmetic operator other than string
+	 *         concatenation, applies to it
 	 */
 	private static boolean isOperandOfArithmetic(String before, String after) {
+		if (MATH_BEFORE.matcher(before).find()) return true;
+
 		Matcher opAfter = OPERATOR_AFTER.matcher(after);
 		if (opAfter.find() && !isConcatenation(opAfter.group().replaceAll("[\\s)]", ""),
 				after.substring(opAfter.end()))) {
@@ -377,10 +408,51 @@ public class HostMathDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Scans the given directory and either reports unbaselined host math or writes a fresh
-	 * ledger. With {@code --generate <file>}, both this detector and
-	 * {@link ProducerPatternDetector} scan with no ledger, and every violation either reports
-	 * is written to the file in {@link #BASELINE_RESOURCE} format.
+	 * Scans a directory with both detectors that share {@link #BASELINE_RESOURCE}: this one and
+	 * {@link ProducerPatternDetector}.
+	 *
+	 * @param root    the root directory to scan
+	 * @param ledger  the grandfathered violations; spent as the scan finds them, so that
+	 *                {@link ViolationBaseline#unspent()} then lists what no longer matches code
+	 * @return the violations the ledger does not tolerate
+	 * @throws IOException if the scan fails
+	 */
+	public static List<Violation> scanAll(Path root, ViolationBaseline ledger) throws IOException {
+		HostMathDetector hostMath = new HostMathDetector(root, ledger);
+		hostMath.scan();
+		ProducerPatternDetector producer = new ProducerPatternDetector(root, ledger);
+		producer.scan();
+
+		List<Violation> found = new ArrayList<>(hostMath.getViolations());
+		found.addAll(producer.getViolations());
+		return found;
+	}
+
+	/**
+	 * Writes a fresh ledger of the violations in a directory. A
+	 * {@link ProducerPatternDetector#HIDDEN_OPERATION_RULE} violation is never grandfathered, so
+	 * it is returned rather than written: it has to be fixed.
+	 *
+	 * @param root    the root directory to scan
+	 * @param output  the file to write, in {@link #BASELINE_RESOURCE} format
+	 * @return the violations the ledger cannot hold
+	 * @throws IOException if the scan or the write fails
+	 */
+	public static List<Violation> generate(Path root, Path output) throws IOException {
+		List<Violation> ledgered = new ArrayList<>();
+		List<Violation> rejected = new ArrayList<>();
+		for (Violation v : scanAll(root, ViolationBaseline.empty())) {
+			(ProducerPatternDetector.HIDDEN_OPERATION_RULE.equals(v.getRule()) ? rejected : ledgered).add(v);
+		}
+
+		Files.writeString(output, ViolationBaseline.of(root, ledgered).toText());
+		return rejected;
+	}
+
+	/**
+	 * Scans the given directory and reports unbaselined host math and ledger rows that match no
+	 * code or, with {@code --generate <file>}, writes a fresh ledger and reports the violations
+	 * it cannot hold. Exits with status 1 when there is anything to fix.
 	 *
 	 * @param args  the root directory, optionally followed by {@code --generate} and an output file
 	 * @throws IOException if the scan or the ledger write fails
@@ -390,21 +462,13 @@ public class HostMathDetector extends PolicyViolationDetector {
 		boolean generate = args.length > 2 && "--generate".equals(args[1]);
 		ViolationBaseline ledger = generate ? ViolationBaseline.empty() : ViolationBaseline.load(BASELINE_RESOURCE);
 
+		List<Violation> found = generate ? generate(root, Path.of(args[2])) : scanAll(root, ledger);
+		List<String> stale = ledger.unspent();
+
 		HostMathDetector detector = new HostMathDetector(root, ledger);
-		detector.scan();
-		ProducerPatternDetector producer = new ProducerPatternDetector(root, ledger);
-		producer.scan();
-
-		List<Violation> found = new ArrayList<>(detector.getViolations());
-		found.addAll(producer.getViolations());
-
-		if (generate) {
-			found.removeIf(v -> ProducerPatternDetector.HIDDEN_OPERATION_RULE.equals(v.getRule()));
-			Files.writeString(Path.of(args[2]), ViolationBaseline.of(root, found).toText());
-		} else {
-			found.forEach(v -> detector.log(v.toString()));
-			detector.log(ledger.summary());
-			if (!found.isEmpty()) System.exit(1);
-		}
+		found.forEach(v -> detector.log(v.toString()));
+		stale.forEach(row -> detector.log("Ledger row matches no code, remove it: " + row));
+		if (!generate) detector.log(ledger.summary());
+		if (!found.isEmpty() || !stale.isEmpty()) System.exit(1);
 	}
 }

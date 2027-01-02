@@ -532,7 +532,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 * grandfathered-violation baseline.
 	 *
 	 * <p>With only a root directory argument, runs the scan (honouring the current baseline)
-	 * and exits with status 1 when any unbaselined violation is found. With
+	 * and exits with status 1 when any unbaselined violation or stale baseline row is found. With
 	 * {@code --generate <file>}, scans with the baseline disabled and writes the resulting
 	 * inventory to the given file in {@link #BASELINE_RESOURCE} format.</p>
 	 *
@@ -551,7 +551,9 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 		} else {
 			detector.log(detector.generateReport());
 			detector.log(detector.exemptionSummary());
-			if (detector.hasViolations()) System.exit(1);
+			List<String> stale = detector.unspentExemptions();
+			stale.forEach(row -> detector.log("Ledger row matches no code, remove it: " + row));
+			if (detector.hasViolations() || !stale.isEmpty()) System.exit(1);
 		}
 	}
 
@@ -1062,6 +1064,16 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Returns the {@linkplain #BASELINE_RESOURCE grandfathered} occurrences the scan did not
+	 * find. After a scan of the whole repository their rows have to be removed.
+	 *
+	 * @return one ledger row per occurrence that matches no code
+	 */
+	public List<String> unspentExemptions() {
+		return baseline.unspent();
 	}
 
 	/**

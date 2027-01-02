@@ -291,4 +291,22 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertEquals(1, closed.getViolations().size());
 		Assert.assertEquals(ProducerPatternDetector.EVALUATE_RULE, closed.getViolations().get(0).getRule());
 	}
+
+	/**
+	 * A call judged inside {@code func(...)} arguments does not hide another call on the same
+	 * line: the {@code .evaluate()} after the closing parenthesis is reported under its own rule.
+	 */
+	@Test(timeout = 10000)
+	public void funcCallDoesNotHideOuterCallOnSameLine() throws IOException {
+		ProducerPatternDetector detector = scanContent("domain/space/src/main/java/org/almostrealism/space/Shape.java",
+				"public class Shape {\n" +
+				"\tObject forward() {\n" +
+				"\t\treturn func(shape(3), args -> p.get().evaluate(args)).get().evaluate();\n" +
+				"\t}\n" +
+				"}\n");
+		Assert.assertEquals(2, detector.getViolations().size());
+		Assert.assertEquals(ProducerPatternDetector.FUNC_RULE, detector.getViolations().get(0).getRule());
+		Assert.assertEquals(ProducerPatternDetector.EVALUATE_RULE, detector.getViolations().get(1).getRule());
+		Assert.assertEquals(3, detector.getViolations().get(1).getLineNumber());
+	}
 }

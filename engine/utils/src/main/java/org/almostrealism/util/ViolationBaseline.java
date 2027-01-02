@@ -20,10 +20,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * A grandfathered-violation ledger: the inventory of policy violations that already
@@ -33,7 +36,9 @@ import java.util.TreeMap;
  * {@code path} is repository-relative and {@code source} is the trimmed offending line.
  * A scan tolerates at most {@code count} occurrences of each entry; any occurrence beyond
  * that, and any violation not in the ledger at all, is reported. Matching is exact on the
- * source text, so editing a grandfathered line re-triggers enforcement for it.</p>
+ * source text, so editing a grandfathered line re-triggers enforcement for it. A generated
+ * ledger has one row per occurrence, so fixing any one of them is a row removed and never a
+ * row altered.</p>
  *
  * <p>Once it is on the main branch a ledger only shrinks. CI lists every ledger file in the
  * enforcement-tampering check's burn-down list, which accepts a change that removes rows and
@@ -42,11 +47,13 @@ import java.util.TreeMap;
  * whole content is reviewed as new.</p>
  *
  * <p>An entry names a file and a line of source, not a place in the file, so a grandfathered
- * statement may move within its file; its count caps how many copies are tolerated.</p>
+ * statement may move within its file; its count caps how many copies are tolerated. An
+ * occurrence that matches no code is a defect of the ledger, because it would tolerate a new
+ * violation of the same text: {@link #unspent()} lists those, and the build fails until their
+ * rows are removed, so the tolerance goes with the fix.</p>
  *
  * <p>A ledger is mutable: {@link #consume} spends the tolerated occurrences as a scan
- * finds them, and {@link #summary()} then reports which entries still match code and
- * which are stale.</p>
+ * finds them, and {@link #unspent()} and {@link #summary()} then describe what is left.</p>
  *
  * @see SetMemLiteralsDetector
  * @see HostMathDetector
@@ -170,6 +177,16 @@ public class ViolationBaseline {
 	}
 
 	/**
+	 * Returns the tolerated occurrences no scan has consumed. After a scan of the whole
+	 * repository these match no code, and their rows have to be removed.
+	 *
+	 * @return one ledger row, without its line break, per unspent occurrence
+	 */
+	public List<String> unspent() {
+		return rows(remaining);
+	}
+
+	/**
 	 * Summarizes the ledger after a scan: how many grandfathered occurrences are still
 	 * present in source, and how many entries no longer match any code and can be
 	 * removed. The goal of the migration is to drive both to zero.
@@ -222,19 +239,31 @@ public class ViolationBaseline {
 
 	/**
 	 * Returns the ledger's text, sorted so that a regenerated ledger diffs cleanly
-	 * against the previous one. The counts are those the ledger started with, before
-	 * any scan consumed them.
+	 * against the previous one. It holds the occurrences the ledger started with, before
+	 * any scan consumed them, one row each.
 	 *
 	 * @return the tab-delimited ledger text
 	 */
 	public String toText() {
-		Map<String, String> lines = new TreeMap<>();
+		return rows(initial).stream().map(row -> row + '\n').collect(Collectors.joining());
+	}
 
-		for (Map.Entry<String, Integer> entry : initial.entrySet()) {
+	/**
+	 * Returns one ledger row per tolerated occurrence of the given entries, sorted by rule,
+	 * path and source line.
+	 *
+	 * @param entries  tolerated occurrences keyed by {@code rule\0path\0source}
+	 * @return the rows, without line breaks
+	 */
+	private static List<String> rows(Map<String, Integer> entries) {
+		List<String> rows = new ArrayList<>();
+
+		for (Map.Entry<String, Integer> entry : new TreeMap<>(entries).entrySet()) {
 			String[] parts = entry.getKey().split(String.valueOf(KEY_SEPARATOR), 3);
-			lines.put(entry.getKey(), parts[0] + '\t' + parts[1] + '\t' + entry.getValue() + '\t' + parts[2] + '\n');
+			String row = parts[0] + '\t' + parts[1] + "\t1\t" + parts[2];
+			rows.addAll(Collections.nCopies(entry.getValue(), row));
 		}
 
-		return String.join("", lines.values());
+		return rows;
 	}
 }

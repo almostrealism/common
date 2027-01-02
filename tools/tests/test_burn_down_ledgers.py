@@ -29,6 +29,7 @@ _RESOURCES = "engine/utils/src/main/resources/org/almostrealism/util/"
 _SETMEM_LEDGER = _RESOURCES + "setmem-violation-baseline.tsv"
 _HOST_MATH_LEDGER = _RESOURCES + "host-math-violation-baseline.tsv"
 _HOST_MATH_DETECTOR = "engine/utils/src/main/java/org/almostrealism/util/HostMathDetector.java"
+_HOST_MATH_PATTERNS = _RESOURCES + "host-math-patterns.tsv"
 _VIOLATION_BASELINE = "engine/utils/src/main/java/org/almostrealism/util/ViolationBaseline.java"
 
 _ROWS = ("VECTOR_HOST_ARITHMETIC\tdomain/space/src/main/java/A.java\t1\ta.addTo(b);\n"
@@ -133,6 +134,7 @@ class BurnDownLedgerWiringTests(unittest.TestCase):
         script = _tampering_script()
         section = script[script.index("PROTECTED_FILES=("):script.index("BURN_DOWN_FILES=(")]
         self.assertIn(_HOST_MATH_DETECTOR, section)
+        self.assertIn(_HOST_MATH_PATTERNS, section)
 
     def test_the_shared_violation_baseline_is_protected(self):
         script = _tampering_script()

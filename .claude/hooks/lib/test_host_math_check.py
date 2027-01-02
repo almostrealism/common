@@ -4,9 +4,9 @@
 They hold both halves of the contract: every host-math form the owner asked to
 block is refused when an edit adds it under src/main, and the shapes that are
 legitimate - the Producer API that shares method names with Vector, a component
-read with no arithmetic, string concatenation, input-event pixels in a file
-that imports an event type, comments,
-test sources, lines the edit did not add, and Vector.java itself - are not.
+read with no arithmetic, string concatenation, the pixels of a receiver declared
+with an input-event type, comments, test sources and lines the edit did not add -
+are not.
 """
 
 import io
@@ -49,8 +49,11 @@ def body(*lines):
 class LineTests(unittest.TestCase):
     """The per-line decision, exercised directly."""
 
-    def blocked(self, line, names=("a", "b"), input_events=False):
-        return bool(check.line_violations(line, set(names), input_events))
+    def blocked(self, line, names=("a", "b"), event=None):
+        declared = ["Vector " + name + ";" for name in names]
+        if event:
+            declared.append("MouseEvent " + event + ";")
+        return bool(check.violations("\n".join(declared), "\n".join(declared + [line])))
 
     def test_vector_only_methods_are_blocked_on_any_receiver(self):
         for line in ("color.addTo(other);", "q.subtractFrom(origin);",
@@ -125,18 +128,21 @@ class LineTests(unittest.TestCase):
     def test_string_concatenation_is_allowed(self):
         self.assertFalse(self.blocked('log("x=" + v.getX() + ", y=" + v.getY());', names=()))
 
-    def test_input_event_coordinates_are_allowed_in_a_file_importing_events(self):
-        self.assertFalse(self.blocked("int dx = e.getX() - lastX;", names=(), input_events=True))
-        self.assertFalse(self.blocked("int dy = mouseEvent.getY() - lastY;", names=(),
-                                      input_events=True))
+    def test_coordinates_of_a_declared_input_event_are_allowed(self):
+        self.assertFalse(self.blocked("int dx = e.getX() - lastX;", names=(), event="e"))
+        self.assertFalse(self.blocked("int dy = press.getY() - lastY;", names=(), event="press"))
 
     def test_an_event_name_alone_exempts_nothing(self):
         self.assertTrue(self.blocked("int dx = e.getX() - lastX;", names=()))
         self.assertTrue(self.blocked("double d = fooEvent.getY() * 2;", names=()))
 
+    def test_a_cast_or_a_math_call_does_not_hide_component_arithmetic(self):
+        self.assertTrue(self.blocked("double d = 2 * (float) v.getX();", names=()))
+        self.assertTrue(self.blocked("double d = Math.sqrt(v.getX());", names=()))
+
     def test_comments_and_strings_are_ignored(self):
         self.assertFalse(self.blocked("// edge1.crossProduct(edge2) is host math", names=()))
-        self.assertFalse(self.blocked(" * a.add(b) on a Vector"))
+        self.assertEqual([], check.violations("", " * a.addTo(b) on a Vector"))
         self.assertFalse(self.blocked('warn("call a.addTo(b) instead");', names=()))
         self.assertFalse(self.blocked("return p; // was n.getX() * 2", names=()))
 
@@ -200,6 +206,12 @@ class ChangeTests(unittest.TestCase):
         lines = {line for line, _ in check.violations("", content)}
         self.assertEqual({"* b.getX();"}, lines)
 
+    def test_an_operator_added_on_the_next_line_is_judged(self):
+        before = body("double x = a.getX()", "    ;")
+        after = body("double x = a.getX()", "    * 2.0;")
+        self.assertEqual(["double x = a.getX()"],
+                         [line for line, _ in check.violations(before, after)])
+
     def test_a_fragment_opening_inside_a_comment_is_ignored(self):
         fragment = " * Unlike a.add(b), this\n * keeps n.getX() * 2 a Producer.\n */"
         self.assertEqual([], check.violations("", fragment))
@@ -257,23 +269,24 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("ArithmeticFeatures", decision["reason"])
         self.assertIn("a.addTo(b);", decision["reason"])
 
-    def test_event_receivers_are_exempt_only_where_an_event_type_is_imported(self):
+    def test_event_receivers_are_exempt_only_when_declared_as_events(self):
         line = "int dx = e.getX() - lastX;"
-        self.assertEqual("block", check.decide(write(MAIN, body(line)))["action"])
-        imported = "import java.awt.event.MouseEvent;\n" + body(line)
-        self.assertEqual("allow", check.decide(write(MAIN, imported))["action"])
+        imported = "import java.awt.event.MouseEvent;\n"
+        self.assertEqual("block", check.decide(write(MAIN, imported + body(line)))["action"])
+        declared = body("MouseEvent e = next();", line)
+        self.assertEqual("allow", check.decide(write(MAIN, declared))["action"])
 
     def test_every_main_tree_is_covered(self):
         for path in ("engine/render/src/main/java/org/almostrealism/render/Pinhole.java",
                      "domain/physics/src/main/java/org/almostrealism/physics/Photon.java",
                      "compute/geometry/src/main/java/org/almostrealism/geometry/Ray.java",
+                     "compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java",
                      "studio/music/src/main/java/org/almostrealism/music/Note.java"):
             with self.subTest(path=path):
                 self.assertEqual("block", check.decide(write(path, body("a.addTo(b);")))["action"])
 
     def test_test_sources_and_other_files_are_allowed(self):
-        for path in (TEST, "docs/notes.md", "tools/x.py",
-                     "compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java"):
+        for path in (TEST, "docs/notes.md", "tools/x.py"):
             with self.subTest(path=path):
                 self.assertEqual("allow", check.decide(write(path, body("a.addTo(b);")))["action"])
 

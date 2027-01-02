@@ -113,9 +113,9 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		int cases = 0;
 		for (String row : Files.readAllLines(Path.of(getClass().getResource("host-math-cases.tsv").getPath()))) {
 			if (row.startsWith("#")) continue;
-			String[] parts = row.split("\t", 3);
+			String[] parts = row.split("\t", 2);
 			Set<String> expected = "NONE".equals(parts[0]) ? Set.of() : Set.of(parts[0]);
-			Assert.assertEquals(parts[2], expected, hostMathRules(body(parts[2].split("\\\\n"))));
+			Assert.assertEquals(parts[1], expected, hostMathRules(body(parts[1].split("\\\\n"))));
 			cases++;
 		}
 		Assert.assertTrue(cases > 0);
@@ -169,16 +169,20 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 	}
 
 	/**
-	 * An input-event receiver's pixel coordinates are exempt only in a file that imports an
-	 * input-event type; the name alone, as on an untyped lambda parameter, exempts nothing.
+	 * A receiver's coordinates are pixels only when the file declares it with an input-event
+	 * type. Neither its name nor an import exempts it, so geometry in an untyped lambda
+	 * parameter is judged in a file that also handles events, and so is a name declared as both.
 	 */
 	@Test(timeout = 10000)
-	public void eventReceiverIsExemptOnlyWhereEventsAreImported() throws IOException {
+	public void eventReceiverIsExemptOnlyWhenDeclaredAsAnEvent() throws IOException {
 		String line = "int dx = e.getX() - lastX;";
-		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE), rules(body(line)));
+		String imported = "import java.awt.event.MouseEvent;\n";
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE), rules(imported + body(line)));
 		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE),
-				rules(body("Object r = points.map(fooEvent -> fooEvent.getY() * 2);")));
-		Assert.assertEquals(List.of(), rules("import java.awt.event.MouseEvent;\n" + body(line)));
+				rules(imported + body("Object r = points.map(hitEvent -> hitEvent.getY() * 2);")));
+		Assert.assertEquals(List.of(), rules(imported + body("MouseEvent e = next();", line)));
+		Assert.assertEquals(List.of(HostMathDetector.COMPONENT_RULE),
+				rules(body("MouseEvent e = next();", "Vector e = at();", line)));
 	}
 
 	/**
@@ -291,6 +295,62 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		HostMathDetector second = new HostMathDetector(root, ViolationBaseline.parse(text));
 		second.scanFile(file);
 		Assert.assertFalse(second.hasViolations());
+	}
+
+	/** A generated ledger has one row per occurrence, so fixing one of several removes a row. */
+	@Test(timeout = 10000)
+	public void generatedLedgerHasOneRowPerOccurrence() throws IOException {
+		Path root = sourceDir();
+		write(root, MAIN, body("a.addTo(b);", "a.addTo(b);"));
+		Path ledger = root.resolve("ledger.tsv");
+		Assert.assertEquals(List.of(), HostMathDetector.generate(root, ledger));
+
+		String row = HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);";
+		Assert.assertEquals(List.of(row, row), Files.readAllLines(ledger));
+	}
+
+	/** An occurrence that was fixed without removing its row is listed as unspent. */
+	@Test(timeout = 10000)
+	public void fixedOccurrenceLeavesAnUnspentRow() throws IOException {
+		String row = HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\ta.addTo(b);";
+		ViolationBaseline ledger = ViolationBaseline.parse(row + "\n" + row + "\n");
+		scan(MAIN, body("a.addTo(b);"), ledger);
+		Assert.assertEquals(List.of(row), ledger.unspent());
+	}
+
+	/**
+	 * A hidden operation cannot be grandfathered, so generating a ledger returns it. The fixture's
+	 * {@code get().run(} token is assembled from fragments, as in {@link ProducerPatternDetectorTest},
+	 * because that rule also scans this source.
+	 */
+	@Test(timeout = 10000)
+	public void generationReportsWhatTheLedgerCannotHold() throws IOException {
+		Path root = sourceDir();
+		write(root, MAIN, body("ops.add(() -> () -> op.get()." + "run());", "a.addTo(b);"));
+		Path ledger = root.resolve("ledger.tsv");
+
+		List<PolicyViolationDetector.Violation> rejected = HostMathDetector.generate(root, ledger);
+		Assert.assertEquals(List.of(ProducerPatternDetector.HIDDEN_OPERATION_RULE), rejected.stream()
+				.map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList()));
+		Assert.assertEquals(1, Files.readAllLines(ledger).size());
+	}
+
+	/**
+	 * Every row of both committed ledgers still matches a violation in the repository. A site
+	 * that was fixed takes its row with it; a row left behind would tolerate a new violation.
+	 */
+	@Test(timeout = 120000)
+	public void committedLedgersMatchTheSource() throws IOException {
+		Path root = Path.of("").toAbsolutePath();
+		while (!Files.exists(root.resolve("engine/utils/pom.xml"))) root = root.getParent();
+
+		ViolationBaseline ledger = ViolationBaseline.load(HostMathDetector.BASELINE_RESOURCE);
+		HostMathDetector.scanAll(root, ledger);
+		Assert.assertEquals(List.of(), ledger.unspent());
+
+		SetMemLiteralsDetector setMem = new SetMemLiteralsDetector(root);
+		setMem.scan();
+		Assert.assertEquals(List.of(), setMem.unspentExemptions());
 	}
 
 	/** The composite detector reports a new violation in any main tree. */

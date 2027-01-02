@@ -1,18 +1,16 @@
-"""Parity: the host-math edit hook against the table the CI detector is tested on.
+"""Parity: the host-math edit hook against the table the CI detectors are tested on.
 
 ``.claude/hooks/lib/host_math_check.py`` refuses host-side Java math as an edit
 adds it, and ``HostMathDetector`` fails the build for what reaches the tree by
 any route. They are separate programs because the hook runs before every edit,
-without a compiled classpath, so only a test can keep them together. Both are
-run on one table, ``host-math-cases.tsv``: ``HostMathDetectorTest`` checks the
-detector and this module the hook.
-
-A case marked ``no`` is host math the hook does not refuse. It is asserted in
-that direction too, so the table stays a true account of the hook's gaps, and
-a change that closes one has to say so there.
+without a compiled classpath. Both read their expressions from
+``host-math-patterns.tsv``, and both are run on one table of cases,
+``host-math-cases.tsv``: ``HostMathDetectorTest`` checks the detectors and this
+module the hook, which has to decide every case as they do.
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -27,9 +25,9 @@ import host_math_check  # noqa: E402
 
 
 def _cases():
-    """The table's ``(rule, hook, source)`` rows."""
+    """The table's ``(rule, source)`` rows."""
     with open(_CASES, encoding="utf-8") as handle:
-        return [line.split("\t", 2) for line in handle.read().splitlines()
+        return [line.split("\t", 1) for line in handle.read().splitlines()
                 if not line.startswith("#")]
 
 
@@ -44,18 +42,20 @@ def _refuses(source):
 class HostMathParityTests(unittest.TestCase):
     """The hook's decision on every case of the shared table."""
 
-    def test_the_hook_decides_each_case_as_recorded(self):
-        for rule, hook, source in _cases():
+    def test_the_hook_decides_each_case_as_the_detectors_do(self):
+        rules = set()
+        for rule, source in _cases():
+            rules.add(rule)
             with self.subTest(source=source):
-                self.assertEqual(rule != "NONE" and hook == "yes", _refuses(source))
+                self.assertEqual(rule != "NONE", _refuses(source))
+        self.assertEqual({"NONE", "VECTOR_HOST_ARITHMETIC", "COMPONENT_HOST_ARITHMETIC",
+                          "HOST_COMPUTATION_IN_FUNC_LAMBDA"}, rules)
 
-    def test_the_hook_never_refuses_what_the_detector_allows(self):
-        allowed = [(hook, source) for rule, hook, source in _cases() if rule == "NONE"]
-        self.assertTrue(allowed)
-        for hook, source in allowed:
-            with self.subTest(source=source):
-                self.assertEqual("yes", hook)
-                self.assertFalse(_refuses(source))
+    def test_every_expression_the_detectors_read_is_valid_for_the_hook(self):
+        for name, expression in host_math_check.load_expressions().items():
+            with self.subTest(name=name):
+                re.compile(expression.replace("{{RECEIVERS}}", "v"))
+                self.assertNotIn("{{", expression.replace("{{RECEIVERS}}", "v"))
 
 
 if __name__ == "__main__":

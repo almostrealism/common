@@ -340,55 +340,51 @@ leave that way.
 `block-host-math` (core `lib/host_math_check.py`, tests `lib/test_host_math_check.py`)
 applies the first rule of the root `CLAUDE.md`, "Java is orchestration, not execution", to
 Java edits. It **refuses** a `Write`, `Edit` or `MultiEdit` that adds, to a `.java` file
-under any `src/main/` tree, a line that:
+under any `src/main/java/` tree, host math of one of these shapes:
 
-1. calls `addTo`, `subtractFrom`, `multiplyBy` or `divideBy` (names no Producer declares),
-   or `dotProduct`/`crossProduct` with one argument on a receiver (the `VectorFeatures`
-   forms take both operands, `dotProduct(a, b)`);
-2. calls `add`, `subtract`, `multiply`, `divide`, `minus` or `normalize` on a receiver known
-   to be a `Vector`: a name the file declares with that type, a `new Vector(...)`, or a
-   static `Vector` factory. These names are also the Producer API (and
-   `java.nio.file.Path.normalize()`), so a receiver of unknown type is not judged;
-3. does arithmetic on a `getX()`/`getY()`/`getZ()` result: a binary `+ - * / %`, its
-   compound assignment, or a negation. A `+` beside a string literal is concatenation and
-   is not judged. In a file that imports an input-event type (a member of an `event`
-   package, or a type named `...Event`), a receiver named like an input event (`e`, `evt`,
-   `event`, `...Event`) holds pixels and is not judged either; without such an import the
-   name alone exempts nothing;
-4. calls `.evaluate(` inside the arguments of a `func(` call.
+1. a call to `addTo`, `subtractFrom`, `multiplyBy` or `divideBy` (names no Producer
+   declares), to `dotProduct`/`crossProduct` with one argument on a receiver (the
+   `VectorFeatures` forms take both operands, `dotProduct(a, b)`), or to the static
+   `double[]` arithmetic of `VectorMath`;
+2. a call to `add`, `subtract`, `multiply`, `divide`, `minus` or `normalize` on a receiver
+   known to be a `Vector`: a name the file declares with that type (or its subclass
+   `Vertex`), an element of an array it declares, a `new Vector(...)`, or a static `Vector`
+   factory. These names are also the Producer API (and `java.nio.file.Path.normalize()`), so
+   a receiver of unknown type is not judged;
+3. arithmetic on a `getX()`/`getY()`/`getZ()` result, or on `length()` or an alias accessor
+   (`x()`, `getA()`) of a name declared as a `Vector` or `Pair`: a binary `+ - * / %`, its
+   compound assignment, a negation, or a `Math` method, through any primitive cast. A `+`
+   beside a string literal is concatenation and is not judged. A receiver the file declares
+   with an input-event type (`MouseEvent e`) holds pixels and is not judged either. Only the
+   declared type exempts it, so give a listener lambda's parameter its type:
+   `(MouseEvent e) -> ...`;
+4. `.evaluate(`, `.toDouble(`, `.doubleStream(` or `.toArray(` inside the arguments of a
+   `func(` call.
 
-Only lines the edit adds are judged, so an edit to a file that already does host math is
-not blocked unless it adds more. Test sources and `Vector.java`, which defines the
-deprecated methods, are exempt from the hook.
+The whole file is read and a finding is refused when the edit added any line it spans, so
+host math wrapped over several lines is judged, and an edit to a file that already does host
+math is not blocked unless it adds more. Test sources are exempt.
 
 The CI backstop is `HostMathDetector` for rules 1 to 3 and the `HOST_COMPUTATION_IN_FUNC_LAMBDA`
 rule of `ProducerPatternDetector` for rule 4 (that detector owns every `.evaluate()`/`.toDouble()`
-rule, so a line in a `func(` lambda is reported once, and no boundary allow-list applies to
-it), both run by `CodePolicyViolationDetector` in the `code-policy-check` job. It scans whole files in every `src/main/java` tree, `Vector.java`
-included, so it catches host math written by any route (a shell command, another agent
-runtime, a person). It also reports shapes the hook lets through:
+rule, so a call in a `func(` lambda is reported once, and no boundary allow-list applies to
+it), both run by `CodePolicyViolationDetector` in the `code-policy-check` job. They catch host
+math written by any route (a shell command, another agent runtime, a person).
 
-- host math wrapped over several lines, which the hook reads one added line at a time, and
-  an edit fragment whose first line is a wrapped continuation starting with `*`;
-- the static `double[]` arithmetic of `VectorMath`, and a method call on an element of a
-  `Vector[]`;
-- arithmetic on `length()` or an alias accessor (`x()`, `getA()`) of a name declared as a
-  `Vector` or `Pair`, and on `getX()` of an array element, of a qualified receiver, or of no
-  receiver;
-- component arithmetic on a declared `Vector` or `Pair` that is named like an input event,
-  in a file that imports an input-event type;
-- `.toDouble(`, `.doubleStream(` and `.toArray(` inside a `func(` lambda.
-
-The hook and the detector are separate programs, kept together by one table of cases,
-`engine/utils/src/test/resources/org/almostrealism/util/host-math-cases.tsv`.
-`HostMathDetectorTest` checks the two detectors on it and `tools/tests/test_host_math_parity.py`
-the hook; a case the hook misses is marked as such. Add a case there with any change to
-either.
+The hook is a separate program because it runs before every edit, without a compiled
+classpath. The policy is not written twice: both read its regular expressions from
+`engine/utils/src/main/resources/org/almostrealism/util/host-math-patterns.tsv`, as the
+computed-ingest hook and its detector share `ingest-allowlist.txt`. Both must also decide every
+case of `engine/utils/src/test/resources/org/almostrealism/util/host-math-cases.tsv` the same
+way: `HostMathDetectorTest` checks the detectors and `tools/tests/test_host_math_parity.py` the
+hook. Add a case there with any change to the expressions.
 
 Detection is textual, and both miss what needs scope or type information: arithmetic on a
-component copied into a local or passed as an argument first (`double x = v.getX();` then
-`x * x`, or `Math.sqrt(v.getX())`), `add`/`subtract`/... on a `Vector` returned by a method
-call (`getLocation().subtract(p)`), and the components of other types (`getRed()`).
+component copied into a local or passed to another method first (`double x = v.getX();` then
+`x * x`), `add`/`subtract`/... on a `Vector` returned by a method call
+(`getLocation().subtract(p)`), and the components of other types (`getRed()`). An edit
+fragment whose first line is a wrapped continuation starting with `*` cannot be told from the
+middle of a comment, so the hook leaves that one to CI.
 
 The sites on master when the detector was introduced are grandfathered in
 `engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv`,
@@ -397,8 +393,11 @@ was widened to the compute and domain layers. The base layer is not in that scop
 implements evaluation itself, so its `.evaluate(`/`.toDouble(` calls are the execution
 machinery and could never be burned down. That ledger is in the
 enforcement-tampering check's `BURN_DOWN_FILES`, so rows may be removed as sites are
-migrated but never added. Regenerate it with
-`java org.almostrealism.util.HostMathDetector <rootDir> --generate <file>`.
+migrated but never added. Each row is one occurrence, and the row goes with the site:
+`HostMathDetectorTest` fails on a row that matches no code, because it would tolerate a new
+violation of the same text. Regenerate the ledger with
+`java org.almostrealism.util.HostMathDetector <rootDir> --generate <file>`, which exits with an
+error when it finds a violation the ledger cannot hold.
 
 ## Pull request gate
 

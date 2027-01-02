@@ -9,30 +9,25 @@ expressions, hid the blend inside a ``func(shape, args -> ...)`` lambda that
 evaluated its inputs on the host, and five review passes refined it without
 noticing. The owner asked for a hook that blocks it; this is that hook.
 
-Only the lines an edit ADDS to a ``.java`` file under ``src/main/`` are judged,
-so code that already does host math never blocks an unrelated edit, and test
-sources are never scanned. An added line is refused when it:
+Only what an edit ADDS to a ``.java`` file under ``src/main/`` is judged: the
+whole file is read, and a finding counts when a line it spans was added. So code
+that already does host math never blocks an unrelated edit, host math wrapped
+over several lines is judged, and test sources are never scanned.
 
-  1. calls a ``Vector`` arithmetic method whose name no Producer shares -
-     ``addTo``, ``subtractFrom``, ``multiplyBy``, ``divideBy`` - or calls
-     ``dotProduct``/``crossProduct`` with one argument on a receiver (the
-     Producer forms take both operands as arguments: ``dotProduct(a, b)``);
-  2. calls ``add``, ``subtract``, ``multiply``, ``divide``, ``minus`` or
-     ``normalize`` on a receiver known to be a ``Vector`` - a name the file
-     declares with type ``Vector``, a ``new Vector(...)``, or a static
-     ``Vector`` factory. These names are also the Producer API (and
-     ``Path.normalize()``), so a receiver of unknown type is not judged;
-  3. does arithmetic on a ``getX()``/``getY()``/``getZ()`` result - a binary
-     ``+ - * / %`` (or its compound assignment) or a negation applied to one.
-     ``+`` beside a string literal is concatenation and is not judged. In a
-     file that imports an input-event type, neither is a receiver named like an
-     input event (``e``, ``evt``, ``event``, ``...Event``), whose coordinates
-     are pixels, not geometry; without such an import the name exempts nothing;
-  4. calls ``.evaluate(`` inside the arguments of a ``func(`` call - the shape
-     that hides host computation inside something that looks like a Producer.
+The policy is the one CI enforces. Its expressions live in one file,
+``host-math-patterns.tsv``, read here and by ``HostMathDetector`` and
+``ProducerPatternDetector``, whose javadoc describes the rules:
 
-``Vector.java`` itself, which defines the deprecated methods, is exempt.
-Detection is heuristic, by text: the block message says how to comply.
+  1. ``Vector`` and ``VectorMath`` host arithmetic;
+  2. arithmetic on a ``getX()``/``getY()``/``getZ()`` result, or on another
+     component accessor of a declared ``Vector`` or ``Pair``;
+  3. a host read or ``.evaluate(`` inside the arguments of a ``func(`` call - the
+     shape that hides host computation inside something that looks like a Producer.
+
+This program exists beside the detectors because it runs before every edit, with
+no compiled classpath, and has to read fragments. ``host-math-cases.tsv`` is the
+table both are tested against. Detection is by text: the block message says how
+to comply.
 
 Entry points follow the repository's hook contract (docs/internals/agent-hooks.md):
 ``--stdin`` reads a Claude Code PreToolUse payload and exits 2 with the reason on
@@ -42,49 +37,29 @@ Any internal error allows the call.
 
 import difflib
 import json
+import os
 import re
 import sys
 
-#: Vector arithmetic method names no Producer type declares; any receiver.
-VECTOR_ONLY = re.compile(r'\.\s*(addTo|subtractFrom|multiplyBy|divideBy)\s*\(')
+#: The policy's regular expressions, shared with the CI detectors.
+PATTERNS_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "engine", "utils", "src", "main",
+    "resources", "org", "almostrealism", "util", "host-math-patterns.tsv")
 
-#: dotProduct/crossProduct on a receiver; group 1 is the receiver's last token.
-RECEIVER_PRODUCT = re.compile(r'([\w$]+|[)\]])\s*\.\s*(dotProduct|crossProduct)\s*\(')
 
-#: Method names shared with the Producer, Expression and java.nio.file.Path APIs.
-SHARED = r'(add|subtract|multiply|divide|minus|normalize)'
+def load_expressions():
+    """The expressions of ``PATTERNS_FILE`` by name, references to earlier rows expanded."""
+    expressions = {}
+    with open(PATTERNS_FILE, encoding="utf-8") as handle:
+        for line in handle.read().splitlines():
+            if line.startswith("#"):
+                continue
+            name, expression = line.split("\t", 1)
+            for earlier, value in expressions.items():
+                expression = expression.replace("{{" + earlier + "}}", value)
+            expressions[name] = expression
+    return expressions
 
-#: A constructed or factory-made Vector used directly as a receiver.
-VECTOR_EXPRESSION_CALL = re.compile(
-    r'(?:\bnew\s+Vector\s*\([^()]*(?:\([^()]*\)[^()]*)*\)|\bVector\s*\.\s*\w+\s*\([^()]*\))'
-    r'\s*\.\s*' + SHARED + r'\s*\(')
-
-#: A declaration of a name with type Vector: a field, local, parameter or loop variable.
-VECTOR_DECLARATION = re.compile(r'(?<![\w$.<])Vector\s+([A-Za-z_$][\w$]*)\s*(?=[=;,):])')
-
-#: A component accessor call; group 1 is its receiver expression.
-COMPONENT = re.compile(r'([A-Za-z_$][\w$]*(?:\s*\([^()]*\))?)\s*\.\s*get[XYZ]\s*\(\s*\)')
-
-#: An arithmetic operator that follows a component call (closing parentheses skipped).
-OPERATOR_AFTER = re.compile(r'^\s*\)*\s*(?:[*/%]|\+(?!\+)|-(?![->]))')
-
-#: An arithmetic operator (or negation) that precedes a component call.
-OPERATOR_BEFORE = re.compile(r'(?:[*/%]|(?<!\+)\+|(?<!-)-)=?\s*\(*\s*$')
-
-#: Receivers whose getX()/getY() are input-event pixel coordinates, in a file importing an event type.
-EVENT_RECEIVER = re.compile(r'^(?:e|evt|event|\w*Event)$')
-
-#: An import of an input-event type: a member of an ``event`` package, or a type named ``...Event``.
-EVENT_IMPORT = re.compile(r'^\s*import\s+[\w.]*(?:\.event\.[\w.*]+|\.\w*Event)\s*;', re.M)
-
-#: The start of a func( call that is not a member of another object.
-FUNC_CALL = re.compile(r'(?<![\w$.])func\s*\(')
-
-#: An evaluate( call on a receiver.
-EVALUATE_CALL = re.compile(r'\.\s*evaluate\s*\(')
-
-#: The file that defines the deprecated Vector arithmetic.
-EXEMPT_SUFFIX = "/compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java"
 
 STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"')
 CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])'")
@@ -93,8 +68,7 @@ CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])'")
 def is_judged_path(path):
     """Whether ``path`` is a main-source Java file this policy covers."""
     normalized = "/" + (path or "").replace("\\", "/").lstrip("/")
-    return (normalized.endswith(".java") and "/src/main/" in normalized
-            and not normalized.endswith(EXEMPT_SUFFIX))
+    return normalized.endswith(".java") and "/src/main/java/" in normalized
 
 
 def blank(text):
@@ -177,51 +151,16 @@ def without_unopened_comments(lines):
     return ["" if index in comment else line for index, line in enumerate(lines)]
 
 
-def code_of(line):
-    """A single ``line`` as ``code_of_text`` leaves it; a wholly comment line yields ""."""
-    return code_of_text(line)
-
-
-def vector_names(text):
-    """The identifiers ``text`` declares with type ``Vector``."""
-    return {m.group(1) for m in VECTOR_DECLARATION.finditer(code_of_text(text))}
-
-
 def is_concatenation(operator, neighbour):
     """Whether ``operator`` is a ``+`` whose other operand is a string literal."""
     return operator.strip().startswith("+") and neighbour.strip().startswith('"')
 
 
-def component_arithmetic(code, input_events=False):
-    """Whether ``code`` does arithmetic on a getX()/getY()/getZ() result.
-
-    A receiver named like an input event is skipped only when ``input_events``
-    says the file imports an input-event type.
-    """
-    for match in COMPONENT.finditer(code):
-        receiver = re.sub(r'\s*\(.*', "", match.group(1), flags=re.S)
-        if input_events and EVENT_RECEIVER.match(receiver):
-            continue
-        after = code[match.end():]
-        op_after = OPERATOR_AFTER.match(after)
-        if op_after:
-            operator = op_after.group(0).lstrip(" )")
-            if not is_concatenation(operator, after[op_after.end():]):
-                return True
-        before = code[:match.start()]
-        op_before = OPERATOR_BEFORE.search(before)
-        if op_before:
-            preceding = before[:op_before.start()].rstrip()[-1:]
-            if not is_concatenation(op_before.group(0), preceding):
-                return True
-    return False
-
-
 def has_one_argument(code, open_index):
     """Whether the call whose ``(`` is at ``open_index`` passes exactly one argument.
 
-    A line that ends before the call closes counts as one argument, so a call
-    wrapped over several lines is still judged.
+    Text that ends before the call closes counts as one argument, so an edit
+    fragment holding only the start of a call is still judged.
     """
     depth = 0
     for char in code[open_index:]:
@@ -236,64 +175,109 @@ def has_one_argument(code, open_index):
     return True
 
 
-def line_violations(line, names, input_events=False):
-    """The host-math forms a single added line introduces, as messages."""
-    return code_violations(code_of(line), names, input_events)
+class Policy:
+    """The host-math rules of ``PATTERNS_FILE``, applied to scanned source."""
+
+    def __init__(self):
+        self.expressions = load_expressions()
+        self.window = int(self.expressions["OPERATOR_WINDOW"])
+
+    def finditer(self, name, code):
+        """The matches in ``code`` of the expression called ``name``."""
+        return re.finditer(self.expressions[name], code)
+
+    def search(self, name, code):
+        """The first match in ``code`` of the expression called ``name``, if any."""
+        return re.search(self.expressions[name], code)
+
+    def vector_receivers(self, code):
+        """The expressions of the receivers ``code`` declares as a ``Vector``."""
+        receivers = set()
+        for match in self.finditer("VALUE_DECLARATION", code):
+            if not match.group(1).startswith("Pair"):
+                array = match.group(2) or match.group(4)
+                receivers.add(re.escape(match.group(3)) + (self.expressions["ELEMENT"] if array else ""))
+        return receivers
+
+    def vector_findings(self, code):
+        """``(anchor, start, end, message)`` for each host ``Vector`` arithmetic call."""
+        calls = [(m, 2) for m in self.finditer("RECEIVER_PRODUCT", code)
+                 if has_one_argument(code, m.end() - 1)]
+        for name in ("VECTOR_ONLY", "VECTOR_MATH", "VECTOR_EXPRESSION_CALL"):
+            calls.extend((m, 1) for m in self.finditer(name, code))
+        receivers = self.vector_receivers(code)
+        if receivers:
+            expression = self.expressions["VECTOR_RECEIVER_CALL"].replace(
+                "{{RECEIVERS}}", "|".join(sorted(receivers)))
+            calls.extend((m, 1) for m in re.finditer(expression, code))
+        return [(m.start(group), m.start(), m.end(),
+                 "calls ." + m.group(group) + "(...), host-side vector arithmetic")
+                for m, group in calls]
+
+    def is_component(self, match, declared, events):
+        """Whether an accessor call reads a component; an input event's pixels are not one."""
+        name = re.sub(r'\s*[(\[].*', "", match.group(2) or "", flags=re.S)
+        own = re.sub(r'\s', "", match.group(1) or "") in ("", "this.")
+        if own and name in declared:
+            return True
+        return (self.search("COMPONENT_ANY_RECEIVER", match.group(3)) is not None
+                and not (own and name in events))
+
+    def component_findings(self, code):
+        """``(anchor, start, end, message)`` for each component that is an arithmetic operand."""
+        declared = {m.group(3) for m in self.finditer("VALUE_DECLARATION", code)}
+        events = {m.group(1) for m in self.finditer("EVENT_DECLARATION", code)}
+        found = []
+        for match in self.finditer("COMPONENT", code):
+            if not self.is_component(match, declared, events):
+                continue
+            after = code[match.end():match.end() + self.window]
+            origin = max(0, match.start() - self.window)
+            before = code[origin:match.start()]
+            spans = []
+            math = self.search("MATH_BEFORE", before)
+            if math:
+                spans.append((origin + math.start(), match.end()))
+            operator = self.search("OPERATOR_AFTER", after)
+            if operator and not is_concatenation(operator.group(0).lstrip(" )\t\n"),
+                                                 after[operator.end():]):
+                spans.append((match.start(), match.end() + operator.end()))
+            operator = self.search("OPERATOR_BEFORE", before)
+            if operator and not is_concatenation(operator.group(0),
+                                                 before[:operator.start()].rstrip()[-1:]):
+                spans.append((origin + operator.start(), match.end()))
+            found.extend((match.start(3), start, end,
+                          "does arithmetic on a Vector or Pair component in host Java")
+                         for start, end in spans)
+        return found
+
+    def func_findings(self, code):
+        """``(anchor, start, end, message)`` for each host call inside a ``func(`` call."""
+        ranges = [(m.end(), closing_parenthesis(code, m.end()))
+                  for m in self.finditer("FUNC_CALL", code)]
+        return [(m.start(1), m.start(), m.end(),
+                 "calls ." + m.group(1) + "(...) inside a func(...) lambda,"
+                 " computing on the host inside a Producer")
+                for m in self.finditer("HOST_CALL", code)
+                if any(start <= m.start() < end for start, end in ranges)]
+
+    def findings(self, code):
+        """Every finding in ``code``, text ``code_of_text`` has scanned, in source order."""
+        return sorted(self.vector_findings(code) + self.component_findings(code)
+                      + self.func_findings(code))
 
 
-def code_violations(code, names, input_events=False):
-    """The host-math forms in ``code``, a line ``code_of_text`` has already scanned.
-
-    Scanning such a line again on its own would take a wrapped continuation
-    starting with ``*`` for the opening of a comment fragment.
-    """
-    if not code.strip():
-        return []
-    found = []
-    vector_only = VECTOR_ONLY.search(code)
-    if vector_only:
-        found.append("calls ." + vector_only.group(1) + "(...), host-side vector arithmetic")
-    for match in RECEIVER_PRODUCT.finditer(code):
-        if has_one_argument(code, match.end() - 1):
-            found.append("calls ." + match.group(2) + "(...) on a Vector,"
-                         " host-side vector arithmetic")
-            break
-    shared = None
-    if names:
-        shared = re.search(r'(?<![\w$.])(?:' + "|".join(map(re.escape, sorted(names)))
-                           + r')\s*\.\s*' + SHARED + r'\s*\(', code)
-    if shared is None:
-        shared = VECTOR_EXPRESSION_CALL.search(code)
-    if shared:
-        found.append("calls ." + shared.group(1) + "(...) on a Vector,"
-                     " host-side vector arithmetic")
-    if component_arithmetic(code, input_events):
-        found.append("does arithmetic on a getX()/getY()/getZ() component in host Java")
-    return found
-
-
-def func_argument_ranges(code):
-    """The ``(start, end)`` offsets of ``code`` that lie inside the arguments of a ``func(`` call.
-
-    ``start`` is the offset just after the opening parenthesis and ``end`` that of
-    the matching closing one, so a call chained after the ``)`` on the same line,
-    such as ``func(shape(3), args -> p).get().evaluate()``, falls outside it.
-    """
-    ranges = []
-    for match in FUNC_CALL.finditer(code):
-        depth = 0
-        end = len(code)
-        for index in range(match.end() - 1, len(code)):
-            char = code[index]
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    end = index
-                    break
-        ranges.append((match.end(), end))
-    return ranges
+def closing_parenthesis(code, start):
+    """The offset of the ``)`` closing the ``(`` just before ``start``, or the end of ``code``."""
+    depth = 1
+    for index in range(start, len(code)):
+        if code[index] == "(":
+            depth += 1
+        elif code[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(code)
 
 
 def added_line_indices(before, after):
@@ -346,27 +330,24 @@ def change_texts(tool, tool_input):
 
 
 def violations(before, after):
-    """``(line, message)`` pairs for the host math ``after`` adds over ``before``."""
+    """``(line, message)`` pairs for the host math ``after`` adds over ``before``.
+
+    A finding is added when any line from its first character to its last was; it
+    is listed under the line of the method it names.
+    """
     lines = after.splitlines()
     code = code_of_text("\n".join(lines))
-    code_lines = code.split("\n")
-    names = vector_names(after)
-    input_events = EVENT_IMPORT.search(code) is not None
-    func_ranges = func_argument_ranges(code)
-    line_starts = [0]
-    for code_line in code_lines[:-1]:
-        line_starts.append(line_starts[-1] + len(code_line) + 1)
+    added = set(added_line_indices(before, after))
     found = []
-    for index in added_line_indices(before, after):
-        line = lines[index]
-        for message in code_violations(code_lines[index], names, input_events):
-            found.append((line.strip(), message))
-        if any(start <= line_starts[index] + call.start() < end
-               for call in EVALUATE_CALL.finditer(code_lines[index])
-               for start, end in func_ranges):
-            found.append((line.strip(), "calls .evaluate(...) inside a func(...) lambda,"
-                                        " computing on the host inside a Producer"))
-    return found
+    for anchor, start, end, message in Policy().findings(code):
+        first = code.count("\n", 0, start)
+        last = first + code.count("\n", start, end)
+        if added.isdisjoint(range(first, last + 1)):
+            continue
+        finding = (code.count("\n", 0, anchor), message)
+        if finding not in found:
+            found.append(finding)
+    return [(lines[index].strip(), message) for index, message in found]
 
 
 GUIDANCE = (
@@ -383,6 +364,8 @@ GUIDANCE = (
     "a.divide(b), a.minus() on Producers, never on Vector instances.\n"
     "  - Inside func(...) never evaluate another Producer: compose the Producers and "
     "return the graph; evaluate only at the top of the call stack.\n"
+    "  - Pixels of an input event are not geometry: declare the receiver with its type "
+    "(MouseEvent e), not as an untyped lambda parameter.\n"
     "If existing host math must stay for now, do not describe it as tracked unless a "
     "tracker task exists: file one with tracker_create_task and cite its id.\n")
 
