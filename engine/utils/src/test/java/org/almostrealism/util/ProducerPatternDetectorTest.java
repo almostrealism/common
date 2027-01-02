@@ -21,6 +21,8 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Pins the detection contract of {@link ProducerPatternDetector}: within a
@@ -160,9 +162,13 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertFalse(scanEvaluate("domain/space/src/test/java/org/almostrealism/space/Sample.java").hasViolations());
 	}
 
-	/** The documented host-build boundaries may evaluate; other methods of the same files may not. */
+	/**
+	 * A method that builds a host structure from device data is not a pipeline boundary:
+	 * its {@code .evaluate()} and {@code .toDouble()} calls are reported like any other, so
+	 * that they are grandfathered in the ledger and burned down rather than sanctioned.
+	 */
 	@Test(timeout = 10000)
-	public void allowsHostBuildBoundaries() throws IOException {
+	public void reportsEvaluateInHostBuildingMethods() throws IOException {
 		Path mesh = writeSourceAt("domain/space/src/main/java/org/almostrealism/space/Mesh.java",
 				"public class Mesh {\n" +
 				"\tpublic static Mesh gridSurface(PackedCollection heights) {\n" +
@@ -176,8 +182,8 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 				"}\n");
 		ProducerPatternDetector detector = new ProducerPatternDetector(mesh.getParent(), ViolationBaseline.empty());
 		detector.scanFile(mesh);
-		Assert.assertEquals(1, detector.getViolations().size());
-		Assert.assertEquals(8, detector.getViolations().get(0).getLineNumber());
+		Assert.assertEquals(List.of(3, 4, 8), detector.getViolations().stream()
+				.map(PolicyViolationDetector.Violation::getLineNumber).collect(Collectors.toList()));
 
 		Path data = writeSourceAt("domain/space/src/main/java/org/almostrealism/space/MeshData.java",
 				"public class MeshData {\n" +
@@ -188,21 +194,6 @@ public class ProducerPatternDetectorTest extends PolicyDetectorTestBase {
 				"}\n");
 		detector = new ProducerPatternDetector(data.getParent(), ViolationBaseline.empty());
 		detector.scanFile(data);
-		Assert.assertFalse(detector.hasViolations());
-	}
-
-	/** A boundary method name in an unrelated file that shares a boundary basename is still flagged. */
-	@Test(timeout = 10000)
-	public void ignoresBoundaryNameInUnrelatedSameNamedFile() throws IOException {
-		Path other = writeSourceAt("domain/physics/src/main/java/org/almostrealism/physics/Mesh.java",
-				"public class Mesh {\n" +
-				"\tpublic static Mesh gridSurface(PackedCollection heights) {\n" +
-				"\t\tPackedCollection v = vertices.evaluate();\n" +
-				"\t\treturn null;\n" +
-				"\t}\n" +
-				"}\n");
-		ProducerPatternDetector detector = new ProducerPatternDetector(other.getParent(), ViolationBaseline.empty());
-		detector.scanFile(other);
 		Assert.assertEquals(1, detector.getViolations().size());
 		Assert.assertEquals(3, detector.getViolations().get(0).getLineNumber());
 	}

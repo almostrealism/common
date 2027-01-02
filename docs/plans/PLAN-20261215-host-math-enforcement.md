@@ -20,7 +20,7 @@ The work has three parts, and each can land through a different route:
 | Review-prompt rule | `tools/ci/prompts/general-review.txt` | **Landed** on `ci/qa-retro-20261214-proposals`, pinned by `test_general_review_puts_branch_written_host_math_in_scope` |
 | Retrospective prefix (`qa/master-fix-`) | `.github/workflows/master-agent-dispatch.yaml` | **Landed** on the same branch, pinned by `test_the_retrospective_survey_covers_the_master_fix_round` |
 | Denying PreToolUse edit hook | `.claude/hooks/` and `.claude/settings.json` | **Landed** on the same branch, registered and run by the `python-tests` job |
-| CI detector rule and widened detector scope | `engine/utils` detectors, `analysis.yaml` | **Landed** under the owner's authorization: `HostMathDetector`, the widened `ProducerPatternDetector` with its `HOST_BUILD_BOUNDARIES` allow-list, and the shared `ViolationBaseline` ledger |
+| CI detector rule and widened detector scope | `engine/utils` detectors, `analysis.yaml` | **Landed** under the owner's authorization: `HostMathDetector`, the widened `ProducerPatternDetector` (no new allow-list: the host-building methods of `Mesh` and `MeshData` are ledgered), and the shared `ViolationBaseline` ledger |
 | Burn-down baseline in `BURN_DOWN_FILES` | `analysis.yaml` | **Landed** with option (b) below: the `BURN_DOWN_FILES` loop skips a ledger absent on `origin/master`, so the change that introduces it passes |
 
 ## How the hook landed

@@ -355,8 +355,10 @@ under any `src/main/java/` tree, host math of one of these shapes:
    (`x()`, `getA()`) of a name declared as a `Vector` or `Pair`: a binary `+ - * / %`, its
    compound assignment, a negation, or a `Math` method, through any primitive cast. A `+`
    beside a string literal is concatenation and is not judged. A receiver the file declares
-   with an input-event type (`MouseEvent e`) holds pixels and is not judged either. Only the
-   declared type exempts it, so give a listener lambda's parameter its type:
+   with a pointer input-event type of AWT or JavaFX (`MouseEvent e`, `ScrollEvent e`, ...;
+   the list is `EVENT_DECLARATION` in `host-math-patterns.tsv`) holds pixels and is not
+   judged either; any other type named `...Event` is judged. Only the declared type exempts
+   it, so give a listener lambda's parameter its type:
    `(MouseEvent e) -> ...`;
 4. `.evaluate(`, `.toDouble(`, `.doubleStream(` or `.toArray(` inside the arguments of a
    `func(` call.

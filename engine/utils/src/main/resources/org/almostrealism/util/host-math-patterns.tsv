@@ -37,8 +37,9 @@ OPERATOR_AFTER	^\s*\)*\s*(?:[*/%]|\+(?!\+)|-(?![->]))
 OPERATOR_BEFORE	(?:[*/%]|(?<!\+)\+|(?<!-)-)=?{{OPENING}}$
 # A java.lang.Math call of which a component call is a direct argument.
 MATH_BEFORE	\bMath\s*\.\s*\w+\s*\((?:[^()]*,)?{{OPENING}}$
-# A name declared with an input-event type, whose getX()/getY() are pixels; group 1 is the name.
-EVENT_DECLARATION	(?<![\w$])\w*Event\s+([A-Za-z_$][\w$]*)\s*(?=[=;,):])
+# A name declared with a pointer input-event type of AWT or JavaFX, whose getX()/getY() are pixels;
+# group 1 is the name. Only these types: any other type named ...Event is judged like any receiver.
+EVENT_DECLARATION	(?<![\w$])(?:Mouse|MouseWheel|MouseDrag|Drag|DragSourceDrag|Scroll|Gesture|Zoom|Rotate|Swipe|ContextMenu)Event\s+([A-Za-z_$][\w$]*)\s*(?=[=;,):])
 # The start of a func( call that is not a member of another object.
 FUNC_CALL	(?<![\w$.])func\s*\(
 # A call that computes or reads collection contents on the host; group 1 is the method.

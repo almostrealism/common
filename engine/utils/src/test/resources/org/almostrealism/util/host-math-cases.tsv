@@ -51,5 +51,8 @@ NONE	// edge1.crossProduct(edge2) is host math
 NONE	warn("call a.addTo(b) instead");
 NONE	PackedCollection out = func(shape(3), args -> p).get().evaluate();
 NONE	MouseEvent e = next();\nint dx = e.getX() - lastX;
+NONE	ScrollEvent e = next();\ndouble dy = e.getY() * speed;
+COMPONENT_HOST_ARITHMETIC	PatternEvent e = next();\nint dx = e.getX() - lastX;
+COMPONENT_HOST_ARITHMETIC	SimulationEvent e = next();\ndouble d = e.getX() * scale;
 NONE	log("x=" + (float) a.getX());
 NONE	double d = Math.abs(n); double x = a.getX();

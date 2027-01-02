@@ -188,8 +188,10 @@ correct tree.
   (`add`, `addTo`, `subtract`, `subtractFrom`, `multiply`, `multiplyBy`,
   `divide`, `divideBy`, `minus`, `dotProduct`, `crossProduct`, `normalize()`),
   arithmetic on `getX()`/`getY()`/`getZ()` results, a Java loop doing
-  element-wise math, or `.evaluate()`/`.get().evaluate(...)` inside a
-  `func(...)` lambda. **Host math in lines the branch wrote is in scope even
+  element-wise math, or a host read inside a `func(...)` lambda:
+  `.evaluate()` (including `.get().evaluate(...)`), `.toDouble()`,
+  `.doubleStream()` or `.toArray()`.
+  **Host math in lines the branch wrote is in scope even
   when the surrounding code already does it.** "The method was already
   computing on the host" is not a reason to leave new host math in place: the
   pre-existing code is a follow-up, the branch's own lines are not.

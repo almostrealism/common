@@ -53,9 +53,10 @@ import java.util.regex.Pattern;
  *       {@code getX()}/{@code getY()}/{@code getZ()} result, or on {@code length()} or an alias
  *       accessor such as {@code x()} or {@code getA()} of a name the file declares as a
  *       {@code Vector} or {@code Pair}. A {@code +} beside a string literal is concatenation and
- *       is not judged. Neither is a receiver the file declares with an input-event type
- *       ({@code MouseEvent e}), whose coordinates are pixels; only the declared type exempts
- *       it, so an untyped lambda parameter is judged whatever its name.</li>
+ *       is not judged. Neither is a receiver the file declares with a pointer input-event
+ *       type of AWT or JavaFX ({@code MouseEvent e}, {@code ScrollEvent e}), whose coordinates
+ *       are pixels; any other type named {@code ...Event} is judged, and only the declared type
+ *       exempts it, so an untyped lambda parameter is judged whatever its name.</li>
  * </ul>
  *
  * <p>Host computation inside a {@code func(...)} lambda is the
@@ -143,7 +144,7 @@ public class HostMathDetector extends PolicyViolationDetector {
 	/** A {@code Math} call of which a component call is a direct argument. */
 	private static final Pattern MATH_BEFORE = pattern("MATH_BEFORE");
 
-	/** A name declared with an input-event type; group 1 is the name. */
+	/** A name declared with a pointer input-event type of AWT or JavaFX; group 1 is the name. */
 	private static final Pattern EVENT_DECLARATION = pattern("EVENT_DECLARATION");
 
 	/** The grandfathered violations still tolerated; spent as the scan finds them. */

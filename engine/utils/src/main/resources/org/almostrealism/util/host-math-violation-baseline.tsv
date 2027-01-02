@@ -168,6 +168,7 @@ PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/sp
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	PackedCollection offset = corners.add(tf.points(shift, shift, shift)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	Vector tn = new Vector(tnp.get().evaluate(), 0);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	double[] perimeters = tf.perimeter(cp(getMeshPointData())).evaluate().toArray();
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	origin.getX(), origin.getY(), origin.getZ(), spacingX, spacingZ).evaluate()) {
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	return this.extrudeFace(face, new Vector(scale(normal, cp(pack(l))).evaluate(), 0));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/Mesh.java	1	tf.triangle(tf.c(tf.p(points))).get().into(tdata.traverse(1)).evaluate();
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	PackedCollection hit = closestHit(ray.evaluate(args));
@@ -176,6 +177,7 @@ PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/sp
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	ray.into(rays).evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	ray.into(rays).evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	raySix.setFrom(0, ray.evaluate(args), 0, 6);
+PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/MeshData.java	1	try (PackedCollection bounds = tf.meshTriangleBounds(tf.cp(this), getCount()).evaluate()) {
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/StandardLightingRigs.java	1	rl.setLocation(new Vector(vf.add(vf.cp(rl.getLocation()), vf.vector(0.0, 6.0, 0.0)).evaluate(), 0));
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/SurfaceGroup.java	1	PackedCollection normalVal = childNormal.get().evaluate(args);
 PRODUCER_EVALUATE_IN_COMPUTATION	domain/space/src/main/java/org/almostrealism/space/SurfaceGroup.java	1	PackedCollection pointVal = fp.get().evaluate(args);

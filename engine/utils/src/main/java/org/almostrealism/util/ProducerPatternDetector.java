@@ -54,11 +54,10 @@ import java.util.stream.Collectors;
  *
  * <p>Files listed in {@link #EVALUATE_ALLOWED_FILES} and {@link #TODOUBLE_ALLOWED_FILES}
  * are pipeline boundaries where these calls are legitimate (data loading, sampling loop
- * boundaries, monitoring code), and the methods in {@link #HOST_BUILD_BOUNDARIES} are
- * the boundaries at which the compute and domain layers build a host structure from
- * device data. Every other {@code .evaluate()}/{@code .toDouble()} site that existed when
- * the scope was widened is grandfathered in {@link HostMathDetector#BASELINE_RESOURCE}, a
- * ledger that may only shrink; it is never a reason to add to these allow-lists.
+ * boundaries, monitoring code). Every other {@code .evaluate()}/{@code .toDouble()} site
+ * that existed when the scope was widened is grandfathered in
+ * {@link HostMathDetector#BASELINE_RESOURCE}, a ledger that may only shrink; it is never a
+ * reason to add to these allow-lists.
  *
  * <p>The {@code base/} layer is not a computation tree: it implements evaluation itself
  * ({@code Producer.evaluate}, kernel argument evaluation, {@code MemoryData.toDouble}) and
@@ -97,26 +96,6 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 			Pattern.compile("/studio/"),
 			Pattern.compile("(?:^|/)compute/[^/]+/src/main/java/"),
 			Pattern.compile("(?:^|/)domain/[^/]+/src/main/java/")
-	);
-
-	/**
-	 * Host-build boundaries of the compute and domain layers, keyed by repository-relative
-	 * path so that an unrelated file sharing a basename is not exempted: the
-	 * methods whose purpose is to materialize device-computed data on the host as a host
-	 * structure, where {@code .evaluate()} and {@code .toDouble()} are the point of the
-	 * method rather than a break in a computation graph. Each entry must name a method
-	 * that returns a host structure; a method that computes on the host does not qualify.
-	 * <ul>
-	 *   <li>{@code Mesh.gridSurface} builds a host vertex-list {@code Mesh} from a height
-	 *       field; the per-frame intersection path uses the device tessellation in
-	 *       {@code MeshFeatures.gridSurface} instead.</li>
-	 *   <li>{@code MeshData.getBoundingVolumeHierarchy} builds the host bounding volume
-	 *       hierarchy from triangle bounds computed on the device.</li>
-	 * </ul>
-	 */
-	private static final Map<String, Set<String>> HOST_BUILD_BOUNDARIES = Map.of(
-			"domain/space/src/main/java/org/almostrealism/space/Mesh.java", Set.of("gridSurface"),
-			"domain/space/src/main/java/org/almostrealism/space/MeshData.java", Set.of("getBoundingVolumeHierarchy")
 	);
 
 	/**
@@ -407,24 +386,6 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Returns the host-build boundary methods of the file at {@code pathStr}, matching a
-	 * {@link #HOST_BUILD_BOUNDARIES} key only as a whole trailing path, so a file elsewhere
-	 * that merely shares the basename receives no exemption.
-	 *
-	 * @param pathStr  the scanned file's path, with {@code /} separators
-	 * @return the exempt method names, or an empty set
-	 */
-	private static Set<String> hostBuildBoundaryMethods(String pathStr) {
-		for (Map.Entry<String, Set<String>> entry : HOST_BUILD_BOUNDARIES.entrySet()) {
-			String key = entry.getKey();
-			if (pathStr.equals(key) || pathStr.endsWith("/" + key)) {
-				return entry.getValue();
-			}
-		}
-		return Set.of();
-	}
-
-	/**
 	 * Checks for {@code .evaluate()} and {@code .toDouble()} calls in computation source trees.
 	 *
 	 * <p>These calls break the computation graph when used inside model layers.
@@ -470,7 +431,6 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 		// Per-method exemptions scoped to this file (finer-grained than whole-file).
 		Set<String> fileEvaluateMethods = EVALUATE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
 		Set<String> fileToDoubleMethods = TODOUBLE_ALLOWED_FILE_METHODS.getOrDefault(fileName, Set.of());
-		Set<String> boundaryMethods = hostBuildBoundaryMethods(pathStr);
 
 		boolean inJavadoc = false;
 
@@ -491,9 +451,8 @@ public class ProducerPatternDetector extends PolicyViolationDetector {
 				continue;
 			}
 
-			boolean boundary = boundaryMethods.contains(methodName);
-			boolean evaluateMethodExempt = boundary || fileEvaluateMethods.contains(methodName);
-			boolean toDoubleMethodExempt = boundary || fileToDoubleMethods.contains(methodName);
+			boolean evaluateMethodExempt = fileEvaluateMethods.contains(methodName);
+			boolean toDoubleMethodExempt = fileToDoubleMethods.contains(methodName);
 
 			if (!evaluateAllowed && !evaluateMethodExempt
 					&& EVALUATE_CALL.matcher(unjudged.get(i)).find()
