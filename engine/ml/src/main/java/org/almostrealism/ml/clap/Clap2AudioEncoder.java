@@ -29,6 +29,7 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.time.SignalTooShortException;
 import org.almostrealism.time.TemporalFeatures;
 
 import java.util.HashMap;
@@ -153,12 +154,12 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 	 *
 	 * @param waveform the mono waveform at {@link Clap2Config#SAMPLE_RATE}
 	 * @return the unit-length embedding, shape {@code [embedDim]}
-	 * @throws IllegalArgumentException if the clip is shorter than {@link Clap2Config#MIN_CLIP_SAMPLES}
+	 * @throws SignalTooShortException if the clip is shorter than {@link Clap2Config#MIN_CLIP_SAMPLES}
 	 */
 	public PackedCollection encodeClip(PackedCollection waveform) {
 		int samples = waveform.getShape().getTotalSize();
 		if (samples < Clap2Config.MIN_CLIP_SAMPLES) {
-			throw new IllegalArgumentException("A clip of " + samples + " samples is shorter than the "
+			throw new SignalTooShortException("A clip of " + samples + " samples is shorter than the "
 					+ Clap2Config.MIN_CLIP_SAMPLES + " samples of one analysis window");
 		}
 

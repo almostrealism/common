@@ -319,7 +319,8 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * @param vocabulary the tags
 	 * @return the scores, shape {@code [tags]}, in vocabulary order
 	 * @throws IllegalStateException    if this model has no tokenizer
-	 * @throws IllegalArgumentException if the clip is too short or a caption too long
+	 * @throws org.almostrealism.time.SignalTooShortException if the clip is too short
+	 * @throws IllegalArgumentException if a caption is too long
 	 */
 	public CollectionProducer score(PackedCollection waveform, TagVocabulary vocabulary) {
 		PackedCollection tags = embed(vocabulary);
@@ -357,7 +358,8 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * @param vocabulary the tags
 	 * @return the scores, shape {@code [tags]}, in vocabulary order
 	 * @throws IllegalStateException    if this model has no tokenizer
-	 * @throws IllegalArgumentException if the clip is too short or a caption too long
+	 * @throws org.almostrealism.time.SignalTooShortException if the clip is too short
+	 * @throws IllegalArgumentException if a caption is too long
 	 */
 	public PackedCollection scores(PackedCollection waveform, TagVocabulary vocabulary) {
 		return embedded(vocabulary).scores(waveform);

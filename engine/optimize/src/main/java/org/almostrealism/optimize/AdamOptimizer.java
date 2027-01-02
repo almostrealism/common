@@ -17,6 +17,7 @@
 package org.almostrealism.optimize;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
@@ -25,10 +26,14 @@ import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.layers.ParameterUpdate;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -91,6 +96,11 @@ import java.util.function.Supplier;
  * run (once the model that uses it has been destroyed, for example). The weights and gradients
  * it updates belong to the caller and are never released by the optimizer.</p>
  *
+ * <h2>Resuming</h2>
+ * <p>Training that is to go on later exactly as if it had not stopped needs the {@link #getState
+ * state} of every set of weights beside the weights themselves: copied out when training stops, and
+ * copied into the state of an optimizer applied to the restored weights before it goes on.</p>
+ *
  * @see LossProvider
  * @see ModelOptimizer
  * @see ParameterUpdate
@@ -98,6 +108,15 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class AdamOptimizer implements ParameterUpdate<PackedCollection>, Destroyable, CodeFeatures {
+	/** The name in {@link #getState} of the number of steps taken. */
+	public static final String STEPS = "steps";
+
+	/** The name in {@link #getState} of the first moment estimates. */
+	public static final String MOMENTUM = "momentum";
+
+	/** The name in {@link #getState} of the second moment estimates. */
+	public static final String VELOCITY = "velocity";
+
 	/** Producer supplying the learning rate for each update step. */
 	private final Producer<PackedCollection> learningRate;
 
@@ -113,6 +132,17 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, Destroy
 	 */
 	@Owned
 	private List<PackedCollection> state = new ArrayList<>();
+
+	/** The state {@link #getState} gives for each set of weights, one for each call of {@link #apply}. */
+	private final List<WeightState> applied = new ArrayList<>();
+
+	/**
+	 * What is kept between steps for one set of weights.
+	 *
+	 * @param weights the memory of the weights
+	 * @param values  the collections kept, by name
+	 */
+	private record WeightState(MemoryRegionList weights, Map<String, PackedCollection> values) { }
 
 	/**
 	 * Creates an Adam optimizer with the specified hyperparameters.
@@ -179,6 +209,13 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, Destroy
 		m.clear();
 		v.clear();
 		retain(c, g, m, v);
+
+		Map<String, PackedCollection> values = new LinkedHashMap<>();
+		values.put(STEPS, c);
+		values.put(MOMENTUM, m);
+		values.put(VELOCITY, v);
+		applied.add(new WeightState(MemoryRegionList.providers(Process.asProcess(weights)), values));
+
 		double eps = 1e-7; // Hardware.getLocalHardware().epsilon();
 
 		OperationList ops = new OperationList();
@@ -196,6 +233,29 @@ public class AdamOptimizer implements ParameterUpdate<PackedCollection>, Destroy
 		ops.add(a(name + " (\u0394 weights)", c(weights).each(),
 				c(weights).each().subtract(c(learningRate).multiply(mt).divide(vt.sqrt().add(eps)))));
 		return ops;
+	}
+
+	/**
+	 * Returns what this optimizer keeps between steps for a set of weights it was {@link #apply
+	 * applied} to: the {@link #STEPS number of steps} taken, and the {@link #MOMENTUM first} and
+	 * {@link #VELOCITY second} moment estimates. The collections are the optimizer's own, not copies,
+	 * so copying values into them makes the next step continue from those values. Once this optimizer
+	 * is {@link #destroy() destroyed} they are released.
+	 *
+	 * @param weights the weights, or a view of the same memory
+	 * @return the collections, by name
+	 * @throws IllegalArgumentException if this optimizer was not applied to the weights, or was
+	 *                                  applied to them more than once, so that they have no one state
+	 */
+	public Map<String, PackedCollection> getState(PackedCollection weights) {
+		MemoryRegionList memory = MemoryRegionList.providers(Process.asProcess(cp(weights)));
+		List<WeightState> found = applied.stream().filter(s -> s.weights().overlaps(memory)).toList();
+		if (found.size() != 1) {
+			throw new IllegalArgumentException("Adam keeps " + found.size() + " states for weights of shape "
+					+ weights.getShape() + ", not one");
+		}
+
+		return Collections.unmodifiableMap(found.get(0).values());
 	}
 
 	/**

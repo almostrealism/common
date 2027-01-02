@@ -18,9 +18,11 @@ package org.almostrealism.time.test;
 
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.time.SignalTooShortException;
 import org.almostrealism.time.TemporalFeatures;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import static org.junit.Assert.fail;
@@ -86,6 +88,17 @@ public class OnsetStrengthTest extends TestSuiteBase implements TemporalFeatures
 		} catch (IllegalArgumentException expected) {
 			// expected
 		}
+	}
+
+	/**
+	 * The refusal of a signal shorter than one hop is a {@link SignalTooShortException}, the same
+	 * type every other too-short-signal refusal in {@link TemporalFeatures} uses.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsASignalShorterThanOneHopAsSignalTooShort() {
+		Assert.assertThrows("onsetStrength should reject a signal that produces fewer than two frames",
+				SignalTooShortException.class, () -> onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS,
+						50, 8000, cp(new PackedCollection(shape(HOP - 1)))));
 	}
 
 	/**

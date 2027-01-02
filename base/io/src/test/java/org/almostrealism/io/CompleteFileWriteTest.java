@@ -116,6 +116,22 @@ public class CompleteFileWriteTest {
 	}
 
 	/**
+	 * Text replaces what is under the target's name, encoded as UTF-8, and the partial
+	 * file it was written through is gone.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void textReplacesTheTarget() throws IOException {
+		Path target = Files.writeString(folder.resolve("notes.json"), "old");
+
+		CompleteFileWrite.replacing(target).write(CompleteFileWrite.text("{\"word\": \"été\"}\n"));
+
+		assertEquals("{\"word\": \"été\"}\n", Files.readString(target, StandardCharsets.UTF_8));
+		assertEquals(List.of("notes.json"), entries());
+	}
+
+	/**
 	 * A file already under the target's name (for example one handed to another
 	 * application earlier) is never replaced.
 	 *
@@ -247,6 +263,24 @@ public class CompleteFileWriteTest {
 		assertTrue(name, name.endsWith(".part"));
 		assertFalse(name, name.matches("[0-9a-f]{32}\\.[^.]+"));
 		assertFalse("a partial file is not taken for a file of the target's format", name.endsWith(".wav"));
+	}
+
+	/**
+	 * Every partial file name is recognised as one, and the names of files a reader uses
+	 * (the target, another hidden file, a file merely ending in {@code .part}) are not.
+	 */
+	@Test(timeout = 60000)
+	public void partialNamesAreRecognised() {
+		Path target = folder.resolve("progress.json");
+		assertTrue(CompleteFileWrite.isPartial(CompleteFileWrite.replacing(target).partial()));
+		assertTrue(CompleteFileWrite.isPartial(CompleteFileWrite.newFile(target).partial()));
+
+		for (String name : List.of("progress.json", "0123456789abcdef0123456789abcdef.wav", ".DS_Store",
+				"adapter.part", ".part", ".")) {
+			assertFalse(name, CompleteFileWrite.isPartial(target.resolveSibling(name)));
+		}
+
+		assertFalse("a root has no file name", CompleteFileWrite.isPartial(target.getRoot()));
 	}
 
 	/**

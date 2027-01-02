@@ -16,17 +16,22 @@
 
 package org.almostrealism.studio.ml;
 
+import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Tests the parts of {@link SampleQuestion} that do not need a captioner checkpoint: the number
- * of samples a question may be about, and the command line's rejection of malformed options
+ * of samples a question may be about, how much of each is heard, and the command line's rejection of malformed options
  * before any checkpoint is loaded.
  */
 public class SampleQuestionTest extends TestSuiteBase {
@@ -52,6 +57,36 @@ public class SampleQuestionTest extends TestSuiteBase {
 				Assert.assertEquals("A question is about one to 2 samples, not " + samples.size(),
 						expected.getMessage());
 			}
+		}
+	}
+
+	/**
+	 * A sample is heard for the same length alone as beside another: one of the two equal shares of
+	 * the longest clip. A shorter sample is heard whole.
+	 */
+	@Test(timeout = 60000)
+	public void aSampleIsHeardForItsShareWhateverTheirNumber() throws IOException {
+		int rate = 16000;
+		File file = File.createTempFile("sample-question", ".wav");
+		WaveData audio = new WaveData(1, 3 * rate, rate);
+		List<WaveData> loaded = new ArrayList<>();
+		try {
+			Assert.assertTrue(audio.save(file));
+			for (List<File> samples : List.of(List.of(file), List.of(file, file))) {
+				SampleQuestion question = new SampleQuestion("Which is louder?", samples);
+				List<PackedCollection> clips = question.clips(rate, 4 * rate, loaded);
+				Assert.assertEquals(samples.size(), clips.size());
+				for (PackedCollection clip : clips) {
+					Assert.assertEquals(2 * rate, clip.getShape().getTotalSize());
+				}
+			}
+
+			PackedCollection whole = new SampleQuestion(null, List.of(file)).clips(rate, 8 * rate, loaded).get(0);
+			Assert.assertEquals(3 * rate, whole.getShape().getTotalSize());
+		} finally {
+			Destroyable.destroy(loaded);
+			audio.destroy();
+			Files.deleteIfExists(file.toPath());
 		}
 	}
 

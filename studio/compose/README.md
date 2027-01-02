@@ -252,7 +252,8 @@ java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleCap
 
 `SampleQuestion` asks a `Qwen3OmniCaptioner` a text question about one or two audio files, which
 it hears in order in the same user message, each mixed down and resampled as `SampleCaptions`
-does and limited to its share of the captioner's longest clip:
+does and limited to the first `--seconds` seconds (30 by default), whether it is asked about alone
+or beside another:
 
 ```bash
 java -DAR_HARDWARE_MEMORY_SCALE=10 -cp ... org.almostrealism.studio.ml.SampleQuestion \

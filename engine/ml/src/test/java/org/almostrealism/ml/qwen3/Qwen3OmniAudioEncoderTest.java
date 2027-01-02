@@ -26,6 +26,7 @@ import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.time.SignalTooShortException;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.almostrealism.util.TestUtils;
@@ -178,6 +179,21 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 
 		assertRejected("a waveform shorter than one hop", () -> config.features(integers(0, 159)));
 		assertRejected("a waveform no longer than half a window", () -> config.features(integers(0, 200)));
+	}
+
+	/**
+	 * A waveform of a clip too short for its features is refused as too short, whether it is short of
+	 * one hop or of the reflect padding, and one sample more is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void shortWaveformsAreRefusedAsTooShort() {
+		Qwen3OmniAudioConfig config = new Qwen3OmniAudioConfig(128, 100, 480, 1280, 20, 8, 2048);
+		Qwen3OmniAudioConfig longHop = new Qwen3OmniAudioConfig(16000, 400, 320, 128, 100, 480, 1280, 20, 8, 2048);
+		Assert.assertThrows(SignalTooShortException.class, () -> config.features(integers(0, 159)));
+		Assert.assertThrows(SignalTooShortException.class, () -> config.features(integers(0, 200)));
+		Assert.assertNotNull(config.features(integers(0, 201)));
+		Assert.assertThrows(SignalTooShortException.class, () -> longHop.features(integers(0, 319)));
+		Assert.assertNotNull(longHop.features(integers(0, 320)));
 	}
 
 	/**

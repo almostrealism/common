@@ -20,9 +20,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Input;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
@@ -30,12 +32,10 @@ import org.almostrealism.model.Model;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -43,6 +43,8 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -91,8 +93,17 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/** The classpath resource of the audio encoder's PDSL model. */
 	static final String ENCODER_RESOURCE = "/pdsl/qwen3_omni_audio.pdsl";
 
+	/** The configuration file every checkpoint directory has, the first of its {@link #checkpointFiles}. */
+	public static final String CHECKPOINT_CONFIG = "config.json";
+
 	/** The name of the audio encoder's model in {@link #ENCODER_RESOURCE}. */
 	static final String ENCODER_MODEL = "qwen3_omni_audio";
+
+	/** The most bytes of a checkpoint file hashed between two looks at the cancellation. */
+	private static final int HASH_BLOCK = 1 << 20;
+
+	/** The checkpoint's group holding the decoder's weights, and the audio encoder's under its own group. */
+	private static final String DECODER_GROUP = "thinker";
 
 	/** The chat template's text that opens the user message. */
 	private static final String PROMPT_START = "<|im_start|>user\n";
@@ -123,6 +134,12 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 
 	/** The checkpoint's identity, given at loading or computed from {@link #directory} on first request. */
 	private String checkpointHash;
+
+	/**
+	 * The {@link #checkpointFingerprint fingerprint} of the files of {@link #directory} taken before
+	 * they were read, or null for a checkpoint held in memory.
+	 */
+	private final String fingerprint;
 
 	/** The weights of the audio encoder, the checkpoint's {@code thinker.audio_tower}. */
 	private final StateDictionary tower;
@@ -180,14 +197,16 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
 		requireDuration(seconds, tokens);
-		JsonNode config = CheckpointJson.read(Paths.get(directory, "config.json"));
+		// Taken before anything is read, so it can never be that of files put there later
+		String fingerprint = checkpointFingerprint(Paths.get(directory));
+		JsonNode config = CheckpointJson.read(Paths.get(directory, CHECKPOINT_CONFIG));
 		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
 		int[] markers = markers(CheckpointJson.object(config, "thinker_config"), tokenizer);
 		PdslNode.Program encoderProgram = new PdslLoader().parseResource(ENCODER_RESOURCE);
 		StateDictionary checkpoint = new StateDictionary(directory);
 		try {
-			return create(checkpoint, config, tokenizer, markers, encoderProgram, Paths.get(directory), null,
-					seconds, tokens);
+			return create(checkpoint, config, tokenizer, markers, encoderProgram, Paths.get(directory), fingerprint,
+					null, seconds, tokens);
 		} catch (RuntimeException | Error e) {
 			Try.runAfterFailure(e, checkpoint::destroy);
 			throw e;
@@ -204,7 +223,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 *                       ({@code thinker.model.layers...}, {@code thinker.audio_tower...})
 	 * @param config         the checkpoint's {@code config.json}
 	 * @param tokenizer      the checkpoint's tokenizer
-	 * @param checkpointHash the identity of the checkpoint, returned by {@link #getCheckpointHash()}
+	 * @param checkpointHash the identity of the checkpoint, returned by {@link #getCheckpointHash}
 	 * @param seconds        the longest clip to be described, in seconds, as for
 	 *                       {@link #load(String, double, int)}
 	 * @param tokens         the most tokens a caption may have, as for
@@ -217,7 +236,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		requireDuration(seconds, tokens);
 		int[] markers = markers(CheckpointJson.object(config, "thinker_config"), tokenizer);
 		return create(checkpoint, config, tokenizer, markers, new PdslLoader().parseResource(ENCODER_RESOURCE),
-				null, checkpointHash, seconds, tokens);
+				null, null, checkpointHash, seconds, tokens);
 	}
 
 	/**
@@ -264,6 +283,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param markers        the ids {@link #markers} resolved
 	 * @param encoderProgram the parsed audio encoder model
 	 * @param directory      the checkpoint's directory, whose contents are hashed on request, or null
+	 * @param fingerprint    the fingerprint of the directory's files before they were read, or null
 	 * @param checkpointHash the checkpoint's identity, or null to hash {@code directory}
 	 * @param seconds        the longest clip, in seconds
 	 * @param tokens         the most tokens of a caption
@@ -271,7 +291,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 */
 	private static Qwen3OmniCaptioner create(StateDictionary checkpoint, JsonNode config, Qwen3Tokenizer tokenizer,
 											 int[] markers, PdslNode.Program encoderProgram, Path directory,
-											 String checkpointHash, double seconds, int tokens) {
+											 String fingerprint, String checkpointHash, double seconds, int tokens) {
 		JsonNode thinker = CheckpointJson.object(config, "thinker_config");
 		Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
 				checkpoint.group("thinker.audio_tower"), CheckpointJson.object(thinker, "audio_config"));
@@ -290,10 +310,10 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 					+ tokens + " exceed " + Integer.MAX_VALUE + " positions");
 		}
 
-		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+		Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group(DECODER_GROUP),
 				CheckpointJson.object(thinker, "text_config"), promptLength + tokens);
 		return new Qwen3OmniCaptioner(checkpoint, audio, decoder, tokenizer, encoderProgram,
-				maxSamples, tokens, markers[0], markers[1], directory, checkpointHash);
+				maxSamples, tokens, markers[0], markers[1], directory, fingerprint, checkpointHash);
 	}
 
 	/**
@@ -312,13 +332,14 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @param audioToken     the token id of an audio placeholder
 	 * @param endToken       the token id that ends an answer
 	 * @param directory      the checkpoint's directory, or null for a checkpoint held in memory
+	 * @param fingerprint    the fingerprint of the directory's files before they were read, or null
 	 * @param checkpointHash the checkpoint's identity, or null to hash {@code directory} on request
 	 */
 	private Qwen3OmniCaptioner(StateDictionary checkpoint, Qwen3OmniAudioConfig audio, Qwen3MoeConfig decoder,
 							   Qwen3Tokenizer tokenizer, PdslNode.Program encoderProgram,
 							   int maxSamples, int maxTokens, int audioToken, int endToken,
-							   Path directory, String checkpointHash) {
-		super(decoder, checkpoint.group("thinker"), tokenizer);
+							   Path directory, String fingerprint, String checkpointHash) {
+		super(decoder, checkpoint.group(DECODER_GROUP), tokenizer);
 		this.checkpoint = checkpoint;
 		this.decoder = decoder;
 		this.tower = checkpoint.group("thinker.audio_tower");
@@ -330,6 +351,7 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 		this.audioToken = audioToken;
 		this.endToken = endToken;
 		this.directory = directory;
+		this.fingerprint = fingerprint;
 		this.checkpointHash = checkpointHash;
 	}
 
@@ -351,50 +373,192 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	 * @return the decoder's weights
 	 */
 	public StateDictionary getDecoderWeights() {
-		return checkpoint.group("thinker");
+		return checkpoint.group(DECODER_GROUP);
+	}
+
+	/**
+	 * Returns a captioner whose decoder reads some weights in place of this captioner's, such as the
+	 * projections an {@link InstructionTuning} adapted, merged with their adapters by
+	 * {@link Qwen3MoeSequenceModel#mergedProjections()}. Its decoder is built over this captioner's
+	 * checkpoint {@link StateDictionary#overlay overlaid} with the replacements, so every other weight,
+	 * the audio encoder's among them, is read where this captioner reads it, at no further memory;
+	 * only the compiled decoder and its caches are its own. It describes clips of the same length in
+	 * answers of the same length, and has the same {@link #getCheckpointHash identity}: that of the
+	 * checkpoint the replacements were made for.
+	 *
+	 * <p>Destroying it releases its compiled decoder and nothing of the checkpoint. This captioner and
+	 * {@code replacements} keep owning their tensors and must outlive it; the replacements are read,
+	 * never copied or modified.</p>
+	 *
+	 * @param replacements weights of the decoder under the names {@link #getDecoderWeights()} uses, such
+	 *                     as {@code model.layers.47.self_attn.q_proj.weight}
+	 * @return the captioner
+	 * @throws IllegalArgumentException if a replacement names no weight of the decoder, or has another
+	 *                                  shape than the weight it replaces; nothing is compiled then
+	 */
+	public Qwen3OmniCaptioner overlay(StateDictionary replacements) {
+		Map<String, PackedCollection> named = new HashMap<>();
+		for (String key : replacements.keySet()) {
+			named.put(DECODER_GROUP + "." + key, replacements.require(key));
+		}
+
+		StateDictionary view = checkpoint.overlay(new StateDictionary(named));
+		return new Qwen3OmniCaptioner(view, audio, decoder, getTokenizer(), encoderProgram, maxSamples, maxTokens,
+				audioToken, endToken, directory, fingerprint, checkpointHash);
 	}
 
 	/**
 	 * Returns the identity of the checkpoint: the hash given when it was loaded from memory, or for a
 	 * checkpoint loaded from a directory the hexadecimal SHA-256 of {@code config.json} followed by
 	 * every {@code .safetensors} shard in name order. The shards are read in full the first time this
-	 * is called, which takes as long as reading the checkpoint once; the result is kept.
+	 * is called, which takes as long as reading the checkpoint once; the result is kept. Only that
+	 * reading can be cancelled: once the hash is known it is returned without asking.
 	 *
+	 * <p>The hash is that of the files this captioner was loaded from as far as their
+	 * {@link #checkpointFingerprint fingerprint} can tell: when it tells they have been replaced
+	 * since, their identity can no longer be worked out, and the identity of the files that replaced
+	 * them is never given instead. The fingerprint reads no contents, so a file rewritten in place to
+	 * the same size and then given back its old modification time is not told apart; see
+	 * {@link #checkpointFingerprint} for why that is accepted.</p>
+	 *
+	 * @param cancellation asked before each block of a shard is read whether to stop, and not asked
+	 *                     at all when the hash is already known
 	 * @return the checkpoint's hash
-	 * @throws UncheckedIOException if a file of the checkpoint cannot be read
+	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop; nothing is kept
+	 *                               of it, and the next call starts again
+	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
+	 *                               this captioner was loaded from
 	 */
-	public synchronized String getCheckpointHash() {
+	public synchronized String getCheckpointHash(BooleanSupplier cancellation) {
 		if (checkpointHash == null) {
-			checkpointHash = contentHash(directory);
+			checkpointHash = contentHash(directory, fingerprint, cancellation);
 		}
 
 		return checkpointHash;
 	}
 
 	/**
-	 * Hashes {@code config.json} and the safetensors shards of a checkpoint directory.
+	 * Returns the identity of the checkpoint as {@link #getCheckpointHash(BooleanSupplier)} does, but
+	 * without a way to stop: the first call for a checkpoint loaded from a directory reads every
+	 * shard in full before it returns, and cannot be cancelled. This is the accessor for callers,
+	 * among them those written before hashing could be cancelled, that have nothing to stop it for.
+	 *
+	 * @return the checkpoint's hash
+	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
+	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
+	 *                               this captioner was loaded from
+	 */
+	public synchronized String getCheckpointHash() {
+		return getCheckpointHash(() -> false);
+	}
+
+	/**
+	 * Returns the fingerprint of the files this captioner was loaded from, taken before they were
+	 * read: while {@link #checkpointFingerprint} still returns it for their directory, the directory
+	 * holds the checkpoint this captioner answers with, as far as a fingerprint, which reads no
+	 * contents, can tell.
+	 *
+	 * @return the fingerprint, or null for a checkpoint held in memory
+	 */
+	public String getCheckpointFingerprint() {
+		return fingerprint;
+	}
+
+	/**
+	 * Returns a fingerprint of the files of a checkpoint directory whose contents make its
+	 * {@link #getCheckpointHash identity}: the hexadecimal SHA-256 of the name, size and modification
+	 * time of each, in the order they are hashed. No file's contents are read, so a program can tell
+	 * cheaply whether the checkpoint was replaced.
+	 *
+	 * <p>Reading no contents is a deliberate trade. The fingerprint exists so that a checkpoint's
+	 * {@link #getCheckpointHash identity}, which takes reading every shard in full to work out (tens
+	 * of gigabytes for a published checkpoint), is worked out once and can be relied on afterwards
+	 * without reading the shards again; a fingerprint that detected every change of content would
+	 * have to read them all each time, and so cost what it is there to save. It detects what
+	 * replacing a checkpoint does: a shard added, removed, renamed, resized or written again, each
+	 * of which changes a name, a size or a modification time. It does not detect a file whose bytes
+	 * were rewritten in place to the same size and whose modification time was then set back to the
+	 * old one, which only a deliberate change of the time does; a program that must rule that out
+	 * compares {@link #getCheckpointHash identities} instead, at the cost of reading the
+	 * checkpoint.</p>
 	 *
 	 * @param directory the checkpoint directory
-	 * @return the hexadecimal SHA-256 of the files' contents, in that order
-	 * @throws UncheckedIOException if a file cannot be read
+	 * @return the fingerprint
+	 * @throws IOException if the directory cannot be listed, or has no {@value #CHECKPOINT_CONFIG}
 	 */
-	private static String contentHash(Path directory) {
+	public static String checkpointFingerprint(Path directory) throws IOException {
+		StringBuilder files = new StringBuilder();
+		for (Path file : checkpointFiles(directory)) {
+			files.append(file.getFileName()).append('\t').append(Files.size(file)).append('\t')
+					.append(Files.getLastModifiedTime(file).toMillis()).append('\n');
+		}
+
+		return Signature.sha256(files.toString());
+	}
+
+	/**
+	 * Returns the files of a checkpoint directory whose contents make its
+	 * {@link #getCheckpointHash identity}: {@value #CHECKPOINT_CONFIG} followed by every
+	 * {@code .safetensors} shard in name order. Nothing is read but the directory's listing.
+	 *
+	 * @param directory the checkpoint directory
+	 * @return the files, in the order their contents are hashed
+	 * @throws IOException if the directory cannot be listed
+	 */
+	static List<Path> checkpointFiles(Path directory) throws IOException {
 		try (Stream<Path> files = Files.list(directory)) {
-			MessageDigest digest = MessageDigest.getInstance("SHA-256");
-			List<Path> contents = new ArrayList<>(List.of(directory.resolve("config.json")));
+			List<Path> contents = new ArrayList<>(List.of(directory.resolve(CHECKPOINT_CONFIG)));
 			contents.addAll(files.filter(file -> file.getFileName().toString().endsWith(".safetensors"))
 					.sorted().toList());
-			for (Path file : contents) {
-				try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
-					in.transferTo(OutputStream.nullOutputStream());
+			return contents;
+		}
+	}
+
+	/**
+	 * Hashes the {@link #checkpointFiles files} of a checkpoint directory, provided they are the ones
+	 * a fingerprint was taken of, before the first is read and still after the last.
+	 *
+	 * @param directory    the checkpoint directory
+	 * @param fingerprint  the {@link #checkpointFingerprint fingerprint} the files must have
+	 * @param cancellation asked before each block is read whether to stop; once it asks, nothing
+	 *                     more is read
+	 * @return the hexadecimal SHA-256 of the files' contents, in that order
+	 * @throws UncheckedIOException  if a file cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop
+	 * @throws IllegalStateException if the files are not, or are no longer, the ones of the fingerprint
+	 */
+	static String contentHash(Path directory, String fingerprint, BooleanSupplier cancellation) {
+		try {
+			requireFingerprint(directory, fingerprint);
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			byte[] block = new byte[HASH_BLOCK];
+			for (Path file : checkpointFiles(directory)) {
+				try (InputStream in = Files.newInputStream(file)) {
+					SystemUtils.updateDigest(digest, in, block, cancellation);
 				}
 			}
 
+			requireFingerprint(directory, fingerprint);
 			return HexFormat.of().formatHex(digest.digest());
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		} catch (NoSuchAlgorithmException e) {
 			throw new IllegalStateException(e);
+		}
+	}
+
+	/**
+	 * Refuses a checkpoint directory whose files are not the ones a fingerprint was taken of.
+	 *
+	 * @param directory   the checkpoint directory
+	 * @param fingerprint the fingerprint the files must have
+	 * @throws IOException           if the directory cannot be listed
+	 * @throws IllegalStateException if the files were replaced
+	 */
+	private static void requireFingerprint(Path directory, String fingerprint) throws IOException {
+		if (!checkpointFingerprint(directory).equals(fingerprint)) {
+			throw new IllegalStateException("The checkpoint in " + directory + " was replaced since it was loaded");
 		}
 	}
 

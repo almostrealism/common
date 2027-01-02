@@ -37,7 +37,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -136,6 +139,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	/** Optional callback invoked at the end of each epoch with training progress. */
 	private Consumer<TrainingProgress> progressCallback;
 
+	/** Whether the caller has asked for training to stop; checked before each sample. */
+	private BooleanSupplier cancellation = () -> false;
+
 	/** Number of iterations between logged loss messages; 0 disables logging. */
 	private int logFrequency;
 
@@ -179,6 +185,12 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 
 	/** Running average loss from the most recent training iteration. */
 	private double averageLoss;
+
+	/** Whether the next training run goes on from the epoch whose average is {@link #averageLoss}; see {@link #resume}. */
+	private boolean resuming;
+
+	/** Whether the weights hold updates of an epoch that did not finish; see {@link #isEpochUnfinished()}. */
+	private boolean epochUnfinished;
 
 	/** Loss threshold for early stopping; training halts when loss falls below this value. */
 	private double lossTarget;
@@ -435,12 +447,29 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
-	 * Sets a callback to receive progress updates at the end of each epoch.
+	 * Sets a callback to receive progress updates at the end of each epoch. It is told once the
+	 * epoch's work has finished and the epoch is counted, before any decision to stop. A runtime
+	 * exception it throws stops training there and is passed on unchanged by {@link #optimize(int)},
+	 * so a caller that keeps each epoch (such as by saving the weights) can report a failure to keep
+	 * one by throwing; the weights hold the updates of every epoch the callback was told of.
 	 *
-	 * @param callback the progress callback
+	 * @param callback the progress callback, or null for none
 	 */
 	public void setProgressCallback(Consumer<TrainingProgress> callback) {
 		this.progressCallback = callback;
+	}
+
+	/**
+	 * Sets what tells training to stop. It is asked before each sample; once it answers
+	 * {@code true}, {@link #optimize(int)} waits for the work already issued and throws a
+	 * {@link CancellationException}. The weights then hold the updates of the samples trained so
+	 * far, which is part way through an epoch ({@link #isEpochUnfinished()}) unless training
+	 * stopped before the first update of one.
+	 *
+	 * @param cancellation answers whether training should stop; never null
+	 */
+	public void setCancellation(BooleanSupplier cancellation) {
+		this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
 	}
 
 	/**
@@ -589,7 +618,8 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * When set to a positive value, training stops, and {@link TrainingResult#isEarlyStopped()} is
 	 * {@code true}, if the average loss of an epoch exceeds the previous epoch's average by more
 	 * than this threshold. Set to 0 to disable (default). Unlike a per-sample check, this guard
-	 * acts on the epoch average, which already reflects divergence, and never throws.
+	 * acts on the epoch average, which already reflects divergence, and never throws. An epoch
+	 * whose average loss is not finite always stops training as divergent, whatever the threshold.
 	 * </p>
 	 *
 	 * @param threshold the maximum tolerated increase in epoch-average loss
@@ -616,6 +646,35 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	public double getLoss() {
 		return averageLoss;
 	}
+
+	/**
+	 * Has the next call to {@link #optimize(int)}, and only that one, go on from an epoch trained
+	 * before it, such as by another optimizer whose training was interrupted. Its first epoch is then
+	 * compared with that epoch as the second epoch of a run is compared with the first, so training
+	 * whose average loss stopped changing, or that diverged, across the interruption ends where it
+	 * would have ended without one. The patience counts, which span more than one epoch, start afresh.
+	 * The caller has put the weights, and the state of their updates, as that epoch left them, so
+	 * they are no longer part way through one ({@link #isEpochUnfinished()}).
+	 *
+	 * @param loss the average loss of the epoch trained before, as {@link #getLoss()} gave it; -1,
+	 *             when there was none to go on from, makes the next run's first epoch the first
+	 */
+	public void resume(double loss) {
+		this.averageLoss = loss;
+		this.resuming = loss != -1;
+		this.epochUnfinished = false;
+	}
+
+	/**
+	 * Returns whether the weights are part way through an epoch: a run of {@link #optimize(int)}
+	 * ended, by a {@link #setCancellation cancellation} or a failure, after updating them for some
+	 * samples of an epoch but not all. The position in that epoch is not kept, so the next run
+	 * starts from the first sample again. It is {@code false} whenever the progress callback is
+	 * told of an epoch.
+	 *
+	 * @return whether the last epoch started was left unfinished
+	 */
+	public boolean isEpochUnfinished() { return epochUnfinished; }
 
 	/**
 	 * Returns the total number of training iterations completed.
@@ -657,6 +716,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 *   <li>Training loss doesn't improve for {@link #getTrainingPatience()} epochs</li>
 	 *   <li>The epoch-average loss rises by more than {@link #getDivergenceThreshold()}, when that
 	 *       opt-in guard is enabled; the result also reports {@link TrainingResult#isDiverged()}</li>
+	 *   <li>The epoch-average loss is not finite, always; the result also reports
+	 *       {@link TrainingResult#isDiverged()}, so an infinite loss repeated over two epochs is never
+	 *       taken for a loss that stopped changing</li>
 	 * </ul>
 	 * <p>
 	 * It also stops, without marking an early stop, when the average loss falls below
@@ -672,6 +734,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * @param iterations the maximum number of epochs to run
 	 * @return TrainingResult containing loss history and metrics
 	 * @throws RuntimeException if no dataset samples produce valid results
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for training
+	 *                               to stop, once the work already issued has finished
+	 * @throws RuntimeException      whatever the {@link #setProgressCallback progress callback}
+	 *                               threw, unchanged, ending training after the epoch it was told of
 	 * @throws IllegalStateException if a validation dataset is set and none of its samples
 	 *                               produces a valid loss, including when it has no samples
 	 */
@@ -693,6 +759,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 		int trainingEpochsWithoutImprovement = 0;
 		int totalSteps = 0;
 
+		boolean resumed = resuming;
+		resuming = false;
+
 		for (int i = 0; i < iterations; i++) {
 			double totalLoss = 0.0;
 			int count = 0;
@@ -701,6 +770,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 
 			try {
 				v: for (ValueTarget<?> target : data) {
+					if (cancellation.getAsBoolean()) {
+						throw new CancellationException("Training was cancelled");
+					}
+
 					// Input
 					PackedCollection input = target.getInput();
 					PackedCollection[] arguments = target.getArguments();
@@ -727,10 +800,12 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 					if (receptor != null)
 						receptor.push(() -> args -> ls).get().run();
 
+					epochUnfinished = true;
 					pending = model.submitBackward(pending, gradient);
 				}
 
 				if (pending != null) pending.waitFor();
+				epochUnfinished = false;
 			} catch (RuntimeException | Error e) {
 				// Work issued before the failure may still be running
 				if (pending != null) pending.waitForSettled(e);
@@ -785,6 +860,15 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 				));
 			}
 
+			// An epoch whose average loss is not finite has diverged, whatever the guard below is set to;
+			// training on would compare infinite averages, which never rise and may look like a plateau
+			if (!Double.isFinite(averageLoss)) {
+				log("Training stopped at epoch " + (i + 1) + " after the average loss became " + averageLoss);
+				earlyStopped = true;
+				diverged = true;
+				break;
+			}
+
 			if (validationStalled) {
 				log("Early stopping at epoch " + i + " (no improvement for " +
 						epochsWithoutImprovement + " epochs)");
@@ -808,8 +892,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 			}
 
 			// Gate on the loop index, not the previous loss value: averageLoss persists across
-			// optimize calls, so the first epoch of a run has no prior epoch to compare against.
-			if (divergenceThreshold > 0 && i > 0 &&
+			// optimize calls, so the first epoch of a run has no prior epoch to compare against,
+			// unless the run was told to go on from one.
+			boolean comparable = i > 0 || resumed;
+			if (divergenceThreshold > 0 && comparable &&
 					averageLoss > previousLoss + divergenceThreshold) {
 				log("Training stopped at epoch " + (i + 1) + " after the average loss rose from " +
 						previousLoss + " to " + averageLoss);
@@ -822,7 +908,7 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 				break;
 			}
 
-			if (i > 0 && averageLoss == previousLoss) {
+			if (comparable && averageLoss == previousLoss) {
 				earlyStopped = true;
 				break;
 			}

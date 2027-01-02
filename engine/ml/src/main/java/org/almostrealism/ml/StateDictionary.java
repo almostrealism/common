@@ -56,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -201,6 +202,19 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 */
 	public StateDictionary(Map<String, PackedCollection> weights) {
 		this(weights, new HashMap<>(), new HashMap<>(), null, true);
+	}
+
+	/**
+	 * Create a non-owning {@link StateDictionary} over tensors that something else keeps using and
+	 * releases, such as an optimizer's moments: destroying the dictionary releases none of them
+	 * and leaves the supplied map as it was. The dictionary holds its own copy of the map, in the
+	 * same order, over the same tensor instances.
+	 *
+	 * @param weights Map of weight names to PackedCollections; the tensors are not copied
+	 * @return a dictionary that shares the supplied tensors
+	 */
+	public static StateDictionary sharing(Map<String, PackedCollection> weights) {
+		return new StateDictionary(new LinkedHashMap<>(weights), new HashMap<>(), new HashMap<>(), null, false);
 	}
 
 	/**

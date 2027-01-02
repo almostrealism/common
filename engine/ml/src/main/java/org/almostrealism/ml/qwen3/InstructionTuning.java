@@ -26,19 +26,29 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionContainer;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.AdapterConfig;
+import org.almostrealism.ml.BundleMismatchException;
 import org.almostrealism.ml.ModelBundle;
+import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.optimize.AdamOptimizer;
 import org.almostrealism.optimize.MaskedTokenCrossEntropy;
 import org.almostrealism.optimize.ModelOptimizer;
+import org.almostrealism.optimize.TrainingProgress;
 import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.time.SignalTooShortException;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -61,7 +71,9 @@ import java.util.stream.Collectors;
  * and the {@link MaskedTokenCrossEntropy masked token cross-entropy} of the answer as the loss.
  * {@link #score} reports the {@link InstructionEvaluation figures} of held-out examples, and
  * {@link #save}/{@link #loadAdapter} write and read the adapters as a {@link ModelBundle} that names
- * the checkpoint they were trained on.</p>
+ * the checkpoint they were trained on. A bundle written between two epochs of a training with
+ * {@link #saveTraining} also holds the state of the Adam updates, so that a tuning that loads it
+ * trains on as the one that wrote it would have.</p>
  *
  * <p>The lower layers are compiled the first time an example is cached and the upper layers the
  * first time anything is trained or evaluated, so the two never hold their activations at the same
@@ -82,6 +94,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/** Bundle configuration key of the projections the adapters wrap. */
 	public static final String TARGETS = "targets";
+
+	/** Bundle metric of the average loss of the last epoch trained, beside the training state. */
+	public static final String AVERAGE_LOSS = "average_loss";
 
 	/** The captioner whose decoder is tuned, which encodes the clips and lays out the prompts. */
 	private final Qwen3OmniCaptioner captioner;
@@ -152,6 +167,12 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** Whether {@link #tokenIds} has been computed. */
 	private boolean tokenIdsReady;
 
+	/** Whether the caller has asked the work in progress to stop; see {@link #setCancellation}. */
+	private BooleanSupplier cancellation = () -> false;
+
+	/** What is told of each finished epoch of training, or null; see {@link #setProgressCallback}. */
+	private Consumer<TrainingProgress> progress;
+
 	/**
 	 * Prepares the tuning of a captioner's decoder.
 	 *
@@ -218,6 +239,45 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	public Qwen3MoeSequenceModel getLowerModel() { return lower; }
 
 	/**
+	 * Sets what tells {@link #cache}, {@link #train} and {@link #score} to stop. It is asked
+	 * before each example (each sample, for training), and while {@link #cache}, {@link #save} or
+	 * {@link #loadAdapter} reads a checkpoint not hashed yet; once it answers {@code true}, the work
+	 * stops with a {@link CancellationException}. A cache being built is released; training
+	 * leaves the adapters with the updates of the examples trained so far, part way through an
+	 * epoch.
+	 *
+	 * @param cancellation answers whether to stop; never null
+	 */
+	public void setCancellation(BooleanSupplier cancellation) {
+		this.cancellation = Objects.requireNonNull(cancellation, "cancellation");
+		if (optimizer != null) optimizer.setCancellation(cancellation);
+	}
+
+	/**
+	 * Sets what {@link #train} tells at the end of each epoch: the {@link ModelOptimizer}'s
+	 * {@link ModelOptimizer#setProgressCallback progress}, given once the epoch's work has finished
+	 * and before any decision to stop, so that the adapters can be {@link #save saved} as that epoch
+	 * left them. A caller that keeps every epoch this way trains in one run, which is the same
+	 * computation as a run without the callback. A runtime exception the callback throws ends
+	 * {@link #train} after that epoch and is passed on unchanged, as the optimizer documents.
+	 *
+	 * @param progress told of each finished epoch, or null for none
+	 */
+	public void setProgressCallback(Consumer<TrainingProgress> progress) {
+		this.progress = progress;
+		if (optimizer != null) optimizer.setProgressCallback(progress);
+	}
+
+	/**
+	 * Stops the work in progress if the {@link #setCancellation cancellation} asks for it.
+	 *
+	 * @throws CancellationException if it does
+	 */
+	private void checkCancelled() {
+		if (cancellation.getAsBoolean()) throw new CancellationException("Instruction tuning was cancelled");
+	}
+
+	/**
 	 * Returns the number of positions an example takes: its prompt, as the chat template lays it out
 	 * for its clips and question, followed by its answer and the end of the message.
 	 *
@@ -237,15 +297,31 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * {@link InstructionExample#destroy() released} once it is cached, so an iterable that loads
 	 * the examples as it is iterated holds one example's clips at a time.
 	 *
+	 * <p>The checkpoint's {@link Qwen3OmniCaptioner#getCheckpointHash identity}, which
+	 * {@link #save} records and {@link #loadAdapter} requires, is worked out before the first example
+	 * unless it is known already. A checkpoint loaded from a directory is read once for it, so files
+	 * replaced since they were loaded are refused here, rather than when adapters trained for hours
+	 * are to be saved.</p>
+	 *
+	 * <p>Any failure, a {@link #setCancellation cancellation} or an exception thrown by the
+	 * iterable itself among them, releases the cache built so far before it is passed on.</p>
+	 *
 	 * @param examples the examples
 	 * @return the cache, owned by the caller
-	 * @throws IllegalArgumentException if an example's sequence is longer than {@link #getSeqLen()}
-	 *                                  positions, or the captioner refuses one of its clips
+	 * @throws InstructionRefusedException if an example's sequence is longer than {@link #getSeqLen()}
+	 *                                     positions, or one of its clips is too short for the
+	 *                                     captioner's features
+	 * @throws CancellationException       if the cancellation asked for caching to stop
+	 * @throws UncheckedIOException        if the checkpoint cannot be read for its identity
+	 * @throws IllegalStateException       if the checkpoint's identity is not known yet and its files
+	 *                                     are no longer the ones the captioner was loaded from
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
+		captioner.getCheckpointHash(cancellation);
 		return Try.initialize(new InstructionCache(), cache -> {
 			for (InstructionExample example : examples) {
 				try {
+					checkCancelled();
 					append(cache, example);
 				} finally {
 					example.destroy();
@@ -265,35 +341,44 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		int[] tokens = captioner.exchange(example.getQuestion(), example.getAnswer(), rows);
 		int promptLength = captioner.prompt(example.getQuestion(), rows).length;
 		if (tokens.length > seqLen) {
-			throw new IllegalArgumentException("Example " + example.getName() + " takes " + tokens.length
+			throw new InstructionRefusedException("Example " + example.getName() + " takes " + tokens.length
 					+ " positions, more than the " + seqLen + " the tuning was prepared for");
 		}
 
-		nextTokens.clear();
-		// Each next token is copied on the device from its offset in tokenIds, one copy per position.
-		for (int r = 0; r + 1 < tokens.length; r++) {
-			nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
+		List<PackedCollection> encodings;
+		try {
+			encodings = captioner.encode(example.getClips());
+		} catch (SignalTooShortException e) {
+			throw new InstructionRefusedException("Example " + example.getName()
+					+ " has a clip that is too short: " + e.getMessage(), e);
 		}
-
-		double prompt = promptLength;
-		double length = tokens.length;
-		double verdictToken = tokens[promptLength];
-		lengths.fill(prompt, length, verdictToken);
-		labelling().run();
 
 		List<TraversalPolicy> shapes = List.of(
 				lower.getInputShape(), labelTargets.getShape(), labelVerdicts.getShape());
-		List<PackedCollection> encodings = captioner.encode(example.getClips());
-		try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
-			Try.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
-				PackedCollection hidden = cached.get(0);
-				PackedCollection targets = cached.get(1);
-				PackedCollection verdict = cached.get(2);
-				hidden.setFrom(0, lowerCompiled().forward(embedded));
-				targets.setFrom(0, labelTargets);
-				verdict.setFrom(0, labelVerdicts);
-				cache.add(hidden, targets, verdict, tokens[promptLength]);
-			});
+		try {
+			nextTokens.clear();
+			// Each next token is copied on the device from its offset in tokenIds, one copy per position.
+			for (int r = 0; r + 1 < tokens.length; r++) {
+				nextTokens.setFrom(r, tokenIds(), tokens[r + 1], 1);
+			}
+
+			double prompt = promptLength;
+			double length = tokens.length;
+			double verdictToken = tokens[promptLength];
+			lengths.fill(prompt, length, verdictToken);
+			labelling().run();
+
+			try (PackedCollection embedded = captioner.embed(tokens, encodings, seqLen)) {
+				Try.initialize(shapes.size(), i -> new PackedCollection(shapes.get(i)), cached -> {
+					PackedCollection hidden = cached.get(0);
+					PackedCollection targets = cached.get(1);
+					PackedCollection verdict = cached.get(2);
+					hidden.setFrom(0, lowerCompiled().forward(embedded));
+					targets.setFrom(0, labelTargets);
+					verdict.setFrom(0, labelVerdicts);
+					cache.add(hidden, targets, verdict, tokens[promptLength]);
+				});
+			}
 		} finally {
 			Destroyable.destroy(encodings);
 		}
@@ -301,11 +386,14 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Trains the adapters over cached examples for a number of epochs: a run of the
-	 * {@link ModelOptimizer}, one Adam step per example.
+	 * {@link ModelOptimizer}, one Adam step per example. The
+	 * {@link #setProgressCallback progress callback}, if any, is told of each epoch as it finishes.
 	 *
 	 * @param examples the cached training examples
 	 * @param epochs   the most passes over the examples
 	 * @return the optimizer's report of the run
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for
+	 *                               training to stop
 	 */
 	public TrainingResult train(InstructionCache examples, int epochs) {
 		ModelOptimizer optimizer = optimizer();
@@ -325,6 +413,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @param training the cached training examples, whose verdicts make the baseline
 	 * @return the figures
 	 * @throws IllegalArgumentException if either cache is empty
+	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for
+	 *                                  scoring to stop
 	 */
 	public InstructionEvaluation score(InstructionCache heldOut, InstructionCache training) {
 		if (heldOut.size() == 0 || training.size() == 0) {
@@ -334,6 +424,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 		totals.clear();
 		Iterator<PackedCollection> verdicts = heldOut.getVerdicts().iterator();
 		for (ValueTarget<PackedCollection> sample : heldOut) {
+			checkCancelled();
 			upperCompiled().forward(sample.getInput());
 			verdict.set(verdicts.next());
 			target.set(sample.getExpectedOutput());
@@ -347,7 +438,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Writes the adapters as a {@link ModelBundle} of type {@link ModelBundle#TYPE_LORA_ADAPTER},
-	 * whose base model is the captioner's {@link Qwen3OmniCaptioner#getCheckpointHash() checkpoint
+	 * whose base model is the captioner's {@link Qwen3OmniCaptioner#getCheckpointHash checkpoint
 	 * hash} and whose configuration records the adapters' rank, scale and targets, the adapted
 	 * layers and the sequence length, together with the given provenance (such as the versions of
 	 * the dataset and of its question templates).
@@ -357,44 +448,135 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * @param metrics    figures to record, such as the {@link InstructionEvaluation#toMetrics} of an
 	 *                   evaluation
 	 * @throws IOException if the file cannot be written
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for the
+	 *                               checkpoint's hashing, needed the first time, to stop
 	 */
 	public void save(Path file, Map<String, String> provenance, Map<String, Double> metrics) throws IOException {
-		AdapterConfig adapters = upper.getAdapterConfig();
-		ModelBundle.Builder bundle = ModelBundle.forAdapter(upper.getAdapterWeights(), adapters,
-						captioner.getCheckpointHash())
-				.config(ADAPTED_LAYERS, String.valueOf(upper.getLastLayer() - upper.getFirstLayer()))
-				.config(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()))
-				.config(SEQ_LEN, String.valueOf(seqLen))
-				.config(TARGETS, adapters.getTargets().stream().map(Enum::name).sorted()
-						.collect(Collectors.joining(",")))
-				.withMetrics(metrics);
-		provenance.forEach(bundle::config);
+		bundle(provenance).withMetrics(metrics).save(file);
+	}
+
+	/**
+	 * Writes the adapters as {@link #save} does, with the state of their Adam updates as the bundle's
+	 * {@link ModelBundle#getTrainingState() training state} and, as its only figure, the average loss
+	 * of the last epoch trained ({@link #AVERAGE_LOSS}) when it is finite, such as at the end of
+	 * an epoch from the {@link #setProgressCallback progress callback}. Once {@link #loadAdapter} has
+	 * read the bundle, into this tuning or a fresh one, {@link #train} updates the adapters for the
+	 * epochs left exactly as it would have without the interruption, and ends early where it would
+	 * have: its first epoch is compared with the last one trained before ({@link ModelOptimizer#resume}).
+	 * The bundle is written before the optimizer decides whether that last epoch itself ended the
+	 * training, so a caller that needs to know keeps it from {@link TrainingResult#isEarlyStopped()}.
+	 *
+	 * <p>Only whole epochs can be gone on from. After a {@link #setCancellation cancellation} or a
+	 * failure stopped {@link #train} part way through an epoch, the adapters hold updates of examples
+	 * that the next {@link #train}, which starts at the first example, would repeat, so nothing is
+	 * written; save each epoch from the progress callback, and load the last one to go on.</p>
+	 *
+	 * @param file       the bundle file to write
+	 * @param provenance further configuration entries to record
+	 * @throws IOException if the file cannot be written
+	 * @throws IllegalStateException if the adapters are part way through an epoch
+	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for the
+	 *                               checkpoint's hashing, needed the first time, to stop
+	 */
+	public void saveTraining(Path file, Map<String, String> provenance) throws IOException {
+		if (optimizer().isEpochUnfinished()) {
+			throw new IllegalStateException("Training stopped part way through an epoch, which cannot be gone on from");
+		}
+
+		ModelBundle.Builder bundle = bundle(provenance).trainingState(trainingState());
+		double loss = optimizer().getLoss();
+		// The progress callback is told of an epoch before the optimizer decides that a non-finite
+		// average ended training as divergent, so only a finite loss is kept to go on from
+		if (Double.isFinite(loss) && loss >= 0) bundle.withMetrics(Map.of(AVERAGE_LOSS, loss));
 		bundle.save(file);
 	}
 
 	/**
-	 * Reads adapters written by {@link #save} into this tuning's adapters, after checking that they
-	 * were trained on the same checkpoint and the same layers with adapters of the same rank.
+	 * Returns the state of the Adam updates of every adapter matrix, compiling the upper layers if
+	 * they are not compiled yet. The collections are the optimizer's own, not copies.
+	 *
+	 * @return the state, each collection named by its matrix and its {@link AdamOptimizer#getState
+	 *         name in the matrix's state}
+	 */
+	private Map<String, PackedCollection> trainingState() {
+		upperCompiled();
+		Map<String, PackedCollection> state = new LinkedHashMap<>();
+		upper.getAdapterWeights().forEach((matrix, weights) -> adapterUpdate.getState(weights)
+				.forEach((name, values) -> state.put(matrix + "." + name, values)));
+		return state;
+	}
+
+	/**
+	 * Starts a bundle of the adapters that names the checkpoint and records how they were made.
+	 *
+	 * @param provenance further configuration entries to record
+	 * @return the bundle's builder
+	 */
+	private ModelBundle.Builder bundle(Map<String, String> provenance) {
+		AdapterConfig adapters = upper.getAdapterConfig();
+		ModelBundle.Builder bundle = ModelBundle.forAdapter(upper.getAdapterWeights(), adapters,
+						captioner.getCheckpointHash(cancellation))
+				.config(ADAPTED_LAYERS, String.valueOf(upper.getLastLayer() - upper.getFirstLayer()))
+				.config(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()))
+				.config(SEQ_LEN, String.valueOf(seqLen))
+				.config(TARGETS, adapters.getTargets().stream().map(Enum::name).sorted()
+						.collect(Collectors.joining(",")));
+		provenance.forEach(bundle::config);
+		return bundle;
+	}
+
+	/**
+	 * Reads adapters written by {@link #save} or {@link #saveTraining} into this tuning's adapters,
+	 * and the state of their Adam updates, with the loss training goes on from, when the bundle holds
+	 * them, after checking that they were trained on the same checkpoint and the same layers with
+	 * adapters of the same rank, scale and targets. The sequence length the bundle records ({@link #SEQ_LEN}) is not checked: it is
+	 * only how far the training examples were padded, and under the decoder's causal mask no
+	 * position sees the padding after it, so the adapters compute the same over any length that
+	 * holds the example. A bundle without a training state leaves the state of this tuning's Adam
+	 * updates as it is.
 	 *
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
-	 * @throws IllegalArgumentException if the bundle was trained on another checkpoint, other layers or
-	 *                                  another rank, or its matrices do not match the adapters
+	 * @throws BundleMismatchException  if the bundle was trained on another checkpoint, other layers,
+	 *                                  or adapters of another rank, scale or targets
+	 * @throws IllegalArgumentException if its matrices, or its training state, do not match the
+	 *                                  adapters although its configuration does
+	 * @throws CancellationException    if the {@link #setCancellation cancellation} asked for the
+	 *                                  checkpoint's hashing, needed the first time, to stop
 	 */
 	public void loadAdapter(Path file) throws IOException {
 		ModelBundle bundle = ModelBundle.load(file);
 		try {
 			if (!bundle.isAdapterBundle()) {
 				throw new IOException(file + " holds a " + bundle.getModelType() + " bundle, not adapters");
-			} else if (!captioner.getCheckpointHash().equals(bundle.getBaseModelId())) {
-				throw new IllegalArgumentException("The adapters of " + file + " were trained on checkpoint "
-						+ bundle.getBaseModelId() + ", not " + captioner.getCheckpointHash());
+			}
+
+			String checkpoint = captioner.getCheckpointHash(cancellation);
+			if (!checkpoint.equals(bundle.getBaseModelId())) {
+				throw new BundleMismatchException("The adapters of " + file + " were trained on checkpoint "
+						+ bundle.getBaseModelId() + ", not " + checkpoint);
 			}
 
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
-			bundle.requireConfig("rank", String.valueOf(upper.getAdapterConfig().getRank()));
-			bundle.requireConfig("alpha", String.valueOf(upper.getAdapterConfig().getAlpha()));
+			bundle.requireAdapterConfig(upper.getAdapterConfig());
+
+			StateDictionary saved = bundle.getTrainingState();
+			Map<String, PackedCollection> state = saved == null ? Map.of() : trainingState();
+			if (saved != null) {
+				if (!saved.keySet().equals(state.keySet())) {
+					throw new IllegalArgumentException("The training state of " + file + " is not that of these adapters");
+				}
+
+				Map<String, TraversalPolicy> shapes = new LinkedHashMap<>();
+				state.forEach((name, values) -> shapes.put(name, values.getShape()));
+				saved.requireShapes(shapes);
+			}
+
 			upper.loadAdapterWeights(bundle.getWeights());
+			state.forEach((name, values) -> values.setFrom(0, saved.require(name)));
+
+			// Without a saved loss there is no epoch to go on from, whatever this tuning trained before
+			if (saved != null) optimizer().resume(bundle.getMetrics().getOrDefault(AVERAGE_LOSS, -1.0));
 		} finally {
 			bundle.destroy();
 		}
@@ -437,6 +619,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			optimizer = new ModelOptimizer(upperCompiled());
 			optimizer.setLossFunction(new MaskedTokenCrossEntropy());
 			optimizer.setLogFrequency(1);
+			optimizer.setCancellation(cancellation);
+			optimizer.setProgressCallback(progress);
 		}
 
 		return optimizer;

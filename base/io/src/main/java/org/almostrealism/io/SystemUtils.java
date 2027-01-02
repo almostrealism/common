@@ -34,10 +34,12 @@ import java.security.MessageDigest;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
 import javax.sound.sampled.SourceDataLine;
@@ -541,16 +543,36 @@ public class SystemUtils {
 	public static String digest(String algorithm, File location) {
 		try (FileInputStream fis = new FileInputStream(location)) {
 			MessageDigest md = MessageDigest.getInstance(algorithm);
-			byte[] buffer = new byte[8192];
-			int length;
-			while ((length = fis.read(buffer)) != -1) {
-				md.update(buffer, 0, length);
-			}
-
+			updateDigest(md, fis, new byte[8192], () -> false);
 			return Signature.hex(md.digest());
 		} catch (Exception e) {
 			Console.root().warn(e.getMessage(), e);
 			return null;
+		}
+	}
+
+	/**
+	 * Adds everything left in a stream to a digest, one block at a time, asking the cancellation
+	 * before every read (the one that finds the end among them), so that a cancelled digest reads
+	 * nothing more.
+	 *
+	 * @param digest       the digest to update
+	 * @param in           the stream, which is not closed
+	 * @param block        the buffer each read fills
+	 * @param cancellation asked before each read whether to stop
+	 * @throws IOException           if the stream cannot be read
+	 * @throws CancellationException if the cancellation asked for the reading to stop
+	 */
+	public static void updateDigest(MessageDigest digest, InputStream in, byte[] block,
+									BooleanSupplier cancellation) throws IOException {
+		while (true) {
+			if (cancellation.getAsBoolean()) {
+				throw new CancellationException("Reading for the digest was cancelled");
+			}
+
+			int read = in.read(block);
+			if (read < 0) return;
+			digest.update(block, 0, read);
 		}
 	}
 

@@ -16,6 +16,9 @@
 
 package org.almostrealism.studio.ml;
 
+import org.almostrealism.ml.qwen3.InstructionEvaluation;
+import org.almostrealism.ml.qwen3.InstructionRefusedException;
+import org.almostrealism.optimize.TrainingResult;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -23,9 +26,11 @@ import org.junit.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -132,6 +137,10 @@ public class InstructionDatasetTest extends TestSuiteBase {
 				TRAIN.replace("clips/a.wav", "/tmp/a.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:1: audio: clips/../../a.wav is not a path inside the dataset folder",
 				MANIFEST, TRAIN.replace("clips/a.wav", "clips/../../a.wav") + "\n" + HELD_OUT);
+		// The doubled backslash leaves the JSON escape of NUL in the examples file, whose JSON
+		// reader gives the path a NUL character, which no path may hold
+		assertRefused("examples.jsonl:1: audio: not a path", MANIFEST,
+				TRAIN.replace("clips/a.wav", "clips/\\u0000.wav") + "\n" + HELD_OUT);
 		assertRefused("examples.jsonl:2: the audio file clips/c.wav does not exist", MANIFEST,
 				TRAIN + "\n" + HELD_OUT.replace("clips/b.wav", "clips/c.wav"));
 		assertRefused("examples.jsonl has no held_out examples", MANIFEST, TRAIN);
@@ -151,6 +160,152 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The settings read from the command line keep the defaults of options not given, and take
+	 * the scale numerator as twice the rank unless it is given.
+	 */
+	@Test(timeout = 60000)
+	public void settingsParseTheCommandLine() {
+		String[] none = {"dataset", "checkpoint", "adapter.pb"};
+		Assert.assertEquals(InstructionTuningSettings.DEFAULT, InstructionTuningSettings.parse(none, 3));
+		Assert.assertEquals(2.0 * InstructionTuningSettings.DEFAULT.rank(), InstructionTuningSettings.DEFAULT.alpha(), 0);
+
+		InstructionTuningSettings rank4 = InstructionTuningSettings.parse(
+				new String[] {"dataset", "checkpoint", "adapter.pb", "--rank", "4", "--epochs", "2"}, 3);
+		Assert.assertEquals(4, rank4.rank());
+		Assert.assertEquals(8.0, rank4.alpha(), 0);
+		Assert.assertEquals(2, rank4.epochs());
+		Assert.assertEquals(3.0, InstructionTuningSettings.parse(
+				new String[] {"dataset", "checkpoint", "adapter.pb", "--alpha", "3"}, 3).alpha(), 0);
+	}
+
+	/**
+	 * The settings refuse a count, scale, learning rate or length that is not positive, a
+	 * scale, learning rate or length that is not finite, and a value that is not a number,
+	 * whether read from the command line or made directly. A scale given on the command line is
+	 * refused like any other value, never replaced by the one used when it is not given.
+	 */
+	@Test(timeout = 60000)
+	public void settingsRefuseValuesThatAreNotPositive() {
+		String[][] refused = {
+				{"--rank", "0"}, {"--epochs", "-1"}, {"--layers", "0"}, {"--lr", "0"},
+				{"--seconds", "0"}, {"--seq-len", "0"}, {"--layers", "four"},
+				{"--alpha", "0"}, {"--alpha", "-2"}, {"--alpha", "NaN"}, {"--alpha", "Infinity"},
+				{"--lr", "NaN"}, {"--lr", "Infinity"}, {"--seconds", "NaN"}, {"--seconds", "Infinity"}
+		};
+		for (String[] option : refused) {
+			String[] args = {"dataset", "checkpoint", "adapter.pb", option[0], option[1]};
+			Assert.assertThrows(String.join(" ", option), IllegalArgumentException.class,
+					() -> InstructionTuningSettings.parse(args, 3));
+		}
+
+		IllegalArgumentException alpha = Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionTuningSettings.parse(new String[] {"dataset", "checkpoint", "adapter.pb",
+						"--alpha", "0"}, 3));
+		Assert.assertEquals("Invalid tuning settings: alpha must be a positive finite number, not 0.0",
+				alpha.getMessage());
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, -1.0, 1, 1e-4, 1.0, 1));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, 2.0, 1, Double.NaN, 1.0, 1));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> new InstructionTuningSettings(1, 1, 2.0, 1, 1e-4, Double.POSITIVE_INFINITY, 1));
+		Assert.assertEquals(new InstructionTuningSettings(1, 1, 0.5, 1, 1e-3, 1.0, 64),
+				InstructionTuningSettings.parse(new String[] {"dataset", "checkpoint", "adapter.pb",
+						"--layers", "1", "--rank", "1", "--alpha", "0.5", "--epochs", "1", "--lr", "1e-3",
+						"--seconds", "1", "--seq-len", "64"}, 3));
+	}
+
+	/**
+	 * Held-out figures read back from their metrics are the figures written, and the metrics of a
+	 * tuning hold the figures before and after it and the last training loss.
+	 */
+	@Test(timeout = 60000)
+	public void evaluationMetricsReadBack() {
+		InstructionEvaluation before = new InstructionEvaluation(5, 0.4, 0.6, 2.5);
+		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
+		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(before.toMetrics("x_"), "x_"));
+
+		Map<String, Double> metrics = InstructionEvaluation.comparison(before, after, training(1.5, 0.75));
+		Assert.assertEquals(Optional.of(before), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.BEFORE_PREFIX));
+		Assert.assertEquals(Optional.of(after), InstructionEvaluation.fromMetrics(metrics, InstructionEvaluation.AFTER_PREFIX));
+		Assert.assertEquals(0.75, metrics.get(InstructionEvaluation.FINAL_TRAIN_LOSS), 0);
+		Assert.assertEquals(11, metrics.size());
+
+		for (String name : before.toMetrics("").keySet()) {
+			Map<String, Double> incomplete = before.toMetrics("");
+			incomplete.remove(name);
+			Assert.assertEquals("Without " + name, !name.equals(InstructionEvaluation.PERPLEXITY),
+					InstructionEvaluation.fromMetrics(incomplete, "").isEmpty());
+		}
+	}
+
+	/**
+	 * A tuning whose training is not finite in every epoch, whose training stopped as divergent, or
+	 * any of whose held-out figures after it is not finite has no metrics to save an adapter with.
+	 * The perplexity is one of those figures, and overflows for a large finite likelihood.
+	 */
+	@Test(timeout = 60000)
+	public void aDivergedTuningHasNoMetrics() {
+		InstructionEvaluation before = new InstructionEvaluation(5, 0.4, 0.6, 2.5);
+		InstructionEvaluation after = new InstructionEvaluation(5, 0.8, 0.6, 1.25);
+		InstructionEvaluation undefined = new InstructionEvaluation(5, 0.0, 0.6, Double.NaN);
+
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, undefined, training(0.75)));
+		Assert.assertTrue(after.isFinite());
+		for (InstructionEvaluation figures : List.of(undefined,
+				new InstructionEvaluation(5, Double.NaN, 0.6, 1.25),
+				new InstructionEvaluation(5, 0.8, Double.POSITIVE_INFINITY, 1.25),
+				new InstructionEvaluation(5, 0.8, 0.6, Double.POSITIVE_INFINITY),
+				new InstructionEvaluation(5, 0.8, 0.6, 1000.0))) {
+			Assert.assertFalse(figures.toString(), figures.isFinite());
+			Assert.assertThrows(figures.toString(), IllegalArgumentException.class,
+					() -> InstructionEvaluation.comparison(before, figures, training(0.75)));
+		}
+
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, training(Double.POSITIVE_INFINITY)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, training(Double.NaN, 0.75)));
+		Assert.assertThrows(IllegalArgumentException.class,
+				() -> InstructionEvaluation.comparison(before, after, new TrainingResult(List.of(0.75, 1.5),
+						List.of(), 2, 0, Double.MAX_VALUE, Duration.ZERO, true, true)));
+	}
+
+	/**
+	 * Returns the report of a training that ran every epoch it was asked for, with the given
+	 * epoch-average losses.
+	 *
+	 * @param losses the loss of each epoch, in order
+	 * @return the report
+	 */
+	private static TrainingResult training(Double... losses) {
+		return new TrainingResult(List.of(losses), List.of(), losses.length, 0, Double.MAX_VALUE,
+				Duration.ZERO, false);
+	}
+
+	/**
+	 * A folder with examples of one split is refused as such only when nothing else is wrong with it.
+	 *
+	 * @throws IOException if a folder cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void aMissingSplitIsFoundLast() throws IOException {
+		for (Map.Entry<String, Boolean> examples : Map.of(TRAIN, true, HELD_OUT, true,
+				TRAIN.replace("a.wav", "c.wav"), false).entrySet()) {
+			Path folder = folder(MANIFEST, examples.getKey());
+			try {
+				InstructionRefusedException refusal = Assert.assertThrows(InstructionRefusedException.class,
+						() -> new InstructionDataset(folder));
+				Assert.assertEquals(refusal.getMessage(), examples.getValue(),
+						refusal instanceof InstructionDataset.MissingSplitException);
+			} finally {
+				delete(folder);
+			}
+		}
+	}
+
+	/**
 	 * Asserts that a folder with the given manifest and examples is refused with a message that
 	 * begins with the given text.
 	 *
@@ -162,9 +317,9 @@ public class InstructionDatasetTest extends TestSuiteBase {
 	private static void assertRefused(String message, String manifest, String examples) throws IOException {
 		Path folder = folder(manifest, examples);
 		try {
-			new InstructionDataset(folder);
-			Assert.fail("A folder was accepted that should be refused with: " + message);
-		} catch (IllegalArgumentException expected) {
+			InstructionRefusedException expected = Assert.assertThrows(
+					"A folder was accepted that should be refused with: " + message,
+					InstructionRefusedException.class, () -> new InstructionDataset(folder));
 			Assert.assertTrue("\"" + expected.getMessage() + "\" does not begin with \"" + message + "\"",
 					expected.getMessage().startsWith(message));
 		} finally {

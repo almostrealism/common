@@ -28,6 +28,7 @@ import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.ReleaseOrigin;
 import org.almostrealism.layers.AdapterConfig;
 import org.almostrealism.layers.ParameterUpdate;
+import org.almostrealism.ml.BundleMismatchException;
 import org.almostrealism.ml.ModelBundle;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.ByteLevelEncoder;
@@ -59,9 +60,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
@@ -198,11 +201,14 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		InstructionCache heldOut = tuning.cache(heldOutExamples());
 		try {
 			InstructionEvaluation fitBefore = tuning.score(training, training);
+			List<Double> told = new ArrayList<>();
+			tuning.setProgressCallback(progress -> told.add(progress.getTrainLoss()));
 			TrainingResult result = tuning.train(training, EPOCHS);
 			InstructionEvaluation fitAfter = tuning.score(training, training);
 			InstructionEvaluation evaluation = tuning.score(heldOut, training);
 
 			List<Double> losses = result.getTrainLossHistory();
+			Assert.assertEquals("every epoch is told to the progress callback, with its loss", losses, told);
 			log("trainLoss=" + losses + " fitBefore=" + fitBefore + " fitAfter=" + fitAfter
 					+ " heldOut=" + evaluation);
 			Assert.assertTrue("the training loss must fall: " + losses,
@@ -254,7 +260,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			tuning.train(training, 3);
 			InstructionEvaluation evaluation = tuning.score(heldOut, training);
 			tuning.save(file, Map.of("dataset_version", "toy-1", "template_version", "verdict-1"),
-					evaluation.toMetrics("held_out_"));
+					evaluation.toMetrics(InstructionEvaluation.AFTER_PREFIX));
 
 			try (ModelBundle bundle = ModelBundle.load(file)) {
 				Assert.assertTrue(bundle.isAdapterBundle());
@@ -266,7 +272,7 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 				Assert.assertEquals("toy-1", bundle.getConfig().get("dataset_version"));
 				Assert.assertEquals("verdict-1", bundle.getConfig().get("template_version"));
 				Assert.assertEquals(evaluation.verdictAccuracy(),
-						bundle.getMetrics().get("held_out_verdict_accuracy"), 0.0);
+						bundle.getMetrics().get(InstructionEvaluation.AFTER_PREFIX + InstructionEvaluation.VERDICT_ACCURACY), 0.0);
 			}
 
 			loaded.loadAdapter(file);
@@ -289,6 +295,365 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 			heldOut.destroy();
 			tuning.destroy();
 			loaded.destroy();
+		}
+	}
+
+	/**
+	 * Training interrupted after an epoch and resumed in a fresh tuning from the bundle
+	 * {@link InstructionTuning#saveTraining} wrote gives the losses and the adapters of a training
+	 * that was not interrupted, bit for bit, while one resumed from the adapters alone does not. The
+	 * bundle of finished adapters holds no training state.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void resumedTrainingEqualsUninterrupted() throws IOException {
+		InstructionTuning whole = tuning();
+		InstructionTuning first = tuning();
+		InstructionTuning resumed = tuning();
+		InstructionTuning restarted = tuning();
+		InstructionCache training = whole.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path adapters = Files.createTempFile("verdict-adapter", ".pb");
+		try {
+			first.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			List<Double> expected = whole.train(training, 3).getTrainLossHistory();
+
+			List<Double> losses = new ArrayList<>(first.train(training, 1).getTrainLossHistory());
+			first.saveTraining(state, Map.of());
+			first.save(adapters, Map.of(), Map.of());
+			try (ModelBundle bundle = ModelBundle.load(adapters)) {
+				Assert.assertNull(bundle.getTrainingState());
+			}
+
+			resumed.loadAdapter(state);
+			losses.addAll(resumed.train(training, 2).getTrainLossHistory());
+			Assert.assertEquals(expected, losses);
+
+			restarted.loadAdapter(adapters);
+			restarted.train(training, 2);
+
+			Map<String, double[]> restartedMatrices = values(restarted.getUpperModel().getAdapterWeights());
+			Map<String, double[]> matrices = values(resumed.getUpperModel().getAdapterWeights());
+			values(whole.getUpperModel().getAdapterWeights()).forEach((name, values) -> {
+				Assert.assertArrayEquals(name, values, matrices.get(name), 0.0);
+				Assert.assertTrue(name + " depends on the state of the updates",
+						maxDifference(values, restartedMatrices.get(name)) > 1e-4);
+			});
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(adapters);
+			training.destroy();
+			whole.destroy();
+			first.destroy();
+			resumed.destroy();
+			restarted.destroy();
+		}
+	}
+
+	/**
+	 * Training whose loss no longer changes, here because its updates are zero, stops by itself after
+	 * the second epoch; interrupted after the first and resumed in a fresh tuning from the bundle
+	 * {@link InstructionTuning#saveTraining} wrote, it stops after that same epoch rather than one later.
+	 *
+	 * @throws IOException if the bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void resumedTrainingStopsWhereUninterruptedDoes() throws IOException {
+		InstructionTuning whole = tuning(0.0);
+		InstructionTuning first = tuning(0.0);
+		InstructionTuning resumed = tuning(0.0);
+		InstructionCache training = whole.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		try {
+			first.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			TrainingResult expected = whole.train(training, 4);
+			Assert.assertEquals(2, expected.getEpochsCompleted());
+			Assert.assertTrue(expected.isEarlyStopped());
+
+			first.train(training, 1);
+			first.saveTraining(state, Map.of());
+			resumed.loadAdapter(state);
+			TrainingResult rest = resumed.train(training, 3);
+			Assert.assertEquals(1, rest.getEpochsCompleted());
+			Assert.assertTrue(rest.isEarlyStopped());
+			Assert.assertEquals(expected.getFinalTrainLoss(), rest.getFinalTrainLoss(), 0.0);
+		} finally {
+			Files.deleteIfExists(state);
+			training.destroy();
+			whole.destroy();
+			first.destroy();
+			resumed.destroy();
+		}
+	}
+
+	/**
+	 * A training state that names every collection of the adapters' updates but holds one of them
+	 * with another shape is refused before anything is read, so the adapters of the tuning that
+	 * refuses it keep their values rather than resuming from a partly copied state.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void aTrainingStateOfAnotherShapeIsRefused() throws IOException {
+		InstructionTuning trained = tuning();
+		InstructionTuning fresh = tuning();
+		InstructionCache training = trained.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path reshaped = Files.createTempFile("verdict-reshaped", ".pb");
+		try (PackedCollection shorter = new PackedCollection(shape(1))) {
+			trained.train(training, 1);
+			trained.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Map<String, PackedCollection> altered = new LinkedHashMap<>(bundle.getTrainingState().getAllWeights());
+				String moment = altered.entrySet().stream().filter(e -> e.getValue().getMemLength() > 1)
+						.findFirst().orElseThrow().getKey();
+				altered.put(moment, shorter);
+				ModelBundle.Builder builder = ModelBundle.forAdapter(bundle.getWeights().getAllWeights(),
+						bundle.toAdapterConfig(), bundle.getBaseModelId());
+				bundle.getConfig().forEach(builder::config);
+				builder.trainingState(altered).save(reshaped);
+			}
+
+			Map<String, double[]> before = values(fresh.getUpperModel().getAdapterWeights());
+			Assert.assertThrows(IllegalArgumentException.class, () -> fresh.loadAdapter(reshaped));
+			Map<String, double[]> after = values(fresh.getUpperModel().getAdapterWeights());
+			before.forEach((name, values) -> Assert.assertArrayEquals(name, values, after.get(name), 0.0));
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(reshaped);
+			training.destroy();
+			trained.destroy();
+			fresh.destroy();
+		}
+	}
+
+	/**
+	 * A training bundle records the average loss to go on from only when it is a finite figure: an
+	 * untrained tuning has none, and a tuning whose optimizer holds an infinite loss, as it does when a
+	 * diverged epoch is reported to the progress callback, writes a bundle without one.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void aNonFiniteLossIsNotSavedToGoOnFrom() throws IOException {
+		InstructionTuning untrained = tuning();
+		InstructionTuning diverged = tuning();
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		Path infinite = Files.createTempFile("verdict-infinite", ".pb");
+		Path resaved = Files.createTempFile("verdict-resaved", ".pb");
+		try {
+			untrained.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Assert.assertNotNull(bundle.getTrainingState());
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+
+				ModelBundle.Builder builder = ModelBundle.forAdapter(bundle.getWeights().getAllWeights(),
+						bundle.toAdapterConfig(), bundle.getBaseModelId());
+				bundle.getConfig().forEach(builder::config);
+				builder.trainingState(bundle.getTrainingState().getAllWeights())
+						.withMetrics(Map.of(InstructionTuning.AVERAGE_LOSS, Double.POSITIVE_INFINITY))
+						.save(infinite);
+			}
+
+			diverged.loadAdapter(infinite);
+			diverged.saveTraining(resaved, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(resaved)) {
+				Assert.assertNotNull(bundle.getTrainingState());
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+			}
+		} finally {
+			Files.deleteIfExists(state);
+			Files.deleteIfExists(infinite);
+			Files.deleteIfExists(resaved);
+			untrained.destroy();
+			diverged.destroy();
+		}
+	}
+
+	/**
+	 * Training cancelled part way through its second epoch is refused as a state to go on from, and
+	 * the bundle saved after the first epoch stays as it was; loading that bundle puts the same tuning
+	 * back to the finished epoch, from which it saves again and trains on exactly as an uninterrupted
+	 * training does. Loading a state that records no loss leaves none of the earlier training's.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void trainingCancelledWithinAnEpochGoesOnFromTheLastWholeOne() throws IOException {
+		InstructionTuning whole = tuning();
+		InstructionTuning cancelled = tuning();
+		InstructionCache training = whole.cache(trainingExamples());
+		Path untrained = Files.createTempFile("verdict-untrained", ".pb");
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		try {
+			cancelled.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			cancelled.saveTraining(untrained, Map.of());
+			List<Double> expected = whole.train(training, 3).getTrainLossHistory();
+
+			List<Double> losses = new ArrayList<>(cancelled.train(training, 1).getTrainLossHistory());
+			cancelled.saveTraining(state, Map.of());
+			byte[] saved = Files.readAllBytes(state);
+
+			AtomicInteger asked = new AtomicInteger();
+			cancelled.setCancellation(() -> asked.incrementAndGet() > 2);
+			Assert.assertThrows(CancellationException.class, () -> cancelled.train(training, 2));
+			cancelled.setCancellation(() -> false);
+			Assert.assertThrows(IllegalStateException.class, () -> cancelled.saveTraining(state, Map.of()));
+			Assert.assertArrayEquals("nothing is written", saved, Files.readAllBytes(state));
+
+			cancelled.loadAdapter(state);
+			cancelled.saveTraining(state, Map.of());
+			losses.addAll(cancelled.train(training, 2).getTrainLossHistory());
+			Assert.assertEquals(expected, losses);
+			Map<String, double[]> matrices = values(cancelled.getUpperModel().getAdapterWeights());
+			values(whole.getUpperModel().getAdapterWeights()).forEach((name, values) ->
+					Assert.assertArrayEquals(name, values, matrices.get(name), 0.0));
+
+			cancelled.loadAdapter(untrained);
+			cancelled.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+			}
+		} finally {
+			Files.deleteIfExists(untrained);
+			Files.deleteIfExists(state);
+			training.destroy();
+			whole.destroy();
+			cancelled.destroy();
+		}
+	}
+
+	/**
+	 * Adapters trained over one padded length load into a tuning of another and give the held-out
+	 * examples, cached at that length, the figures they gave at their own: the padding comes after
+	 * every position that is scored, which the causal decoder never lets those positions see.
+	 *
+	 * @throws IOException if the bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void adaptersServeAnotherSequenceLength() throws IOException {
+		InstructionTuning tuning = tuning();
+		InstructionTuning longer = new InstructionTuning(captioner(), SEQ_LEN + 16, ADAPTED, adapters(), LEARNING_RATE);
+		List<InstructionCache> caches = new ArrayList<>();
+		Path file = Files.createTempFile("padded-adapter", ".pb");
+		try {
+			InstructionCache training = tuning.cache(trainingExamples());
+			caches.add(training);
+			InstructionCache heldOut = tuning.cache(heldOutExamples());
+			caches.add(heldOut);
+			InstructionCache longerHeldOut = longer.cache(heldOutExamples());
+			caches.add(longerHeldOut);
+
+			InstructionEvaluation untrained = longer.score(longerHeldOut, training);
+			tuning.train(training, 3);
+			tuning.save(file, Map.of(), Map.of());
+			tuning.loadAdapter(file);
+			longer.loadAdapter(file);
+
+			InstructionEvaluation expected = tuning.score(heldOut, training);
+			InstructionEvaluation actual = longer.score(longerHeldOut, training);
+			log("seqLen=" + SEQ_LEN + " " + expected + " seqLen=" + longer.getSeqLen() + " " + actual);
+			Assert.assertEquals(expected.verdictAccuracy(), actual.verdictAccuracy(), 0.0);
+			Assert.assertEquals(expected.meanNegativeLogLikelihood(), actual.meanNegativeLogLikelihood(), 1e-5);
+			Assert.assertTrue("the adapters loaded changed the figures",
+					Math.abs(untrained.meanNegativeLogLikelihood() - actual.meanNegativeLogLikelihood()) > 1e-3);
+		} finally {
+			Files.deleteIfExists(file);
+			caches.forEach(InstructionCache::destroy);
+			tuning.destroy();
+			longer.destroy();
+		}
+	}
+
+	/**
+	 * Cached examples outlive the tuning they were cached through: a fresh tuning of the same
+	 * captioner, made once the first has trained and been released, scores them as the first did
+	 * before it trained, and trains on them.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void cachedExamplesServeAFreshTuning() {
+		InstructionTuning first = tuning();
+		InstructionTuning fresh = null;
+		InstructionCache training = first.cache(trainingExamples());
+		InstructionCache heldOut = first.cache(heldOutExamples());
+		try {
+			InstructionEvaluation untrained = first.score(heldOut, training);
+			first.train(training, 2);
+			Assert.assertNotEquals("training changes the figures", untrained, first.score(heldOut, training));
+			first.destroy();
+			first = null;
+
+			fresh = tuning();
+			Assert.assertEquals("a fresh tuning starts untrained", untrained, fresh.score(heldOut, training));
+			List<Double> losses = fresh.train(training, EPOCHS).getTrainLossHistory();
+			Assert.assertTrue("the training loss must fall: " + losses, losses.get(losses.size() - 1) < losses.get(0));
+		} finally {
+			training.destroy();
+			heldOut.destroy();
+			if (first != null) first.destroy();
+			if (fresh != null) fresh.destroy();
+		}
+	}
+
+	/**
+	 * A captioner {@link Qwen3OmniCaptioner#overlay overlaid} with a tuning's merged projections
+	 * answers through them while leaving the checkpoint and the base captioner as they were: untrained
+	 * adapters (whose second matrix is zero) merge to the checkpoint's own weights, so the overlaid
+	 * captioner answers exactly as the base does; trained ones give an overlaid captioner that answers,
+	 * after which the base still gives its own answer and every weight of the checkpoint is
+	 * bit-identical. A replacement that names no weight of the decoder is refused.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void overlaidCaptionerAnswersThroughMergedAdapters() {
+		InstructionTuning untrained = tuning();
+		InstructionTuning tuning = tuning();
+		InstructionCache training = tuning.cache(trainingExamples());
+		InstructionExample probe = example("probe", 770.0, 0.8, LOUD);
+		StateDictionary zero = untrained.getUpperModel().mergedProjections();
+		StateDictionary merged = null;
+		Qwen3OmniCaptioner same = null;
+		Qwen3OmniCaptioner tuned = null;
+		try {
+			PackedCollection clip = probe.getClips().get(0);
+			Map<String, double[]> before = values(checkpoint().getAllWeights());
+			String base = captioner().caption(clip, 8);
+
+			same = captioner().overlay(zero);
+			Assert.assertEquals(CHECKPOINT_HASH, same.getCheckpointHash(() -> true));
+			Assert.assertEquals("the identity needs no cancellation to ask for",
+					CHECKPOINT_HASH, same.getCheckpointHash());
+			Assert.assertEquals("untrained adapters merge to the checkpoint's own weights",
+					base, same.caption(clip, 8));
+
+			tuning.train(training, EPOCHS);
+			merged = tuning.getUpperModel().mergedProjections();
+			tuned = captioner().overlay(merged);
+			String taught = tuned.caption(clip, 8);
+			log("base=" + base + " taught=" + taught);
+			Assert.assertNotNull(taught);
+
+			tuned.destroy();
+			tuned = null;
+			Assert.assertEquals("the base answers as before", base, captioner().caption(clip, 8));
+			Map<String, double[]> after = values(checkpoint().getAllWeights());
+			before.forEach((name, values) ->
+					Assert.assertArrayEquals(name + " must be unchanged", values, after.get(name), 0.0));
+
+			Map<String, PackedCollection> strayWeights = new HashMap<>();
+			strayWeights.put("model.layers.0.self_attn.no_proj.weight", new PackedCollection(1));
+			StateDictionary stray = new StateDictionary(strayWeights);
+			Assert.assertThrows(IllegalArgumentException.class, () -> captioner().overlay(stray));
+			stray.destroy();
+		} finally {
+			if (same != null) same.destroy();
+			if (tuned != null) tuned.destroy();
+			if (merged != null) merged.destroy();
+			zero.destroy();
+			probe.destroy();
+			training.destroy();
+			tuning.destroy();
+			untrained.destroy();
 		}
 	}
 
@@ -390,8 +755,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
-	 * An example whose prompt and answer do not fit in the tuning's sequence is refused with its
-	 * name and length, and so are adapters trained on another checkpoint.
+	 * An example whose prompt and answer do not fit in the tuning's sequence, or whose clip is too
+	 * short, is refused with its name, and so are adapters trained on another checkpoint.
 	 *
 	 * @throws IOException if the bundle cannot be written
 	 */
@@ -400,12 +765,16 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		InstructionTuning tuning = tuning();
 		Path file = Files.createTempFile("foreign-adapter", ".pb");
 		try {
-			try {
-				tuning.cache(List.of(example("long", 440.0, 0.8, "yes" + " and on".repeat(20)))).destroy();
-				Assert.fail("An example longer than the sequence was cached");
-			} catch (IllegalArgumentException expected) {
-				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Example long takes"));
-			}
+			InstructionRefusedException oversized = Assert.assertThrows(
+					"An example longer than the sequence was cached", InstructionRefusedException.class,
+					() -> tuning.cache(List.of(example("long", 440.0, 0.8, "yes" + " and on".repeat(20)))).destroy());
+			Assert.assertTrue(oversized.getMessage(), oversized.getMessage().contains("Example long takes"));
+
+			InstructionExample tooShort = new InstructionExample("brief",
+					List.of(new PackedCollection(1)), QUESTION, "yes");
+			InstructionRefusedException refusal = Assert.assertThrows(InstructionRefusedException.class,
+					() -> tuning.cache(List.of(tooShort)));
+			Assert.assertTrue(refusal.getMessage(), refusal.getMessage().contains("Example brief has a clip"));
 
 			ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(), adapters(), "another-checkpoint")
 					.config(InstructionTuning.FIRST_ADAPTED_LAYER, String.valueOf(LAYERS - ADAPTED)).save(file);
@@ -414,6 +783,85 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 				Assert.fail("Adapters of another checkpoint were loaded");
 			} catch (IllegalArgumentException expected) {
 				Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("another-checkpoint"));
+			}
+		} finally {
+			Files.deleteIfExists(file);
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * A {@link InstructionTuning#setCancellation cancellation} stops caching before the example at
+	 * which it answers {@code true}, releasing that example, and stops training and scoring before
+	 * their first example, leaving the adapters untrained; it applies whether it is set before or
+	 * after the optimizer is made, and once it answers {@code false} the same tuning works again.
+	 */
+	@Test(timeout = 30 * 60000)
+	public void cancellationStopsEveryStep() {
+		InstructionTuning tuning = tuning();
+		InstructionCache training = null;
+		InstructionCache heldOut = null;
+		try {
+			List<InstructionExample> examples = trainingExamples();
+			AtomicInteger asked = new AtomicInteger();
+			tuning.setCancellation(() -> asked.incrementAndGet() > 1);
+			Assert.assertThrows(CancellationException.class, () -> tuning.cache(examples));
+			Assert.assertEquals("asked before each of the first two examples", 2, asked.get());
+			Assert.assertTrue("the example it stopped at is released",
+					examples.get(1).getClips().get(0).isDestroyed());
+			Assert.assertFalse("the next example was never reached",
+					examples.get(2).getClips().get(0).isDestroyed());
+			examples.subList(2, examples.size()).forEach(InstructionExample::destroy);
+
+			tuning.setCancellation(() -> false);
+			InstructionCache cachedTraining = training = tuning.cache(trainingExamples());
+			InstructionCache cachedHeldOut = heldOut = tuning.cache(heldOutExamples());
+			InstructionEvaluation untrained = tuning.score(heldOut, training);
+
+			tuning.setCancellation(() -> true);
+			Assert.assertThrows(CancellationException.class, () -> tuning.score(cachedHeldOut, cachedTraining));
+			Assert.assertThrows(CancellationException.class, () -> tuning.train(cachedTraining, 1));
+
+			tuning.setCancellation(() -> false);
+			Assert.assertEquals("nothing was trained", untrained, tuning.score(heldOut, training));
+			Assert.assertEquals(1, tuning.train(training, 1).getEpochsCompleted());
+
+			tuning.setCancellation(() -> true);
+			Assert.assertThrows("the optimizer already made is told too",
+					CancellationException.class, () -> tuning.train(cachedTraining, 1));
+		} finally {
+			if (training != null) training.destroy();
+			if (heldOut != null) heldOut.destroy();
+			tuning.destroy();
+		}
+	}
+
+	/**
+	 * Adapters trained on another checkpoint, and adapters of another rank or other targets trained on
+	 * this one, are refused as a {@link BundleMismatchException}, which tells a bundle that belongs to another model
+	 * from any other refused argument.
+	 *
+	 * @throws IOException if a bundle cannot be written
+	 */
+	@Test(timeout = 10 * 60000)
+	public void adaptersOfAnotherModelAreMismatches() throws IOException {
+		InstructionTuning tuning = tuning();
+		Path file = Files.createTempFile("mismatched-adapter", ".pb");
+		int otherRank = adapters().getRank() + 1;
+		Map<String, ModelBundle.Builder> mismatches = Map.of(
+				"another-checkpoint", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters(), "another-checkpoint"),
+				"rank is " + otherRank, ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters().rank(otherRank), CHECKPOINT_HASH),
+				"targets is [SELF_ATTENTION_QKV]", ModelBundle.forAdapter(tuning.getUpperModel().getAdapterWeights(),
+						adapters().targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV), CHECKPOINT_HASH));
+		try {
+			for (Map.Entry<String, ModelBundle.Builder> mismatch : mismatches.entrySet()) {
+				mismatch.getValue().config(InstructionTuning.FIRST_ADAPTED_LAYER,
+						String.valueOf(LAYERS - ADAPTED)).save(file);
+				BundleMismatchException refused = Assert.assertThrows(BundleMismatchException.class,
+						() -> tuning.loadAdapter(file));
+				Assert.assertTrue(refused.getMessage(), refused.getMessage().contains(mismatch.getKey()));
 			}
 		} finally {
 			Files.deleteIfExists(file);
@@ -740,7 +1188,17 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the tuning
 	 */
 	private InstructionTuning tuning() {
-		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
+		return tuning(LEARNING_RATE);
+	}
+
+	/**
+	 * Creates a tuning of the shared captioner with the toy settings but another learning rate.
+	 *
+	 * @param learningRate the learning rate of the adapters' updates
+	 * @return the tuning
+	 */
+	private InstructionTuning tuning(double learningRate) {
+		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), learningRate);
 	}
 
 	/**

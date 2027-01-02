@@ -233,6 +233,12 @@ This is used internally by `ModelBundle` when bundling weights with metadata.
 - **Base model ID** for adapter bundles
 - **Training metrics** and configuration
 - **AdapterConfig** for LoRA parameters (rank, alpha, target layers)
+- **Training state**, optionally: what the training needs to go on from the weights, such as
+  Adam's moments (`getTrainingState()`). A bundle with one is stored at FP64, so training
+  resumes from exactly the values it had reached; any other bundle is stored at FP32.
+  A bundle built with `trainingState(...)` shares the caller's tensors through
+  `StateDictionary.sharing(...)`, so destroying it leaves the optimizer's moments in use; a
+  bundle loaded from a file owns the state it decoded.
 
 ```java
 // Save a LoRA adapter bundle
