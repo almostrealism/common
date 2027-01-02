@@ -496,9 +496,12 @@ field, which the tracker sets on a task's first closure and which no tracker cal
 can clear or change (unlike the description, which can be edited, and artifacts,
 which can be deleted); a closing note in the description or artifacts also counts.
 Against a tracker whose task records lack that field, the round closes nothing.
-The tracker has
-no conditional update, so a reopen that lands between that re-read and the close
-is still possible; the window is one tool call. Nothing else is closed: not a
+The close itself is conditional: `tracker_update_task` holds an agent's close to
+the task's `status` and `revision` (every update of a task increments it), and
+the tracker checks them and writes in one atomic step, so a reopen that lands
+after the record was read refuses the close instead of being overwritten. The
+round can pass the `revision` of its own re-read as `expected_revision`; without
+it the tool uses the record it reads at the start of the call. Nothing else is closed: not a
 stale-looking task, not a duplicate. The round never declines a task, never
 promotes a non-blocking one to `ready`, and leaves any candidate it is unsure of
 open and on the shortlist. Its `send_message` summary opens with every closure
@@ -594,7 +597,8 @@ bounded: only verified defects, each with a `priority` set from its impact (the
 reason it holds the `planner` role), at most ten a sweep with the rest listed in
 its summary, and a summary that counts the candidates it rejected and why.
 Unverified candidates stay in its memory, never the tracker. It changes no files
-(not even a vendor-promotion log entry, which it reports in its summary instead),
+(an interest-conflict incident goes to the `incident_report` tool, which writes
+none, or into its summary when the tool is unavailable),
 so a run commits nothing and opens no pull request; it carries no
 `ENFORCE_CHANGES`. It pins `claude/opus` like the defect hunt, and names its
 tracker project through the `TRACKER_PROJECT` template-var, which the built-in

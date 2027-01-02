@@ -119,7 +119,7 @@ public class ComputableProcessContext extends ParallelProcessContext {
 		ComputableProcessContext result = new ComputableProcessContext(c.getDepth(), c.getCountLong(),
 					c.getAggregationCount(), c.getExpansionWidth(),
 					c.isFixedCount(), requirements);
-		result.inheritReaders(c);
+		result.inheritPass(c);
 		result.inheritExpansionWidth(c);
 		return result;
 	}

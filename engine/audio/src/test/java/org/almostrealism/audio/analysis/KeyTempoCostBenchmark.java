@@ -20,6 +20,7 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.HardwareOperator;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -31,16 +32,19 @@ import java.util.function.Supplier;
 /**
  * Measures the per-sample cost of key and tempo estimation and records it against the frequency
  * analysis the background pass already runs. For audio of several lengths it reports the first call
- * (which includes kernel compilation) separately from the steady-state cost of subsequent calls, so
- * the one-time compile cost and the recurring per-sample cost can be read independently.
+ * (which, for the first length, includes kernel compilation) separately from the steady-state cost
+ * of subsequent calls, so the one-time compile cost and the recurring per-sample cost can be read
+ * independently.
+ *
+ * <p>The estimators analyse audio in fixed-size blocks, so their kernels are compiled once per
+ * process: the benchmark asserts that the first call at every length after the first compiles no
+ * kernel. The audio is evaluated before it is timed, so only the estimators' own work is measured
+ * and counted.</p>
  *
  * <p>The measured numbers and the host they were taken on are transcribed into the module's
  * key/tempo estimation documentation; this test is the source of those numbers and the regression
  * guard that the per-call cost does not explode. It does not assert a tight steady-state budget,
- * because the estimators do not yet cache compiled evaluables across samples
- * (the fixed-size-block processing that gives each estimator a constant kernel count per process is
- * tracked as a follow-up); until that lands, each call pays a graph build, which the measurements
- * here make visible rather than hide.</p>
+ * because a wall-clock bound depends on the host and backend it runs on.</p>
  */
 public class KeyTempoCostBenchmark extends TestSuiteBase implements MusicalSignalFeatures {
 
@@ -73,28 +77,39 @@ public class KeyTempoCostBenchmark extends TestSuiteBase implements MusicalSigna
 				+ " driver=" + System.getenv().getOrDefault("AR_HARDWARE_DRIVER", "auto"));
 		log("length(s) kind firstCallMs steadyMedianMs steadyP95Ms");
 
-		for (double seconds : SECONDS) {
+		for (int i = 0; i < SECONDS.length; i++) {
+			double seconds = SECONDS[i];
 			int length = (int) (seconds * SAMPLE_RATE);
 
-			Timing keyTiming = time(() -> key.estimate(keySignal(0, true, SAMPLE_RATE, length), length));
-			Timing tempoTiming = time(() -> tempo.estimate(clickTrack(120.0, SAMPLE_RATE, length), length));
-			Timing freqTiming = time(() -> freqAnalysis(baseline, length));
+			try (WaveData tonal = new WaveData(keySignal(0, true, SAMPLE_RATE, length).evaluate(), SAMPLE_RATE);
+				 WaveData clicks = new WaveData(clickTrack(120.0, SAMPLE_RATE, length).evaluate(), SAMPLE_RATE)) {
+				long compiles = compileCount();
+				Timing keyTiming = time(() -> key.estimate(tonal));
+				Timing tempoTiming = time(() -> tempo.estimate(clicks));
+				long estimatorCompiles = compileCount() - compiles;
+				Timing freqTiming = time(() -> freqAnalysis(baseline, length));
 
-			logRow(seconds, "key", keyTiming);
-			logRow(seconds, "tempo", tempoTiming);
-			logRow(seconds, "freq-pass", freqTiming);
-			log(String.format("%9.1f key+tempo steady-state sum = %.1f ms vs freq-pass %.1f ms (x%.2f)",
-					seconds, keyTiming.steadyMedian() + tempoTiming.steadyMedian(),
-					freqTiming.steadyMedian(),
-					(keyTiming.steadyMedian() + tempoTiming.steadyMedian())
-							/ Math.max(freqTiming.steadyMedian(), 0.001)));
+				logRow(seconds, "key", keyTiming);
+				logRow(seconds, "tempo", tempoTiming);
+				logRow(seconds, "freq-pass", freqTiming);
+				log(String.format("%9.1f key+tempo steady-state sum = %.1f ms vs freq-pass %.1f ms (x%.2f), compiles=%d",
+						seconds, keyTiming.steadyMedian() + tempoTiming.steadyMedian(),
+						freqTiming.steadyMedian(),
+						(keyTiming.steadyMedian() + tempoTiming.steadyMedian())
+								/ Math.max(freqTiming.steadyMedian(), 0.001), estimatorCompiles));
 
-			// Regression guard only: a healthy per-call cost at these lengths is far below this
-			// ceiling; it fails if a change makes a single estimate pathologically slow.
-			Assert.assertTrue("Key estimation steady-state cost regressed at " + seconds + " s",
-					keyTiming.steadyMedian() < 120000.0);
-			Assert.assertTrue("Tempo estimation steady-state cost regressed at " + seconds + " s",
-					tempoTiming.steadyMedian() < 120000.0);
+				if (i > 0) {
+					Assert.assertEquals("Estimation at " + seconds + " s compiled kernels after the first length",
+							0, estimatorCompiles);
+				}
+
+				// Regression guard only: a healthy per-call cost at these lengths is far below this
+				// ceiling; it fails if a change makes a single estimate pathologically slow.
+				Assert.assertTrue("Key estimation steady-state cost regressed at " + seconds + " s",
+						keyTiming.steadyMedian() < 120000.0);
+				Assert.assertTrue("Tempo estimation steady-state cost regressed at " + seconds + " s",
+						tempoTiming.steadyMedian() < 120000.0);
+			}
 		}
 
 		// Read the blackhole so the JIT cannot treat the timed results as dead.
@@ -138,9 +153,8 @@ public class KeyTempoCostBenchmark extends TestSuiteBase implements MusicalSigna
 	}
 
 	/**
-	 * Reclaims the direct buffers the previous call allocated. The estimators rebuild their graph on
-	 * every call (fixed-size-block caching is not yet implemented), so each call allocates native
-	 * buffers that are reclaimed only when the backing objects are collected; forcing a collection
+	 * Reclaims the direct buffers the previous call allocated: the frequency pass allocates native
+	 * buffers that are reclaimed only when the backing objects are collected, so forcing a collection
 	 * between timed calls keeps the benchmark within the direct-memory ceiling and so measures the
 	 * steady-state compute cost rather than an allocation cliff.
 	 */
@@ -151,6 +165,11 @@ public class KeyTempoCostBenchmark extends TestSuiteBase implements MusicalSigna
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		}
+	}
+
+	/** Returns the number of kernels compiled in this process so far, on any backend. */
+	private static long compileCount() {
+		return HardwareOperator.cpuCompileCount + HardwareOperator.gpuCompileCount;
 	}
 
 	/** Runs a task once and returns its wall-clock duration in milliseconds. */

@@ -358,7 +358,7 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public synchronized void postCompile() {
 		super.postCompile();
 
-		ArrayVariable outputVariable = (ArrayVariable) getOutputVariable();
+		ArrayVariable outputVariable = getOutputVariable();
 
 		// Capture the offset, but ultimately use the root delegate
 		int offset = outputVariable.getOffset();
@@ -469,6 +469,34 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 		} catch (HardwareException e) {
 			throw new HardwareException("Failed to evaluate " + getName(), e);
 		}
+	}
+
+	/**
+	 * Issues this evaluation, with no arguments, ordered after {@code dependsOn}, and returns its
+	 * completion without waiting for it.
+	 *
+	 * <p>This does what {@link #evaluate(Object...)} does short of waiting: the kernel is compiled
+	 * if it has not been ({@link #confirmLoad()}), and with {@code AR_HARDWARE_OUTPUT_MONITORING}
+	 * enabled the output is {@link #validate validated} once the dispatch completes, as
+	 * {@link #request(Object[], Semaphore, Consumer)} does for a consumer that waits. Submitting a
+	 * compiled evaluation therefore loses neither the compilation nor the monitoring that
+	 * evaluating it would perform.</p>
+	 *
+	 * @param dependsOn completion that must fire before the dispatch reads memory, or
+	 *                  {@code null} to begin a chain
+	 * @return the completion of the dispatch
+	 */
+	@Override
+	public Semaphore submit(Semaphore dependsOn) {
+		confirmLoad();
+
+		AcceleratedProcessDetails process = dispatch(dependsOn);
+		if (outputMonitoring) {
+			process.getSemaphore().onComplete(() ->
+					validate(postProcessOutput(process.getOutputArgument(), process.getOutputOffset())));
+		}
+
+		return process.getSemaphore();
 	}
 
 	/**

@@ -27,8 +27,6 @@ import org.almostrealism.collect.computations.GreaterThanCollection;
 import org.almostrealism.collect.computations.LessThanCollection;
 
 import java.util.List;
-import java.util.function.BiFunction;
-import java.util.function.Function;
 
 /**
  * Factory interface for comparison and logical operations on collections.
@@ -301,18 +299,4 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	default CollectionProducer and(Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		return and(a, b, c(1.0), c(0.0));
 	}
-
-	/**
-	 * Internal utility method for constructing comparison computations.
-	 * Implementations must provide the logic for determining the output shape
-	 * and constructing the computation kernel from the provided producers.
-	 *
-	 * @param <P>         the specific computation type produced
-	 * @param processor   a function that takes the output shape and list of input producers and returns a computation
-	 * @param description an optional function for describing the operation (may be null)
-	 * @param arguments   the input producer arguments to the computation
-	 * @return a CollectionProducer wrapping the computation
-	 */
-	<P extends Producer<PackedCollection>> CollectionProducer compute(BiFunction<TraversalPolicy, List<Producer<PackedCollection>>, P> processor,
-																	  Function<List<String>, String> description, Producer<PackedCollection>... arguments);
 }

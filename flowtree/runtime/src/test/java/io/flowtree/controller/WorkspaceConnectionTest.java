@@ -19,7 +19,10 @@ package io.flowtree.controller;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -48,6 +51,42 @@ public class WorkspaceConnectionTest extends TestSuiteBase {
     @Test(timeout = 5000)
     public void postWithOnlyBotIdIsOwn() {
         assertTrue(connection().isOwnPost(null, "B0BOT"));
+    }
+
+    /** A connection can be opened only when both its bot token and its app-level token are non-empty. */
+    @Test(timeout = 5000)
+    public void hasTokensRequiresBothTokens() {
+        assertTrue(new WorkspaceConnection("T01", "xoxb-1", "xapp-1").hasTokens());
+        assertFalse(new WorkspaceConnection("T01", null, "xapp-1").hasTokens());
+        assertFalse(new WorkspaceConnection("T01", "xoxb-1", null).hasTokens());
+        assertFalse(new WorkspaceConnection("T01", "", "xapp-1").hasTokens());
+        assertFalse(new WorkspaceConnection("T01", "xoxb-1", "").hasTokens());
+        assertFalse(new WorkspaceConnection("T01", null, null).hasTokens());
+    }
+
+    /** The accessors report what the connection was created with, and it owns a notifier. */
+    @Test(timeout = 5000)
+    public void accessorsReportConstruction() {
+        WorkspaceConnection conn = new WorkspaceConnection("T01", "xoxb-1", "xapp-1");
+        assertEquals("T01", conn.getWorkspaceId());
+        assertEquals("xoxb-1", conn.getBotToken());
+        assertEquals("xapp-1", conn.getAppToken());
+        assertNotNull(conn.getNotifier());
+        assertSame(conn.getNotifier(), conn.getNotifier());
+    }
+
+    /**
+     * Closing a connection that was never opened is a no-op, and so is
+     * closing it a second time.
+     *
+     * @throws Exception when close fails
+     */
+    @Test(timeout = 5000)
+    public void closeWithoutOpenIsNoOp() throws Exception {
+        WorkspaceConnection conn = new WorkspaceConnection("T01", null, null);
+        conn.close();
+        conn.close();
+        assertFalse(conn.hasTokens());
     }
 
     /** People and other bots are not filtered. */

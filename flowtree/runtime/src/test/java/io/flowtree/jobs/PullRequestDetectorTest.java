@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.git.RepositoryUrl;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -28,33 +29,33 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Tests for {@link PullRequestDetector} covering the static
- * {@code extractOwnerRepo} utility — which parses a GitHub remote URL into an
- * {@code owner/repo} slug via {@link io.flowtree.git.RepositoryUrl#getGitHubSlug()}, which
- * requires the host to be exactly {@code github.com} — and verifying that
+ * Tests for {@link PullRequestDetector} covering the remote-URL parsing it
+ * relies on — {@link RepositoryUrl#getGitHubSlug()}, which reduces a GitHub
+ * remote URL to an {@code owner/repo} slug and requires the host to be exactly
+ * {@code github.com} — and verifying that
  * {@link PullRequestDetector#detect(String, String, String)} returns empty when
  * preconditions are not met. No real HTTP calls are made.
  */
 public class PullRequestDetectorTest extends TestSuiteBase {
 
-	/** Verifies that extractOwnerRepo correctly parses an SSH-format GitHub remote URL. */
+	/** Verifies that the slug parser correctly parses an SSH-format GitHub remote URL. */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromSSH() {
-		String result = PullRequestDetector.extractOwnerRepo("git@github.com:owner/repo.git");
+		String result = new RepositoryUrl("git@github.com:owner/repo.git").getGitHubSlug();
 		assertEquals("owner/repo", result);
 	}
 
-	/** Verifies that extractOwnerRepo correctly parses an HTTPS-format GitHub remote URL. */
+	/** Verifies that the slug parser correctly parses an HTTPS-format GitHub remote URL. */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromHTTPS() {
-		String result = PullRequestDetector.extractOwnerRepo("https://github.com/owner/repo.git");
+		String result = new RepositoryUrl("https://github.com/owner/repo.git").getGitHubSlug();
 		assertEquals("owner/repo", result);
 	}
 
-	/** Verifies that extractOwnerRepo returns null for a non-GitHub remote URL. */
+	/** Verifies that the slug parser returns null for a non-GitHub remote URL. */
 	@Test(timeout = 30000)
 	public void returnsEmptyForNonGitHub() {
-		String result = PullRequestDetector.extractOwnerRepo("https://gitlab.com/owner/repo.git");
+		String result = new RepositoryUrl("https://gitlab.com/owner/repo.git").getGitHubSlug();
 		assertNull(result);
 	}
 
@@ -62,7 +63,7 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void validateOwnerRepoAcceptsValid() {
 		// A well-formed GitHub URL with exactly owner/repo should return non-null.
-		String result = PullRequestDetector.extractOwnerRepo("https://github.com/owner/repo.git");
+		String result = new RepositoryUrl("https://github.com/owner/repo.git").getGitHubSlug();
 		assertNotNull(result);
 		assertEquals("owner/repo", result);
 	}
@@ -72,11 +73,11 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	public void validateOwnerRepoRejectsInvalid() {
 		// A URL with no valid owner/repo structure returns null: repositorySlug
 		// requires exactly two path segments.
-		String resultNoSlash = PullRequestDetector.extractOwnerRepo("https://github.com/noslash.git");
+		String resultNoSlash = new RepositoryUrl("https://github.com/noslash.git").getGitHubSlug();
 		assertNull("Expected null for path without owner/repo slash", resultNoSlash);
 
 		// Non-GitHub URLs also return null
-		String resultNull = PullRequestDetector.extractOwnerRepo("https://gitlab.com/owner/repo.git");
+		String resultNull = new RepositoryUrl("https://gitlab.com/owner/repo.git").getGitHubSlug();
 		assertNull("Expected null for non-GitHub URL", resultNull);
 	}
 
@@ -91,19 +92,19 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	/** Verifies the GitHub URL forms, other than the {@code .git}-suffixed ones, that yield a slug. */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromOtherGitHubForms() {
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("git@github.com:owner/repo"));
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("https://github.com/owner/repo"));
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("ssh://git@github.com/owner/repo.git"));
+		assertEquals("owner/repo", new RepositoryUrl("git@github.com:owner/repo").getGitHubSlug());
+		assertEquals("owner/repo", new RepositoryUrl("https://github.com/owner/repo").getGitHubSlug());
+		assertEquals("owner/repo", new RepositoryUrl("ssh://git@github.com/owner/repo.git").getGitHubSlug());
 		assertEquals("owner/repo",
-				PullRequestDetector.extractOwnerRepo("https://x-access-token:secret@github.com/owner/repo.git"));
+				new RepositoryUrl("https://x-access-token:secret@github.com/owner/repo.git").getGitHubSlug());
 	}
 
 	/** Verifies that GitHub URLs naming something other than a repository are rejected. */
 	@Test(timeout = 30000)
 	public void rejectsGitHubUrlsThatAreNotRepositories() {
-		assertNull(PullRequestDetector.extractOwnerRepo("https://github.com/owner/repo/pull/3"));
-		assertNull(PullRequestDetector.extractOwnerRepo("git@github.com:owner"));
-		assertNull(PullRequestDetector.extractOwnerRepo("not-a-url"));
+		assertNull(new RepositoryUrl("https://github.com/owner/repo/pull/3").getGitHubSlug());
+		assertNull(new RepositoryUrl("git@github.com:owner").getGitHubSlug());
+		assertNull(new RepositoryUrl("not-a-url").getGitHubSlug());
 	}
 
 	/**
@@ -113,14 +114,14 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void rejectsLookAlikeGitHubHost() {
-		assertNull(PullRequestDetector.extractOwnerRepo("https://github.com.evil.example/owner/repo.git"));
-		assertNull(PullRequestDetector.extractOwnerRepo("git@github.com.evil.example:owner/repo.git"));
+		assertNull(new RepositoryUrl("https://github.com.evil.example/owner/repo.git").getGitHubSlug());
+		assertNull(new RepositoryUrl("git@github.com.evil.example:owner/repo.git").getGitHubSlug());
 	}
 
 	/** Verifies that a trailing slash is not carried into the slug used to build the API path. */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromUrlWithTrailingSlash() {
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("https://github.com/owner/repo/"));
+		assertEquals("owner/repo", new RepositoryUrl("https://github.com/owner/repo/").getGitHubSlug());
 	}
 
 	/**
@@ -131,8 +132,8 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromUppercaseHost() {
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("https://GITHUB.COM/owner/repo.git"));
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("git@GitHub.com:owner/repo.git"));
+		assertEquals("owner/repo", new RepositoryUrl("https://GITHUB.COM/owner/repo.git").getGitHubSlug());
+		assertEquals("owner/repo", new RepositoryUrl("git@GitHub.com:owner/repo.git").getGitHubSlug());
 	}
 
 	/**
@@ -142,6 +143,6 @@ public class PullRequestDetectorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void extractsOwnerRepoFromHostWithPort() {
-		assertEquals("owner/repo", PullRequestDetector.extractOwnerRepo("https://github.com:443/owner/repo.git"));
+		assertEquals("owner/repo", new RepositoryUrl("https://github.com:443/owner/repo.git").getGitHubSlug());
 	}
 }

@@ -16,7 +16,7 @@
 
 package org.almostrealism.studio.pattern.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.WaveOutput;
@@ -435,7 +435,7 @@ public class AudioScenePdslCutoverTest extends AudioSceneTestBase {
 			List<Runnable> releases = new ArrayList<>();
 			if (runner != null) releases.add(runner::destroy);
 			releases.add(sink::destroy);
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 	}
 
@@ -835,7 +835,7 @@ public class AudioScenePdslCutoverTest extends AudioSceneTestBase {
 			List<Runnable> releases = new ArrayList<>();
 			if (runner != null) releases.add(runner::destroy);
 			releases.add(sink::destroy);
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 	}
 

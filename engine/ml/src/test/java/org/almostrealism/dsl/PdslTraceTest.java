@@ -422,6 +422,235 @@ public class PdslTraceTest extends TestSuiteBase {
 		return null;
 	}
 
+	/**
+	 * Outside any statement, {@link PdslTrace#recordCount()} counts the top-level built records and
+	 * {@link PdslTrace#discardRecordsSince(int)} drops exactly the records after the mark, keeping
+	 * the earlier ones; a mark at or past the end, or a repeated discard, changes nothing.
+	 */
+	@Test(timeout = 120000)
+	public void discardRecordsSinceTopLevel() {
+		PdslTrace trace = traceSwiglu();
+		List<PdslTrace.BlockRecord> before = new ArrayList<>(trace.getBuilt());
+		Assert.assertEquals("record count is the top-level built count", 3, trace.recordCount());
+
+		trace.discardRecordsSince(3);
+		trace.discardRecordsSince(10);
+		Assert.assertEquals("a mark at or past the end discards nothing", 3, trace.recordCount());
+
+		trace.discardRecordsSince(1);
+		Assert.assertEquals("records after the mark are discarded", 1, trace.getBuilt().size());
+		Assert.assertSame("the record before the mark is kept", before.get(0), trace.getBuilt().get(0));
+
+		trace.discardRecordsSince(1);
+		Assert.assertEquals("a repeated discard changes nothing", 1, trace.recordCount());
+
+		trace.discardRecordsSince(0);
+		Assert.assertTrue("a zero mark discards every record", trace.getBuilt().isEmpty());
+	}
+
+	/**
+	 * Inside a statement, {@link PdslTrace#recordCount()} and
+	 * {@link PdslTrace#discardRecordsSince(int)} act on that statement's child records, not on the
+	 * top-level built stage: discarding an abandoned nested record leaves the statement with nothing
+	 * to report, so it adds no record, and the top-level records are untouched.
+	 */
+	@Test(timeout = 120000)
+	public void discardRecordsSinceWithinStatement() {
+		PdslTrace trace = traceSwiglu();
+		PdslNode.Statement statement = trace.getBuilt().get(0).getNode();
+
+		trace.enterStatement();
+		int mark = trace.recordCount();
+		Assert.assertEquals("a new statement starts with no child records", 0, mark);
+
+		trace.enterStatement();
+		trace.recordWeight(shape(DIM));
+		trace.exitStatement(statement, List.of());
+		Assert.assertEquals("the nested statement is a child record", 1, trace.recordCount());
+		Assert.assertEquals("the top level is unaffected while a statement is open",
+				3, trace.getBuilt().size());
+
+		trace.discardRecordsSince(mark);
+		Assert.assertEquals("the abandoned child record is discarded", 0, trace.recordCount());
+		Assert.assertEquals("discarding inside a statement leaves the top level intact",
+				3, trace.getBuilt().size());
+
+		trace.exitStatement(statement, List.of());
+		Assert.assertFalse("no statement remains open", trace.inStatement());
+		Assert.assertEquals("a statement left with nothing to report adds no record",
+				3, trace.getBuilt().size());
+	}
+
+	/**
+	 * The outline of {@code swiglu_ffn} lists its three statements in build order with their source
+	 * text, shapes and lines, and nests the {@code product}'s records beneath it under one heading
+	 * per inline block, placed by the block whose span {@link PdslNode#encloses encloses} them.
+	 */
+	@Test(timeout = 120000)
+	public void outlineListsBuiltStatementsInOrder() {
+		PdslTrace trace = traceSwiglu();
+		List<String> outline = trace.outline();
+		String text = String.join("\n", outline);
+
+		Assert.assertTrue(text, outline.get(0).startsWith("1. rmsnorm(norm_weights, epsilon)  [1, 4] -> [1, 4]"));
+		int start = trace.getBuilt().get(0).getNode().getLine();
+		Assert.assertEquals("a span's line n is element n - 1", "rmsnorm(norm_weights, epsilon)",
+				trace.getSource().get(0).getLines().get(start - 1).trim());
+		Assert.assertTrue(text, outline.get(0).endsWith("(line " + start + ")"));
+		Assert.assertTrue(text, outline.get(1).startsWith("2. product( ...  [1, 4] -> "));
+		Assert.assertEquals(text, "  branch 1 of 2:", outline.get(2));
+		Assert.assertTrue(text, outline.get(3).startsWith("    2.1.1. "));
+		Assert.assertTrue(text, outline.contains("  branch 2 of 2:"));
+		Assert.assertTrue(text, outline.stream().anyMatch(line -> line.startsWith("    2.2.1. ")));
+		Assert.assertTrue(text, outline.get(outline.size() - 1).startsWith("3. dense(w2)  [1, " + HIDDEN + "] -> [1, " + DIM + "]"));
+
+		PdslTrace.BlockRecord product = trace.getBuilt().get(1);
+		List<PdslNode> arms = product.getNode().getChildren().stream()
+				.filter(PdslNode.InlineBlock.class::isInstance).collect(Collectors.toList());
+		Assert.assertEquals(2, arms.size());
+		Assert.assertTrue(arms.get(0).encloses(product.getChildren().get(0).getNode()));
+		Assert.assertFalse(arms.get(1).encloses(product.getChildren().get(0).getNode()));
+		Assert.assertTrue(product.getNode().encloses(arms.get(1)));
+		Assert.assertFalse(arms.get(1).encloses(product.getNode()));
+	}
+
+	/**
+	 * A statement built several times at one level (a {@code for} body) is one outline line that
+	 * says how many times, and the blocks of a called layer are nested beneath the call.
+	 */
+	@Test(timeout = 120000)
+	public void outlineCountsRepeatsAndNestsCalls() {
+		PdslTrace looped = traceFixture("looped");
+		List<String> outline = looped.outline();
+		String text = String.join("\n", outline);
+		Assert.assertEquals(text, 3, outline.size());
+		Assert.assertTrue(text, outline.get(0).startsWith("1. dense(w)  "));
+		Assert.assertFalse("a statement built once has no count: " + text, outline.get(0).contains("built"));
+		Assert.assertTrue(text, outline.get(1).startsWith("2. for i in 0..2 { ...  "));
+		Assert.assertTrue(text, outline.get(2).startsWith("  2.1. relu()  "));
+		Assert.assertTrue(text, outline.get(2).endsWith(", built 2 times)"));
+
+		outline = traceFixture("caller").outline();
+		text = String.join("\n", outline);
+		Assert.assertEquals(text, 3, outline.size());
+		Assert.assertTrue(text, outline.get(0).startsWith("1. inner_proj(w)  "));
+		Assert.assertTrue(text, outline.get(1).startsWith("  1.1. dense(w)  "));
+		Assert.assertTrue(text, outline.get(2).startsWith("2. relu()  "));
+	}
+
+	/**
+	 * An outline with nothing built is empty; with no source document each statement is named by its
+	 * label, and one that added no block shows no shapes. A record written outside every inline block
+	 * of its parent is listed without a branch heading, before or after the records of a branch, and
+	 * numbered after the branches, so that no two statements share a number.
+	 */
+	@Test(timeout = 120000)
+	public void outlineWithoutSourceOrBranch() {
+		Assert.assertEquals(List.of(), new PdslTrace().outline());
+
+		List<PdslTrace.BlockRecord> built = traceSwiglu().getBuilt();
+		PdslNode.Statement rmsnorm = built.get(0).getNode();
+		PdslNode.Statement product = built.get(1).getNode();
+		PdslNode.Statement projection = built.get(2).getNode();
+		PdslNode.Statement gate = built.get(1).getChildren().get(0).getNode();
+
+		PdslTrace trace = new PdslTrace();
+		trace.enterStatement();
+		for (PdslNode.Statement child : List.of(rmsnorm, gate, projection)) {
+			trace.enterStatement();
+			trace.recordWeight(shape(DIM));
+			trace.exitStatement(child, List.of());
+		}
+		trace.exitStatement(product, List.of());
+
+		Assert.assertEquals(List.of(
+				"1. " + built.get(1).getLabel() + " ...  (line " + product.getLine() + ")",
+				"  1.3. rmsnorm  (line " + rmsnorm.getLine() + ")",
+				"  branch 1 of 2:",
+				"    1.1.1. " + built.get(1).getChildren().get(0).getLabel() + "  (line " + gate.getLine() + ")",
+				"  1.4. dense  (line " + projection.getLine() + ")"), trace.outline());
+	}
+
+	/** A node encloses what starts from its first position up to, but not at, the end of its span. */
+	@Test(timeout = 120000)
+	public void enclosesExcludesTheEndOfTheSpan() {
+		PdslNode.Statement node = traceSwiglu().getBuilt().get(0).getNode();
+		Assert.assertEquals("the statement is on one line", node.getLine(), node.getEndLine());
+
+		Assert.assertTrue(node.encloses(node));
+		Assert.assertTrue(node.encloses(nodeAt(node.getLine(), node.getEndColumn() - 1)));
+		Assert.assertFalse("the end is just past the last character",
+				node.encloses(nodeAt(node.getLine(), node.getEndColumn())));
+		Assert.assertFalse(node.encloses(nodeAt(node.getLine(), node.getColumn() - 1)));
+		Assert.assertFalse(node.encloses(nodeAt(node.getLine() - 1, node.getColumn() + 1)));
+		Assert.assertFalse(node.encloses(nodeAt(node.getLine() + 1, node.getColumn() + 1)));
+	}
+
+	/**
+	 * A statement of an imported document is quoted from that document, which its line names; a
+	 * statement of the root document is quoted from the root.
+	 */
+	@Test(timeout = 120000)
+	public void outlineQuotesImportedDocuments() {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.buildLayer(loader.parseResource("/pdsl/imports/single.pdsl"), "single_wrap", shape(1, 4), Map.of());
+
+		PdslTrace.BlockRecord call = trace.getBuilt().get(0);
+		PdslNode.Statement imported = call.getChildren().get(0).getNode();
+		Assert.assertEquals("leaf_identity()", trace.textOf(call.getNode()));
+		Assert.assertEquals("identity()", trace.textOf(imported));
+
+		List<String> outline = trace.outline();
+		Assert.assertTrue(outline.toString(), outline.get(0).startsWith("1. leaf_identity()  "));
+		Assert.assertTrue(outline.toString(),
+				outline.get(0).endsWith("(line " + call.getNode().getLine() + ")"));
+		Assert.assertTrue(outline.toString(), outline.get(1).startsWith("  1.1. identity()  "));
+		Assert.assertTrue(outline.toString(), outline.get(1).endsWith(
+				"(line " + imported.getLine() + " of /pdsl/imports/leaf.pdsl)"));
+	}
+
+	/**
+	 * A node's text is exactly its span, over several lines and beside other code, with lines
+	 * counted as the lexer counts them; a node of no recorded document has none.
+	 */
+	@Test(timeout = 120000)
+	public void textOfIsTheNodesSpan() {
+		String first = "layer a() -> [1, 4] {\r\n\tidentity() // \u2028 kept\r\n}";
+		String second = "layer b() -> [1, 4] { identity() }";
+		PdslTrace trace = new PdslTrace();
+		PdslNode.Program program = new PdslLoader(interpreter -> { }, trace).parse(first + " " + second + "\n");
+
+		Assert.assertEquals(first, trace.textOf(program.getLayer("a")));
+		Assert.assertEquals(second, trace.textOf(program.getLayer("b")));
+		Assert.assertNull(program.getLayer("c"));
+		Assert.assertNull(trace.textOf(nodeAt(1, 1)));
+	}
+
+	/** A document's lines keep blank and trailing empty lines, and are empty with no text. */
+	@Test(timeout = 120000)
+	public void sourceDocumentLines() {
+		PdslTrace trace = new PdslTrace();
+		trace.recordSource("text", "a\n\nb\n");
+		trace.recordSource("none", null);
+		Assert.assertEquals(List.of("a", "", "b", ""), trace.getSource().get(0).getLines());
+		Assert.assertEquals(List.of(), trace.getSource().get(1).getLines());
+	}
+
+	/** Returns a node at the given one-based position. */
+	private static PdslNode nodeAt(int line, int column) {
+		return new PdslNode.Import("/position", line, column);
+	}
+
+	/** Records a traced build of a {@code trace_fixtures.pdsl} layer taking one square weight. */
+	private PdslTrace traceFixture(String layer) {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.buildLayer(loader.parseResource(TRACE_FIXTURES), layer, shape(1, DIM),
+				Map.of("w", zeros(DIM, DIM)));
+		return trace;
+	}
+
 	/** Records a traced build of {@code swiglu_ffn} and returns the trace. */
 	private PdslTrace traceSwiglu() {
 		PdslTrace trace = new PdslTrace();

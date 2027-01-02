@@ -17,9 +17,13 @@
 package org.almostrealism.bioscience.connectome.test;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.almostrealism.code.DataContext;
 import io.almostrealism.compute.ComputeRequirement;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.io.SystemUtils;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestProperties;
@@ -29,8 +33,11 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.function.DoubleUnaryOperator;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -63,11 +70,18 @@ import java.util.stream.IntStream;
  *
  * <p>The shuffles are written by {@code connectome_csr.py --dataset flywire-630 --shuffle <mode>
  * --seed <s>} into {@code <mode>-<s>} directories of {@link #SHUFFLES_PROPERTY} (by default
- * {@link #SHUFFLES_DIRECTORY}). At about 6 minutes an experiment on Metal, the full weight control
- * takes about 11 hours and the degree report about 10, so these tests are long-running and excluded
- * from the pipeline profile; a missing dataset fails them on every host.
+ * {@link #SHUFFLES_DIRECTORY}). At 2 to 6 minutes an experiment on Metal, depending on the host,
+ * simulating the full weight control takes 4 to 11 hours and the degree report about as long, so
+ * these tests are long-running and excluded from the pipeline profile; a missing dataset fails them
+ * on every host. With a complete ledger (below) they simulate nothing and take a few minutes.
  * {@link #weightShuffleSample()} runs the same experiment on {@link #SAMPLE_REAL_RUNS} real run and
  * {@link #SAMPLE_SHUFFLES} shuffles, in about 25 minutes.</p>
+ *
+ * <p>Every run is recorded in a {@link ShuffleRunLedger} as it finishes, and a run already recorded
+ * for the same connectome tensors and the same experiment is read from it rather than simulated
+ * again. {@link #recordShuffleControl()} measures unrecorded runs within one bounded invocation,
+ * so the full sample is completed by repeating it; the committed ledger
+ * ({@link #LEDGER_FILE}) is the record of the control's runs.</p>
  */
 public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	/** The property or environment variable naming the directory of the FlyWire 630 shuffles. */
@@ -108,17 +122,42 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 	/** The Poisson seed of every shuffled run. */
 	public static final int SHUFFLED_POISSON_SEED = 0;
 
+	/** The kind of a run of the real connectome, beside the shuffle modes. */
+	public static final String REAL = "real";
+
+	/** The property or environment variable naming the ledger of recorded runs. */
+	public static final String LEDGER_PROPERTY = "AR_FLYWIRE_630_SHUFFLE_LEDGER";
+
 	/**
-	 * The entries of {@code connectome.json} a shuffle shares with the real FlyWire 630 connectome:
-	 * its dataset, source and source checksums, edge filter and sign rule, the neuron, edge,
-	 * synapse, excitatory-edge, inhibitory-edge and inhibitory-neuron totals, and the largest
-	 * in-degree, all of which a shuffle of either mode preserves.
+	 * The ledger of recorded runs when {@link #LEDGER_PROPERTY} is not set, relative to the module
+	 * directory the tests run in: the committed record of the control.
 	 */
-	private static final String[] PROVENANCE_KEYS = {
-			"dataset", "source", "source_sha256", "neurons_rule", "sign", "min_count",
-			"neurons", "edges", "synapses", "excitatory_edges", "inhibitory_edges",
-			"inhibitory_neurons", "max_in_degree"
-	};
+	public static final String LEDGER_FILE = "src/test/resources/connectome/shuffle-control/flywire-630-sugar-100Hz.tsv";
+
+	/**
+	 * The property or environment variable naming the kinds {@link #recordShuffleControl()}
+	 * measures, comma-separated, in order: {@link #REAL}, {@code weights}, {@code degree}.
+	 */
+	public static final String RECORD_KINDS_PROPERTY = "AR_SHUFFLE_CONTROL_KINDS";
+
+	/**
+	 * The property or environment variable giving the minutes {@link #recordShuffleControl()} may
+	 * spend simulating; it starts no run it expects to end later.
+	 */
+	public static final String RECORD_MINUTES_PROPERTY = "AR_SHUFFLE_CONTROL_MINUTES";
+
+	/** The minutes {@link #recordShuffleControl()} spends when {@link #RECORD_MINUTES_PROPERTY} is not set. */
+	public static final int RECORD_MINUTES = 30;
+
+	/**
+	 * The property or environment variable giving the number of shuffles of each mode
+	 * {@link #shuffledActivityReport()} measures, never fewer than {@link #SAMPLE_SHUFFLES}.
+	 */
+	public static final String ACTIVITY_SHUFFLES_PROPERTY = "AR_SHUFFLE_ACTIVITY_SAMPLES";
+
+	/** The operating system, architecture and processor count of the host, recorded with each run. */
+	private static final String PLATFORM = System.getProperty("os.name") + " " + System.getProperty("os.version")
+			+ " " + System.getProperty("os.arch") + " cpus=" + Runtime.getRuntime().availableProcessors();
 
 	/** The weight shuffle stays below its bound over the full sample. */
 	@Test(timeout = 86400000)
@@ -152,6 +191,92 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			Assert.assertTrue("degree shuffle " + seed + ": MN9 rate " + rates[seed],
 					Double.isFinite(rates[seed]) && rates[seed] >= 0);
 		}
+	}
+
+	/**
+	 * Reports how much activity the networks carry, to tell a shuffled brain that is silent
+	 * beyond the stimulated sugar GRNs from one whose activity merely misses MN9: the activity
+	 * summary ({@link ConnectomeNetwork#activity}) of the Brian2 reference, of real run 0 and of
+	 * the first {@link #ACTIVITY_SHUFFLES_PROPERTY} shuffles of each mode (by default, and at
+	 * least, {@link #SAMPLE_SHUFFLES}: the property can only enlarge the sample), each shuffle with
+	 * Poisson seed {@link #SHUFFLED_POISSON_SEED} like real run 0. The runs are simulated and not recorded in the ledger. It asserts that the
+	 * stimulated neurons fire in every run, that the Brian2 reference and the real run reach
+	 * neurons beyond the stimulated ones, and that every shuffle does too (a shuffled brain is not
+	 * silent beyond the GRNs) but reaches fewer of them than the real run.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(2)
+	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
+	public void shuffledActivityReport() throws IOException {
+		Experiment experiment = new Experiment();
+		int shuffles = Integer.parseInt(SystemUtils.getProperty(ACTIVITY_SHUFFLES_PROPERTY,
+				String.valueOf(SAMPLE_SHUFFLES)));
+		Assert.assertTrue(ACTIVITY_SHUFFLES_PROPERTY + "=" + shuffles + " measures fewer than the "
+				+ SAMPLE_SHUFFLES + " shuffles of the sample", shuffles >= SAMPLE_SHUFFLES);
+		assertReachesUnstimulated("the Brian2 reference", experiment.referenceActivity());
+		double[] real = experiment.activity(flywire630(), SHUFFLED_POISSON_SEED, "real poissonSeed=" + SHUFFLED_POISSON_SEED);
+		assertReachesUnstimulated("the real run", real);
+
+		for (String mode : new String[] { "weights", "degree" }) {
+			for (int seed = 0; seed < shuffles; seed++) {
+				File directory = experiment.shuffle(mode, seed);
+				String name = mode + " shuffle " + seed;
+				double[] activity = experiment.activity(directory, SHUFFLED_POISSON_SEED,
+						"shuffleMode=" + mode + " shuffleSeed=" + seed);
+				assertReachesUnstimulated(name, activity);
+				Assert.assertTrue(name + " reaches at least as many unstimulated neurons as the real run",
+						activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]
+								< real[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]);
+			}
+		}
+	}
+
+	/**
+	 * Asserts that the stimulated neurons of a run fire and that its activity reaches neurons
+	 * beyond them.
+	 *
+	 * @param name     the description of the run, used in the failure messages
+	 * @param activity the run's activity summary ({@link ConnectomeNetwork#activity})
+	 */
+	private static void assertReachesUnstimulated(String name, double[] activity) {
+		Assert.assertTrue(name + ": the stimulated neurons are silent",
+				activity[ConnectomeNetwork.MEAN_STIMULATED_RATE] > 0);
+		Assert.assertTrue(name + " reaches no neuron beyond the stimulated ones",
+				activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS] > 0);
+	}
+
+	/**
+	 * Measures, within one test invocation, the runs of the full control and of the degree report
+	 * that the ledger has not yet recorded, and records each as it finishes: the real runs, then
+	 * the weight shuffles, then the degree shuffles, restricted to the kinds
+	 * {@link #RECORD_KINDS_PROPERTY} names. It starts no run it expects to end after
+	 * {@link #RECORD_MINUTES_PROPERTY} minutes, judged by the longest run so far. Repeated, it
+	 * completes the ledger, after which {@link #weightShuffleControl()} and
+	 * {@link #degreeShuffleReport()} evaluate the full sample from it without simulating again.
+	 * It asserts only that every rate it holds is finite and non-negative; the control's
+	 * criteria are those two tests'.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(2)
+	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
+	public void recordShuffleControl() throws IOException {
+		Experiment experiment = new Experiment();
+		Allowance allowance = new Allowance(60.0 * Integer.parseInt(
+				SystemUtils.getProperty(RECORD_MINUTES_PROPERTY, String.valueOf(RECORD_MINUTES))));
+		String kinds = SystemUtils.getProperty(RECORD_KINDS_PROPERTY, REAL + ",weights,degree");
+
+		for (String kind : kinds.split(",")) {
+			kind = kind.trim();
+			double[] rates = experiment.rates(kind, REAL.equals(kind) ? REAL_RUNS : SHUFFLES, allowance);
+			long pending = Arrays.stream(rates).filter(Double::isNaN).count();
+			log("kind=" + kind + " recorded=" + (rates.length - pending) + " pending=" + pending);
+			for (int seed = 0; seed < rates.length; seed++) {
+				Assert.assertTrue(kind + " " + seed + ": MN9 rate " + rates[seed],
+						Double.isNaN(rates[seed]) || (Double.isFinite(rates[seed]) && rates[seed] >= 0));
+			}
+		}
+
+		log("measuredRuns=" + allowance.runs + " simulationSeconds=" + allowance.seconds);
 	}
 
 	/**
@@ -209,6 +334,9 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/** The stimulated body ids of the reference. */
 		private final long[] stimulatedIds;
 
+		/** The body id of every neuron of the real connectome, in index order. */
+		private final long[] neuronIds;
+
 		/** The number of trials, run at once as replicas. */
 		private final int trials;
 
@@ -224,17 +352,29 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		/** The {@code connectome.json} of the real FlyWire 630 connectome every shuffle must match. */
 		private final JsonNode provenance;
 
+		/** The directory of the Brian2 reference. */
+		private final File reference;
+
+		/** The SHA-256 of the reference's manifest, which defines the experiment. */
+		private final String referenceSha256;
+
+		/** The recorded runs, reused when the same run is asked for again. */
+		private final ShuffleRunLedger ledger;
+
 		/**
-		 * Reads the Brian2 reference, failing the test when it is absent.
+		 * Reads the Brian2 reference, failing the test when it is absent, and opens the ledger.
 		 *
-		 * @throws IOException if the reference cannot be read
+		 * @throws IOException if the reference or the ledger cannot be read
 		 */
 		Experiment() throws IOException {
 			String name = "sugarR_630_" + RATE + "Hz";
-			File reference = new File(requireResourceIn(ConnectomeNetworkDatasetTest.REFERENCE_PROPERTY,
+			reference = new File(requireResourceIn(ConnectomeNetworkDatasetTest.REFERENCE_PROPERTY,
 					DERIVED + "/flywire/brian2-reference", name + "/rates.safetensors",
 					ComputeRequirement.GPU, ComputeRequirement.CPU), name);
 			JsonNode manifest = json(reference, "manifest.json");
+			referenceSha256 = sha256(reference, "manifest.json");
+			ledger = new ShuffleRunLedger(new File(SystemUtils.getProperty(LEDGER_PROPERTY, LEDGER_FILE)));
+			log("ledger=" + ledger.getFile().getAbsolutePath() + " recordedRuns=" + ledger.getEntries().size());
 			Assert.assertEquals(RATE, manifest.get("rate_hz").asDouble(), 0.0);
 			stimulated = indices(manifest, "stimulated_indices");
 			stimulatedIds = bodyIds(manifest, "stimulated");
@@ -247,12 +387,25 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 
 			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
 				 StateDictionary brian = new StateDictionary(reference.getPath())) {
-				Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
-						IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
+				assertStimulatedIds(connectome);
+				neuronIds = connectome.getBodyIds();
 				referenceRate = brian.get("rates").toArray()[connectome.indicesOf(ConnectomeNetworkDatasetTest.MN9)[0]];
 			}
 			log("mn9ReferenceRate=" + referenceRate + " threshold=" + threshold());
 			Assert.assertTrue("MN9 reference rate " + referenceRate, referenceRate > 0);
+		}
+
+		/**
+		 * Returns the SHA-256 of a file of a directory, failing the test when it cannot be read.
+		 *
+		 * @param directory the directory
+		 * @param name      the file name
+		 * @return the digest in hexadecimal
+		 */
+		private String sha256(File directory, String name) {
+			String digest = SystemUtils.digest(SystemUtils.SHA_256, new File(directory, name));
+			Assert.assertNotNull("SHA-256 of " + name + " in " + directory, digest);
+			return digest;
 		}
 
 		/** Returns the rate at or above which a run activates MN9. */
@@ -267,73 +420,123 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 		boolean activates(double rate) { return rate >= threshold(); }
 
 		/**
-		 * Runs the real connectome with Poisson seeds 0 to {@code runs - 1}.
+		 * Runs the real connectome with Poisson seeds 0 to {@code runs - 1}, reusing the runs the
+		 * ledger has recorded.
 		 *
 		 * @param runs the number of runs
 		 * @return MN9's rate in each run
-		 * @throws IOException if the connectome cannot be read
+		 * @throws IOException if the connectome or the ledger cannot be read
 		 */
 		double[] realRates(int runs) throws IOException {
-			File directory = flywire630();
-			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
-				ConnectomeNetwork network = network(connectome);
-				double[] rates = new double[runs];
-				for (int run = 0; run < runs; run++) {
-					rates[run] = mn9Rate(connectome, network, run, "real poissonSeed=" + run);
-				}
-				network.destroy();
-				return rates;
-			}
+			return rates(REAL, runs, Allowance.unlimited());
 		}
 
 		/**
 		 * Runs the shuffles of a mode with seeds 0 to {@code count - 1}, each with Poisson seed
 		 * {@link #SHUFFLED_POISSON_SEED}, after checking that each was written from FlyWire 630 by
-		 * that mode and seed.
+		 * that mode and seed, reusing the runs the ledger has recorded.
 		 *
 		 * @param mode  the shuffle mode
 		 * @param count the number of shuffles
 		 * @return MN9's rate in each shuffled run
-		 * @throws IOException if a shuffle cannot be read
+		 * @throws IOException if a shuffle or the ledger cannot be read
 		 */
 		double[] shuffledRates(String mode, int count) throws IOException {
+			return rates(mode, count, Allowance.unlimited());
+		}
+
+		/**
+		 * Returns MN9's rate in runs 0 to {@code count - 1} of a kind: the real connectome with
+		 * those Poisson seeds, or the shuffles of a mode with those seeds and Poisson seed
+		 * {@link #SHUFFLED_POISSON_SEED}. Every shuffle is checked by {@link #shuffle(String, int)}
+		 * before any run is simulated. A run the ledger has recorded for the same data and
+		 * experiment is read from it; any other is simulated, if the allowance permits, and
+		 * recorded. A run the allowance did not permit is {@link Double#NaN}.
+		 *
+		 * @param kind      {@link #REAL}, or the shuffle mode
+		 * @param count     the number of runs
+		 * @param allowance the wall-clock time the simulations may take
+		 * @return MN9's rate in each run
+		 * @throws IOException if a connectome or the ledger cannot be read or written
+		 */
+		double[] rates(String kind, int count, Allowance allowance) throws IOException {
+			boolean real = REAL.equals(kind);
 			File[] directories = new File[count];
 			for (int seed = 0; seed < count; seed++) {
-				directories[seed] = shuffle(mode, seed);
+				directories[seed] = real ? flywire630() : shuffle(kind, seed);
 			}
 
 			double[] rates = new double[count];
 			for (int seed = 0; seed < count; seed++) {
-				try (NeuronConnectome connectome = NeuronConnectome.load(directories[seed])) {
-					Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
-							IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
-					ConnectomeNetwork network = network(connectome);
-					rates[seed] = mn9Rate(connectome, network, SHUFFLED_POISSON_SEED,
-							"shuffleMode=" + mode + " shuffleSeed=" + seed);
-					network.destroy();
+				File directory = directories[seed];
+				ShuffleRunLedger.Key key = new ShuffleRunLedger.Key(kind, real ? -1 : seed,
+						real ? seed : SHUFFLED_POISSON_SEED, sha256(directory, NeuronConnectome.TENSORS_FILE),
+						referenceSha256, trials, steps, synapseWeight);
+				String label = real ? "real poissonSeed=" + seed : "shuffleMode=" + kind + " shuffleSeed=" + seed;
+				Optional<ShuffleRunLedger.Entry> recorded = ledger.find(key);
+
+				if (recorded.isPresent()) {
+					rates[seed] = recorded.get().mn9Rate();
+					log(label + " mn9Rate=" + rates[seed] + " activated=" + activates(rates[seed])
+							+ " recordedAt=" + recorded.get().recordedAt());
+				} else if (allowance.permitsAnother()) {
+					rates[seed] = measure(directory, key, label, allowance);
+				} else {
+					rates[seed] = Double.NaN;
 				}
 			}
+
 			return rates;
+		}
+
+		/**
+		 * Simulates one run and records it in the ledger.
+		 *
+		 * @param directory the connectome directory
+		 * @param key       the run
+		 * @param label     the description of the run, logged with its result
+		 * @param allowance the allowance, told how long the run took
+		 * @return MN9's rate in hertz
+		 * @throws IOException if the connectome cannot be read or the ledger written
+		 */
+		private double measure(File directory, ShuffleRunLedger.Key key, String label,
+							   Allowance allowance) throws IOException {
+			long start = System.currentTimeMillis();
+			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+				ConnectomeNetwork network = network(connectome);
+				double rate = mn9Rate(connectome, network, key.poissonSeed(), label);
+				double seconds = (System.currentTimeMillis() - start) / 1000.0;
+				network.destroy();
+				allowance.spent(seconds);
+				String backends = Hardware.getLocalHardware().getAllDataContexts().stream()
+						.map(DataContext::getName).collect(Collectors.joining("+"));
+				ledger.record(new ShuffleRunLedger.Entry(key, rate, seconds, backends, PLATFORM,
+						Instant.now().toString()));
+				return rate;
+			}
 		}
 
 		/**
 		 * Returns the directory of one shuffle, failing the test when it is absent or was not
 		 * written from FlyWire 630 by the given mode and seed. A shuffle preserves the edge count
-		 * and the multiset of signed entries, so its {@link #PROVENANCE_KEYS} must equal those of
-		 * the real connectome, and its stored tensors must agree with its own totals; a shuffle of
-		 * a different source, filter or connectome fails here.
+		 * and the multiset of signed entries, so its {@link #SHUFFLE_PROVENANCE_KEYS} must equal
+		 * those of the real connectome, and its stored tensors must agree with its own totals; a
+		 * shuffle of a different source, filter or connectome fails here. Shuffling rewires edges and
+		 * leaves the neurons in place, so the body id at every index must also be the real
+		 * connectome's. Neither the provenance nor the ledger's key, the SHA-256 of the tensors,
+		 * covers the neuron table; without this check a shuffle that listed MN9 at another index
+		 * would have another neuron's rate read, or reused from the ledger, as MN9's.
 		 *
 		 * @param mode the shuffle mode
 		 * @param seed the shuffle seed
 		 * @return the directory
 		 * @throws IOException if its metadata cannot be read
 		 */
-		private File shuffle(String mode, int seed) throws IOException {
+		File shuffle(String mode, int seed) throws IOException {
 			String name = mode + "-" + seed;
-			File directory = new File(requireResourceIn(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY,
-					name + "/" + NeuronConnectome.TENSORS_FILE, ComputeRequirement.GPU, ComputeRequirement.CPU), name);
+			File directory = shuffleDirectory(SHUFFLES_PROPERTY, SHUFFLES_DIRECTORY, mode, seed);
 			JsonNode metadata = json(directory, METADATA_FILE);
-			for (String key : PROVENANCE_KEYS) {
+			for (String key : SHUFFLE_PROVENANCE_KEYS) {
 				Assert.assertEquals(name + " " + key, provenance.get(key), metadata.get(key));
 			}
 			assertTotals(directory);
@@ -341,17 +544,97 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			JsonNode record = metadata.get("shuffle");
 			Assert.assertEquals(name, mode, record.get("mode").asText());
 			Assert.assertEquals(name, seed, record.get("seed").asInt());
+			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+				assertStimulatedIds(connectome);
+				Assert.assertArrayEquals(name + " body ids", neuronIds, connectome.getBodyIds());
+			}
 			return directory;
 		}
 
 		/**
-		 * Creates the network of the experiment on a connectome, with the reference's synapse weight.
+		 * Fails the test unless the stimulated indices are the reference's stimulated body ids in a
+		 * connectome, since one that lists its neurons in another order would drive other neurons.
+		 *
+		 * @param connectome the connectome
+		 */
+		private void assertStimulatedIds(NeuronConnectome connectome) {
+			Assert.assertArrayEquals("stimulated body ids", stimulatedIds,
+					IntStream.of(stimulated).mapToLong(connectome::getBodyId).toArray());
+		}
+
+		/**
+		 * Creates the network of the experiment on a connectome, with the reference's synapse weight,
+		 * failing the test unless the stimulated indices are the reference's stimulated body ids in
+		 * that connectome ({@link #assertStimulatedIds}).
 		 *
 		 * @param connectome the connectome
 		 * @return the network, which the caller destroys
 		 */
 		private ConnectomeNetwork network(NeuronConnectome connectome) {
+			assertStimulatedIds(connectome);
 			return new ConnectomeNetwork(connectome, null, synapseWeight, trials, RATE, 0, stimulated);
+		}
+
+		/**
+		 * Runs every trial of the experiment once on a connectome and returns the network's activity
+		 * summary ({@link ConnectomeNetwork#activity}) over the trial-averaged rates, logging it
+		 * with MN9's rate. Nothing is recorded in the ledger.
+		 *
+		 * @param directory   the connectome directory
+		 * @param poissonSeed the Poisson seed
+		 * @param label       the description of the run, logged with its result
+		 * @return the activity summary
+		 * @throws IOException if the connectome cannot be read
+		 */
+		double[] activity(File directory, int poissonSeed, String label) throws IOException {
+			long start = System.currentTimeMillis();
+			try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+				ConnectomeNetwork network = network(connectome);
+				try (PackedCollection rates = network.meanRates(trials, steps, poissonSeed).evaluate();
+					 PackedCollection activity = network.activity(cp(rates)).evaluate()) {
+					double mn9 = rates.toDouble(connectome.indicesOf(ConnectomeNetworkDatasetTest.MN9)[0]);
+					return logActivity(label, activity.toArray(), mn9, (System.currentTimeMillis() - start) / 1000.0);
+				} finally {
+					network.destroy();
+				}
+			}
+		}
+
+		/**
+		 * Returns the activity summary of the Brian2 reference's rates on the real connectome,
+		 * logging it with MN9's reference rate.
+		 *
+		 * @return the activity summary
+		 * @throws IOException if the connectome or the reference cannot be read
+		 */
+		double[] referenceActivity() throws IOException {
+			try (NeuronConnectome connectome = NeuronConnectome.load(flywire630());
+				 StateDictionary brian = new StateDictionary(reference.getPath())) {
+				ConnectomeNetwork network = network(connectome);
+				try (PackedCollection activity = network.activity(cp(brian.get("rates"))).evaluate()) {
+					return logActivity("brian2Reference", activity.toArray(), referenceRate, 0.0);
+				} finally {
+					network.destroy();
+				}
+			}
+		}
+
+		/**
+		 * Logs an activity summary.
+		 *
+		 * @param label    the description of the run
+		 * @param activity the activity summary
+		 * @param mn9      MN9's rate in hertz
+		 * @param seconds  the wall-clock seconds the run took
+		 * @return the activity summary
+		 */
+		private double[] logActivity(String label, double[] activity, double mn9, double seconds) {
+			log(label + " activeNeurons=" + activity[ConnectomeNetwork.ACTIVE_NEURONS]
+					+ " activeUnstimulated=" + activity[ConnectomeNetwork.ACTIVE_UNSTIMULATED_NEURONS]
+					+ " meanActiveRate=" + activity[ConnectomeNetwork.MEAN_ACTIVE_RATE]
+					+ " meanStimulatedRate=" + activity[ConnectomeNetwork.MEAN_STIMULATED_RATE]
+					+ " mn9Rate=" + mn9 + " wallSeconds=" + seconds);
+			return activity;
 		}
 
 		/**
@@ -370,6 +653,45 @@ public class ConnectomeShuffleDatasetTest extends NeuronConnectomeChecks {
 			log(label + " mn9Rate=" + rate + " activated=" + activates(rate)
 					+ " wallSeconds=" + (System.currentTimeMillis() - start) / 1000.0);
 			return rate;
+		}
+	}
+
+	/** The wall-clock time the simulations of one test invocation may take. */
+	private static class Allowance {
+		/** The seconds the simulations may take. */
+		private final double limit;
+
+		/** The number of runs simulated. */
+		private int runs;
+
+		/** The seconds the simulated runs took. */
+		private double seconds;
+
+		/** The longest run, in seconds. */
+		private double longest;
+
+		/**
+		 * Creates an allowance.
+		 *
+		 * @param limit the seconds the simulations may take
+		 */
+		Allowance(double limit) { this.limit = limit; }
+
+		/** Returns a new allowance that permits every run, so its counts belong to one caller. */
+		static Allowance unlimited() { return new Allowance(Double.POSITIVE_INFINITY); }
+
+		/** Returns whether another run, as long as the longest so far, ends within the limit. */
+		boolean permitsAnother() { return seconds + longest <= limit; }
+
+		/**
+		 * Counts a simulated run.
+		 *
+		 * @param runSeconds the seconds it took
+		 */
+		void spent(double runSeconds) {
+			runs++;
+			seconds += runSeconds;
+			longest = Math.max(longest, runSeconds);
 		}
 	}
 

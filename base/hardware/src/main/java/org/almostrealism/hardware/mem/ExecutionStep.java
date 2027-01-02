@@ -177,7 +177,8 @@ public class ExecutionStep {
 	 * touches, which is when the walk that found those regions was
 	 * {@link MemoryRegionList#isComplete() complete}. It is not when a member of the step is
 	 * not a {@link Process}, or its tree has a node that hides memory, such as a
-	 * {@link MemoryDataCopy} created from raw suppliers or a computation argument produced by
+	 * copy between raw suppliers (whose operands are
+	 * {@link org.almostrealism.hardware.DynamicProducerForMemoryData}) or a computation argument produced by
 	 * a closure over a collection: such a member may read or write memory no walk of the tree
 	 * can find.
 	 *

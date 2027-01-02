@@ -407,7 +407,7 @@ public abstract class CollectionProducerComputationAdapter
 
 		Repeated<PackedCollection> loop = new Repeated<>(scope.getName(), scope.getMetadata(), iteration);
 		loop.setComputeRequirements(scope.getComputeRequirements());
-		loop.getVariables().addAll(scope.getVariables());
+		loop.getStatements().addAll(scope.getStatements());
 
 		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body",
 				new OperationMetadata(getFunctionName() + "_body", "Accumulation (Body)"));
@@ -489,7 +489,7 @@ public abstract class CollectionProducerComputationAdapter
 	 */
 	private void forEachStatement(KernelStructureContext context,
 								  BiConsumer<Expression<Double>, Expression<?>> statement) {
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getOutputVariable();
+		ArrayVariable<Double> output = getOutputVariable();
 
 		int statementCount = getStatementCount(context);
 		boolean relativeOutput = isOutputRelative() || statementCount != getMemLength();

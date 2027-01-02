@@ -728,8 +728,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             target_branch="feature/x")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-repo", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_post.assert_not_called()
 
     @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
@@ -776,8 +780,12 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
             repo_url="git@github.com:org/other.git")
         self.assertFalse(result["ok"])
         self.assertIn("job-other-default", result["error"])
-        mock_by_branch.assert_called_once_with(
-            "git@github.com:org/other.git", "feature/x")
+        self.assertEqual(
+            [mock.call("git@github.com:org/other.git", "feature/x",
+                       enforce_scope=False),
+             mock.call("git@github.com:org/other.git", "feature/x")],
+            mock_by_branch.call_args_list,
+            "the archived-branch guard, then the branch-owner lookup")
         mock_get.assert_any_call("/api/workstreams/ws-other-repo/jobs/pending")
         mock_post.assert_not_called()
 
@@ -1001,6 +1009,81 @@ class TestSubmitCollisionRepoUrl(unittest.TestCase):
         self.assertFalse(workstream_submit_tools._is_workstream_repo(same, ""))
         self.assertFalse(workstream_submit_tools._is_workstream_repo(
             same, "not a url"))
+
+
+class TestControllerBranchGate(unittest.TestCase):
+    """The controller refuses a second job on a branch atomically; the tool
+    forwards the caller's concurrent-on-branch choice and reports the
+    controller's refusal as a failed submission."""
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_controller_refusal_is_not_reported_as_success(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """A job that landed after this tool's own check is refused by the
+        controller; the answer is ok=False naming the blocking job."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {
+            "ok": True, "skipped": True, "refusal": "collision",
+            "reason": "Submission refused: job job-racing on workstream ws-x",
+            "blockingJobs": [{"jobId": "job-racing", "workstreamId": "ws-x"}]}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertEqual("collision", result["refusal"])
+        self.assertIn("job-racing", result["error"])
+        self.assertEqual("job-racing", result["blocking_jobs"][0]["jobId"])
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_unknown_job_state_is_not_reported_as_a_collision(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """A controller that could not read the jobs in flight refuses with
+        jobStateUnknown; the answer is ok=False and does not advise running
+        beside a job, since no job is known to block the branch."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {
+            "ok": True, "skipped": True, "refusal": "jobStateUnknown",
+            "reason": "Submission refused: whether a job is in flight on it cannot be determined",
+            "blockingJobs": []}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertEqual("jobStateUnknown", result["refusal"])
+        self.assertIn("cannot be determined", result["error"])
+        self.assertNotIn("concurrent_on_branch", " ".join(result["next_steps"]))
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_concurrent_choice_is_forwarded_to_the_controller(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """Without the choice in the request the controller would refuse the
+        job the caller decided to run beside the in-flight one."""
+        mock_find.return_value = dict(_WS)
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            concurrent_on_branch=True)
+        self.assertIs(True, mock_post.call_args[0][1].get("concurrentOnBranch"))
+
+        mock_post.reset_mock()
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _NO_PR
+        server.workstream_submit_task(prompt="Fix the bug", workstream_id="ws-x")
+        self.assertNotIn("concurrentOnBranch", mock_post.call_args[0][1])
 
 
 if __name__ == "__main__":

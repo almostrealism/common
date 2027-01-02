@@ -17,6 +17,7 @@
 package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.CollectionExtent;
+import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.error.Try;
 import org.almostrealism.util.TestSuiteBase;
@@ -760,6 +761,34 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A negative dimension is rejected even when it follows a tolerated zero, whose running product
+	 * of zero would otherwise hide it, for every combination of {@code tolerateZero} and
+	 * {@code tolerateLarge}. A dimension above {@link CollectionExtent#MAX_SIZE} after a tolerated
+	 * zero is rejected unless large sizes are tolerated.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsNegativeDimensionAfterToleratedZero() {
+		assertRejected("has a negative dimension -3 at axis 1", () -> new TraversalPolicy(true, 0, -3));
+		assertRejected("has a negative dimension -2 at axis 2", () -> new TraversalPolicy(true, 0, 4, -2));
+		assertRejected("has a negative dimension -1 at axis 1", () -> new TraversalPolicy(true, 0L, -1L));
+
+		for (boolean tolerateZero : new boolean[] { false, true }) {
+			for (boolean tolerateLarge : new boolean[] { false, true }) {
+				assertRejected(tolerateZero ? "has a negative dimension -5 at axis 1" : "has size zero",
+						() -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, 0, -5));
+				assertRejected("has a negative", () -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, 3, -5));
+				assertRejected("has a negative", () -> new TraversalPolicy(null, tolerateZero, tolerateLarge, false, -5, 0));
+			}
+		}
+
+		long oversized = CollectionExtent.MAX_SIZE + 1;
+		assertRejected("has a dimension " + oversized + " at axis 1, above the maximum of " + CollectionExtent.MAX_SIZE,
+				() -> new TraversalPolicy(true, 0, oversized));
+		Assert.assertEquals(0, new TraversalPolicy(null, true, true, false, 0, oversized).getTotalSizeLong());
+		Assert.assertEquals(0, new TraversalPolicy(true, 0, 7, 0).getTotalSizeLong());
+	}
+
+	/**
 	 * A one-dimensional shape above {@link CollectionExtent#MAX_SIZE} is rejected unless large
 	 * sizes are tolerated.
 	 */
@@ -789,6 +818,48 @@ public class TraversalPolicyTests extends TestSuiteBase {
 		assertRejected(message, () -> new TraversalPolicy(first, 33));
 		assertRejected(message, () -> new TraversalPolicy(null, false, true, false, first, 33));
 		assertRejected("overflows a 64-bit element count", () -> new TraversalPolicy(first, -32));
+	}
+
+	/**
+	 * The batch of an item keeps the leading dimensions of the batch shape that the item does
+	 * not have, followed by the item's dimensions, traversed so that its count is the number of
+	 * items.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfPrependsLeadingDimensions() {
+		TraversalPolicy batch = shape(4, 5, 6).batchOf(shape(2, 3));
+		Assert.assertEquals(shape(4, 2, 3).traverse(1), batch);
+		Assert.assertEquals(4, batch.getCountLong());
+		Assert.assertEquals(24, batch.getTotalSizeLong());
+
+		TraversalPolicy deeper = shape(7, 4, 5).batchOf(shape(3));
+		Assert.assertEquals(shape(7, 4, 3).traverse(2), deeper);
+		Assert.assertEquals(28, deeper.getCountLong());
+	}
+
+	/**
+	 * A shape with no more dimensions than the item has no batch dimensions to add, so the item
+	 * itself is returned.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfWithoutLeadingDimensionsIsTheItem() {
+		TraversalPolicy item = shape(2, 3);
+		Assert.assertSame(item, shape(5, 6).batchOf(item));
+		Assert.assertSame(item, shape(9).batchOf(item));
+	}
+
+	/**
+	 * The batch describes a new collection, so it carries no ordering even when the batch shape
+	 * it is derived from does.
+	 */
+	@Test(timeout = 10000)
+	public void batchOfDropsTheOrdering() {
+		TraversalPolicy ordered = new TraversalPolicy(new RepeatTraversalOrdering(6), 4, 6);
+		Assert.assertNotNull(ordered.getOrder());
+
+		TraversalPolicy batch = ordered.batchOf(shape(3));
+		Assert.assertNull(batch.getOrder());
+		Assert.assertEquals(shape(4, 3).traverse(1), batch);
 	}
 
 	/**

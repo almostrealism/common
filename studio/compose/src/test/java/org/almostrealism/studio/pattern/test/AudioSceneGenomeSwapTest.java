@@ -16,7 +16,7 @@
 
 package org.almostrealism.studio.pattern.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
@@ -338,7 +338,7 @@ public class AudioSceneGenomeSwapTest extends AudioSceneTestBase {
 			releases.add(runner::destroy);
 		}
 		releases.add(out::destroy);
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**

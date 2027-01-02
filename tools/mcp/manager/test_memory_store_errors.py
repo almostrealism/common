@@ -186,6 +186,57 @@ class TestClientRaisesOnErrorStatus(unittest.TestCase):
             self.assertEqual([{"id": "b"}], self.client.list_entries())
 
 
+class TestRetriedDeleteIsIdempotent(unittest.TestCase):
+    """A 404 answered to a repeated DELETE whose earlier attempt may have committed is a success."""
+
+    def setUp(self):
+        self.client = MemoryHTTPClient(base_url="http://memory")
+
+    def _delete_after(self, first_failure):
+        side_effects = [first_failure, _http_error(404, b'{"deleted":false,"error":"gone"}')]
+        with patch.object(memory_http_client, "time"), \
+                patch.object(memory_http_client, "urlopen", side_effect=side_effects) as op:
+            result = self.client.delete("e1", namespace="bugs")
+        self.assertEqual(2, op.call_count)
+        return result
+
+    def test_404_after_a_5xx_reports_the_delete_as_done(self):
+        result = self._delete_after(_http_error(503, b'{"ok":false,"error":"busy"}'))
+        self.assertEqual({"deleted": True, "id": "e1", "namespace": "bugs", "repeated": True}, result)
+
+    def test_404_after_a_timeout_reports_the_delete_as_done(self):
+        for failure in (TimeoutError("read timed out"), URLError(socket.timeout("timed out")),
+                        ConnectionResetError("reset by peer")):
+            with self.subTest(failure=failure):
+                self.assertTrue(self._delete_after(failure)["deleted"])
+
+    def test_404_after_a_request_that_never_arrived_is_still_an_error(self):
+        side_effects = [URLError(ConnectionRefusedError("refused")),
+                        _http_error(404, b'{"deleted":false,"error":"gone"}')]
+        with patch.object(memory_http_client, "time"), \
+                patch.object(memory_http_client, "urlopen", side_effect=side_effects):
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.delete("e1")
+        self.assertEqual(404, caught.exception.status)
+
+    def test_404_on_the_first_attempt_is_still_an_error(self):
+        with patch.object(memory_http_client, "urlopen",
+                          side_effect=_http_error(404, b'{"deleted":false,"error":"gone"}')) as op:
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.delete("e1")
+        self.assertEqual(404, caught.exception.status)
+        self.assertEqual(1, op.call_count)
+
+    def test_404_to_a_repeated_read_is_still_an_error(self):
+        side_effects = [_http_error(503, b'{"ok":false,"error":"busy"}'),
+                        _http_error(404, b'{"ok":false,"error":"no route"}')]
+        with patch.object(memory_http_client, "time"), \
+                patch.object(memory_http_client, "urlopen", side_effect=side_effects):
+            with self.assertRaises(MemoryServerError) as caught:
+                self.client.search(query="q")
+        self.assertEqual(404, caught.exception.status)
+
+
 class TestToolsSurfaceTheError(unittest.TestCase):
     """The ar-manager memory tools report the failure instead of ``ok: True``."""
 

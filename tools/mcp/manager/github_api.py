@@ -152,6 +152,14 @@ def _rate_limited_result(gh_status: int, gh_body, wrapper: dict) -> Optional[dic
     }
 
 
+# What a 403 means for the org token, and the permissions advice may name,
+# live in ``github_permissions``; these names are re-exported for callers.
+from github_permissions import (  # noqa: E402,F401
+    ENDPOINT_PERMISSIONS, permission_error, required_permission,
+    unavailable_endpoint,
+)
+
+
 def _github_proxy_request(method: str, path: str, payload: dict = None,
                           org: str = None, timeout: int = 15) -> Optional[dict]:
     """Route a GitHub API request through the controller's proxy.
@@ -199,10 +207,12 @@ def _github_proxy_request(method: str, path: str, payload: dict = None,
             # be able to reach.
             if isinstance(gh_body, str):
                 return {"ok": True, "status": gh_status, "text": gh_body}
-        if isinstance(gh_body, dict):
-            msg = gh_body.get("message", "")
-            return {"ok": False, "error": f"GitHub returned HTTP {gh_status}: {msg}"}
-        return {"ok": False, "error": f"GitHub returned HTTP {gh_status}"}
+        msg = gh_body.get("message", "") if isinstance(gh_body, dict) else ""
+        error = {"ok": False,
+                 "error": f"GitHub returned HTTP {gh_status}" + (f": {msg}" if msg else "")}
+        if gh_status == 403:
+            return permission_error(method, path, error)
+        return error
     except HTTPError as e:
         try:
             err_body = e.read().decode("utf-8")

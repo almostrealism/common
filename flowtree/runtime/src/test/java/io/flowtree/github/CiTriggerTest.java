@@ -170,6 +170,24 @@ public class CiTriggerTest extends TestSuiteBase {
         assertEquals(2, github.deployments.size());
     }
 
+    /**
+     * A start for an expected head deploys only while the branch head is still
+     * that commit, compared without regard to case; once a newer commit replaced
+     * it nothing is deployed and the outcome is {@code SUPERSEDED}.
+     */
+    @Test(timeout = 30000)
+    public void anExpectedHeadThatMovedStartsNothing() {
+        CiTrigger trigger = CiTrigger.parse("deployment:test");
+
+        assertEquals(CiTrigger.Outcome.SUPERSEDED,
+                trigger.start(handler, "acme/app", "feature/x", null, "older0", "tok"));
+        assertEquals("nothing is deployed for the newer head", 0, github.deployments.size());
+
+        assertEquals(CiTrigger.Outcome.STARTED,
+                trigger.start(handler, "acme/app", "feature/x", null, "ABC123", "tok"));
+        assertEquals(1, github.deployments.size());
+    }
+
     /** A deployment to another environment does not count as this trigger having started. */
     @Test(timeout = 30000)
     public void deploymentToAnotherEnvironmentDoesNotCount() {

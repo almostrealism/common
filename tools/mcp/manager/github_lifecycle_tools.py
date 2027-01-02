@@ -103,18 +103,10 @@ def github_set_pr_state(
     # org/repo addressing carries no workstream and is scoped only by the org
     # gate above.
     if not direct_addressing:
-        effective_ws = workstream_id or server._get_token_workstream_id() or ""
-        ws = server._find_workstream(effective_ws) if effective_ws else None
-        archived_err = server._archived_workstream_error(
-            "change the state of a pull request", effective_ws, ws=ws)
+        archived_err = server._archived_round_error(
+            "change the state of a pull request", workstream_id, branch)
         if archived_err:
             return archived_err
-        if branch and branch != (ws or {}).get("defaultBranch"):
-            archived_err = server._archived_branch_error(
-                "change the state of a pull request",
-                (ws or {}).get("repoUrl", ""), branch)
-            if archived_err:
-                return archived_err
 
     owner, repo_name, effective_pr, err = _resolve_pr_for_state(
         normalized_state, pr_number, workstream_id, branch, org, repo)

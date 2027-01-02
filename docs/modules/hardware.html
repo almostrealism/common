@@ -148,8 +148,8 @@
                         <p>Three-phase memory substitution. Handles CPU→GPU transfers with aggregation and root grouping.</p>
                     </div>
                     <div class="class-item">
-                        <h4><a href="../apidocs/org/almostrealism/hardware/mem/MemoryDataCopy.html">MemoryDataCopy</a></h4>
-                        <p>Hardware-accelerated bulk memory copy between MemoryData regions. Preferred over element-by-element loops.</p>
+                        <h4><a href="../apidocs/org/almostrealism/hardware/computations/Assignment.html">Assignment</a></h4>
+                        <p>The one way to evaluate a computation into a destination or to copy memory between MemoryData regions (<code>a(...)</code> and <code>copy(...)</code>). Preferred over element-by-element loops.</p>
                     </div>
                     <div class="class-item">
                         <h4><a href="../apidocs/org/almostrealism/hardware/mem/ByteBufferTransfer.html">ByteBufferTransfer</a></h4>
@@ -205,19 +205,8 @@ target.setMem(0, 42.0);
 target.set(0, 1.0, 2.0, 3.0, 4.0);</code></pre>
                 </div>
 
-                <div class="code-example">
-                    <h4>Using <a href="../apidocs/org/almostrealism/hardware/mem/MemoryDataCopy.html">MemoryDataCopy</a> for Explicit Control</h4>
-                    <pre><code class="language-java">import org.almostrealism.hardware.mem.MemoryDataCopy;
-
-// Create and execute a copy operation
-MemoryDataCopy copy = new MemoryDataCopy("my copy", source, target);
-copy.get().run();
-
-// With length limit
-MemoryDataCopy copy = new MemoryDataCopy("partial",
-    () -> source, () -> target, length);
-copy.get().run();</code></pre>
-                </div>
+                <h3>Assignment: The One Way to Copy or Evaluate Into a Destination</h3>
+                <p><a href="../apidocs/org/almostrealism/hardware/computations/Assignment.html">Assignment</a> is the single mechanism for evaluating a computation into a destination and for copying memory from one place to another. <code>a(destination, value)</code> evaluates a value into a destination; <code>copy(name, source, target, length)</code> builds the same <code>Assignment</code> for a copy. A copy between two collections runs as a direct context copy without compiling a kernel, a constant written into JVM-heap memory is filled directly, and every other copy compiles one assignment kernel. There is no second copy mechanism.</p>
 
                 <div class="code-example">
                     <h4>Using CodeFeatures.copy() (Producer Pattern)</h4>
@@ -814,7 +803,7 @@ cmdBuffer.waitUntilCompleted();</code></pre>
 op.accept(args);
 
 // Thread-safe: Each thread gets its own MetalOperator instance via MetalOperatorMap
-<a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a> map = new <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a>(context, metadata, "vectorAdd", mslSource);
+<a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a> map = new <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperatorMap.html">MetalOperatorMap</a>(context, metadata, "vectorAdd", mslSource, 1);
 <a href="../apidocs/org/almostrealism/hardware/metal/MetalOperator.html">MetalOperator</a> threadLocalOp = map.get("vectorAdd", 3);
 threadLocalOp.accept(args);</code></pre>
 

@@ -479,14 +479,15 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 	/**
 	 * Consumes one tolerated occurrence of the given violation from the grandfathered
-	 * baseline, whatever rule the baseline recorded it under.
+	 * baseline, if any budget remains for its rule, file and source line.
 	 *
+	 * @param rule  the rule the violation breaks
 	 * @param file  the file containing the violation
 	 * @param line  the trimmed source line of the violation
 	 * @return      {@code true} if the occurrence was grandfathered and should not be reported
 	 */
-	private boolean consumeBaseline(Path file, String line) {
-		return baseline.consume(null, file, line);
+	private boolean consumeBaseline(String rule, Path file, String line) {
+		return baseline.consume(rule, file, line);
 	}
 
 	/**
@@ -580,7 +581,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 			if (!sanction.test(argString)) {
 				int lineNum = countLines(content, m.start());
 				String line = lineText(content, lineNum);
-				if (isKnownExclusion(file, line) || consumeBaseline(file, line)) continue;
+				if (isKnownExclusion(file, line) || consumeBaseline(rule, file, line)) continue;
 				violations.add(new Violation(file, lineNum, line, rule, guidance));
 			}
 		}
@@ -623,7 +624,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 			int lineNum = countLines(content, m.start());
 			String line = lineText(content, lineNum);
-			if (isKnownExclusion(file, line) || consumeBaseline(file, line)) continue;
+			if (isKnownExclusion(file, line) || consumeBaseline(rule, file, line)) continue;
 			violations.add(new Violation(file, lineNum, line, rule, guidance));
 		}
 	}
@@ -826,11 +827,11 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 			String bufferId = bufferIdentifier(arg);
 			if (bufferId != null && isHostStaged(masked, bufferId, m.start())
-					&& !isKnownExclusion(file, line) && !consumeBaseline(file, line)) {
+					&& !isKnownExclusion(file, line) && !consumeBaseline(STAGED_RULE, file, line)) {
 				violations.add(new Violation(file, lineNum, line, STAGED_RULE, STAGED_GUIDANCE));
 			}
 
-			if (!allowlisted && !isKnownExclusion(file, line) && !consumeBaseline(file, line)) {
+			if (!allowlisted && !isKnownExclusion(file, line) && !consumeBaseline(INGEST_RULE_A, file, line)) {
 				violations.add(new Violation(file, lineNum, line, INGEST_RULE_A, INGEST_A_GUIDANCE));
 			}
 		}

@@ -36,7 +36,9 @@ import java.util.function.Consumer;
  * through a caller-supplied fallback (composition) rather than an inherited
  * {@code dense(...)} lets the caller decide what an untargeted projection is; in
  * particular it lets {@link LowRankAdapterSupport} keep routing them through the
- * implementor's own {@code dense(...)}.</p>
+ * implementor's own {@code dense(...)}. The factory never freezes the weights it is
+ * given: they belong to the caller, and the model that owns the base being adapted
+ * {@link org.almostrealism.model.Model#freeze(java.util.Collection) freezes} it.</p>
  *
  * @see ProjectionFactory#lora(AdapterConfig, java.util.List)
  * @see DenseProjectionFactory
@@ -79,8 +81,8 @@ public class LoRAProjectionFactory implements ProjectionFactory {
 	 * this builds a {@link LoRALinear} adapter and registers it through the
 	 * registration {@link Consumer} supplied at construction. Otherwise &mdash;
 	 * including when the config is {@code null} &mdash; it delegates to the
-	 * fallback {@link ProjectionFactory}. The shared parameter contract is
-	 * documented on {@link ProjectionFactory#create(TraversalPolicy, PackedCollection, PackedCollection, AdapterConfig.TargetLayer)}.</p>
+	 * fallback {@link ProjectionFactory}. The weights and bias are passed on
+	 * unchanged in either case. The shared parameter contract is documented on {@link ProjectionFactory#create(TraversalPolicy, PackedCollection, PackedCollection, AdapterConfig.TargetLayer)}.</p>
 	 *
 	 * @return A {@link LoRALinear} for a targeted projection, otherwise the fallback factory's layer
 	 */

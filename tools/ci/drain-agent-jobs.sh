@@ -13,12 +13,15 @@
 #   drain-agent-jobs.sh            wait for the in-flight count to reach zero
 #   drain-agent-jobs.sh --confirm  check once, strictly, after the wait
 #
+# The wait blocks while the count is above zero and also while the controller
+# answers with a body it cannot read: only a readable zero ends it early.
+#
 # --confirm is the guard the workflow runs between the drain and the steps
 # that restart anything. It fails when any job is in flight and also when the
-# controller answers with a body it cannot read, which the wait counts as zero.
-# It also fails when the controller is unreachable: the guard runs only after
-# intake was closed on a reachable controller, so losing it now does not prove
-# that the host Servers have finished their jobs.
+# controller answers with a body it cannot read. It also fails when the
+# controller is unreachable: the guard runs only after intake was closed on a
+# reachable controller, so losing it now does not prove that the host Servers
+# have finished their jobs.
 #
 # Environment:
 #   CONTROLLER_URL          controller base URL (default http://localhost:7780)
@@ -81,16 +84,20 @@ except Exception:
 print(total if count(total) else "unreadable")'
 }
 
-# The wait loop's reading: anything that is not a count is zero.
+# The wait loop's reading: the in-flight count, or "unreadable".
 #
-# The controller being unreachable counts as zero. The workflow already skips
+# Only an unreachable controller counts as zero. The workflow already skips
 # the drain when the controller is down before it starts; when it goes away
-# mid-wait, the wait ends and --confirm refuses to proceed.
+# mid-wait, the wait ends and --confirm refuses to proceed. A controller that
+# answers with a body carrying no count has not said that nothing is running,
+# so the wait keeps waiting and, if the answer never becomes readable, fails
+# at the timeout like any other drain that did not finish.
 count_running() {
     local count
     count=$(read_in_flight)
     case "${count}" in
-        ''|*[!0-9]*) echo 0 ;;
+        unreachable) echo 0 ;;
+        ''|*[!0-9]*) echo unreadable ;;
         *) echo "${count}" ;;
     esac
 }
@@ -120,24 +127,28 @@ deadline=$(( $(date +%s) + DRAIN_TIMEOUT_SECONDS ))
 
 while :; do
     running=$(count_running)
-    # Belt and braces: never let a malformed count abort the deploy with a
-    # bash "integer expression expected" instead of a real verdict.
-    case "${running}" in
-        ''|*[!0-9]*) running=0 ;;
-    esac
 
-    if [ "${running}" -eq 0 ]; then
+    if [ "${running}" = 0 ]; then
         echo "::notice::No in-flight agent jobs — safe to restart the stack"
         exit 0
     fi
 
     now=$(date +%s)
     if [ "${now}" -ge "${deadline}" ]; then
-        echo "::error::${running} agent job(s) still running after ${DRAIN_TIMEOUT_SECONDS}s." \
-             "Not deploying. Re-run the workflow with skip_drain=true to interrupt them deliberately."
+        if [ "${running}" = unreadable ]; then
+            echo "::error::The controller's in-flight count was still unreadable after" \
+                 "${DRAIN_TIMEOUT_SECONDS}s. Not deploying: the drain cannot prove no agent job is running."
+        else
+            echo "::error::${running} agent job(s) still running after ${DRAIN_TIMEOUT_SECONDS}s." \
+                 "Not deploying. Re-run the workflow with skip_drain=true to interrupt them deliberately."
+        fi
         exit 1
     fi
 
-    echo "Waiting for ${running} in-flight job(s); $(( deadline - now ))s left before giving up"
+    if [ "${running}" = unreadable ]; then
+        echo "The controller's in-flight count is unreadable; waiting, $(( deadline - now ))s left before giving up"
+    else
+        echo "Waiting for ${running} in-flight job(s); $(( deadline - now ))s left before giving up"
+    fi
     sleep "${DRAIN_POLL_SECONDS}"
 done

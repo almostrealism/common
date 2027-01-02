@@ -125,6 +125,30 @@ public class ChannelRegistryTest extends TestSuiteBase {
         assertNull(registry.update("acme", new ChannelName("unknown"), "x", null));
     }
 
+    /**
+     * {@link ChannelRegistry#archivedNames} lists only the archived channels
+     * of the named workspace, in name order, and drops a channel once it is
+     * unarchived.
+     */
+    @Test(timeout = 20000)
+    public void archivedNamesListsOnlyArchivedChannelsOfTheWorkspace() throws Exception {
+        assertTrue(registry.archivedNames("acme").isEmpty());
+        registry.use("acme", new ChannelName("zeta"), null, null);
+        registry.use("acme", new ChannelName("alpha"), null, null);
+        registry.use("acme", new ChannelName("live"), null, null);
+        registry.use("other", new ChannelName("alpha"), null, null);
+        registry.update("acme", new ChannelName("zeta"), null, true);
+        registry.update("acme", new ChannelName("alpha"), null, true);
+
+        assertEquals(List.of("alpha", "zeta"), registry.archivedNames("acme"));
+        assertTrue("another workspace's channel of the same name is not archived",
+                registry.archivedNames("other").isEmpty());
+        assertTrue(registry.archivedNames("unknown").isEmpty());
+
+        registry.update("acme", new ChannelName("zeta"), null, false);
+        assertEquals(List.of("alpha"), registry.archivedNames("acme"));
+    }
+
     /** Renaming a workspace moves its channels and leaves others alone. */
     @Test(timeout = 20000)
     public void renameMovesChannels() throws Exception {

@@ -145,6 +145,16 @@ public class ArrayDeclaration<T> implements Statement<ArrayDeclaration<T>> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The size expression of the declared array.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		roots.add(size);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Always {@code false}: a declaration introduces a new array without assigning any
 	 * element of it or of any other array.</p>
 	 */
@@ -181,6 +191,14 @@ public class ArrayDeclaration<T> implements Statement<ArrayDeclaration<T>> {
 	public void appendReadPositions(ReadPositions reads) {
 		if (reads.visit(size)) size.appendReadPositions(reads);
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The only expression of a declaration is its size.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() { return size.containsNonFiniteLiteral(); }
 
 	/**
 	 * Creates a simplified version of this array declaration.

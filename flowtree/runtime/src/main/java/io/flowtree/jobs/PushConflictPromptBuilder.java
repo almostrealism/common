@@ -80,10 +80,16 @@ final class PushConflictPromptBuilder {
         sb.append("HOW TO RESOLVE\n");
         sb.append("  1. Open each conflicted file and reconcile the regions between the ");
         sb.append("<<<<<<<, =======, and >>>>>>> markers, keeping BOTH sides' intent where ");
-        sb.append("they are independent additions (these are typically append-mostly scratch ");
-        sb.append("files, so the usual resolution is to keep all entries from both sides).\n");
-        sb.append("  2. Remove every conflict marker. Leave the file syntactically valid.\n");
-        sb.append("  3. Do not invent content that was not on either side of the conflict.\n\n");
+        sb.append("they are independent additions. Where both sides made the same change ");
+        sb.append("differently, keep the version that already contains the other's intent.\n");
+        sb.append("  2. Remove every conflict marker. Leave the file syntactically valid. ");
+        sb.append("The harness marks each marker-free file resolved; you do not need to stage it.\n");
+        sb.append("  3. Do not invent content that was not on either side of the conflict.\n");
+        sb.append("  4. Your resolution is committed through the same staging guardrails as ");
+        sb.append("your other work. A protected file (such as an existing test) whose ");
+        sb.append("resolution matches neither side cannot be committed without the owner's ");
+        sb.append("acceptance, so prefer one side's version of such a file when that side ");
+        sb.append("already includes the other's change.\n\n");
 
         sb.append("FORBIDDEN ACTIONS\n");
         sb.append("  - Do NOT run git commit, git merge, git merge --abort, git reset, ");

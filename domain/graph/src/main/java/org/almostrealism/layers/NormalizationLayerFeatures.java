@@ -19,6 +19,7 @@ package org.almostrealism.layers;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Factor;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -29,7 +30,6 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 /**
  * Factory interface for normalization layers.
@@ -43,7 +43,7 @@ import java.util.function.Supplier;
  * <p>{@link LayerFeatures} extends this interface, so any class that implements
  * {@code LayerFeatures} continues to see every normalization method without
  * modification. Default methods here call {@link #layer(String, TraversalPolicy,
- * TraversalPolicy, Factor, List, Supplier, ComputeRequirement...) layer(...)} and
+ * TraversalPolicy, Factor, List, List, Supplier, ComputeRequirement...) layer(...)} and
  * {@link #layer(String, TraversalPolicy, TraversalPolicy, Factor, List,
  * ComputeRequirement...) layer(...)} (the abstract declarations below) — which
  * {@link LayerFeatures} satisfies via its existing default implementations.</p>
@@ -77,28 +77,6 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Factor<PackedCollection> operator,
 						List<PackedCollection> weights,
-						ComputeRequirement... requirements);
-
-	/**
-	 * Creates a cellular layer with learnable weights and an explicit setup operation.
-	 *
-	 * <p>Declared abstractly so that group normalization can wire scale-initialisation
-	 * operations into the layer. The default implementation lives on
-	 * {@link LayerFeatures}.</p>
-	 *
-	 * @param name         a human-readable label for the layer
-	 * @param inputShape   the expected input shape
-	 * @param outputShape  the shape produced by the operator
-	 * @param operator     the differentiable forward operator
-	 * @param weights      the learnable parameter collections
-	 * @param setup        the setup operation to run before the first forward pass
-	 * @param requirements optional compute requirements
-	 * @return the constructed {@link CellularLayer}
-	 */
-	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
-						Factor<PackedCollection> operator,
-						List<PackedCollection> weights,
-						Supplier<Runnable> setup,
 						ComputeRequirement... requirements);
 
 	/**
@@ -255,10 +233,11 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 */
 	default CellularLayer norm(TraversalPolicy shape, int size, int groups,
 							   boolean trainable, ComputeRequirement... requirements) {
-		return norm(shape, size, groups,
-				trainable ? new PackedCollection(size) : null,
-				trainable ? new PackedCollection(size) : null,
-				true, requirements);
+		PackedCollection weights = trainable ? new PackedCollection(size) : null;
+		PackedCollection biases = trainable ? new PackedCollection(size) : null;
+		return norm(shape, size, groups, weights, biases,
+				trainable ? List.of(weights, biases) : List.of(),
+				Hardware.getLocalHardware().epsilon(), true, requirements);
 	}
 
 	/**
@@ -408,7 +387,8 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * Creates a fully specified group-normalization layer with explicit size and epsilon.
 	 *
 	 * <p>Normalizes the input over groups, applies learnable scale ({@code weights}) and
-	 * shift ({@code biases}) parameters, and outputs the same shape as the input.</p>
+	 * shift ({@code biases}) parameters, and outputs the same shape as the input. The parameters
+	 * belong to the caller: destroying the layer leaves them alive.</p>
 	 *
 	 * @param shape        the input and output shape
 	 * @param size         the total number of normalization parameters
@@ -424,6 +404,32 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 							   int size, int groups,
 							   PackedCollection weights,
 							   PackedCollection biases,
+							   double eps, boolean init,
+							   ComputeRequirement... requirements) {
+		return norm(shape, size, groups, weights, biases, List.of(), eps, init, requirements);
+	}
+
+	/**
+	 * Builds the group-normalization layer over parameters that were supplied by a caller or
+	 * allocated for the layer.
+	 *
+	 * @param shape        the input and output shape
+	 * @param size         the total number of normalization parameters
+	 * @param groups       the number of normalization groups
+	 * @param weights      the normalization scale parameters (may be null for no scaling)
+	 * @param biases       the normalization shift parameters (may be null for no bias)
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
+	 *                     releases them when it is destroyed
+	 * @param eps          small constant added to variance for numerical stability
+	 * @param init         when {@code true}, scale parameters are initialized to 1 and bias to 0
+	 * @param requirements optional compute requirements
+	 * @return the constructed norm {@link CellularLayer}
+	 */
+	private CellularLayer norm(TraversalPolicy shape,
+							   int size, int groups,
+							   PackedCollection weights,
+							   PackedCollection biases,
+							   List<PackedCollection> owned,
 							   double eps, boolean init,
 							   ComputeRequirement... requirements) {
 		if ((weights != null && shape(weights).getTotalSize() != size) ||
@@ -453,15 +459,59 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		}
 
 		TraversalPolicy outputShape = shape.traverse(1);
-		return layer("norm", outputShape, outputShape, input -> {
-			CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
-			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
-			out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+		return layer("norm", outputShape, outputShape,
+				input -> normalize(input, size, groups, w, b, eps).reshape(outputShape.traverseEach()),
+				prop, owned, setup, requirements);
+	}
 
-			if (w != null) out = out.multiply(perFeature(out, w));
-			if (b != null) out = out.add(perFeature(out, b));
-			return out.reshape(outputShape.traverseEach());
-		}, prop, setup, requirements);
+	/**
+	 * The normalization a {@link #norm(TraversalPolicy, int, int, PackedCollection, PackedCollection,
+	 * double, boolean, ComputeRequirement...) norm layer} applies, as a computation: every run of
+	 * {@code size} consecutive values is divided into {@code groups} groups, each group is shifted
+	 * to zero mean and scaled to unit variance ({@code eps} added to the variance), and the
+	 * optional per-feature scale and shift are applied.
+	 *
+	 * @param input   the values, whose total size is a multiple of {@code size}
+	 * @param size    the number of features normalized together
+	 * @param groups  the number of groups the features are divided into
+	 * @param weights the per-feature scale, {@code size} values, or null
+	 * @param biases  the per-feature shift, {@code size} values, or null
+	 * @param eps     the value added to the variance
+	 * @return the normalized values, shaped {@code [rows, size]}
+	 */
+	default CollectionProducer normalize(Producer<PackedCollection> input, int size, int groups,
+										 PackedCollection weights, PackedCollection biases, double eps) {
+		CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
+		CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
+		out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
+
+		if (weights != null) out = out.multiply(perFeature(out, weights.flatten()));
+		if (biases != null) out = out.add(perFeature(out, biases.flatten()));
+		return out;
+	}
+
+	/**
+	 * Layer normalization over the channel axis of a channel-first {@code [batch, channels,
+	 * length]} signal: at every position the channel vector is normalized to zero mean and unit
+	 * variance and given the per-channel scale and shift. This is the layer normalization of
+	 * convolutional and relative-position transformer encoders that keep their activations
+	 * channel-first.
+	 *
+	 * @param input the signal, {@code [batch, channels, length]}
+	 * @param gamma the per-channel scale, or null
+	 * @param beta  the per-channel shift, or null
+	 * @param eps   the value added to the variance
+	 * @return the normalized signal, {@code [batch, channels, length]}
+	 */
+	default CollectionProducer channelLayerNorm(Producer<PackedCollection> input,
+												PackedCollection gamma, PackedCollection beta, double eps) {
+		TraversalPolicy shape = shape(input);
+		int batch = shape.length(0);
+		int channels = shape.length(1);
+		int length = shape.length(2);
+		CollectionProducer positions = permute(input, 0, 2, 1).reshape(batch * length, channels);
+		return normalize(positions, channels, 1, gamma, beta, eps)
+				.reshape(batch, length, channels).permute(0, 2, 1);
 	}
 
 	/**
@@ -486,10 +536,13 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * @return a function that creates the RMSNorm {@link CellularLayer} for any input shape
 	 */
 	default Function<TraversalPolicy, CellularLayer> rmsnorm(int size, boolean bias, ComputeRequirement... requirements) {
-		return shape -> rmsnorm(shape,
-				new PackedCollection(shape(size)).fill(1.0),
-				bias ? new PackedCollection(shape(size)) : null,
-				requirements);
+		return shape -> {
+			PackedCollection weights = new PackedCollection(shape(size)).fill(1.0);
+			PackedCollection biases = bias ? new PackedCollection(shape(size)) : null;
+			return rmsnorm(shape, weights, biases,
+					bias ? List.of(weights, biases) : List.of(weights),
+					NormalizationType.RMS.defaultEpsilon(), requirements);
+		};
 	}
 
 
@@ -612,6 +665,8 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	 * normalized separately while every head keeps its own scale — the per-head query/key
 	 * normalization of Qwen3-style attention.</p>
 	 *
+	 * <p>The weights and biases belong to the caller: destroying the layer leaves them alive.</p>
+	 *
 	 * @param shape Input/output shape
 	 * @param weights Normalization weights; the last axis is the normalized vector length
 	 * @param biases Optional biases (can be null), with the same number of elements as the weights
@@ -623,6 +678,29 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 	default CellularLayer rmsnorm(TraversalPolicy shape,
 								  PackedCollection weights,
 								  PackedCollection biases,
+								  double epsilon,
+								  ComputeRequirement... requirements) {
+		return rmsnorm(shape, weights, biases, List.of(), epsilon, requirements);
+	}
+
+	/**
+	 * Builds the RMS-normalization layer over parameters that were supplied by a caller or
+	 * allocated for the layer.
+	 *
+	 * @param shape        the input and output shape
+	 * @param weights      the normalization scale parameters
+	 * @param biases       the normalization shift parameters (may be null)
+	 * @param owned        those of the weights and biases that were allocated for the layer, which
+	 *                     releases them when it is destroyed
+	 * @param epsilon      small constant for numerical stability
+	 * @param requirements optional compute requirements
+	 * @return the constructed RMSNorm {@link CellularLayer}
+	 * @throws IllegalArgumentException if the biases do not have as many elements as the weights
+	 */
+	private CellularLayer rmsnorm(TraversalPolicy shape,
+								  PackedCollection weights,
+								  PackedCollection biases,
+								  List<PackedCollection> owned,
 								  double epsilon,
 								  ComputeRequirement... requirements) {
 		TraversalPolicy weightShape = weights.getShape();
@@ -637,6 +715,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		// Every vector of `size` features is one row: its root mean square is reduced per row and
 		// applied per row, so inputs holding many vectors (a sequence of positions, for example)
 		// normalize each vector by its own statistic.
+		List<PackedCollection> parameters = biases == null ? List.of(weights) : List.of(weights, biases);
 		return layer("rmsnorm", shape, shape, input -> {
 			CollectionProducer rows = c(input).reshape(-1, 1, size).traverse(2);
 			CollectionProducer out = rows.divide(rows.pow(2.0).mean(2).add(c(epsilon)).sqrt());
@@ -649,7 +728,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 			}
 
 			return out.reshape(shape);
-		}, biases != null ? List.of(weights, biases) : List.of(weights), requirements);
+		}, parameters, owned, new OperationList(), requirements);
 	}
 
 	/**

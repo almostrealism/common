@@ -357,8 +357,11 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			.setBaseBranch("master")
 			.setTargetBranch("feature/work")
 			.setDependentMergeConflicts(Arrays.asList(new DependentMergeConflict(
-				"/workspace/project/dep", Arrays.asList("src/Lib.java", "pom.xml"), "abc123")))
+				"/workspace/project/dep", "origin/main",
+				Arrays.asList("src/Lib.java", "pom.xml"), "abc123")))
 			.build();
+		assertTrue("Expected the dependent repo's own base rather than the job's",
+			result.contains("`/workspace/project/dep` (merging `origin/main`)"));
 		assertTrue("Expected Merge Conflicts section for a dependent-only conflict",
 			result.contains("## Merge Conflicts"));
 		assertTrue("Expected the dependent repo path in output",
@@ -378,7 +381,7 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void dependentOnlyConflictIsNotDescribedAsAdditional() {
 		DependentMergeConflict dependent = new DependentMergeConflict(
-			"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123");
+			"/workspace/project/dep", "origin/master", Arrays.asList("src/Lib.java"), "abc123");
 		String dependentOnly = new InstructionPromptBuilder()
 			.setPrompt("test")
 			.setBaseBranch("master")
@@ -415,7 +418,7 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			.setMergeConflicts(new MergeConflictSummary(true,
 				Arrays.asList("src/Main.java"),
 				Arrays.asList(new DependentMergeConflict(
-					"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123"))))
+					"/workspace/project/dep", "origin/master", Arrays.asList("src/Lib.java"), "abc123"))))
 			.build();
 		assertTrue("Expected Merge Conflicts section",
 			result.contains("## Merge Conflicts"));
@@ -456,7 +459,7 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			.setMergeConflicts(new MergeConflictSummary(true,
 				Arrays.asList("src/Main.java"),
 				Arrays.asList(new DependentMergeConflict(
-					"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123"))));
+					"/workspace/project/dep", "origin/master", Arrays.asList("src/Lib.java"), "abc123"))));
 		assertTrue("Expected a Merge Conflicts section before clearing",
 			builder.build().contains("## Merge Conflicts"));
 
@@ -478,7 +481,7 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	public void mergeConflictSummaryIsImmutable() {
 		List<String> primaryFiles = new ArrayList<>(Arrays.asList("src/Main.java"));
 		List<DependentMergeConflict> dependents = new ArrayList<>(Arrays.asList(
-			new DependentMergeConflict("/workspace/project/dep",
+			new DependentMergeConflict("/workspace/project/dep", "origin/master",
 				Arrays.asList("src/Lib.java"), "abc123")));
 		MergeConflictSummary summary = new MergeConflictSummary(true, primaryFiles, dependents);
 
@@ -519,7 +522,7 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	public void dependentMergeConflictIsImmutable() {
 		List<String> files = new ArrayList<>(Arrays.asList("src/Lib.java"));
 		DependentMergeConflict conflict =
-			new DependentMergeConflict("/workspace/project/dep", files, "abc123");
+			new DependentMergeConflict("/workspace/project/dep", "origin/master", files, "abc123");
 
 		files.add("src/Injected.java");
 		assertEquals("Mutating the source list must not affect the record",

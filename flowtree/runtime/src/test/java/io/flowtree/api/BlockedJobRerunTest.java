@@ -309,6 +309,27 @@ public class BlockedJobRerunTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A re-run refused because another job is in flight on its branch names that
+	 * job in the refusal. It is reported as not submitted, with the reason, and
+	 * the job in the way is neither announced as the re-run nor recorded as one.
+	 */
+	@Test(timeout = 30000)
+	public void collisionRefusalIsNotMistakenForAReRun() {
+		BlockedJobRerun rerun = rerun();
+		submitResponse = "{\"ok\":true,\"skipped\":true,\"reason\":\"the branch is taken\","
+				+ "\"refusal\":\"collision\",\"blockingJobs\":[{\"jobId\":\"job-other\","
+				+ "\"workstreamId\":\"" + WORKSTREAM + "\"}]}";
+		rerun.request(JOB, macos());
+
+		rerun.onJobCompleted(WORKSTREAM, blocked(JOB));
+
+		Assert.assertTrue("the job in the way is not a re-run: " + triggerReasons, triggerReasons.isEmpty());
+		Assert.assertEquals(1, notices.size());
+		Assert.assertTrue(notices.get(0), notices.get(0).contains("the branch is taken"));
+		Assert.assertFalse(notices.get(0), notices.get(0).contains("job-other"));
+	}
+
+	/**
 	 * When the submit path refuses the re-run (no agents connected, a
 	 * submit-time limit, a remediation cap) the refusal is posted to the
 	 * workstream and no trigger reason is recorded.
@@ -325,5 +346,27 @@ public class BlockedJobRerunTest extends TestSuiteBase {
 		Assert.assertTrue(triggerReasons.isEmpty());
 		Assert.assertEquals(1, notices.size());
 		Assert.assertTrue(notices.get(0), notices.get(0).contains("No agents connected"));
+	}
+
+	/**
+	 * When the branch queue answers the re-run as queued (other work is in
+	 * flight on the branch), the workstream is told it was queued and under
+	 * which entry, not that it was refused, and no trigger reason is recorded
+	 * because no job exists yet.
+	 */
+	@Test(timeout = 30000)
+	public void queuedReRunIsReportedAsQueued() {
+		BlockedJobRerun rerun = rerun();
+		submitResponse = "{\"ok\":true,\"queued\":true,\"queueId\":\"entry-9\",\"skipped\":true,"
+				+ "\"reason\":\"Queued behind the work on branch b\"}";
+		rerun.request(JOB, macos());
+
+		rerun.onJobCompleted(WORKSTREAM, blocked(JOB));
+
+		Assert.assertEquals(1, submitted.size());
+		Assert.assertTrue(triggerReasons.isEmpty());
+		Assert.assertEquals(1, notices.size());
+		Assert.assertTrue(notices.get(0), notices.get(0).contains("queued as entry entry-9"));
+		Assert.assertFalse(notices.get(0), notices.get(0).contains("not submitted"));
 	}
 }

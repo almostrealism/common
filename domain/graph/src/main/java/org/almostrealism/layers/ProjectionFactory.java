@@ -54,7 +54,8 @@ import java.util.List;
 public interface ProjectionFactory extends LayerFeatures {
 
 	/**
-	 * Creates a projection layer with the given parameters.
+	 * Creates a projection layer with the given parameters. The weights and bias, normally those of
+	 * a checkpoint, belong to the caller, and outlive the layer.
 	 *
 	 * @param inputShape Shape of the input to this layer
 	 * @param weights Weight matrix [outputSize, inputSize]

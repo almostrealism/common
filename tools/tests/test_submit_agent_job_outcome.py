@@ -21,7 +21,7 @@ _SCRIPT = os.path.join(_REPO_ROOT, "tools", "ci", "submit-agent-job.sh")
 _FAKE_CURL = """#!/usr/bin/env bash
 if [ -n "${CURL_LOG:-}" ]; then printf '%s\\n' "$@" >> "$CURL_LOG"; fi
 printf '%s' "$FAKE_BODY"
-printf '\\n200'
+printf '\\n%s' "${FAKE_STATUS:-200}"
 """
 
 
@@ -255,6 +255,23 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         with open(log) as f:
             self.assertNotIn("settleWithoutReview", f.read())
 
+    def test_the_head_is_sent_as_the_reported_commit_not_the_trigger(self):
+        """A conflict-resolution pass names its head only as CAP_STATUS_SHA. The
+        head goes to the controller as reportedCommit, so the pass's outcome is
+        reported only on that commit, and no triggerCommit is invented from it,
+        which would change how the per-PR gate counts the pass."""
+        log = os.path.join(self.dir.name, "curl.log")
+        self.submit('{"ok":true,"jobId":"j1"}', CURL_LOG=log, CAP_STATUS_SHA="abc123",
+                    REMEDIATION_PASS="true")
+        with open(log) as f:
+            sent = f.read()
+        self.assertIn('"reportedCommit": "abc123"', sent)
+        self.assertNotIn("triggerCommit", sent)
+        os.remove(log)
+        self.submit('{"ok":true,"jobId":"j1"}', CURL_LOG=log)
+        with open(log) as f:
+            self.assertNotIn("reportedCommit", f.read())
+
     def test_a_bad_settle_value_is_refused(self):
         result = self.submit('{"ok":true,"jobId":"j1"}', SETTLE_WITHOUT_REVIEW="yes")
         self.assertNotEqual(0, result.returncode)
@@ -270,6 +287,18 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("state=success", calls)
         self.assertIn("automated jobs are off", calls)
         self.assertNotIn("context=remediation-submitted", calls)
+
+    def test_a_superseded_commit_is_marked_neither_settled_nor_stopped(self):
+        """The controller started nothing because a newer commit replaced the
+        one this run settled; that commit's own pipeline decides, so nothing
+        is recorded on this one: no settled-ci and no failing submission."""
+        for body in ('{"ok":true,"skipped":true,' + self._ALREADY_RAN + ',"settledCi":"SUPERSEDED"}',
+                     '{"ok":false,"automated":true,"settledCi":"SUPERSEDED"}'):
+            result = self.submit_marking_the_cap(body)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("submitted=false", self.outputs())
+            self.assertFalse(os.path.exists(self.gh_log), body)
+            self.assertIn("head has moved past this commit", result.stdout)
 
     def test_the_settled_status_names_the_run_that_settled(self):
         """The labeller matches a settlement to its validate run by the run id
@@ -344,6 +373,53 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertNotIn("context=settled-ci", calls)
         self.assertIn("context=remediation-submitted", calls)
 
+
+    def test_an_in_flight_skip_of_a_companion_marks_no_agent_sent(self):
+        """Work in flight on the branch (here on the workstream that owns it
+        from another repository) means nobody was sent for this run's findings:
+        the head is not marked a companion, it is marked as no agent sent."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"reason":"Submission refused: branch '
+            'qa/defect-x of o/r (workstream ws-owner) is taken: work is already '
+            'in flight on it: job j-running on workstream ws-owner",'
+            '"refusal":"collision","blockingJobs":'
+            '[{"jobId":"j-running","workstreamId":"ws-owner"}]}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=false", self.outputs())
+        calls = self._status_calls()
+        self.assertNotIn("context=dependent-repo", calls)
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("j-running", calls)
+
+    def test_a_companion_with_an_unknown_owner_fails_the_step(self):
+        """The controller could not look up the owner's pull request, so it
+        decided nothing and answered 503: the step fails like any other
+        controller error, and the head is not marked a companion, which would
+        leave it waiting on a review nobody may be running."""
+        self._stub_gh()
+        result = self.submit(
+            '{"ok":false,"error":"Whether workstream ws-owner has an open '
+            'pull request could not be determined"}',
+            FAKE_STATUS="503", CAP_STATUS_SHA="abc123", GH_TOKEN="t", GITHUB_REPOSITORY="o/r")
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        self.assertIn("HTTP 503", result.stdout)
+        self.assertNotIn("submitted=true", self.outputs())
+        self.assertFalse(os.path.exists(self.gh_log) and "context=dependent-repo" in self._status_calls())
+
+    def test_a_companion_dispatch_is_a_created_job_naming_the_owner(self):
+        """A companion submission the controller dispatched on the owning
+        workstream is a created job like any other, and the log names the
+        owner."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"jobId":"j1","workstreamId":"ws-owner",'
+            '"matchedAsDependentRepo":true,"companionDispatch":true}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=true", self.outputs())
+        self.assertIn("workstream ws-owner of another repository", result.stdout)
+        calls = self._status_calls()
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertNotIn("context=dependent-repo", calls)
 
 if __name__ == "__main__":
     unittest.main()

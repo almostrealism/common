@@ -16,11 +16,9 @@
 
 package io.flowtree.api;
 
-import fi.iki.elonen.NanoHTTPD;
-import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.jobs.BlockReport;
-import io.flowtree.jobs.BlockReportRegistry;
+import io.flowtree.controller.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJobEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -30,7 +28,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
 
 /**
  * Tests for {@link BlockedEndpointHandler}: a POST records a well-formed block
@@ -38,11 +35,6 @@ import java.util.function.Function;
  * exactly once, consuming it as it is read.
  */
 public class BlockedEndpointHandlerTest extends TestSuiteBase {
-
-	/** Builds a 400 response whose body carries the message, mirroring the parent endpoint. */
-	private static final Function<String, Response> ERROR = message ->
-			NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
-					"{\"error\":\"" + message + "\"}");
 
 	/**
 	 * Builds a handler over the given registry whose body reader returns a fixed
@@ -53,8 +45,7 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 	 * @return a handler bound to the registry
 	 */
 	private BlockedEndpointHandler handler(BlockReportRegistry registry, String body) {
-		Function<IHTTPSession, String> readBody = session -> body;
-		return new BlockedEndpointHandler(registry, readBody, ERROR, message -> { });
+		return new BlockedEndpointHandler(registry, new FixedBodyReader(body), new BadRequestResponder());
 	}
 
 	/**
@@ -106,6 +97,40 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 
 		Assert.assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
 		Assert.assertTrue("a rejected claim is not stored", registry.consume("job-2").isEmpty());
+	}
+
+	/**
+	 * A POST with a structured owner-action verdict records the gate and paths
+	 * beside the detail, and the GET that hands the report to the worker echoes
+	 * them.
+	 *
+	 * @throws Exception if a response body cannot be read
+	 */
+	@Test(timeout = 30000)
+	public void postRecordsTheOwnerActionVerdict() throws Exception {
+		BlockReportRegistry registry = new BlockReportRegistry();
+		BlockedEndpointHandler handler = handler(registry, "{\"category\":\"guardrail\",\"detail\":\"override needed\","
+				+ "\"ownerAction\":true,\"gate\":\"test-integrity\",\"paths\":[\"a/FooTest.java\"]}");
+		Assert.assertEquals(Response.Status.OK, handler.handlePost(null, "job-11").getStatus());
+		String json = body(handler.handleGet("job-11"));
+		Assert.assertTrue(json, json.contains("\"ownerAction\":true"));
+		Assert.assertTrue(json, json.contains("\"gate\":\"test-integrity\""));
+		Assert.assertTrue(json, json.contains("\"paths\":[\"a/FooTest.java\"]"));
+		Assert.assertTrue(json, json.contains("override needed"));
+	}
+
+	/** A verdict missing its gate or paths, or given without the flag, is rejected and records nothing. */
+	@Test(timeout = 30000)
+	public void anIncompleteOwnerActionVerdictIsRejected() {
+		for (String verdict : List.of("\"ownerAction\":true,\"paths\":[\"a.java\"]",
+				"\"ownerAction\":true,\"gate\":\"g\"",
+				"\"gate\":\"g\",\"paths\":[\"a.java\"]")) {
+			BlockReportRegistry registry = new BlockReportRegistry();
+			Response response = handler(registry, "{\"category\":\"guardrail\",\"detail\":\"x\"," + verdict + "}")
+					.handlePost(null, "job-12");
+			Assert.assertEquals(verdict, Response.Status.BAD_REQUEST, response.getStatus());
+			Assert.assertTrue(verdict, registry.consume("job-12").isEmpty());
+		}
 	}
 
 	/** A GET with no recorded block answers {@code blocked:false}. */
@@ -168,8 +193,7 @@ public class BlockedEndpointHandlerTest extends TestSuiteBase {
 	 * @return a handler bound to the registry and collaborator
 	 */
 	private BlockedEndpointHandler handler(BlockReportRegistry registry, BlockedJobRerun rerun, String body) {
-		Function<IHTTPSession, String> readBody = session -> body;
-		return new BlockedEndpointHandler(registry, rerun, readBody, ERROR, message -> { });
+		return new BlockedEndpointHandler(registry, rerun, new FixedBodyReader(body), new BadRequestResponder());
 	}
 
 	/**

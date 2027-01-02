@@ -1448,10 +1448,10 @@ jobs:
   # condition for setting a priority on a new task. It never sets a stage or a
   # release. Its summary counts the candidates it rejected, and why.
   #
-  # Tracker-only, like backlog-triage: it changes no files, not even a
-  # vendor-promotion log entry, so a run commits nothing and opens no pull
-  # request; it carries no enforce-changes. Every 3 days, a pilot on the shared
-  # MAX_OPEN_PRS. Pins claude/opus, as the defect hunt does: verifying a
+  # Tracker-only, like backlog-triage: it changes no files (an interest-conflict
+  # incident goes to the incident_report tool, which writes none), so a run
+  # commits nothing and opens no pull request; it carries no enforce-changes.
+  # Every 3 days, a pilot on the shared MAX_OPEN_PRS. Pins claude/opus, as the defect hunt does: verifying a
   # candidate is adversarial work. Its template is the built-in
   # post-merge-sweep, so a consuming repository adopts it with a caller of
   # its own, naming its tracker project in template-vars.

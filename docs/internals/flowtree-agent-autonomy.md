@@ -65,9 +65,14 @@ Paths under `…/` are in `flowtree/runtime/src/main/java/io/flowtree/`. MCP too
   `_require_dispatch_capable`). `controller_update_config` is never granted.
 - **No self-submission.** `workstream_submit_task` refuses a job token's submission to the
   caller's own workstream, because two agent sessions would commit to the same branch at once.
-  The collision guard also refuses a target that has a job in flight. The `queue_behind_inflight`
+  The collision guard also refuses a target that has a job in flight, and the controller's
+  `BranchSubmissionGate` refuses the same atomically for every source that submits through
+  `/api/submit`, so two submissions made close together cannot both pass; only
+  `concurrent_on_branch` waives it. A person's channel message and a completion-listener
+  wake-up queue their jobs without passing the gate. The `queue_behind_inflight`
   flag, which lifted that guard without ordering anything, has been removed and is refused
-  (`submit_preflight.removed_queue_flag_refusal`).
+  (`submit_preflight.removed_queue_flag_refusal`). `queue_on_branch` replaces it: the controller
+  queues the job behind the branch's in-flight work (`io.flowtree.api.BranchQueue`).
 - **Shell jobs.** `workstream_submit_task(job_type="shell", command=...)` runs a command on a
   Node that satisfies the required labels (`ShellCommandJob`, `ShellCommandSubmissionHandler`),
   posts its output as a workstream message and never commits. With `self_notify`, the shell
@@ -268,9 +273,13 @@ writing and review to do, or is waiting on a long-running shell job.
 - **Needs:** a job that starts only when another has finished, and is cancelled if it fails.
 - **Today:** nothing. In December 2026 four steps submitted with `queue_behind_inflight` ran
   concurrently (pull request #1404), because the flag lifted the collision guard without ordering
-  anything. It has since been removed and is refused, which ends the illusion but orders nothing.
-- **Missing:** job dependencies as a submit parameter. The orchestrator-guardrails plan
-  (pull request #1404) proposes them.
+  anything. It has since been removed and is refused. A submission with `queue_on_branch` is
+  now held by the controller in a per-branch queue and started when the branch is free, one at
+  a time in submission order; it holds, and is reported, when the job ahead fails, unless
+  `run_if_ahead_fails` was chosen. This orders work on one branch only.
+- **Missing:** dependencies between jobs on different branches, and cancelling a dependent job
+  when the one it waits for fails. The orchestrator-guardrails plan (pull request #1404)
+  proposes them.
 
 ### 14. Fanning out a parameter sweep and gathering the results — Not yet
 
@@ -378,21 +387,22 @@ date, pull request, class or tool.
   - A survey of 143 workstreams active from 2026-12-10 to 2026-12-21 found no job that ended
     BLOCKED asking for a Mac, GPU or CUDA host, and no record of a workstream moved from Linux to
     macOS.
-  - Since 2026-12-20 (pull request #1404), `workstream_submit_task` sends `submittedBy`, and the
-    ar-manager action log records every tool call. Configuration changes made outside ar-manager
-    are still not journaled (rung 3).
+  - Since 2026-12-20 (pull request #1404), `workstream_submit_task` sends `submittedBy`
+    (`submit_preflight.submitter_identity`), and the ar-manager action log records every tool
+    call. Configuration changes made outside ar-manager are still not journaled (rung 3).
 
 The incidents dated 2026-12-18 to 2026-12-20 are verified, with their evidence, in the
 orchestrator-guardrails plan (pull request #1404). The entries spanning 2026-12-10 to 2026-12-21,
 and those dated 2026-12-21, are verified in the first agent-autonomy round's report.
 
-## Related plans
+## Related work
 
 - **Orchestrator guardrails** (pull request #1404): a declared deliverable contract, job
   dependencies, completion events delivered to the orchestrator, validated ids, submission
   preflight, submitter identity and an action log, a fleet-status tool with a reason for every
-  waiting job, and per-session budgets. It covers rungs 6 and 13 and part of 2, 5 and 8. Its
-  action log, preflight and submitter identity have landed.
+  waiting job, and per-session budgets. It covers rungs 6 and 13 and part of 2, 5 and 8. Built so
+  far: the deliverable contract (`JobDeliverable`, the `deliverable` submission field), and in
+  ar-manager id validation, submission preflight, submitter identity and the action log.
   - It also proposes refusing a submission to a branch whose last job ended BLOCKED until the
     head moves or the owner acknowledges the report. That refusal must let through the
     controller's own re-run of a `missing_resource` block (rung 1), which names the job it
@@ -401,8 +411,8 @@ and those dated 2026-12-21, are verified in the first agent-autonomy round's rep
   things. Once they exist, a controller re-run (rung 1) must stay within the scope of whoever
   submitted the job it continues.
 - **Memory channels** (pull request #1403): workspace-scoped channels for memories and messages,
-  with subscription and syndication. A channel is a natural place for fleet and allocation
-  events that several workstreams must see.
+  with subscription and syndication, described in `flowtree/runtime/docs/memory-channels.md`. A
+  channel is a natural place for fleet and allocation events that several workstreams must see.
 - **PR dependency hold** (in `docs/plans/`): a pull request that waits for another to merge, and
   on-demand settled CI. Its settled-CI part exists as `SettledCiHandler`.
 

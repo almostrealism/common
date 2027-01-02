@@ -590,7 +590,7 @@ public class CodingAgentJob extends GitManagedJob {
      * <p>{@code false} unless granted, because the grant covers the guardrails
      * the session itself runs under. The controller decides per job, from the
      * workstream's own policy
-     * ({@link io.flowtree.workstream.Workstream#permitsAgentPermissionBypass(String)}),
+     * (its {@code permitsAgentPermissionBypass} setting, received as this flag),
      * so no branch-naming convention is built into the platform.</p>
      *
      * @return {@code true} when the grant is in effect for this job
@@ -1027,9 +1027,7 @@ public class CodingAgentJob extends GitManagedJob {
         // Learn whether the agent reported itself blocked (job_report_blocked);
         // a reported block skips enforcement and ends the job BLOCKED.
         accumulator.setBlockReport(BlockReport.fetch(resolveWorkstreamUrl(), getTaskId(),
-                accumulator.getPermissionDenials() > 0
-                        || (accumulator.getDeniedToolNames() != null
-                                && !accumulator.getDeniedToolNames().isEmpty())));
+                accumulator.hasPermissionDenials()));
 
         // Falsification runs after primary and before enforcement so review/dedup
         // see the redone tree; skipped when primary hard-failed (nothing sound to falsify).
@@ -1140,6 +1138,10 @@ public class CodingAgentJob extends GitManagedJob {
         runCorrectionSession(correctionPrompt, Phase.PUSH_CONFLICT_RESOLUTION.wireName());
         return true;
     }
+
+    /** Publishes the harness's base-branch merge when the agent reported the work already done. */
+    @Override
+    protected boolean publishesBaseSync() { return accumulator.isBlockedAlreadyDone(); }
 
     @Override
     protected boolean onGitTampering() {
@@ -1470,7 +1472,7 @@ public class CodingAgentJob extends GitManagedJob {
     /**
      * Returns paths of files that differ between the working tree (including
      * uncommitted changes) and the base branch: new files first, then every
-     * other changed path, excluding scratch space.
+     * other changed path, excluding scratch space. A non-ASCII path is listed as itself, not quoted.
      *
      * @return the changed paths, without duplicates; never {@code null}
      */
@@ -1478,7 +1480,7 @@ public class CodingAgentJob extends GitManagedJob {
         String base = getBaseBranch() != null ? getBaseBranch() : "master";
         Set<String> changed = new LinkedHashSet<>(extractNewFilePaths());
         try {
-            for (String line : executeGitWithOutput("diff", "--name-only", "origin/" + base).split("\n")) {
+            for (String line : executeGitWithOutput("-c", "core.quotepath=off", "diff", "--name-only", "origin/" + base).split("\n")) {
                 String trimmed = line.trim();
                 if (!trimmed.isEmpty() && !GitOperations.isExcludedPath(trimmed)) changed.add(trimmed);
             }

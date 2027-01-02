@@ -17,13 +17,13 @@
 package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.DefaultBlock;
 
 import java.util.function.Supplier;
 
@@ -42,37 +42,28 @@ import java.util.function.Supplier;
  * probabilities chooses the same members, since the softmax preserves order.</p>
  *
  * <p>The stage routes one input row per run, so it serves a model that processes one position at a
- * time. Its forward pass passes the input through unchanged, so its backward pass passes the incoming
- * gradient through unchanged to the preceding stages, leaving them trainable. The routing decision
+ * time; {@link SequenceTopKRoutingBlock} routes every row of a sequence in one run. Its forward
+ * pass passes the input through unchanged, so its backward pass passes the incoming gradient through
+ * unchanged to the preceding stages, leaving them trainable. The routing decision
  * itself is not differentiated: the router weights and the discrete top-k selection receive no
  * gradient through it.</p>
  *
  * <p>The {@code chosen} and {@code gates} collections exist only to carry this stage's decision to
- * the stages that read it; they are this block's own state, allocated when it is built and released
- * when it is {@linkplain #destroy() destroyed} with the {@link org.almostrealism.model.Model} that
- * contains it.</p>
+ * the stages that read it; they are this block's own {@link Owned} state, allocated when it is built
+ * and released when it is {@linkplain #destroy() destroyed} with the
+ * {@link org.almostrealism.model.Model} that contains it.</p>
  *
  * @see LayerRoutingFeatures#topKRouting(TraversalPolicy, PackedCollection, int, boolean)
  */
-public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatures {
+public class TopKRoutingBlock extends AbstractTopKRoutingBlock {
 
-	/** The router weights, {@code [members, width]}. */
-	private final PackedCollection router;
+	/** The chosen members' positions, {@code [k]}, written by the forward pass and released with this stage. */
+	@Owned
+	private PackedCollection chosen;
 
-	/** How many members each input is routed to. */
-	private final int k;
-
-	/** Whether the gates are normalized over the chosen members only. */
-	private final boolean renormalize;
-
-	/** The number of members the router chooses among. */
-	private final int members;
-
-	/** The chosen members' positions, {@code [k]}, written by the forward pass. */
-	private final PackedCollection chosen;
-
-	/** The chosen members' gates, {@code [k]}, written by the forward pass. */
-	private final PackedCollection gates;
+	/** The chosen members' gates, {@code [k]}, written by the forward pass and released with this stage. */
+	@Owned
+	private PackedCollection gates;
 
 	/**
 	 * Creates the routing stage for an input of the given shape.
@@ -86,26 +77,13 @@ public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatur
 	 */
 	public TopKRoutingBlock(TraversalPolicy inputShape, PackedCollection router, int k,
 							boolean renormalize) {
-		super(inputShape, inputShape);
+		super(inputShape, router, k, renormalize);
 
-		if (router.getShape().getDimensions() != 2) {
-			throw new IllegalArgumentException("A router must be [members, width], not "
-					+ router.getShape());
-		}
-
-		this.members = router.getShape().length(0);
-		int width = router.getShape().length(1);
-		if (k < 1 || k > members) {
-			throw new IllegalArgumentException("A router of " + members
-					+ " members cannot route to " + k + " of them");
-		} else if (inputShape.getTotalSize() != width) {
-			throw new IllegalArgumentException("A router of width " + width
+		if (inputShape.getTotalSize() != getRouterWidth()) {
+			throw new IllegalArgumentException("A router of width " + getRouterWidth()
 					+ " cannot route an input of shape " + inputShape);
 		}
 
-		this.router = router;
-		this.k = k;
-		this.renormalize = renormalize;
 		this.chosen = new PackedCollection(shape(k));
 		this.gates = new PackedCollection(shape(k));
 	}
@@ -129,6 +107,16 @@ public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatur
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>There is one slot for each of the {@code k} chosen members.</p>
+	 */
+	@Override
+	public int getSlots() {
+		return k;
+	}
+
+	/**
 	 * Returns the stage that weighs one slot's output by its gate: every element is multiplied by
 	 * entry {@code slot} of the {@link #getGates() gates} this stage records.
 	 *
@@ -136,6 +124,7 @@ public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatur
 	 * @param slot  the slot whose gate applies
 	 * @return the gate stage
 	 */
+	@Override
 	public Block gate(TraversalPolicy shape, int slot) {
 		return layer("gate", shape, shape,
 				input -> multiply(c(input).each(), cp(gates.range(shape(1), slot))));
@@ -144,8 +133,7 @@ public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatur
 	/** {@inheritDoc} */
 	@Override
 	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
-		int width = router.getShape().length(1);
-		CollectionProducer scores = matmul(p(router), reshape(shape(width), in))
+		CollectionProducer scores = matmul(p(router), reshape(shape(getRouterWidth()), in))
 				.reshape(shape(members)).traverse(0);
 		CollectionProducer positions = indicesOfMax(scores, k);
 		CollectionProducer top = rows(shape(k, 1), reshape(shape(members, 1), scores), positions)
@@ -161,18 +149,5 @@ public class TopKRoutingBlock extends DefaultBlock implements LayerRoutingFeatur
 				weights.divide(repeat(k, pool.sum()).reshape(shape(k))), p(gates), false));
 		ops.add(getDownstream().push(in));
 		return ops;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the {@code chosen} and {@code gates} collections this stage allocated to carry its
-	 * routing decision.</p>
-	 */
-	@Override
-	public void destroy() {
-		super.destroy();
-		chosen.destroy();
-		gates.destroy();
 	}
 }

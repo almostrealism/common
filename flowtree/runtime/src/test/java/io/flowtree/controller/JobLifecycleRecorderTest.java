@@ -16,6 +16,9 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.api.PendingJobRecovery;
+import io.flowtree.job.Job;
+import io.flowtree.jobs.GitManagedJobFactory;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -45,6 +48,20 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         return store;
     }
 
+    /** Returns a factory for a job with the given id. */
+    private static GitManagedJobFactory job(String jobId) {
+        return new GitManagedJobFactory(jobId) {
+            @Override
+            public Job nextJob() { return null; }
+
+            @Override
+            public Job createJob(String data) { return null; }
+
+            @Override
+            public double getCompleteness() { return 0; }
+        };
+    }
+
     /** The recorder writes submit → start → terminal with no notifier present. */
     @Test(timeout = 30000)
     public void recordsFullLifecycleWithoutNotifier() throws Exception {
@@ -53,7 +70,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
 
-            recorder.recordSubmitted("job-1", "ws-1", "job", "submitter", null, submittedAt);
+            recorder.recordSubmitted(job("job-1"), null, "ws-1", "job", "submitter", submittedAt);
             Assert.assertEquals("submit writes a pending row", 1, store.getPendingJobs("ws-1").size());
 
             recorder.recordStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
@@ -69,6 +86,47 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         }
     }
 
+    /** The row's labels, repository and branch are the ones the job's factory carries. */
+    @Test(timeout = 30000)
+    public void submittedRowCarriesTheFactorysTarget() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            GitManagedJobFactory factory = job("job-1");
+            factory.setRequiredLabel("platform", "macos");
+            factory.setTargetBranch("feature/x");
+            factory.setRepoUrl("https://github.com/acme/widgets.git");
+            new JobLifecycleRecorder(store).recordSubmitted(factory, null, "ws-1", "job", null,
+                    Instant.parse("2026-08-22T12:00:00Z"));
+            assertEquals("platform=macos", store.getPendingJobs("ws-1").get(0).requiredLabels());
+            assertEquals("feature/x", store.getJobRecord("job-1").event().getTargetBranch());
+            assertEquals("https://github.com/acme/widgets.git", store.getJobRecord("job-1").repoUrl());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * A job whose factory cannot be kept is dispatched all the same, so its row
+     * is written: the job stays visible, and holds its branch.
+     */
+    @Test(timeout = 30000)
+    public void rowIsWrittenWhenTheFactoryCannotBeKept() throws Exception {
+        JobStatsStore store = newStore();
+        File dir = Files.createTempDirectory("recorder-recovery").toFile();
+        PendingJobRecovery closed =
+                new PendingJobRecovery(new File(dir, PendingJobRecovery.DATABASE_NAME).getAbsolutePath());
+        closed.initialize();
+        closed.close();
+        try {
+            store.setRecovery(closed);
+            new JobLifecycleRecorder(store).recordSubmitted(job("job-1"), null, "ws-1", "job", null,
+                    Instant.parse("2026-08-22T12:00:00Z"));
+            assertEquals(1, store.getPendingJobs("ws-1").size());
+        } finally {
+            store.close();
+        }
+    }
+
     /**
      * A scanner-style synthetic failure recorded through the terminal path
      * persists even when the job was only ever SUBMITTED (never STARTED) — the
@@ -79,7 +137,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         JobStatsStore store = newStore();
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
-            recorder.recordSubmitted("job-1", "ws-1", "job", null, null,
+            recorder.recordSubmitted(job("job-1"), null, "ws-1", "job", null,
                     Instant.parse("2026-08-22T12:00:00Z"));
             recorder.recordTerminal("ws-1",
                     JobCompletionEvent.failed("job-1", "job", "stalled", null));
@@ -102,7 +160,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
             Instant submittedAt = Instant.parse("2026-08-22T12:00:00Z");
-            recorder.recordSubmitted("job-1", "ws-1", "job", null, null, submittedAt);
+            recorder.recordSubmitted(job("job-1"), null, "ws-1", "job", null, submittedAt);
             recorder.recordStarted("job-1", "ws-1", "job", "node-a", submittedAt.plusSeconds(60));
 
             JobCompletionEvent cancel = JobCompletionEvent.cancelled("job-1", "job", "pull request #7 merged");
@@ -133,7 +191,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
         JobStatsStore store = newStore();
         try {
             JobLifecycleRecorder recorder = new JobLifecycleRecorder(store);
-            recorder.recordSubmitted("job-1", "ws-1", "job", null, null,
+            recorder.recordSubmitted(job("job-1"), null, "ws-1", "job", null,
                     Instant.parse("2026-08-22T12:00:00Z"));
             Assert.assertTrue("a running job's completion is recorded",
                     recorder.recordTerminal("ws-1", JobCompletionEvent.success("job-1", "job")));
@@ -172,7 +230,7 @@ public class JobLifecycleRecorderTest extends TestSuiteBase {
     @Test(timeout = 30000)
     public void nullStoreIsSilent() {
         JobLifecycleRecorder recorder = new JobLifecycleRecorder(null);
-        recorder.recordSubmitted("job-1", "ws-1", "job", null, null, Instant.now());
+        recorder.recordSubmitted(job("job-1"), null, "ws-1", "job", null, Instant.now());
         recorder.recordStarted("job-1", "ws-1", "job", null, Instant.now());
         recorder.recordTerminal("ws-1", JobCompletionEvent.success("job-1", "job"));
         Assert.assertTrue("every lifecycle call must no-op without throwing", true);

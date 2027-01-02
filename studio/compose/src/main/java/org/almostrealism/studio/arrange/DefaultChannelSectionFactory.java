@@ -25,6 +25,7 @@ import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.filter.EnvelopeFeatures;
 import org.almostrealism.studio.optimize.FixedFilterChromosome;
 import org.almostrealism.studio.optimize.OptimizeFactorFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.TimeCell;
 import org.almostrealism.graph.temporal.WaveCell;
@@ -36,7 +37,6 @@ import org.almostrealism.io.Console;
 import org.almostrealism.time.Frequency;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.function.DoubleSupplier;
 import java.util.function.IntPredicate;
@@ -168,11 +168,10 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			return g;
 		}).collect(Collectors.toList()));
 
-		PackedCollection repeat = PackedCollection.of(
-				Arrays.stream(repeatChoices).map(this::factorForRepeat).toArray());
+		CollectionProducer repeat = factorForRepeat(c(repeatChoices));
 
 		this.simpleDuration = chromosome(IntStream.range(0, channels)
-				.mapToObj(i -> chromosome.addChoiceGene(repeat,1))
+				.mapToObj(i -> chromosome.addChoiceGene(repeat, 1))
 				.collect(Collectors.toList()));
 
 		this.simpleDurationSpeedUp = chromosome(IntStream.range(0, channels).mapToObj(i -> {
@@ -182,6 +181,59 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			g.setRange(1, factorForRepeatSpeedUpDuration(16), factorForRepeatSpeedUpDuration(80));
 			return g;
 		}).collect(Collectors.toList()));
+	}
+
+	/**
+	 * Creates a factory for a section of a different length that reads the very same
+	 * genes as {@code source}. No gene is added to or removed from any chromosome; only
+	 * the clock and the duration buffer, which belong to one factory, are new.
+	 *
+	 * @param source the factory whose genes and settings are shared
+	 * @param length the new section length in measures
+	 */
+	private DefaultChannelSectionFactory(DefaultChannelSectionFactory source, int length) {
+		this.clock = new TimeCell();
+		this.duration = new PackedCollection(1);
+
+		this.channels = source.channels;
+		this.wetChannels = source.wetChannels;
+		this.repeatChannels = source.repeatChannels;
+		this.tempo = source.tempo;
+		this.measureDuration = source.measureDuration;
+		this.length = length;
+		this.sampleRate = source.sampleRate;
+
+		this.volume = source.volume;
+		this.volumeExp = source.volumeExp;
+		this.lowPassFilter = source.lowPassFilter;
+		this.lowPassFilterExp = source.lowPassFilterExp;
+		this.simpleDuration = source.simpleDuration;
+		this.simpleDurationSpeedUp = source.simpleDurationSpeedUp;
+	}
+
+	/**
+	 * Returns a factory for sections of the given length that shares this factory's
+	 * genes, so a section can change length without changing its automation. The new
+	 * factory has not created any channel sections yet.
+	 *
+	 * @param length the section length in measures
+	 * @return the new factory
+	 */
+	public DefaultChannelSectionFactory withLength(int length) {
+		return new DefaultChannelSectionFactory(this, length);
+	}
+
+	/** Returns the length, in measures, of the sections this factory creates. */
+	public int getLength() { return length; }
+
+	/**
+	 * Returns the gene chromosomes this factory's sections read, in a fixed order:
+	 * volume, volume exponent, low-pass filter, low-pass filter exponent, repeat
+	 * duration and repeat speed-up.
+	 */
+	public List<Chromosome<PackedCollection>> getGenes() {
+		return List.of(volume, volumeExp, lowPassFilter, lowPassFilterExp,
+				simpleDuration, simpleDurationSpeedUp);
 	}
 
 	/**
@@ -314,9 +366,9 @@ public class DefaultChannelSectionFactory implements Setup, Destroyable,
 			dependencies.add(cells);
 
 			OperationList process = new OperationList();
-			process.add(copy("DefaultChannelSection Input", () -> source.get().evaluate(), () -> input, samples));
+			process.add(copy("DefaultChannelSection Input", source, p(input), samples));
 			process.add(cells.export(output));
-			process.add(copy("DefaultChannelSection Output", () -> output, () -> destination.get().evaluate(), samples));
+			process.add(copy("DefaultChannelSection Output", p(output), destination, samples));
 			return process;
 		}
 

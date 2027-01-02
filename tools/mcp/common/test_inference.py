@@ -28,6 +28,7 @@ from inference import (  # noqa: E402
     PassthroughBackend,
     Synthesis,
     create_backend,
+    usage_cost,
 )
 
 
@@ -797,6 +798,27 @@ class OpenRouterTest(unittest.TestCase):
         body = self.posted_body()
         self.assertEqual(body["model"], OpenRouterBackend.DEFAULT_MODEL)
         self.assertEqual(body["messages"][0], {"role": "system", "content": "system"})
+
+    def test_reports_the_cost_openrouter_states_for_the_request(self):
+        _OpenRouterHandler.completion = dict(
+            _OpenRouterHandler.completion, usage={"total_tokens": 900, "cost": 0.0031})
+
+        result = self.backend().synthesize("prompt")
+
+        self.assertEqual(result.cost_usd, 0.0031)
+        self.assertEqual(self.posted_body()["usage"], {"include": True})
+
+    def test_only_a_numeric_non_negative_usage_cost_is_a_cost(self):
+        self.assertEqual(usage_cost({"usage": {"cost": 0}}), 0.0)
+        for body in ({}, [], {"usage": None}, {"usage": {"cost": "0.1"}},
+                     {"usage": {"cost": True}}, {"usage": {"cost": -1.0}}):
+            self.assertIsNone(usage_cost(body), body)
+
+    def test_a_response_without_a_stated_cost_reports_it_unknown(self):
+        result = self.backend().synthesize("prompt")
+
+        self.assertFalse(result.degraded)
+        self.assertIsNone(result.cost_usd)
 
     def test_reasoning_is_off_and_retaining_providers_are_excluded_by_default(self):
         self.backend().synthesize("prompt")

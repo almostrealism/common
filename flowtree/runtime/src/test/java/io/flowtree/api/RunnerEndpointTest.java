@@ -19,7 +19,6 @@ package io.flowtree.api;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
-import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.CookieHandler;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Method;
@@ -37,7 +36,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -62,11 +60,6 @@ public class RunnerEndpointTest extends TestSuiteBase {
 			+ "{\"name\":\"self-hosted\"},{\"name\":\"macos\"},{\"name\":\"ar-ci\"},{\"name\":\"ar-build\"}]}"
 			+ "]}";
 
-	/** A 400 factory that tags its body so a guarded path is distinguishable from a served one. */
-	private static final Function<String, Response> ERROR =
-			message -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json",
-					"{\"ok\":false,\"error\":\"" + message + "\"}");
-
 	/** Builds a handler whose monitor reads the fixed {@link #LISTING} from a stub server. */
 	private static RunnerQueryHandler handlerOver(HttpServer server) {
 		server.createContext("/", exchange -> {
@@ -81,7 +74,7 @@ public class RunnerEndpointTest extends TestSuiteBase {
 		GitHubProxyHandler github = new GitHubProxyHandler(Map.of("almostrealism", "tok"),
 				"http://127.0.0.1:" + server.getAddress().getPort());
 		return new RunnerQueryHandler(new RunnerMonitor(github, 60_000L,
-				RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE));
+				RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE), new BadRequestResponder());
 	}
 
 	/** A selection for an idle fleet emits its runs-on list, the fleet, and listed=true. */
@@ -92,7 +85,7 @@ public class RunnerEndpointTest extends TestSuiteBase {
 			Response response = handlerOver(server).handle(
 					new FakeSession(Map.of("required", List.of("ar-build"),
 							"org", List.of("almostrealism"))),
-					Method.GET, "/api/runners/select", ERROR);
+					Method.GET, "/api/runners/select");
 
 			assertEquals(Response.Status.OK, response.getStatus());
 			JsonNode body = body(response);
@@ -116,7 +109,7 @@ public class RunnerEndpointTest extends TestSuiteBase {
 			Response response = handlerOver(server).handle(
 					new FakeSession(Map.of("required", List.of("ar-build"),
 							"fleets", List.of("macos,ar-ci-cuda"))),
-					Method.GET, "/api/runners/select", ERROR);
+					Method.GET, "/api/runners/select");
 
 			JsonNode body = body(response);
 			assertEquals("macos", body.path("fleet").asText());
@@ -133,7 +126,7 @@ public class RunnerEndpointTest extends TestSuiteBase {
 		try {
 			Response response = handlerOver(server).handle(
 					new FakeSession(Map.of("required", List.of("ar-deploy"))),
-					Method.GET, "/api/runners/select", ERROR);
+					Method.GET, "/api/runners/select");
 
 			JsonNode body = body(response);
 			assertTrue("no runner carries ar-deploy, so hosted", body.path("hosted").asBoolean());
@@ -150,10 +143,10 @@ public class RunnerEndpointTest extends TestSuiteBase {
 	public void selectWithoutRequiredIsRejected() {
 		RunnerQueryHandler handler = new RunnerQueryHandler(
 				new RunnerMonitor(new GitHubProxyHandler(Map.of()), 60_000L,
-						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE));
+						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE), new BadRequestResponder());
 
 		Response response = handler.handle(new FakeSession(Map.of()),
-				Method.GET, "/api/runners/select", ERROR);
+				Method.GET, "/api/runners/select");
 
 		assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
 	}
@@ -163,10 +156,10 @@ public class RunnerEndpointTest extends TestSuiteBase {
 	public void nonGetMethodIsRejected() {
 		RunnerQueryHandler handler = new RunnerQueryHandler(
 				new RunnerMonitor(new GitHubProxyHandler(Map.of()), 60_000L,
-						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE));
+						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE), new BadRequestResponder());
 
 		Response response = handler.handle(new FakeSession(Map.of("required", List.of("ar-build"))),
-				Method.POST, "/api/runners/select", ERROR);
+				Method.POST, "/api/runners/select");
 
 		assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
 	}
@@ -176,10 +169,10 @@ public class RunnerEndpointTest extends TestSuiteBase {
 	public void unknownRunnerPathIsRejected() {
 		RunnerQueryHandler handler = new RunnerQueryHandler(
 				new RunnerMonitor(new GitHubProxyHandler(Map.of()), 60_000L,
-						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE));
+						RunnerMonitor.DEFAULT_FLEETS, RunnerMonitor.DEFAULT_PREFERENCE), new BadRequestResponder());
 
 		Response response = handler.handle(new FakeSession(Map.of()),
-				Method.GET, "/api/runners/bogus", ERROR);
+				Method.GET, "/api/runners/bogus");
 
 		assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
 	}
@@ -190,7 +183,7 @@ public class RunnerEndpointTest extends TestSuiteBase {
 		HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		try {
 			Response response = handlerOver(server).handle(new FakeSession(Map.of()),
-					Method.GET, "/api/runners", ERROR);
+					Method.GET, "/api/runners");
 
 			assertEquals(Response.Status.OK, response.getStatus());
 			JsonNode body = body(response);

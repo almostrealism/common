@@ -6,7 +6,7 @@
 package org.almostrealism.audio.data;
 
 import io.almostrealism.compute.Process;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -491,7 +491,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 	/**
 	 * Destroys every buffer given that is not {@code null}, attempting all of them even
-	 * when one fails (see {@link Destroyable#releaseAll(Iterable)}).
+	 * when one fails (see {@link Try#runAll(Iterable)}).
 	 *
 	 * @param buffers the buffers to release; {@code null} entries are skipped
 	 */
@@ -500,7 +500,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		for (PackedCollection buffer : buffers) {
 			if (buffer != null) releases.add(buffer::destroy);
 		}
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**

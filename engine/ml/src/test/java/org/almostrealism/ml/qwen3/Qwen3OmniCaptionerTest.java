@@ -16,6 +16,9 @@
 
 package org.almostrealism.ml.qwen3;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.util.TestDepth;
@@ -49,6 +52,21 @@ import java.util.stream.Stream;
  * <pre>
  * python3 qwen3_omni_caption_reference.py &lt;checkpoint&gt; --synthetic-wave 48000 --generate 32
  * </pre>
+ *
+ * <p>A question about the clip, and the same question about it and a second clip of 32000
+ * samples, are compared with the reports the extended script writes to {@link #REFERENCES}:</p>
+ *
+ * <pre>
+ * python3 qwen3_omni_caption_reference.py &lt;checkpoint&gt; --synthetic-wave 48000 \
+ *     --question "&lt;QUESTION&gt;" --generate 32 --out &lt;REFERENCES&gt;/question.json
+ * python3 qwen3_omni_caption_reference.py &lt;checkpoint&gt; --synthetic-wave 48000 32000 \
+ *     --question "&lt;QUESTION&gt;" --generate 32 --out &lt;REFERENCES&gt;/two-clips.json
+ * </pre>
+ *
+ * <p>The published chat template renders a user message's audio and text items in order, so it
+ * accepts two clips in one turn; the checkpoint's model card describes the captioner as taking
+ * one clip and no text, so the two-clip and question cases check that the framework builds and
+ * decodes those prompts as the reference does, not that the answers are useful.</p>
  */
 public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 
@@ -60,6 +78,15 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 
 	/** Number of rows the encoder produces for the clip. */
 	private static final int ROWS = 39;
+
+	/** Number of samples of the second synthetic clip of the two-clip case. */
+	private static final int SECOND_SAMPLES = 32000;
+
+	/** The question asked about the clip, and about the two clips. */
+	private static final String QUESTION = "Which instruments can you hear, and is the sound loud or quiet?";
+
+	/** Directory the extended reference script's reports are written to. */
+	private static final String REFERENCES = "/Users/Shared/models/qwen3-omni-references";
 
 	/** The reference's greedy caption of the clip, as token ids. */
 	private static final int[] CAPTION = {
@@ -321,6 +348,149 @@ public class Qwen3OmniCaptionerTest extends TestSuiteBase {
 		}
 
 		Files.delete(directory);
+	}
+
+	/**
+	 * The prompt for clips and a question is the chat template's rendering of a user message
+	 * holding the clips, in order, followed by the question's text: the markers each one added
+	 * token, every clip wrapped in its own audio markers with one placeholder per row, and the
+	 * question encoded as plain text before the end of the message. The vocabulary holds each
+	 * byte-level character as its own piece and no merges, so the expected ids follow from the
+	 * characters alone, which is how the reference script's {@code Vocabulary.prompt} lays them out.
+	 */
+	@Test(timeout = 60000)
+	public void questionPromptFollowsTheChatTemplate() throws IOException {
+		String characters = "useratinĊĠWhc?lod";
+		StringBuilder vocab = new StringBuilder();
+		for (int i = 0; i < characters.length(); i++) {
+			vocab.append(i == 0 ? "" : ", ").append('"').append(characters.charAt(i)).append("\": ").append(i);
+		}
+
+		String[] markers = { "<|im_start|>", "<|im_end|>", "<|audio_start|>", AUDIO_PAD, "<|audio_end|>" };
+		StringBuilder added = new StringBuilder();
+		for (int i = 0; i < markers.length; i++) {
+			added.append(i == 0 ? "" : ", ").append('"').append(characters.length() + i).append("\": ")
+					.append(added(markers[i]));
+		}
+
+		int start = characters.length();
+		int end = start + 1;
+		int audioStart = start + 2;
+		int pad = start + 3;
+		int audioEnd = start + 4;
+
+		Qwen3Tokenizer tokenizer = checkpointTokenizer(vocab.toString(), added.toString());
+		int[] prompt = tokenizer.encode(Qwen3OmniCaptioner.promptText("Which is loud?", 2, 3), false, false);
+
+		List<Integer> expected = new ArrayList<>(List.of(start));
+		pieces(characters, "userĊ", expected);
+		expected.addAll(List.of(audioStart, pad, pad, audioEnd, audioStart, pad, pad, pad, audioEnd));
+		pieces(characters, "WhichĠisĠloud?", expected);
+		expected.add(end);
+		pieces(characters, "Ċ", expected);
+		expected.add(start);
+		pieces(characters, "assistantĊ", expected);
+		Assert.assertArrayEquals(expected.stream().mapToInt(Integer::intValue).toArray(), prompt);
+
+		int[] clipsAlone = tokenizer.encode(Qwen3OmniCaptioner.promptText(null, 2), false, false);
+		Assert.assertArrayEquals(tokenizer.encode(Qwen3OmniCaptioner.promptText("", 2), false, false), clipsAlone);
+		Assert.assertEquals(prompt.length - 5 - 14, clipsAlone.length);
+	}
+
+	/** A prompt without a clip is refused: the captioner's messages always carry audio. */
+	@Test(timeout = 60000)
+	public void promptWithoutClipIsRefused() {
+		try {
+			Qwen3OmniCaptioner.promptText("Which is loud?");
+			Assert.fail("A prompt without a clip was built");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("at least one clip"));
+		}
+	}
+
+	/**
+	 * Appends the ids of a string's byte-level characters in a vocabulary that holds each of
+	 * {@code characters} at its index.
+	 *
+	 * @param characters the vocabulary's pieces, in id order
+	 * @param text       the byte-level characters to look up
+	 * @param ids        the list the ids are appended to
+	 */
+	private static void pieces(String characters, String text, List<Integer> ids) {
+		for (int i = 0; i < text.length(); i++) {
+			ids.add(characters.indexOf(text.charAt(i)));
+		}
+	}
+
+	/**
+	 * A question about the clip is answered with the reference's greedy tokens: the extended
+	 * reference script's prompt and generated ids, for the clip followed by {@link #QUESTION}.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	public void questionMatchesReference() throws Exception {
+		assertAnswerMatchesReference("question.json", Qwen3OmniAudioEncoderTest.syntheticWave(SAMPLES));
+	}
+
+	/**
+	 * A question about two clips in one user message is answered with the reference's greedy
+	 * tokens, the second clip's rows following the first's in place of the placeholders.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	public void twoClipsMatchReference() throws Exception {
+		assertAnswerMatchesReference("two-clips.json", Qwen3OmniAudioEncoderTest.syntheticWave(SAMPLES),
+				Qwen3OmniAudioEncoderTest.syntheticWave(SECOND_SAMPLES));
+	}
+
+	/**
+	 * Answers {@link #QUESTION} about clips with the published checkpoint and compares the prompt
+	 * and the greedy answer with a report of the extended reference script.
+	 *
+	 * @param report    the report's file name in {@link #REFERENCES}
+	 * @param waveforms the clips, in order
+	 * @throws IOException if the checkpoint or the report cannot be read
+	 */
+	private void assertAnswerMatchesReference(String report, PackedCollection... waveforms) throws IOException {
+		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
+		Path path = Paths.get(REFERENCES, report);
+		Assume.assumeTrue("Reference report not available at " + path, Files.exists(path));
+
+		JsonNode reference = new ObjectMapper().readTree(path.toFile());
+		Assert.assertEquals(QUESTION, reference.get("question").asText());
+		int[] expectedPrompt = ints(reference.get("prompt"));
+		int[] expected = ints(reference.get("generated"));
+		int samples = Arrays.stream(waveforms).mapToInt(w -> w.getShape().getTotalSize()).sum();
+
+		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(CHECKPOINT,
+				samples / (double) Qwen3OmniAudioConfig.WHISPER_SAMPLE_RATE, expected.length + 64)) {
+			int[] rows = Arrays.stream(waveforms).mapToInt(captioner::rows).toArray();
+			Assert.assertArrayEquals(ints(reference.get("rows")), rows);
+			Assert.assertArrayEquals(expectedPrompt, captioner.prompt(QUESTION, rows));
+
+			int[] answer = captioner.describeTokens(List.of(waveforms), QUESTION, expected.length);
+			log("answer=" + Arrays.toString(answer));
+			log("text=" + captioner.getTokenizer().decode(answer));
+			Assert.assertArrayEquals(expected, answer);
+		} finally {
+			Arrays.stream(waveforms).forEach(PackedCollection::destroy);
+		}
+	}
+
+	/**
+	 * Reads a JSON array of integers.
+	 *
+	 * @param array the array
+	 * @return its values
+	 */
+	private static int[] ints(JsonNode array) {
+		int[] values = new int[array.size()];
+		for (int i = 0; i < values.length; i++) {
+			values[i] = array.get(i).asInt();
+		}
+
+		return values;
 	}
 
 	/** The captioner's prompt for the clip and its greedy caption agree with the reference. */

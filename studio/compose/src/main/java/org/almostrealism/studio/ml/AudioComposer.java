@@ -170,6 +170,24 @@ public class AudioComposer implements Factor<PackedCollection>, Destroyable, Cod
 	public double getBlendTemperature() { return blendTemperature; }
 
 	/**
+	 * Returns the factor that multiplies each score's distance below the largest score in a
+	 * normalized blend: the reciprocal of the {@link #setBlendTemperature(double) blend
+	 * temperature}, capped at the largest finite double.
+	 *
+	 * <p>The blend multiplies by this factor rather than dividing by the temperature, because
+	 * a vanishing temperature narrows to zero below FP64 and would divide zero by zero. The
+	 * cap matters for the same reason: the reciprocal of a subnormal temperature is infinite,
+	 * and the highest-scoring source, whose distance is exactly zero, would then compute
+	 * {@code 0 * Infinity}, which is {@code NaN}. A finite factor leaves that term at
+	 * {@code exp(0)}, and every other term still underflows to zero.</p>
+	 *
+	 * @return the finite, positive sharpness of the blend
+	 */
+	protected double getBlendSharpness() {
+		return Math.min(1.0 / blendTemperature, Double.MAX_VALUE);
+	}
+
+	/**
 	 * Sets the temperature that divides the source scores before the softmax of a
 	 * normalized blend ({@link #setNormalizedBlend(boolean)}). The default of {@code 1.0}
 	 * suits the default weights, which are unit vectors, scored against a position with
@@ -373,11 +391,8 @@ public class AudioComposer implements Factor<PackedCollection>, Destroyable, Cod
 			List<Producer<?>> terms = new ArrayList<>();
 			for (int i = 0; i < blended.size(); i++) {
 				ComposableAudioFeatures source = blended.get(i);
-				// Multiplying by the reciprocal keeps a vanishing temperature finite: its
-				// literal saturates to the largest finite value, while the temperature itself
-				// would narrow to zero below FP64 and divide zero by zero
 				CollectionProducer weight = source.contributed(exp(scores.get(i)
-						.subtract(reference).multiply(c(1.0 / blendTemperature))));
+						.subtract(reference).multiply(c(getBlendSharpness()))));
 				weights.add(weight);
 				terms.add(source.scaled(weight));
 			}

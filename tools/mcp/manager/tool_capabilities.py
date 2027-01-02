@@ -57,6 +57,7 @@ GRANTED_TOOLS = (
     "github_pr_reviews",
     "github_pr_conversation",
     "github_pr_reply",
+    "github_pr_comment",
     "github_list_open_prs",
     "github_create_pr",
     "github_update_pr",
@@ -84,6 +85,9 @@ GRANTED_TOOLS = (
     "tracker_update_task",
     "tracker_add_artifact",
     "tracker_list_artifacts",
+    "incident_report",
+    "incident_list",
+    "incident_summary",
 )
 
 # Withheld from coding agents. Mirrors
@@ -115,6 +119,8 @@ EXCLUDED_TOOLS = (
     "action_log_query",
     "channel_update",
     "job_syndicate",
+    "workstream_withdraw_queued_job",
+    "workstream_release_held_job",
 )
 
 # Restored to a dispatch-capable workstream's allowlist. Mirrors

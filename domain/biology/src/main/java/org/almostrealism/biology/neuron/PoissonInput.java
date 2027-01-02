@@ -63,6 +63,15 @@ public class PoissonInput implements Block {
 	/** The seed of the draws, a single value. */
 	private final PackedCollection seed;
 
+	/** The single-value step counter the draws are indexed by; it belongs to the caller. */
+	private final PackedCollection step;
+
+	/**
+	 * The step from which each neuron receives input, or {@code null} when every neuron receives
+	 * it from the first step.
+	 */
+	private PackedCollection onsets;
+
 	/** Uniform draws in {@code [0, 1)}, one per neuron, for the current step. */
 	private final CounterRandom uniform;
 
@@ -126,6 +135,7 @@ public class PoissonInput implements Block {
 		this.scale = scale;
 		this.amplitude = amplitude;
 		this.seed = new PackedCollection(1);
+		this.step = step;
 		this.uniform = new CounterRandom(shape(count), false, this.seed, step);
 		this.forward = Cell.of(this::step);
 		this.backward = Cell.of((in, next) -> next == null ? new OperationList() : next.push(in));
@@ -153,6 +163,25 @@ public class PoissonInput implements Block {
 		}
 
 		return dt;
+	}
+
+	/**
+	 * Delays the input of each neuron until a step of its own: before its onset a neuron receives
+	 * no kick, and from that step on it receives kicks at its rate. The draws are unchanged, so a
+	 * neuron whose onset is zero receives exactly the kicks it would receive without onsets. The
+	 * onsets are read on every step, so their contents may change between runs. Call this before
+	 * the step is built.
+	 *
+	 * @param onsets the first step of each neuron's input, {@code [count]}; it belongs to the caller
+	 * @throws IllegalArgumentException if there is not one onset per neuron
+	 */
+	public void startAt(PackedCollection onsets) {
+		if (onsets.getShape().getTotalSize() != count) {
+			throw new IllegalArgumentException(onsets.getShape().getTotalSize() + " onsets do not match "
+					+ count + " neurons");
+		}
+
+		this.onsets = onsets;
 	}
 
 	/**
@@ -185,13 +214,19 @@ public class PoissonInput implements Block {
 
 	/**
 	 * Returns this step's kicks: the amplitude for every neuron whose draw is below its
-	 * probability of a spike, and zero elsewhere. A neuron without input has probability zero,
-	 * which no draw in {@code [0, 1)} is below.
+	 * probability of a spike, and zero elsewhere. A neuron without input, or before its onset
+	 * (see {@link #startAt(PackedCollection)}), has probability zero, which no draw in
+	 * {@code [0, 1)} is below.
 	 *
 	 * @return a producer of the {@code [count]} kicks
 	 */
 	public CollectionProducer kicks() {
-		return lessThan(uniform, cp(selection).multiply(c(scale)), c(amplitude), c(0.0));
+		CollectionProducer probability = cp(selection).multiply(c(scale));
+		if (onsets != null) {
+			probability = greaterThan(cp(onsets), cp(step), c(0.0), probability);
+		}
+
+		return lessThan(uniform, probability, c(amplitude), c(0.0));
 	}
 
 	/**

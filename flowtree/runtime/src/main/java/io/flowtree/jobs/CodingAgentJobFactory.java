@@ -24,7 +24,6 @@ import io.flowtree.jobs.agent.AgentRunnerRegistry;
 import io.flowtree.jobs.agent.Phase;
 import io.flowtree.jobs.agent.PhaseConfig;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
-import io.flowtree.workstream.Workstream;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.util.KeyUtils;
 
@@ -51,7 +50,7 @@ import java.util.Map;
  * @author Michael Murray
  * @see CodingAgentJob
  */
-public class CodingAgentJobFactory extends AbstractJobFactory implements ConsoleFeatures {
+public class CodingAgentJobFactory extends GitManagedJobFactory implements ConsoleFeatures {
 
     /** Cached decoded list of prompts; populated lazily from the serialized properties. */
     private List<String> prompts;
@@ -206,27 +205,10 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     public CodingAgentJobFactory() {
         super(KeyUtils.generateKey());
         declareUnencodedKey("dedupMode");
-        // Persist taskId in properties so it survives wire serialization.
-        // AbstractJobFactory.encode() does NOT serialize the taskId field,
-        // so without this the deserialized factory would get a new random ID.
-        set("factoryTaskId", super.getTaskId());
 
         // Store default for pushToOrigin so isPushToOrigin() returns true
         // even before setPushToOrigin() is explicitly called.
         set("push", String.valueOf(true));
-    }
-
-    /**
-     * Returns the stable task identifier for this factory. The ID is
-     * persisted in the serialized properties map so that it survives
-     * wire serialisation and deserialisation.
-     *
-     * @return the factory's task ID
-     */
-    @Override
-    public String getTaskId() {
-        String stored = get("factoryTaskId");
-        return stored != null ? stored : super.getTaskId();
     }
 
     /**
@@ -333,57 +315,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     }
 
     /**
-     * Returns the working directory for jobs created by this factory.
-     * Reads from the serialized properties map, using the same key
-     * and encoding as {@link GitManagedJob}.
-     */
-    public String getWorkingDirectory() {
-        return GitManagedJob.base64Decode(get("workDir"));
-    }
-
-    /**
-     * Sets the working directory for jobs created by this factory.
-     *
-     * @param workingDirectory  absolute path to the working directory
-     */
-    public void setWorkingDirectory(String workingDirectory) {
-        set("workDir", GitManagedJob.base64Encode(workingDirectory));
-    }
-
-    /**
-     * Returns the git repository URL for automatic checkout.
-     */
-    public String getRepoUrl() {
-        return GitManagedJob.base64Decode(get("repoUrl"));
-    }
-
-    /**
-     * Sets the git repository URL. When set, the agent will clone
-     * this repo if no working directory is specified.
-     *
-     * @param repoUrl the git clone URL
-     */
-    public void setRepoUrl(String repoUrl) {
-        set("repoUrl", GitManagedJob.base64Encode(repoUrl));
-    }
-
-    /**
-     * Returns the default workspace path for repo checkouts.
-     */
-    public String getDefaultWorkspacePath() {
-        return GitManagedJob.base64Decode(get("defaultWsPath"));
-    }
-
-    /**
-     * Sets the default workspace path for repo checkouts.
-     *
-     * @param defaultWorkspacePath the absolute path for repo checkouts
-     */
-    public void setDefaultWorkspacePath(String defaultWorkspacePath) {
-        set("defaultWsPath", GitManagedJob.base64Encode(defaultWorkspacePath));
-    }
-
-    /**
      * Returns the maximum number of agentic turns Claude Code may take per job.
      *
      * @return the turn limit
@@ -417,23 +348,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      */
     public void setMaxBudgetUsd(double maxBudgetUsd) {
         resourceLimits.setMaxBudgetUsd(maxBudgetUsd);
-    }
-
-    /**
-     * Returns the target branch for git operations.
-     */
-    public String getTargetBranch() {
-        return GitManagedJob.base64Decode(get("branch"));
-    }
-
-    /**
-     * Sets the target branch for git operations.
-     * When set, each job will commit and push its changes to this branch.
-     *
-     * @param targetBranch the branch name (e.g., "feature/my-work")
-     */
-    public void setTargetBranch(String targetBranch) {
-        set("branch", GitManagedJob.base64Encode(targetBranch));
     }
 
     /**
@@ -503,24 +417,6 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     }
 
     /**
-     * Returns the workstream URL for jobs created by this factory.
-     */
-    public String getWorkstreamUrl() {
-        return GitManagedJob.base64Decode(get("workstreamUrl"));
-    }
-
-    /**
-     * Sets the workstream URL for jobs created by this factory.
-     * This single URL is used for both status reporting and
-     * messaging (by appending {@code /messages}).
-     *
-     * @param workstreamUrl the controller URL for the workstream
-     */
-    public void setWorkstreamUrl(String workstreamUrl) {
-        set("workstreamUrl", GitManagedJob.base64Encode(workstreamUrl));
-    }
-
-    /**
      * Returns the ar-manager HTTP URL.
      */
     public String getArManagerUrl() {
@@ -556,7 +452,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the dispatch-capable flag. Sourced from the workstream's
-     * {@link io.flowtree.workstream.Workstream#isDispatchCapable()} at
+     * {@code dispatchCapable} setting at
      * the call sites that build the factory. The flag is purely a
      * harness-CSV switch; the controller-side check is the real
      * backstop for either harness.
@@ -594,7 +490,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * credentials.
      *
      * <p>Set by the controller at submission time from the workstream's own
-     * policy ({@link io.flowtree.workstream.Workstream#permitsAgentPermissionBypass(String)}),
+     * policy (its {@code permitsAgentPermissionBypass} setting),
      * never by the agent. Stored in the inherited {@link AbstractJobFactory}
      * properties map for the same reason as {@code dispatchCapable}: a plain
      * field is dropped on the wire round-trip that ships a factory to a remote
@@ -905,7 +801,7 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
 
     /**
      * Sets the job-wide wall-clock ceiling in hours. Seeded from the workstream
-     * default by {@link Workstream#newJobFactory(String, String)}; a per-job
+     * default when the controller builds the factory; a per-job
      * value overrides it.
      *
      * @param maxWallClockHours the ceiling in hours, {@code 0} to disable the

@@ -60,6 +60,13 @@ def _run_http(port: int = HTTP_PORT):
     print(f"ar-memory: Starting HTTP server on port {port}", file=sys.stderr)
     print(f"ar-memory: Data directory: {MEMORY_DATA_DIR}", file=sys.stderr)
     print(f"ar-memory: Auth: {'enabled' if access.enabled else 'disabled'}", file=sys.stderr)
+    if not access.enabled:
+        print("ar-memory: no token is configured, so every request has an empty "
+              "workspace scope: channel memories and the workspace routes are refused",
+              file=sys.stderr)
+    elif not access.verifies_delegation:
+        print("ar-memory: AR_MEMORY_DELEGATION_SECRET is not set, so every delegated "
+              "workspace claim is refused", file=sys.stderr)
 
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

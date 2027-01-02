@@ -84,6 +84,9 @@ DEFAULT_BRANCHES = frozenset({"master", "main"})
 PRIVATE_NAMES_VARIABLE = "AR_PRIVATE_PRODUCT_NAMES"
 """The environment variable listing the private product names, comma-separated."""
 
+PRIVATE_REPOSITORIES_VARIABLE = "AR_PRIVATE_REPOSITORIES"
+"""The environment variable listing the private repositories as ``owner/name``, comma-separated."""
+
 ASSISTANTS = r"(?:claude|anthropic|copilot|chatgpt|openai|gpt-?[0-9]|codex|cursor|gemini)"
 
 TRAILER_LINE = re.compile(r"(?i)^[\W\d_]*(?:co[- ]?)?(?:authored|written|assisted)[- ]?by[ \t]*:.*$")
@@ -132,6 +135,32 @@ def private_product_names(value: Optional[str] = None) -> list[str]:
     """Returns the configured private product names; ``value`` overrides the environment."""
     raw = os.environ.get(PRIVATE_NAMES_VARIABLE, "") if value is None else value
     return [name.strip() for name in raw.split(",") if name.strip()]
+
+
+def private_repositories(value: Optional[str] = None) -> list[str]:
+    """Returns the configured private repositories, ``owner/name``; ``value`` overrides the environment.
+
+    Read from ``AR_PRIVATE_REPOSITORIES``, the variable the controller's
+    ``PrivateReferenceDetector`` and the pull request check
+    (``tools/ci/check_private_references.py``) read. Each is matched in any case
+    wherever its slug stands as a whole, which includes every GitHub URL of it.
+    An entry without exactly one ``/`` is not a repository and is ignored.
+    """
+    raw = os.environ.get(PRIVATE_REPOSITORIES_VARIABLE, "") if value is None else value
+    entries = [entry.strip().lower() for entry in raw.split(",")]
+    return [entry for entry in entries if entry.count("/") == 1 and "" not in entry.split("/")]
+
+
+def repository_slug(origin_url: str) -> Optional[str]:
+    """Returns a repository's ``owner/name`` from the URL of its ``origin`` remote, or None."""
+    name = repository_name(origin_url)
+    url = origin_url.strip().rstrip("/")
+    if url.endswith(".git"):
+        url = url[:-len(".git")]
+    parts = [part for part in re.split(r"[/:]", url.rstrip("/")) if part]
+    if not name or len(parts) < 2:
+        return None
+    return f"{parts[-2]}/{name}"
 
 
 def repository_name(origin_url: str) -> Optional[str]:

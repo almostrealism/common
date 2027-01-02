@@ -17,6 +17,7 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
@@ -172,7 +173,7 @@ public class KeyValueCacheAutoregressiveModel extends AutoregressiveModel<Intege
 		valueCaches.forEach(cache -> releases.add(cache::destroy));
 		releases.add(getPosition()::destroy);
 		releases.add(temperature::destroy);
-		Destroyable.releaseAll(releases);
+		Try.runAll(releases);
 	}
 
 	/**
@@ -243,6 +244,6 @@ public class KeyValueCacheAutoregressiveModel extends AutoregressiveModel<Intege
 	 */
 	@Override
 	protected Integer sample(PackedCollection logProbabilities) {
-		return sampleToken(logProbabilities, vocabSize, getTemperature(), getTopP(), random);
+		return sampleToken(logProbabilities, vocabSize, random);
 	}
 }

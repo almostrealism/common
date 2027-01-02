@@ -10,7 +10,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.AdjustableDelayCell;
 import org.almostrealism.graph.temporal.WaveCell;
 import org.almostrealism.hardware.OperationList;
-import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -25,7 +24,7 @@ import java.util.stream.IntStream;
 public class CellListTests extends TestSuiteBase implements CellFeatures, AudioTestFeatures {
 
 	/**
-	 * Tests exporting audio data from a CellList through MemoryDataCopy.
+	 * Tests exporting audio data from a CellList, with the input and output copied by assignments.
 	 */
 	@Test(timeout = 60000)
 	public void export() throws IOException {
@@ -42,9 +41,9 @@ public class CellListTests extends TestSuiteBase implements CellFeatures, AudioT
 		CellList cells = cells(1, i -> new WaveCell(input.traverseEach(), OutputLine.sampleRate)); // .f(i -> lp(2000, 0.1));
 
 		OperationList process = new OperationList();
-		process.add(new MemoryDataCopy("CellListTest Export Input", () -> source.get().evaluate(), () -> input, samples));
+		process.add(copy("CellListTest Export Input", source, p(input), samples));
 		process.add(cells.export(output));
-		process.add(new MemoryDataCopy("CellListTest Export Output", () -> output, () -> destination.get().evaluate(), samples));
+		process.add(copy("CellListTest Export Output", p(output), destination, samples));
 
 		process.get().run();
 		log("Exported " + result.getMemLength() + " frames");

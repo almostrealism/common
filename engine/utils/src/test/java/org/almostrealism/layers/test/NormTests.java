@@ -893,4 +893,21 @@ public class NormTests extends TestSuiteBase implements LayerFeatures, GradientT
 			profile.save("results/normModel.xml");
 		}
 	}
+
+	/**
+	 * Channel layer normalization of a {@code [1, 2, 2]} signal normalizes each position's
+	 * two-channel vector: {@code (1, 3)} becomes {@code (-1, 1)} and {@code (5, 5)} becomes
+	 * {@code (0, 0)}, then the per-channel scale and shift apply. The epsilon is negligible at
+	 * the asserted precision but keeps the zero-variance position finite.
+	 */
+	@Test(timeout = 60000)
+	public void channelLayerNormHandChecked() {
+		PackedCollection x = pack(1.0, 5.0, 3.0, 5.0).reshape(1, 2, 2);
+		PackedCollection gamma = pack(2.0, 3.0);
+		PackedCollection beta = pack(0.5, -0.5);
+		PackedCollection out = channelLayerNorm(cp(x), gamma, beta, 1e-9).evaluate();
+		Assert.assertEquals(4, out.getShape().getTotalSize());
+		Assert.assertArrayEquals(new double[] {-2.0 + 0.5, 0.5, 3.0 - 0.5, -0.5},
+				out.doubleStream().toArray(), 1e-6);
+	}
 }

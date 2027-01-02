@@ -1,0 +1,46 @@
+# The host-math policy by example, read by HostMathDetectorTest (the CI detector) and by
+# tools/tests/test_host_math_parity.py (the edit hook): RULE<TAB>HOOK<TAB>SOURCE.
+# RULE is what HostMathDetector reports for SOURCE, or NONE. HOOK is "yes" when the hook
+# decides the same and "no" when it lets the host math through to the detector. SOURCE is
+# the body of a method with parameters Vector a and Vector b; \n in it is a line break.
+VECTOR_HOST_ARITHMETIC	yes	color.addTo(other);
+VECTOR_HOST_ARITHMETIC	yes	getNormal().divideBy(len);
+VECTOR_HOST_ARITHMETIC	yes	Vector n = edge1.crossProduct(edge2);
+VECTOR_HOST_ARITHMETIC	yes	double d = n.dotProduct(q);
+VECTOR_HOST_ARITHMETIC	no	double d = a\n.dotProduct(\nb);
+VECTOR_HOST_ARITHMETIC	yes	Object r = a.subtract(b);
+VECTOR_HOST_ARITHMETIC	yes	a.normalize();
+VECTOR_HOST_ARITHMETIC	yes	Vector r = new Vector(1, 2, 3).add(b);
+VECTOR_HOST_ARITHMETIC	yes	Vector r = Vector.xAxis().multiply(2.0);
+VECTOR_HOST_ARITHMETIC	yes	VectorMath.addTo(s, t);
+VECTOR_HOST_ARITHMETIC	no	double[] d = VectorMath.subtract(s, t);
+VECTOR_HOST_ARITHMETIC	no	Object r = a\n.subtract(b);
+VECTOR_HOST_ARITHMETIC	no	Vector[] points = load();\nObject r = points[i].add(q);
+COMPONENT_HOST_ARITHMETIC	yes	double nn = a.getX() * a.getX() + a.getY() * a.getY();
+COMPONENT_HOST_ARITHMETIC	yes	double d = 1.0 / a.getY();
+COMPONENT_HOST_ARITHMETIC	yes	sum += a.getX();
+COMPONENT_HOST_ARITHMETIC	yes	double d = -a.getX();
+COMPONENT_HOST_ARITHMETIC	no	double x = a.getX()\n* 2.0;
+COMPONENT_HOST_ARITHMETIC	no	double y = 2.0 *\nb.getY();
+COMPONENT_HOST_ARITHMETIC	no	double d = a.length() / n;
+COMPONENT_HOST_ARITHMETIC	no	Pair<?> uv = at();\ndouble d = uv.x() * uv.getA();
+COMPONENT_HOST_ARITHMETIC	no	Vector e = at();\ndouble d = e.getX() * e.getX();
+COMPONENT_HOST_ARITHMETIC	no	double d = 2.0 * ray.getOrigin().getX();
+COMPONENT_HOST_ARITHMETIC	no	double d = 2.0 * getX();
+COMPONENT_HOST_ARITHMETIC	no	double d = points[0].getX() * 2.0;
+HOST_COMPUTATION_IN_FUNC_LAMBDA	yes	return func(shape(3), args -> p.get().evaluate(args));
+HOST_COMPUTATION_IN_FUNC_LAMBDA	yes	return func(shape(3), args -> {\nPackedCollection v = p.get().evaluate(args);\nreturn v;\n});
+HOST_COMPUTATION_IN_FUNC_LAMBDA	no	return func(shape(3), args -> c(args[0].doubleStream().map(d -> d * 2).toArray()));
+HOST_COMPUTATION_IN_FUNC_LAMBDA	no	return func(shape(3), args -> c(args[0].toDouble(0) * 2));
+NONE	yes	Object r = p.add(q).multiply(2.0);
+NONE	yes	Object d = dotProduct(p, q);
+NONE	yes	Object c = Ops.o().crossProduct(p, q);
+NONE	yes	Object t = destination.resolve(relative).normalize();
+NONE	yes	double x = a.getX();
+NONE	yes	log("x=" + a.getX());
+NONE	yes	int dx = e.getX() - lastX;
+NONE	yes	int n = text.length() - 1;
+NONE	yes	double[] d = VectorMath.clone(s);
+NONE	yes	// edge1.crossProduct(edge2) is host math
+NONE	yes	warn("call a.addTo(b) instead");
+NONE	yes	PackedCollection out = func(shape(3), args -> p).get().evaluate();

@@ -22,15 +22,19 @@
  *             renormalize and epsilon of the checkpoint
  *   weights   the checkpoint: model.layers, model.norm and lm_head
  *   position  the index of the current token in the sequence
+ *   key_caches, value_caches
+ *             the zero-filled attention caches of every layer, [layers, seq_len, heads * head_size],
+ *             which the caller allocates, owns and releases
  */
 
 import "/pdsl/transformer.pdsl"
 
-model qwen3_moe(settings: model_settings, weights: checkpoint, position: scalar) {
+model qwen3_moe(settings: model_settings, weights: checkpoint, position: scalar,
+                key_caches: weight, value_caches: weight) {
     let rope = rope_freqs(settings.rope_theta, settings.head_size, settings.seq_len)
     let attention_width = settings.heads * settings.head_size
 
-    stack weights.model.layers as block {
+    stack weights.model.layers as block, i {
         transformer_qk_norm_mixture(settings.heads, settings.kv_heads, settings.head_size,
                                     block.input_layernorm.weight,
                                     block.self_attn.q_proj.weight,
@@ -45,8 +49,10 @@ model qwen3_moe(settings: model_settings, weights: checkpoint, position: scalar)
                                     block.mlp.experts,
                                     settings.experts_per_token, settings.renormalize,
                                     settings.epsilon,
-                                    zeros([settings.seq_len, attention_width]),
-                                    zeros([settings.seq_len, attention_width]))
+                                    range(key_caches, [settings.seq_len, attention_width],
+                                          i * settings.seq_len * attention_width),
+                                    range(value_caches, [settings.seq_len, attention_width],
+                                          i * settings.seq_len * attention_width))
     }
 
     rmsnorm(weights.model.norm.weight, settings.epsilon)

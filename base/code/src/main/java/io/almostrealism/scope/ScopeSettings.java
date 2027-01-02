@@ -166,6 +166,22 @@ public class ScopeSettings {
 	public static int maxUnrolledNodes = 1 << 13;
 
 	/**
+	 * The most terms of a floating-point sum that a kernel adds in one statement, at least two. A
+	 * write of a sum with more {@link io.almostrealism.code.WriteStatement#simplify(
+	 * io.almostrealism.kernel.KernelStructureContext, int) simplifies} into a {@link Scope} that
+	 * accumulates it, by a {@link Repeated loop} when its terms repeat and by several statements
+	 * when they do not. A sum in a branch of a conditional expression is left as it is, since its
+	 * terms may be readable only when the condition holds.
+	 *
+	 * <p>A sum is written as one flat chain of additions, which a compiler reads as a tree as deep
+	 * as the sum has terms. Written as one statement, sums of 512, 4,096 and 16,384 terms took a
+	 * native compiler 18, 192 and 1,904 ms: roughly in proportion to the terms up to 4,096, and ten
+	 * times as long for the next four times as many. The limit lies in the range where the cost is
+	 * still in proportion, so dividing a sum any sooner would gain nothing.</p>
+	 */
+	public static int maxSumTerms = 1 << 10;
+
+	/**
 	 * Returns whether the given number of consecutive elements that one kernel thread writes,
 	 * each with a value about the size of {@code value}, are written by a statement each rather
 	 * than by a single statement inside a {@link Repeated loop} over the elements.
@@ -262,25 +278,6 @@ public class ScopeSettings {
 	 */
 	public static boolean enableBoundsMemoization =
 			SystemUtils.isEnabled("AR_EXPRESSION_BOUNDS_MEMOIZATION").orElse(true);
-
-	/**
-	 * When {@code true}, parent {@link Expression} constructors canonicalise
-	 * their children array via {@link LeafInternTable#canonicalize(Expression[])}.
-	 * Each freshly-allocated leaf whose value has already been seen collapses
-	 * onto a shared canonical instance, reducing long-lived retention of
-	 * duplicate immutable leaves.
-	 *
-	 * <p>Off by default while the leaf-interning prototype is evaluated.</p>
-	 */
-	public static boolean enableLeafInterning = false;
-
-	/**
-	 * Maximum number of canonical entries the {@link LeafInternTable} will
-	 * hold. When the table is full, lookups still return existing canonicals
-	 * but new entries are not added — the table degrades gracefully rather
-	 * than growing without bound or evicting hot entries.
-	 */
-	public static int maxLeafInternTableSize = 4096;
 
 	/**
 	 * When {@code true}, expression tree warnings (oversized trees, excessive nodes)

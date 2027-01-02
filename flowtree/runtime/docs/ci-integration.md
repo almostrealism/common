@@ -268,8 +268,39 @@ keyed on the heads of those companion pull requests as well as its own
 unchanged head is tested again against the new companion revision, and a repeat
 for the same pair still starts nothing. With automated jobs off the workstream is
 only resolved, never registered, and a branch that resolves as a dependent
-repository is answered `matchedAsDependentRepo` instead, since its owner's
-submission starts the runs of both. The per-PR cap and an unreadable remediation
+repository is answered `matchedAsDependentRepo` instead while its owner's pull
+request is open, since that pull request's submission starts the runs of both.
+A pass that worked in another repository than the workstream's own starts that
+repository's run alone when it settles, whether its review was withheld or its job
+ended without a change (the repository is the one the controller recorded when it
+dispatched the job, `JobRecord.repoUrl`; when that record is missing or cannot be
+read, no run is started), and its `triggerCommit` is compared with that repository's head. The
+owner's run starts when the owner's own loop settles, or, when only the companion
+branch moved after that, when `companion-sync-run.yaml` restarts the owner's
+pipeline. With automated jobs on, a submission for
+such a companion branch, whether it was matched by the branch or names its owner,
+is decided by `CompanionDispatch`: a review whose gates passed
+(`RemediationSubmission.gatesPassed`: a remediation pass that sets
+`settleWithoutReview`, or `gatesPassed` while a further job must succeed first)
+is skipped as covered while the owner's primary pull request is
+open, and answered with a 503 when that cannot be looked up (a queued one whose lookup fails when its turn comes is held, not closed); a
+job that commits and was resolved, without naming it, to a workstream that shares
+the branch with another live workstream is refused as an ambiguous owner; and
+everything else is dispatched on the owning workstream. A coding-agent job's
+primary checkout is the repository its submission names, with the workstream's
+others beside it (`Workstream.checkouts`); a shell command checks out only the
+repository it names. The companion pull request has its own remediation record
+(`RemediationTarget`; `RemediationStateStore` keys its tables by workstream and
+repository), so its passes neither count toward nor reset the cap of
+the owner's pull request, and a stopped pass is reported on the pull request it
+worked on. `BranchQueue` then holds the
+branch to one job at a time, as it does every branch: work in flight on the
+owner, or on any other workstream committing to the branch, refuses the
+submission (`refusal: collision`, see `BranchSubmissionGate`) unless it
+asked to queue (`queueOnBranch`) or to run beside that work
+(`concurrentOnBranch`). Registration never creates
+a workstream for a companion branch: it answers with the one live owner, and
+refuses with a 400 when there are several or only archived ones. The per-PR cap and an unreadable remediation
 record stop the loop for a person and never settle it, and so does a repeat of a
 pass that is still running or that failed: the remediation record remembers
 whether the last dispatched pass ended without a change to review
@@ -291,8 +322,9 @@ answer, and each companion's head commit. A companion-only push, or a new
 comment on any of those threads, is new activity, so the pass dispatches instead
 of settling against content no pass has seen. Whether a thread is answered is
 read from the reply marker every agent reply ends with
-(`ReviewThread.AGENT_REPLY_MARKER`), never from a login, since agents post
-through the owner's account. A settled repeat while any thread is still waiting
+(`ReviewThread.AGENT_REPLY_MARKER`) on a latest comment whose author has write
+access (`ReviewThread.TRUSTED_ASSOCIATIONS`), never from a login, since agents
+post through the owner's account. A settled repeat while any thread is still waiting
 is not a clean review — the pass that changed nothing left it unanswered — so
 `RemediationStateStore` decides `UNANSWERED_THREADS` and the guard skips it
 without settling, naming the threads, which the pull request reports as
@@ -306,6 +338,46 @@ that settled the loop while the settled CI could not be started
 (`JobCompletionEvent.isSettledCiRefused()`, set by `StatusEventHandler` from the
 `SettledCiHandler` outcome). Every pass therefore ends in a commit, in the test
 runs starting, or in `ci: needs attention`.
+
+**Owner-action verdicts are held across heads.** An agent that stops on a gate
+only the repository owner can clear reports it with `job_report_blocked`'s
+structured fields (`owner_action`, `gate`, `paths`), which travel on the
+`BlockReport` and the terminal event (`isBlockedOwnerAction`,
+`getBlockedGate`, `getBlockedPaths`) beside the free text. At the terminal
+choke point `RemediationBudgetGuard.recordVerdict` records an
+`OwnerActionHold` for the pull request's workstream, pass kind and gate
+(`pr_owner_action_hold` in `RemediationStateStore`) and pings the workstream
+channel the first time that verdict is given; the outcome comment says what the
+owner has to do. Only a verdict that repeats a standing hold skips the outcome
+comment: when the hold cannot be written (`RemediationStateStore.recordHold`
+returns `HoldRecord.FAILED`), nothing is held and no ping is sent, but the
+verdict is still reported on the pull request. While the hold stands, `RemediationBudgetGuard.admit` skips a
+new head's pass of the same kind (the submit response carries `ownerAction`
+and `gate`, and `submit-agent-job.sh` marks the head with the `owner-action`
+status) unless:
+
+- the files changed between the verdict's head and the new head touch a path
+  the verdict named (the hold is released), or the comparison cannot be made
+  (the pass dispatches and the hold stays);
+- the submission names its failing gates (`failingGates`, set by the
+  quality-gates route) and the held gate is not among them (released) or some
+  other gate is (dispatched);
+- the owner acted: a person asked for the pass by Slack command
+  (`/flowtree review`, which only the controller's in-process submission path
+  can say; a `submittedBy` in an HTTP request body does not count) or
+  the submission carries an operator grant (protected files unlocked or
+  permission prompts bypassed), which releases every hold.
+
+A pass of another kind is never held. No job can release or bypass the gate
+itself: the hold only stops agents being sent to rediscover the verdict.
+
+**Already done.** When an agent blocks with `already_done` and committed
+nothing, the harness pushes its own clean merge of the base branch if `HEAD` is
+still exactly that merge (`GitCommitHandler.publishesSyncAlone`, which for the
+primary repository asks `GitManagedJob.publishesBaseSync`), so CI runs on a head that carries the fix.
+When there was no such merge, the controller re-runs the failed jobs of the
+head's newest failed workflow run (`GitHubProxyHandler.rerunFailedJobs`) and
+comments that it did, instead of marking the pull request as needing attention.
 
 A commit whose changed paths all fall under a directory marked `.ftignore` ends
 the loop the same way, even though it is a pushed commit. The job that made it
@@ -463,12 +535,16 @@ Content-Type: application/json
 | `protectTestFiles` | `boolean` | No | Whether to enable test file protection (default: workstream's configured default) |
 | `workstreamId` | `string` | No | Explicit workstream ID override. When present, takes priority over URL path and branch resolution |
 | `repoUrl` | `string` | No | Repository the branch belongs to. Disambiguates branch resolution, and identifies a workstream created by `createWorkstreamIfMissing`. Required with that flag |
+| `queueOnBranch` | `boolean` | No | Run after the work in flight on the repository branch. When a job is running or pending there (in any workstream that commits to it) or entries are already queued, the controller records the job in that branch's queue and answers `{"ok": true, "queued": true, "queueId": ..., "position": ...}`; it starts the job itself, one at a time in submission order, when the branch is free. The queue survives a controller restart. Cannot be combined with `concurrentOnBranch` |
+| `onAheadFailure` | `string` | No | With `queueOnBranch`: `hold` (default) holds the queued job and tells the workstream when the job ahead ends without succeeding; `run` starts it anyway. A lost job ahead holds it either way |
+| `concurrentOnBranch` | `boolean` | No | Run beside the branch's in-flight work; the job is never queued. Without it or `queueOnBranch`, a submission to a branch that has a queue is ordered behind that queue and answered `queued: true` with `skipped: true` |
 | `createWorkstreamIfMissing` | `boolean` | No | Register a workstream for `targetBranch` + `repoUrl` when none matches, instead of rejecting the submission (default: `false`) |
 | `maxTurns` | `integer` | No | Maximum turns for the Claude Code session. Clamped to the workstream's `maxTurns`; the response reports the value the job got as `maxTurns`, and `clampedLimits` names any field that was clamped. A fractional or non-numeric value is refused with a 400 |
 | `maxBudgetUsd` | `number` | No | Maximum budget in USD for the session. Clamped to the workstream's `maxBudgetUsd` like `maxTurns`. A non-finite (`"Infinity"`, `"NaN"`) or non-numeric value is refused with a 400 |
 | `inactivityTimeoutSeconds` | `integer` | No | This job's silence budget: how long an agent session may produce no output before the inactivity watchdog destroys it. Must be a positive whole number. It can only shorten the runner's own budget; a longer value is held to the runner's when the job launches (`RestartGovernor.inactivityTimeoutMillis`). Echoed in the response when set |
 | `maxWallClockHours` | `integer` | No | Wall-clock ceiling in hours for this job. Overrides the workstream default when present (`0` disables the ceiling); omitted lets the workstream default or `RestartGovernor.DEFAULT_MAX_WALL_CLOCK` apply |
 | `allowedTools` | `string` | No | Comma-separated allowed tools override |
+| `deliverable` | `string` | No | What the job must publish (`JobDeliverable`): `commit` (a commit pushed to the target branch), `commit:<path-glob>` (a pushed commit touching a matching file) or `report` (nothing is checked). A job that ends without its declared deliverable is `FAILED` with an error beginning `deliverableMissing=`; any other value is refused with a 400 |
 
 **Response:**
 
@@ -554,8 +630,11 @@ defaults to `git@github.com:$GITHUB_REPOSITORY.git`, matching
 For CI, no per-project configuration is needed: `submit-agent-job.sh` sends the
 flag by default and derives `repoUrl` from `GITHUB_REPOSITORY`. Set
 `CREATE_WORKSTREAM=false` to restore the previous behaviour of rejecting
-submissions for unregistered branches. Callers going through ar-manager pass
-`create_workstream_if_missing=True` to `workstream_submit_task`.
+submissions for unregistered branches. A submission forwarded by ar-manager
+carries `registrationCaller` and is refused (`409`, `refusal:
+"registration-required"`) when it would create a workstream: callers behind the
+token boundary register through the gated registration described under
+[Registration gate](#registration-gate).
 
 ### Messages Endpoint
 
@@ -668,6 +747,68 @@ The workstream is registered in memory and persisted to the YAML config file via
 The other fields of the request are not applied to an existing workstream; a caller that needs them set sends them to the update endpoint, as `tools/ci/register-workstream.sh` does.
 
 This holds for requests that arrive together as well as one after another. Several callers register the same branch at the same moment by design: opening a pull request that changes code starts both the `Build and Test` pipeline's `register-workstream` job (gated on `code_changed`, so it is skipped for a docs-only PR, where only the `Register Workstream` workflow fires) and the `Register Workstream` workflow, and a job submitted with `createWorkstreamIfMissing` creates the workstream it needs through the same code. The controller looks for an existing workstream and creates a new one as a single step (`NotifierRegistry.registerExclusively`), so exactly one of those requests creates the workstream and the rest are answered with it. No caller has to coordinate with the others, and none should try to: two workstreams on one branch make a later lookup by branch alone fail as ambiguous.
+
+### Registration gate
+
+Every workstream the controller creates is appended to its registration record
+(`RegistrationLedger`, the `workstream-registrations.jsonl` file in the data
+directory). The record is append-only: no route edits or deletes an entry.
+
+A request that carries `registrationCaller` is gated (`RegistrationGate`).
+ar-manager writes that field on every registration it forwards, from the
+verified identity of the token that made the call. Requests that do not come
+through ar-manager carry no such field and are not gated. Those are:
+
+- CI registering a pull request's branch (`tools/ci/register-workstream.sh`)
+- the scheduled QA and planning rounds
+- the remediation dispatcher
+- `createWorkstreamIfMissing` submissions from `tools/ci/submit-agent-job.sh`
+
+They are recorded with the caller `unattributed`.
+
+A gated request also carries `justification`, and, on its second call,
+`confirmationToken` and `checkedStatement`. Every gated call is recorded and
+posted to the owner's notification channel (the workspace notifier's default
+channel). The gate then answers, in order:
+
+| Refusal | When |
+|---------|------|
+| `justification-too-short` | The justification has fewer than 40 characters |
+| `workstream-cap` | The workspace already has 20 non-archived workstreams. The refusal lists the oldest and idlest, and nothing the caller sends lifts it |
+| `duplicate-work` | Any of the following holds, and no owner override exists for exactly this repository and branch:<br>- the justification, plan instructions or planning document names a non-archived feature workstream (its id, an 8-character prefix of the id, or its branch) or a tracker task linked to one<br>- the planning document belongs to another non-archived workstream on the repository<br>- a feature workstream on the repository shares two words of the branch's project tag and ran a job in the last 14 days |
+| `confirmation-required` | A first call with none of the above. The answer carries `confirmationToken` (valid for one hour, once — two concurrent calls with one token cannot both succeed — for the same caller, branch, repository and justification; the caller is compared by its token label, ignoring the client-sent session id) and `mustAccountFor` |
+| `invalid-confirmation`, `statement-incomplete` | The token does not match, or the statement does not name every workstream in `mustAccountFor` |
+
+Every refusal is a `409` that carries the following, and a confirmed
+registration carries the same fields in its `200`:
+
+- the justification, quoted back
+- `overlappingWorkstreams`, with branch, linked tasks, planning document and the
+  reasons for the overlap
+- `history`, the count of registrations and of those the owner judged to be
+  violations
+- `ownerNotified` and `ownerAnnouncement`
+
+A request with `dispatchOnly: true` passes the same gate and creates nothing.
+`project_create_branch` sends one before it dispatches the workflow that
+registers the branch.
+
+The owner's controls are served under `/api/workstream-registrations`
+(`RegistrationEndpoints`):
+
+| Route | Purpose |
+|-------|---------|
+| `GET /api/workstream-registrations` | Lists the whole record |
+| `GET /api/workstream-registrations/audit` | Reports open workstreams that look like a split of existing work, with their justifications |
+| `POST /api/workstream-registrations/audit` | Posts that audit to the owner. It is also posted weekly when it finds anything |
+| `POST /api/workstream-registrations/override` | Records a one-time owner approval. Body: `{"repoUrl","branch","reason"}` |
+| `POST /api/workstream-registrations/verdict` | Records the owner's judgement of a past registration (`violation` or `legitimate`). Body: `{"workstreamId","verdict","note"}` |
+
+The three `POST` routes require an `X-Owner-Secret` header equal to the
+controller's `AR_REGISTRATION_OWNER_SECRET` environment variable. When the
+variable is unset they refuse every request. No agent environment holds the
+secret and no ar-manager tool calls these routes. Each use is appended to the
+record.
 
 ### Update Endpoint
 
@@ -907,7 +1048,7 @@ protected boolean validateChanges() throws Exception {
 }
 ```
 
-The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation, refused under `TestHidingAudit.RULE`; any other non-zero exit code (the script uses 3 when a tool it depends on fails) means the audit could not run, and is refused under the separate `TestHidingAudit.FAILURE_RULE` with a message saying no test hiding was found. Both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
 
 ### detect-test-hiding.sh
 
@@ -937,6 +1078,8 @@ The `FileStager.evaluateFiles()` method returns a `StagingResult` that classifie
 
 A path absent from the working tree is staged as a deletion with `git rm --cached --ignore-unmatch` (`GitOperations.stage`), because `git add` fails on a path that is also gone from the index, which is what an agent leaves when it resolves a modify/delete conflict with `git rm`. A staging command that fails is recorded as a skip whose reason is the command and git's own message.
 
+While a merge is in progress, the candidates are the paths `git status` lists plus the paths the merged commit changed since its merge-base whose version in `MERGE_HEAD` differs from `HEAD`'s (`GitCommitHandler.stagingCandidates`), so a base change the agent put back to the target branch's version is still evaluated. A base change `HEAD` already carries is not a candidate: both sides agree on it, so the merge commit cannot revert it. That includes a file both sides deleted, which is in none of the working tree, the index, `HEAD` and `MERGE_HEAD` and is therefore already in its intended state; offering it to `GitOperations.stage`, which refuses a path it can find nowhere, would fail the commit for nothing.
+
 #### Merge resolutions the guardrails reject
 
 While a merge of the base branch is in progress, `RepositoryCommitter.restoreRejected` settles every path that was not staged — in the primary repository and in each dependent repository alike, since both are committed through `RepositoryCommitter`:
@@ -947,7 +1090,7 @@ While a merge of the base branch is in progress, `RepositoryCommitter.restoreRej
 
 Any other rejected path fails the commit. For each one, the failure names the guardrail or failed git command that rejected it, says whether the resolution keeps the target branch's version (reverting the base branch's change), equals the base version, or matches neither, and explains why neither side can stand in for it.
 
-Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
+Once the owner has reviewed such a resolution, re-submitting the job with the operator-only `accepted_merge_resolutions` option (`acceptedMergeResolutions` on `/api/submit`) naming the paths commits the agent's resolution of them. A path in a dependent repository is named `<repository>:<path>`, `<repository>` being the dependent checkout's directory name; a plain path names the primary repository only. The controller signs the grant with `AR_AGENT_BYPASS_SECRET`, exactly as it signs the sensitive-file bypass (`OperatorGrants`), drops a grant it cannot sign, and never takes a signature from the request. The commit records the grant in a `Merge-Resolution-Accepted: <jobId>=<signature>; paths=...` trailer, after stripping any copy the agent wrote. CI's own locks still apply to the result.
 
 #### Rescue of a failed job's work
 
@@ -973,34 +1116,13 @@ Only one auto-resolve job can be active for a given branch at any time. This is 
 
 **At the controller level:** The `SlackNotifier` tracks active jobs per workstream. When a new submission arrives for a branch that already has an active job, the controller can either queue it or reject it depending on configuration.
 
-**At the git level:** The `prepareWorkingDirectory()` method in `GitManagedJob` ensures that the working directory is in a clean, up-to-date state before the agent starts work. If a previous job left uncommitted changes, they are discarded (with a warning log):
-
-```java
-private void prepareWorkingDirectory() {
-    // 1. Check for uncommitted changes
-    List<String> dirtyFiles = checkForUncommittedChanges();
-    if (!dirtyFiles.isEmpty()) {
-        warn("Uncommitted changes found: " + fileList + " -- resetting");
-        executeGit("checkout", ".");
-        executeGit("clean", "-fd");
-    }
-
-    // 2. Fetch latest from origin
-    executeGit("fetch", "origin");
-
-    // 3. Checkout target branch
-    ensureOnTargetBranch();
-
-    // 4. Pull latest (fast-forward only, reset if diverged)
-    // 5. Synchronize with base branch
-}
-```
+**At the git level:** `BranchSynchronization.prepare()` brings the working directory of the primary repository and of each dependent one to a clean, up-to-date state before the agent starts work. Uncommitted changes a previous job left are stashed, with a warning in the log. See [git-operations.md](git-operations.md) for each step.
 
 ### Base Branch Synchronization
 
-Before each job starts, the `synchronizeWithBaseBranch()` method merges the latest remote base branch into the working branch. This ensures the agent works on code that includes all recent changes to the base branch, reducing merge conflicts at PR time.
+Before each job starts, the working branch is brought up to date with the latest remote base branch, in the primary repository and in each dependent one (`BranchSynchronization`). A dependent branch brought up to date this way is pushed even when the agent changes nothing in that repository, because the primary repository's build checks it out from the remote. This ensures the agent works on code that includes all recent changes to the base branch, reducing merge conflicts at PR time.
 
-If the merge produces conflicts, they are recorded and the merge is aborted. The agent's prompt is augmented with conflict resolution instructions, and the agent is expected to resolve the conflicts as part of its work.
+If the merge produces conflicts, they are recorded and the merge is left in progress. The agent's prompt is augmented with conflict resolution instructions, and the agent is expected to resolve the conflicts as part of its work.
 
 ### Push Semantics
 

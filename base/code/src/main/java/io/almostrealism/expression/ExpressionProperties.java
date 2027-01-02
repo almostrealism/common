@@ -17,10 +17,13 @@
 
 package io.almostrealism.expression;
 
+import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexValues;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -36,6 +39,11 @@ import java.util.OptionalDouble;
  * concrete subtypes override the ones they can answer more precisely (e.g. constants override
  * {@link #intValue()}). {@link Expression} implements this interface, so every expression
  * exposes these queries.</p>
+ *
+ * <p>The progressions of constant values belong here too: the
+ * {@link #arithmeticSequence(Index, long) sequence} one expression takes over an index, and the
+ * {@link #isProgression(Expression, Expression) progression} of distinct expressions whose integer
+ * constants advance evenly.</p>
  *
  * @param <T> the numeric result type of the implementing {@link Expression}
  */
@@ -107,6 +115,51 @@ public interface ExpressionProperties<T> {
 	 * @return {@code true} if this is a kernel index; default implementation returns {@code false}
 	 */
 	public default boolean isKernelIndex() { return false; }
+
+	/**
+	 * Checks if this expression or any descendant is the {@link #isKernelIndex() kernel index}.
+	 *
+	 * @return {@code true} if the kernel index appears anywhere in this expression tree
+	 */
+	public default boolean containsKernelIndex() {
+		return isKernelIndex() || self().getChildren().stream().anyMatch(Expression::containsKernelIndex);
+	}
+
+	/**
+	 * Returns whether this node is a literal whose value is infinite or not a number. Such a
+	 * literal needs a language that keeps non-finite values: a compiler that assumes finite
+	 * math (such as Metal with fast math) folds it to an arbitrary value.
+	 *
+	 * @return {@code true} if this node is a non-finite literal; {@code false} by default
+	 * @see Expression#containsNonFiniteLiteral()
+	 */
+	public default boolean isNonFiniteLiteral() { return false; }
+
+	/**
+	 * Returns {@code true} if this expression reads a declared {@link Variable} directly,
+	 * so its value is only known at runtime and can be the destination of an assignment.
+	 *
+	 * @return {@code true} if this is a variable reference; {@code false} by default
+	 */
+	public default boolean isVariableReference() { return false; }
+
+	/**
+	 * Returns {@code true} if this expression references {@code variable} as a whole, at no position.
+	 *
+	 * @param variable the variable to compare against
+	 * @return {@code true} if this is a whole reference to {@code variable}; {@code false} by default
+	 */
+	public default boolean isReferenceTo(Variable<?, ?> variable) { return false; }
+
+	/**
+	 * Returns {@code true} if any subset of the children of this expression may be combined,
+	 * through {@link Expression#generate(List)} of that subset, into one child that takes their
+	 * place without changing the value of this expression. Only an associative and commutative
+	 * operation whose children share one arithmetic, such as {@link Sum}, can promise this.
+	 *
+	 * @return {@code true} if the operands may be grouped; {@code false} by default
+	 */
+	public default boolean isOperandGroupable() { return false; }
 
 	/**
 	 * Checks if this expression consists of exactly one index reference.
@@ -208,6 +261,99 @@ public interface ExpressionProperties<T> {
 	}
 
 	/**
+	 * Returns whether this expression, {@code next} and {@code after} are consecutive members of a
+	 * progression of expressions: they differ in nothing but integer constants, each of which
+	 * advances by the same amount from this expression to {@code next} as from {@code next} to
+	 * {@code after}. Equal expressions are such a progression, in which nothing advances.
+	 *
+	 * <p>Where {@link #arithmeticSequence(Index, long)} describes the values one expression takes
+	 * over an index, this compares the structure of distinct expressions, such as the terms of a
+	 * sum that each read the next element of an array.</p>
+	 *
+	 * @param next  the expression that follows this one
+	 * @param after the expression that follows {@code next}
+	 * @return true if the three expressions are consecutive members of a progression
+	 * @see #progressionMember(Expression, DefaultIndex)
+	 */
+	public default boolean isProgression(Expression<?> next, Expression<?> after) {
+		Expression<T> self = self();
+		if (!self.isSameOperation(next) || !self.isSameOperation(after)) return false;
+
+		if (isIntegerConstant()) {
+			long first = longValue().getAsLong();
+			long second = next.longValue().getAsLong();
+			return second - first == after.longValue().getAsLong() - second;
+		}
+
+		List<Expression<?>> children = self.getChildren();
+		if (children.isEmpty()) return self.equals(next) && self.equals(after);
+		if (next.getChildren().size() != children.size() ||
+				after.getChildren().size() != children.size()) return false;
+
+		for (int i = 0; i < children.size(); i++) {
+			if (!children.get(i).isProgression(next.getChildren().get(i), after.getChildren().get(i))) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Returns the member, at the given position, of the {@link #isProgression(Expression, Expression)
+	 * progression} whose member at position zero is this expression and whose member at position one
+	 * is {@code next}. Each integer constant that advances becomes the
+	 * {@link ArithmeticIndexSequence#getExpression(Expression, boolean) expression} of its
+	 * progression over the position; everything else is kept.
+	 *
+	 * <p>The two expressions must be able to begin a progression: equal, or with the same
+	 * operation at every node and leaves that are either equal or both integer constants.</p>
+	 *
+	 * @param next     the member at position one
+	 * @param position the position, whose limit is the number of members
+	 * @return the member at the position
+	 * @throws IllegalArgumentException if this expression and {@code next} cannot begin a
+	 *                                  progression, or if the position has no limit
+	 */
+	public default Expression<?> progressionMember(Expression<?> next, DefaultIndex position) {
+		Expression<T> self = self();
+		if (self.equals(next)) return self;
+
+		List<Expression<?>> children = self.getChildren();
+		if (!self.isSameOperation(next) || next.getChildren().size() != children.size() ||
+				(children.isEmpty() && !isIntegerConstant())) {
+			throw new IllegalArgumentException(next + " does not follow " + self + " in a progression");
+		}
+
+		if (isIntegerConstant()) {
+			long start = longValue().getAsLong();
+			long step = next.longValue().getAsLong() - start;
+			long count = position.getLimit().orElseThrow(() ->
+					new IllegalArgumentException("The position " + position.getName() + " has no limit"));
+			return new ArithmeticIndexSequence(start, step, 1, count, count)
+					.getExpression(isLong() ? position.toLong() : position, true);
+		}
+
+		List<Expression<?>> members = new ArrayList<>();
+		for (int i = 0; i < children.size(); i++) {
+			members.add(children.get(i).progressionMember(next.getChildren().get(i), position));
+		}
+
+		return self.generate(members);
+	}
+
+	/**
+	 * Returns whether this expression is an integer constant, which may advance within a
+	 * {@link #isProgression(Expression, Expression) progression}: a leaf of integer type whose value
+	 * is known at compile time.
+	 *
+	 * @return true if this is an integer constant
+	 */
+	private boolean isIntegerConstant() {
+		return self().getChildren().isEmpty() && (isInt() || isLong()) && longValue().isPresent();
+	}
+
+	/**
 	 * Checks if this expression's value is a multiple of another expression's value.
 	 *
 	 * <p>This method only works for compile-time constant integer expressions.
@@ -303,4 +449,108 @@ public interface ExpressionProperties<T> {
 		return intValue.isPresent() ? OptionalDouble.of(intValue.getAsInt()) : OptionalDouble.empty();
 	}
 
+	/**
+	 * Returns the integer {@code m} for which this expression is the compile-time constant
+	 * {@code 2^m}, such as {@code 1} for {@code 2}, {@code 2} for {@code 4} or {@code -1} for
+	 * {@code 0.5}. Only a power of two within the normal double-precision range qualifies.
+	 *
+	 * @return the power of two this constant is; empty if its {@link #doubleValue() value} is
+	 *         unknown or is not an exact, normal power of two
+	 */
+	public default OptionalInt powerOfTwoExponent() {
+		OptionalDouble value = doubleValue();
+		if (value.isEmpty()) return OptionalInt.empty();
+
+		double v = value.getAsDouble();
+		if (v < Double.MIN_NORMAL || !Double.isFinite(v)) return OptionalInt.empty();
+
+		int m = Math.getExponent(v);
+		return v == Math.scalb(1.0, m) ? OptionalInt.of(m) : OptionalInt.empty();
+	}
+
+	/**
+	 * Orders this expression against {@code other} by structure alone, ignoring the value of
+	 * every {@link Constant} in either tree: nodes are compared by their
+	 * {@link Expression#shapeHash() shape hash}, then by their number of children, and then
+	 * child by child. Two expressions that differ only
+	 * in the values of their constants, such as {@code (k + 5) * 3} and {@code (k + 6) * 4},
+	 * compare equal, so an order built on this keeps them in the same place relative to any
+	 * other expression. {@link #compareConstants(Expression)} orders such expressions.
+	 *
+	 * <p>A result of zero does not imply that the structures are equal, since distinct
+	 * operations can share a shape hash; a total order must break such ties further.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as this expression orders before, with or
+	 *         after {@code other}
+	 */
+	public default int compareShape(Expression<?> other) {
+		if (this == other) return 0;
+
+		int c = Integer.compare(self().shapeHash(), other.shapeHash());
+		if (c != 0) return c;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareShape(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Orders this expression against {@code other} by the values of the constants they hold,
+	 * taken in the order a depth-first walk of both trees meets them, which is meaningful when
+	 * the two {@link #compareShape(Expression) have the same shape}. The first pair of
+	 * constants whose values differ decides the order, so {@code (k + 5) * 3} orders before
+	 * {@code (k + 6) * 3}, and a group of terms whose constants all advance together keeps one
+	 * order throughout.
+	 *
+	 * <p>Two leaves are ordered by numeric value: exactly when both have a
+	 * {@link #longValue() long value}, otherwise by their {@link #doubleValue() double values}.
+	 * A leaf with no numeric value, such as a boolean constant or an index, orders with any
+	 * other leaf. Every leaf is compared the same way, whatever its kind, so the order is the
+	 * same from either side. Expressions with different numbers of children order by that
+	 * number, which a pair of the same shape never has.</p>
+	 *
+	 * @param other the expression to order this one against
+	 * @return a negative, zero or positive value as the constants of this expression order
+	 *         before, with or after those of {@code other}
+	 */
+	public default int compareConstants(Expression<?> other) {
+		if (this == other) return 0;
+
+		List<Expression<?>> children = self().getChildren();
+		List<Expression<?>> others = other.getChildren();
+		int c = Integer.compare(children.size(), others.size());
+		if (c != 0) return c;
+
+		if (children.isEmpty()) {
+			OptionalLong value = longValue();
+			OptionalLong otherValue = other.longValue();
+			if (value.isPresent() && otherValue.isPresent()) {
+				return Long.compare(value.getAsLong(), otherValue.getAsLong());
+			}
+
+			OptionalDouble fp = doubleValue();
+			OptionalDouble otherFp = other.doubleValue();
+			if (fp.isPresent() && otherFp.isPresent()) {
+				return Double.compare(fp.getAsDouble(), otherFp.getAsDouble());
+			}
+
+			return 0;
+		}
+
+		for (int i = 0; i < children.size(); i++) {
+			c = children.get(i).compareConstants(others.get(i));
+			if (c != 0) return c;
+		}
+
+		return 0;
+	}
 }

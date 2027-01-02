@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.computations;
 
 import io.almostrealism.concurrent.CompletionConsumer;
+import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.Argument;
@@ -178,7 +179,7 @@ import java.util.function.UnaryOperator;
  * @author Michael Murray
  */
 public class HardwareEvaluable<T> implements
-		Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T> {
+		Evaluable<T>, StreamingEvaluable<T>, Submittable, Destroyable, Runnable, ArgumentList<T> {
 	/** Supplier that produces the underlying {@link Evaluable} for this computation. */
 	private Supplier<Evaluable<T>> ev;
 	/** Evaluable used to allocate and provide the output destination buffer. */
@@ -310,7 +311,14 @@ public class HardwareEvaluable<T> implements
 	/**
 	 * Sets a function to post-process the destination memory bank before kernel dispatch.
 	 *
-	 * @param destinationProcessor Function applied to the destination before dispatch
+	 * <p>The processor returns the view of the destination the kernel writes, or {@code null}
+	 * when the destination cannot hold the result. {@link #withDestination(MemoryBank)} then
+	 * fails with an exception naming the destination, and {@link #acceptsDestination} answers
+	 * {@code false}, so the question of whether a destination fits is answered by the processor
+	 * rather than by catching an exception it throws.</p>
+	 *
+	 * @param destinationProcessor Function applied to the destination before dispatch,
+	 *                             returning {@code null} for a destination it cannot view
 	 */
 	public void setDestinationProcessor(UnaryOperator<MemoryBank<?>> destinationProcessor) {
 		this.destinationProcessor = destinationProcessor;
@@ -359,13 +367,31 @@ public class HardwareEvaluable<T> implements
 	 * through instead of the calling thread. With neither set, the destination-based evaluable
 	 * is returned as is.</p>
 	 *
+	 * <p>Either way the result holds the destination-based evaluable from the start, rather than
+	 * once it is first evaluated, so {@link #destroy() destroying} the result releases the
+	 * underlying operation, and the memory it was loaded with, even if the result never ran.</p>
+	 *
 	 * @param destination Memory bank to write results into
 	 * @return Evaluable targeting the specified destination, dispatched through the same
 	 *         {@link #async(Executor) executor} as this evaluable when one is set
+	 * @throws IllegalArgumentException if {@code destination} is null, or if the
+	 *         {@link #setDestinationProcessor destination processor} has no view of it
 	 */
 	public Evaluable<T> withDestination(MemoryBank destination) {
+		if (destination == null) {
+			throw new IllegalArgumentException("There is no destination to hold the result of "
+					+ getKernel().getValue());
+		}
+
 		if (destinationProcessor != null) {
-			destination = destinationProcessor.apply(destination);
+			MemoryBank view = destinationProcessor.apply(destination);
+			if (view == null) {
+				throw new IllegalArgumentException("A destination " + destination
+						+ " of " + destination.getMemLength() + " values cannot hold the result of "
+						+ getKernel().getValue());
+			}
+
+			destination = view;
 		}
 
 		Evaluable ev = getKernel().getValue();
@@ -381,6 +407,9 @@ public class HardwareEvaluable<T> implements
 		if (resultProcessor != null) {
 			result.setResultProcessor(resultProcessor);
 		}
+
+		// Held from the start, so that destroying the result releases it even if it never ran
+		result.getKernel().getValue();
 		return result;
 	}
 
@@ -433,8 +462,11 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * <p>The kernel decides, for the form of the destination that
 	 * {@link #withDestination(MemoryBank)} hands it: the destination as given, or its view under
-	 * the destination processor. A {@link #setShortCircuit(Evaluable) short-circuit} does not
-	 * evaluate into a destination, so none is accepted then.</p>
+	 * the destination processor. A destination the processor has no view of
+	 * ({@link #setDestinationProcessor it returns null}) is refused by
+	 * {@link #withDestination(MemoryBank)} too, so it is not accepted. A
+	 * {@link #setShortCircuit(Evaluable) short-circuit} does not evaluate into a destination,
+	 * so none is accepted then.</p>
 	 */
 	@Override
 	public boolean acceptsDestination(Object destination, Object... args) {
@@ -442,11 +474,56 @@ public class HardwareEvaluable<T> implements
 
 		MemoryBank view = (MemoryBank) destination;
 		if (destinationProcessor != null) view = destinationProcessor.apply(view);
+		if (view == null) return false;
+
 		return getKernel().getValue().acceptsDestination(view, args);
 	}
 
 	@Override
 	public void run() { evaluate(); }
+
+	/**
+	 * Issues this evaluation, with no arguments, ordered after {@code dependsOn}, and returns its
+	 * completion without waiting for it.
+	 *
+	 * <p>This is what lets a composite chain the evaluation instead of completing it on the host.
+	 * {@link org.almostrealism.hardware.OperationListRunner} issues a {@link Submittable} member
+	 * after the previous member's completion and waits only where the list ends; a member that is
+	 * merely {@link Runnable} costs a wait for everything issued ahead of it and then a wait for its
+	 * own result, and under a batching backend (Metal) each of those waits commits the open command
+	 * buffer and blocks until the GPU has run it. Such members are common: {@link Assignment#get()}
+	 * returns the {@link #withDestination(MemoryBank) destination-bound} form of a value's evaluable
+	 * when the value is evaluated straight into the assignment's destination.</p>
+	 *
+	 * <p>{@link #run()} evaluates the kernel and discards the result, so submitting this evaluation
+	 * is submitting the kernel: a kernel that is itself {@link Submittable} (a
+	 * {@link DestinationEvaluable}, another {@link HardwareEvaluable}, a compiled operation) is
+	 * submitted with {@code dependsOn}, which the provider chains into its dispatch, and its
+	 * completion is returned. The {@link #getResultProcessor() result processor} only re-views the
+	 * result, so it has no part in the submission. A {@link #setShortCircuit(Evaluable) short-circuit},
+	 * or a kernel that cannot be submitted, is a host evaluation with no dispatch to chain into: it
+	 * waits for {@code dependsOn}, evaluates on the calling thread and returns {@code null}, because
+	 * the work has already completed. That wait is not ended by an interrupt (whose status is
+	 * restored afterwards), since evaluating early would read memory {@code dependsOn} has not yet
+	 * produced.</p>
+	 *
+	 * @param dependsOn completion that must fire before the evaluation reads memory, or
+	 *                  {@code null} to begin a chain
+	 * @return the completion of the evaluation, or {@code null} when it was performed on the host
+	 *         and has already completed
+	 */
+	@Override
+	public Semaphore submit(Semaphore dependsOn) {
+		Evaluable<T> operation = shortCircuit == null ? getKernel().getValue() : null;
+		if (operation instanceof Submittable) {
+			return ((Submittable) operation).submit(dependsOn);
+		}
+
+		// Uninterruptible: evaluating before dependsOn has fired would read what it has not produced
+		if (dependsOn != null) dependsOn.waitForUninterruptibly();
+		run();
+		return null;
+	}
 
 	@Override
 	public T evaluate(Object... args) {

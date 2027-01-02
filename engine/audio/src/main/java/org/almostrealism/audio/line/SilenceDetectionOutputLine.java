@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.line;
 
+import io.almostrealism.lifecycle.Owned;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -40,6 +41,10 @@ import java.util.function.Supplier;
  * (in particular, {@link BufferedOutputScheduler#suspendAndDiscard()} reaches the
  * delegate's queue).
  * </p>
+ * <p>
+ * Destroying this line releases the {@link Owned} collection it tracks the maximum in. The
+ * delegate line belongs to the caller and is neither destroyed nor affected.
+ * </p>
  *
  * @see OutputLine
  */
@@ -50,8 +55,12 @@ public class SilenceDetectionOutputLine implements OutputLine, CellFeatures {
 	/** Amplitude threshold below which audio is considered silence. */
 	private final double threshold;
 
-	/** Single-element collection holding the maximum absolute sample value observed. */
-	private final PackedCollection max;
+	/**
+	 * Single-element collection holding the maximum absolute sample value observed, created
+	 * here and released when this line is destroyed.
+	 */
+	@Owned
+	private PackedCollection max;
 
 	/**
 	 * Creates a SilenceDetectionOutputLine wrapping the given output line with a default threshold of 0.05.

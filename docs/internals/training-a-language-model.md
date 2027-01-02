@@ -77,9 +77,9 @@ the gated feed-forward's element-wise product) still do, and for the configurati
 several gigabytes of temporary device memory per step before dense layers changed. Device buffers are released only after the Java
 objects that own them are garbage collected, and those objects are small, so heap pressure alone
 does not trigger collection before the device ceiling is reached. `HardwareMemoryProvider.reclaim`
-handles this: when an allocation would exceed the ceiling, the Metal and OpenCL providers request a
-collection and wait briefly for releases before rejecting the allocation. Both providers reserve
-room against the ceiling atomically (`HardwareMemoryProvider.reserve`), so concurrent allocations
+handles this: when an allocation would exceed the ceiling, it requests a
+collection and waits briefly for releases before rejecting the allocation. Room is reserved
+against the ceiling atomically (`HardwareMemoryProvider.reserve`), so concurrent allocations
 can neither overshoot it together nor lose each other's updates. `AdamOptimizer` also
 stores the gradient once per step instead of evaluating it separately for momentum and velocity.
 
@@ -296,7 +296,7 @@ windows), the all-window unigram baseline is 4.840 and the per-epoch baseline of
 The 3-epoch run beats the unigram baseline and its reloaded checkpoint reproduces the loss. It fails
 the test's assertion that the greedy continuation is not a single repeated byte, as runs this short
 did before (see "From 96 spaces to words"). The 8-epoch run took about 190 s per epoch. In epoch 5 it
-stopped with `HardwareException: Memory max reached`, raised while allocating an operation's
+stopped with `HardwareException: Memory Max Reached`, raised while allocating an operation's
 output inside `ModelOptimizer.optimize`: device memory grows from epoch to epoch on this host.
 With a smaller Java heap (`-Xmx384m`) the same run stopped before the end of its first epoch, so the
 growth is not a matter of collection frequency. It was not diagnosed further.
@@ -398,7 +398,10 @@ the loss right without any change to the loss: `NegativeLogLikelihood` averages 
 batch's loss is the mean over every position of every window and its gradient the mean of the
 windows' gradients. `NextTokenDataset.batch(b)` returns a dataset over the same region, stride, cap
 and rotation whose samples hold `b` consecutive windows in that layout; a pass yields whole batches
-only, so its window count is a multiple of `b`. The batch size changes no weight, so
+only, so its window count is a multiple of `b`, because a model is compiled for one batch size.
+`NextTokenDataset.batch(b, false)` keeps the windows left over as a smaller final sample in the same
+layout, for a consumer that can read one; `Dataset.batch` documents that an implementation lays a
+batch out as the model it feeds reads it. The batch size changes no weight, so
 `CausalLanguageModelConfig.withBatchSize(1)` gives a model of one window over the same
 `StateDictionary`, which is how a batched run scores the held-out windows one at a time and
 generates. `SlidingWindowAutoregressiveModel` refuses a batched model, since it slides one window; the

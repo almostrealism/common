@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.controller.BlockReportRegistry;
 import io.flowtree.jobs.agent.AgentRunResult;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;

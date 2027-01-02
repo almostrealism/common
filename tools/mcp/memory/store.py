@@ -159,6 +159,10 @@ class UnknownWorkspaceError(ValueError):
     """A channel operation named a workspace the controller never pushed."""
 
 
+class ArchivedChannelError(ValueError):
+    """A write named a channel the controller pushed as archived."""
+
+
 def _entry_from_row(row) -> dict:
     """Convert an ``entries`` row to the dict every reader returns."""
     entry = dict(row)
@@ -313,6 +317,15 @@ class MemoryStore:
                 name TEXT
             )
         """)
+        # The channels the controller has archived, pushed with the
+        # workspaces. A write into one of them is refused.
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS archived_channels (
+                workspace_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, channel)
+            )
+        """)
         self._conn.commit()
 
     def _migrate_add_columns(self):
@@ -440,20 +453,25 @@ class MemoryStore:
         """Replace the set of known workspaces with the controller's list.
 
         The controller is the authority on workspaces and pushes its whole
-        list at startup and after every change. Rows already written to a
-        workspace that has left the list keep their ``workspace_id``; they are
-        simply not writable until it is pushed again.
+        list at startup and after every change, including every change to a
+        channel's archived flag. Rows already written to a workspace that has
+        left the list keep their ``workspace_id``; they are simply not
+        writable until it is pushed again. The archived channels are replaced
+        along with the workspaces; stored rows are never touched.
 
         Args:
-            workspaces: ``[{"id": ..., "name": ...}]``. ``name`` is optional.
+            workspaces: ``[{"id": ..., "name": ..., "archivedChannels": [...]}]``.
+                ``name`` and ``archivedChannels`` are optional.
 
         Returns:
             The number of workspaces now known.
 
         Raises:
-            ValueError: If an item has no non-empty string ``id``.
+            ValueError: If an item has no non-empty string ``id``, or its
+                ``archivedChannels`` is not a list of valid channel names.
         """
         rows = []
+        archived = []
         for item in workspaces:
             if not isinstance(item, dict):
                 raise ValueError("each workspace must be an object with an id")
@@ -462,11 +480,28 @@ class MemoryStore:
                 raise ValueError("each workspace must have a non-empty string id")
             name = item.get("name")
             rows.append((workspace_id.strip(), name if isinstance(name, str) else None))
-        self._conn.execute("DELETE FROM workspaces")
-        self._conn.executemany(
-            "INSERT OR REPLACE INTO workspaces (id, name) VALUES (?, ?)", rows)
-        self._conn.commit()
+            names = item.get("archivedChannels") or []
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                raise ValueError("archivedChannels must be a list of channel names")
+            archived.extend((workspace_id.strip(), normalize_channel_name(n)) for n in names)
+        with self._conn:
+            self._conn.execute("DELETE FROM workspaces")
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO workspaces (id, name) VALUES (?, ?)", rows)
+            self._conn.execute("DELETE FROM archived_channels")
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO archived_channels (workspace_id, channel) "
+                "VALUES (?, ?)", archived)
         return self.workspace_count()
+
+    def is_archived_channel(self, workspace_id: Optional[str], channel: Optional[str]) -> bool:
+        """True when the controller has pushed ``channel`` of ``workspace_id`` as archived."""
+        if not workspace_id or not channel:
+            return False
+        row = self._conn.execute(
+            "SELECT 1 FROM archived_channels WHERE workspace_id = ? AND channel = ?",
+            (workspace_id, channel)).fetchone()
+        return row is not None
 
     def rename_workspace(self, old_id: str, new_id: str) -> int:
         """Rename a workspace, rewriting ``workspace_id`` on every entry.
@@ -493,6 +528,9 @@ class MemoryStore:
             raise ValueError(f"workspace {new_id!r} already exists")
         self._conn.execute(
             "UPDATE workspaces SET id = ? WHERE id = ?", (new_id, old_id))
+        self._conn.execute(
+            "UPDATE archived_channels SET workspace_id = ? WHERE workspace_id = ?",
+            (new_id, old_id))
         cursor = self._conn.execute(
             "UPDATE entries SET workspace_id = ? WHERE workspace_id = ?",
             (new_id, old_id))
@@ -568,6 +606,8 @@ class MemoryStore:
                 branch and a channel.
             UnknownWorkspaceError: If ``channel`` is set and ``workspace_id``
                 has not been pushed by the controller.
+            ArchivedChannelError: If the controller has pushed ``channel``
+                as archived.
         """
         _validate_namespace(namespace)
         if is_passthrough_dump(content):
@@ -590,6 +630,10 @@ class MemoryStore:
             if not self.is_known_workspace(workspace_id):
                 raise UnknownWorkspaceError(
                     f"unknown workspace: {workspace_id!r}")
+            if self.is_archived_channel(workspace_id, channel):
+                raise ArchivedChannelError(
+                    f"channel {channel!r} of workspace {workspace_id!r} is archived "
+                    "and refuses new writes")
         entry_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
         tags_json = json.dumps(tags) if tags else None

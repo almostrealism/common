@@ -53,7 +53,7 @@ class FtignoreHelperTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = self._tmp.name
-        marked = os.path.join(self.root, "docs", "internals", "vendor-promotion-log")
+        marked = os.path.join(self.root, "docs", "internals", "generated-inventory")
         os.makedirs(marked)
         with open(os.path.join(marked, ftignore.MARKER_FILE_NAME), "w",
                   encoding="utf-8") as handle:
@@ -64,12 +64,12 @@ class FtignoreHelperTest(unittest.TestCase):
 
     def test_all_ignored_true_when_every_path_is_ignored(self):
         self.assertTrue(ftignore.all_ignored(self.root, [
-            "docs/internals/vendor-promotion-log/a.md",
-            "docs/internals/vendor-promotion-log/sub/b.md"]))
+            "docs/internals/generated-inventory/a.md",
+            "docs/internals/generated-inventory/sub/b.md"]))
 
     def test_all_ignored_false_when_any_path_is_not_ignored(self):
         self.assertFalse(ftignore.all_ignored(self.root, [
-            "docs/internals/vendor-promotion-log/a.md",
+            "docs/internals/generated-inventory/a.md",
             "engine/ml/src/main/java/Foo.java"]))
 
     def test_empty_input_is_not_all_ignored(self):

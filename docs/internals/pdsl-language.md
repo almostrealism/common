@@ -52,9 +52,10 @@ resource once per JVM and keep the result in `RESOURCE_CACHE`, keyed by the cano
 path. A cached `PdslNode.Program` is never mutated. Its definition and import lists are
 unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists.
 Every build evaluates `data` and `state` derivations into a fresh environment. Mutable state,
-such as a key/value cache, is allocated by the caller or by `zeros(...)` during the build, never
-held in a node. One parsed asset can therefore serve every build. `parse(String)` and
-`parse(Path)` do not cache.
+such as a key/value cache, is never held in a node. The caller allocates it, passes it as an
+argument and releases it after the model. `zeros(...)` also allocates during the build. That
+memory belongs to the block or model the build returns, which releases it when destroyed. One
+parsed asset can therefore serve every build. `parse(String)` and `parse(Path)` do not cache.
 
 ## Lexical structure
 
@@ -174,7 +175,7 @@ concat_blocks_stmt = "concat_blocks" "(" block_arg { "," block_arg } ")"
 block_arg      = "{" body "}" | product_stmt | accum_blocks_stmt | concat_blocks_stmt | expr
 for_stmt       = "for" "each" "channel" "{" body "}"
                | "for" IDENT "in" expr ".." expr "{" body "}"
-stack_stmt     = "stack" expr "as" IDENT "{" body "}"
+stack_stmt     = "stack" expr "as" IDENT [ "," IDENT ] "{" body "}"
 mixture_stmt   = "mixture" expr "as" IDENT "by" expr "{" body "}"   (* "by" is contextual *)
 
 expr           = term { ( "+" | "-" ) term }
@@ -231,7 +232,7 @@ Every `PdslNode` subclass and the source construct that produces it:
 | `ConcatBlocksStatement` | statement | `concat_blocks(a, ...)` |
 | `ForStatement` | statement | `for i in a..b { }` |
 | `ForEachChannelStatement` | statement | `for each channel { }` |
-| `StackStatement` | statement | `stack group as name { }` |
+| `StackStatement` | statement | `stack group as name[, index] { }` |
 | `MixtureStatement` | statement | `mixture group as name by router { }` |
 | `ExpressionStatement` | statement | an expression on its own |
 | `Expression` | abstract | base of the expressions |
@@ -261,6 +262,13 @@ A program is a set of named definitions. Each kind has its own namespace: a `lay
 | `state Name { ... }` | The same grammar and evaluation as `data`. The different node type (`StateDef`) signals that the entries are written during execution: caches, ring buffers, filter histories. | Bound into the program scope only when *all* of the block's parameters are in the build's arguments. Otherwise the block is skipped, so a program can declare state that only some of its layers use. `PdslInterpreter.evaluateStateDef` returns its entries. |
 | `layer name(params) [-> shape] { body }` | A `SequentialBlock` holding the body's stages. | `buildLayer(program, name, inputShape, args[, requirements])`, or a call `name(args)` from another layer or model. |
 | `model name(params) { body }` | A `Model` whose blocks are the body's stages. | `buildModel(program, name, inputShape, args)`, or `buildModel(program, name, inputShape, weights, extraArgs, requirements)`, which binds the `WeightGroup` (a `StateDictionary`, for example) to every parameter typed `checkpoint`. |
+
+**Ownership of arguments.** What the caller passes in still belongs to the caller: destroying the
+built block or model leaves its weight arguments and its block arguments alive. A block created only
+for the program to place is passed as `PdslLoader.owned(block)`, which gives it to the block or model
+the build returns, to be destroyed with it. A build that fails destroys every block given to it this
+way, whether or not it had reached the stage that places it. The result of any other factory argument
+(`Function<TraversalPolicy, Block>`) belongs to the build in the same way.
 
 **The shape annotation.** `layer f(...) -> [s] { }` declares the *input* shape `f` is built for
 **when another layer or model calls it**: the call builds `f` for `[s]`, evaluated with the
@@ -311,8 +319,8 @@ output shape. Anything else fails with "Cannot add *type* to block".
 | `accum_blocks(a, b, ...)` | `LayerRoutingFeatures.accumBlocks`: every part receives the same input, and the outputs are summed element-wise. The backward pass gives each part the full output gradient and sums their input gradients. | All parts start at the current shape. The parts' outputs must agree. |
 | `concat_blocks(a, b, ...)` | `LayerRoutingFeatures.concatBlocks`: every part receives the same input, and the outputs are concatenated. The backward pass gives each part the slice of the output gradient for its segment and sums the parts' input gradients. | Output: the flat `[sum of the parts' sizes]`. |
 | `for i in a..b { body }` | Interprets `body` once for each integer `i` from `a` (inclusive) to `b` (exclusive), each time in a new scope that binds `i`. Unrolled at build time. | Stages append in sequence. |
-| `stack group as m { body }` | Evaluates `group` to a `WeightGroup` and interprets `body` once per member, in `WeightGroup.members()` order (numeric names sorted numerically), with `m` bound to that member's sub-dictionary. The body has no index to compute with. | Stages append in sequence. |
-| `mixture group as m by router { body }` | A sparse mixture of experts. `router` must evaluate to a router (`top_k_router`) over as many members as `group` has. The router's stage is appended first (`LayerRoutingFeatures.topKRouting`): it passes the input on and records the `k` chosen members and their gates. `body` is then built `k` times, once per slot, with `m` bound to a `PdslRoutedMember`: a field path such as `m.gate_proj.weight` evaluates to a producer that selects the chosen member's tensor, a row of `WeightGroup.stacked(...)` at the recorded position. Each slot's output is multiplied by its gate and the slots are summed, as `accum_blocks` sums its parts. Only the chosen members' weights are read. | The input must have the router's width in total. Every slot starts at the input shape; their outputs must agree. Output: that shape. No gradient reaches the router or the chosen weights. |
+| `stack group as m { body }` | Evaluates `group` to a `WeightGroup` and interprets `body` once per member, in `WeightGroup.members()` order (numeric names sorted numerically), with `m` bound to that member's sub-dictionary. `stack group as m, i { body }` also binds `i` to the member's position, `0` for the first member, so the body can compute with it, for example to select layer `i`'s slice of a caller's cache with `range(caches, [rows, width], i * rows * width)`. | Stages append in sequence. |
+| `mixture group as m by router { body }` | A sparse mixture of experts. `router` must evaluate to a router (`top_k_router`) over as many members as `group` has. The router's stage is appended first (`LayerRoutingFeatures.topKRouting`): it passes the input on and records the `k` chosen members and their gates. `body` is then built `k` times, once per slot, with `m` bound to a `PdslRoutedMember`: a field path such as `m.gate_proj.weight` evaluates to a producer that selects the chosen member's tensor, a row of `WeightGroup.stacked(...)` at the recorded position. Each slot's output is multiplied by its gate and the slots are summed, as `accum_blocks` sums its parts. Only the chosen members' weights are read. When the input holds more than one row of the router's width (a sequence), the lowering is grouped by member instead: the stage is `LayerRoutingFeatures.sequenceTopKRouting`, which records a gate for every member and row (zero for a member a row did not choose), and `body` is built once per member with `m` bound to that member's own `WeightGroup`, so each member's weights are read once and applied to all rows, scaled per row by its gate. Every member is computed for every row, so this costs members/k times the routed work. | The input must have the router's width in total, or a whole number of rows of it. Every slot starts at the input shape; their outputs must agree. Output: that shape. No gradient reaches the router or the gates. In the one-row lowering no gradient reaches the chosen weights either: they are producers, constant operands of the body. In the sequence lowering each member's weights are ordinary registered weights of the layers its body builds, so they train unless the model that owns them freezes them (`Model.freeze`). |
 | `for each channel { body }` | Needs `channels` in scope and a `PdslMultiChannelDispatcher` installed (the audio registrar installs one). See [pdsl-audio-dsp.md](pdsl-audio-dsp.md#multi-channel-constructs). | `[C, S]` → per-channel body output. |
 
 **Model bodies** accept only expression statements, `let`, `for` and `stack`. Each expression
@@ -492,8 +500,8 @@ part of a backward pass.
 | `sqrt` | `sqrt(x)` | `Double` | `Math.sqrt` | not a graph value |
 | `shape` | `shape(d0, d1, ...)` (integers, not a shape literal) | `TraversalPolicy` | `TraversalPolicy` constructor | not a graph value |
 | `range` | `range(source, [shape], offset)` | a zero-copy `PackedCollection` view | `PackedCollection.range` | not a graph value; a view of `source` that trains with `source` wherever it is used as a weight |
-| `zeros` | `zeros([shape])` | a new zero-filled `PackedCollection`, one per call | `PackedCollection` + `clear()` | not a graph value (state storage) |
-| `sinusoids` | `sinusoids(length, channels)` (`channels` even, at least 4) | the producer of the `[length, channels]` sinusoidal position table: row `p` holds `sin(p · wᵢ)` then `cos(p · wᵢ)`, `wᵢ = 10000^(−i / (channels/2 − 1))`, the table of the Transformer and of Whisper-style audio encoders | `LayerFeatures.sinusoidalPositions` | constant: a producer computed when the stage that reads it runs |
+| `zeros` | `zeros([shape])` | a new zero-filled `PackedCollection`, one per call, owned and released by the block or model being built; rejected where none is built, as in a `config` | `WeightedBlock.weight` | not a graph value (state storage) |
+| `sinusoids` | `sinusoids(length, channels)` (`channels` even, at least 4) | the producer of the `[length, channels]` sinusoidal position table: row `p` holds `sin(p · wᵢ)` then `cos(p · wᵢ)`, `wᵢ = 10000^(−i / (channels/2 − 1))`, the table of the Transformer and of Whisper-style audio encoders | `SinusoidalEncodingFeatures.sinusoidalPositions` | constant: a producer computed when the stage that reads it runs |
 | `top_k_router` | `top_k_router(w, k, renormalize)`, with `w` `[members, width]` | a `PdslRouter`, used only after `by` in a `mixture`: it scores every member with `w @ input`, chooses the `k` highest (ties to the lower position, `CollectionFeatures.indicesOfMax`), and gates them with the softmax of their scores, over every member or, when `renormalize` is `true`, over the chosen `k` alone | `LayerRoutingFeatures.topKRouting` | input: passes the incoming gradient through unchanged, so layers before a `mixture` train; `w` and the discrete top-k selection: none — the scores and gate weights are written as a side effect and do not train |
 
 ## Extending PDSL
@@ -567,6 +575,7 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 | `weighted_values` | `weighted_values(values)` | `[heads, seq_len]` → `[1, heads * head_size]` | `AttentionFeatures.weightedValues` | input: passes; `values`: constant |
 | `sequence_causal_mask` | `sequence_causal_mask()` | `[batch, heads, queries, keys]` preserved | `SequenceAttentionFeatures.causalLogitMask` | input: passes (`SequenceAttentionAssetTest.causalGradientsMatchJavaAssembly`) |
 | `key_mask` | `key_mask(mask)` | `[batch, heads, queries, keys]` preserved; `mask` `[batch, keys]`, with 1 for valid and 0 for masked | `LayerFeatures.layer` adding `(mask - 1) * MASKED_LOGIT_PENALTY` | input: passes; `mask`: constant |
+| `sequence_windows` | `sequence_windows(windows, size, stride, lead)` | `[batch, heads, seq_len, dim_head]` → `[batch * windows, heads, size, dim_head]`; window `i` starts `lead` positions before `i * stride`, positions outside the sequence are zero, and the last window must reach the end of the sequence | `SequenceAttentionFeatures.sequenceWindows` | input: passes (`WindowedAttentionTest` gradient test) |
 | `rope_rotation` | `rope_rotation([heads, head_size / 2, 2], freq_cis, position)`, which returns a `Block`; or the per-head form `rope_rotation(heads, head_size, freq_cis, position)` | shape form: preserved; per-head form: total `heads * head_size` → `[heads, head_size]`, element `i` of each head rotating with element `i + head_size / 2` | `RotationFeatures.ropeRotation`; per-head form: `RotationFeatures.splitHalfRopeRotation` | input: passes; not verified by a test (per-head forward values: `AttentionPrimitivesTest.fusedRotationMatchesTheThreeStageRotation`); `freq_cis`, `position`: constant |
 | `sequence_rope` | `sequence_rope(inv_freq)`, or `sequence_rope(angles)` with a two-dimensional `[seq_len, n]` angle table whose row `p` holds the angle of each rotated pair of position `p` (axial or prefix-skipping position schemes) | `[batch, heads, seq_len, head_dim]` preserved; the leading `2 * size(inv_freq)` (or `2 * n`) features rotate | `RotationFeatures.applyRotaryPositionEmbedding` | input: passes (`SequenceAttentionAssetTest` gradient tests); `inv_freq`, `angles`: constant |
 | `mra_rope_rotation` | `mra_rope_rotation([heads, head_size / 2, 2], head_groups)`, which returns a `Block`; `head_groups` is a Java `HeadGroupConfig[]` argument | preserved | `RotationFeatures.mraRopeRotation` | input: not verified; group tables: constant |
@@ -616,8 +625,10 @@ exactly what it builds without one. A trace records a single run, so use one ded
 trace. Errors are recorded too (`recordError`), with the structured position when the
 `PdslParseException` has one. `toPayload()` serialises the trace; the `PdslTraceCommand` entry
 point in `ar-tools` writes it as `pdsl-trace.json` for the
-[PDSL visualiser](../visualise/pdsl/README.md). `for each channel` bodies, which the interpreter
-may interpret more than once, are not represented faithfully.
+[PDSL visualiser](../visualise/pdsl/README.md), and `outline()` renders the built stage as short
+plain text for a reader: one line per statement, in build order, with its shapes and source line.
+`for each channel` bodies, which the interpreter may interpret more than once, are not represented
+faithfully.
 
 ## Worked examples
 
@@ -771,7 +782,9 @@ normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.
 models and encoders. `qwen3_moe.pdsl` is the Qwen3 mixture-of-experts decoder (the text decoder of
 the Qwen3-Omni models). Each of its layers is `transformer_qk_norm_mixture`, which uses `mixture`
 to route each token to the chosen experts' `swiglu` networks, and its attention is wider than its
-residual stream. `causal_lm.pdsl` is the small language model the platform trains from scratch,
+residual stream. `sequence_transformer.pdsl` holds `sequence_transformer_qk_norm_mixture`, the same
+layer over a whole sequence under a causal mask, with its four attention projections passed in as
+`projection`s so that adapters can wrap them (`TransformerBlockFeatures.sequenceMixtureDecoderLayer`). `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
 `midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec, SAME autoencoder and mixdown
@@ -802,17 +815,21 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
   `PdslParseException`. `dense` accepts a producer for its weight in the one-argument form (that is
   how a `mixture` body projects through a chosen expert), but its two-argument form still casts.
   A `mixture` body can therefore use only `dense` on the chosen member's weights.
-- **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
-  which is right for a model that processes one position at a time (as the decoders in this module
-  do) and wrong for a batch of positions, each of which should be routed on its own.
-- **A `mixture` over many large separate tensors copies them on every run where kernel arguments
+- **A `mixture` over a sequence computes every member for every row.** Each row is routed on its
+  own, but a member a row did not choose still runs on that row, multiplied by a zero gate. Applying
+  a member only to the rows routed to it would need a row count known only at run time, or a
+  segmented grouped matrix product, and neither is expressible with the static shapes of the graph.
+  The sequence lowering therefore suits a few members (adapter training on small models); the
+  one-row lowering, which reads only the chosen members, remains the one for decoding.
+- **A `mixture` over many large separate tensors runs a few extra kernels where kernel arguments
   are limited.** Each weight the body reads is [stacked](#statements-and-their-block-semantics),
   and the chosen member's row is gathered. When the members' tensors are separate collections, the
   stack is a `concat` producer over them. Where a kernel can take them all as arguments, the gather
-  reads the chosen rows in place. Metal accepts 29 arguments, so `concat` divides 128 experts into
-  groups that one kernel can read each, and every group is computed by a kernel of its own
-  (`CollectionConcatenateComputation.create`). The gather then reads the groups, but the groups
-  copy every expert's tensor each time the mixture runs.
+  reads the chosen rows in place. Metal accepts 29 arguments, so when the graph is optimized the
+  gather divides 128 experts into groups that one kernel can read each
+  (`CollectionRowGatherComputation`): a kernel per group copies only the row that group would
+  supply, and one more kernel picks the row of the group holding the chosen member. The full stack
+  is never copied, but every run pays those extra kernel launches and copies one row per group.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and

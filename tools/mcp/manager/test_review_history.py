@@ -582,6 +582,101 @@ class TestReviewPaging(unittest.TestCase):
         self.assertIn("limit", result["error"])
 
 
+@patch.object(server, "_resolve_github_repo",
+              return_value=("owner", "repo", "feature/x", None))
+class TestListingCompleteAcrossPages(unittest.TestCase):
+    """A listing longer than one page can still be reported as wholly read.
+
+    ``complete`` describes one page, and a page holds at most 200 comments, so
+    a caller that pages a 300-comment history needs ``listing_complete``: it
+    passes the first page's ``listing_version`` on every later page, and the
+    last page reports ``listing_complete`` only when the listing still has that
+    version.
+    """
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    def _comments(self, fake, **kwargs):
+        with patch.object(server, "_github_graphql_request", fake):
+            return server.github_pr_review_comments(pr_number=7, full_history=True,
+                                                    **kwargs)
+
+    def test_paging_300_comments_under_one_version_reports_listing_complete(self, *_):
+        fake = FakeGitHub(_many_threads(150, recent_from=0))
+        first = self._comments(fake, offset=0, limit=200)
+        version = first["listing_version"]
+        last = self._comments(fake, offset=first["next_offset"], limit=200,
+                              listing_version=version)
+
+        self.assertEqual(300, first["total"])
+        self.assertFalse(first["listing_complete"], "more pages remain")
+        self.assertIsNone(last["next_offset"])
+        self.assertFalse(last["complete"], "one page is not the whole history")
+        self.assertTrue(last["listing_complete"], msg=last)
+        returned = [c["id"] for p in (first, last) for c in p["comments"]]
+        self.assertEqual(300, len(set(returned)))
+
+    def test_last_page_without_the_version_is_not_listing_complete(self, *_):
+        fake = FakeGitHub(_many_threads(150, recent_from=0))
+        last = self._comments(fake, offset=200, limit=200)
+        self.assertIsNone(last["next_offset"])
+        self.assertFalse(last["listing_complete"])
+
+    def test_history_changed_since_the_first_page_is_not_listing_complete(self, *_):
+        fake = FakeGitHub(_many_threads(150, recent_from=0))
+        first = self._comments(fake, offset=0, limit=200)
+        thread = fake.threads[-1]
+        thread["comments"].append(
+            _comment(99_999, _stamp(28, 0), reply_to=thread["comments"][0]["databaseId"]))
+        last = self._comments(fake, offset=200, limit=200,
+                              listing_version=first["listing_version"])
+
+        self.assertFalse(last["listing_complete"])
+        self.assertTrue(last["listing_changed"])
+        self.assertIn("offset 0", last["note"])
+
+    def test_changed_thread_on_the_last_page_is_not_listing_complete(self, *_):
+        fake = FakeGitHub(_many_threads(150, recent_from=0))
+        version = self._comments(fake, offset=0, limit=200)["listing_version"]
+        fake.deleted_after_listing.add(fake.threads[-1]["comments"][1]["databaseId"])
+        last = self._comments(fake, offset=200, limit=200, listing_version=version)
+
+        self.assertTrue(last["changed_threads"])
+        self.assertFalse(last["listing_complete"])
+
+    def test_single_complete_page_is_listing_complete(self, *_):
+        fake = FakeGitHub(_many_threads(10, recent_from=0))
+        page = self._comments(fake, limit=200)
+        self.assertTrue(page["complete"])
+        self.assertTrue(page["listing_complete"])
+
+    def test_listing_version_without_full_history_is_refused(self, *_):
+        result = server.github_pr_review_comments(pr_number=7, listing_version="abc")
+        self.assertFalse(result["ok"])
+        self.assertIn("full_history", result["error"])
+
+    def test_reviews_paged_under_one_version_report_listing_complete(self, *_):
+        reviews = [_review(i, "copilot", f"2026-01-0{1 + i // 100}T00:{i % 60:02d}:"
+                                         f"{i % 37:02d}Z") for i in range(230)]
+        with patch.object(server, "_github_request", FakeReviewsEndpoint(reviews)):
+            pages = [server.github_pr_reviews(pr_number=5, offset=0, limit=100)]
+            version = pages[0]["listing_version"]
+            while pages[-1]["next_offset"] is not None:
+                pages.append(server.github_pr_reviews(
+                    pr_number=5, offset=pages[-1]["next_offset"], limit=100,
+                    listing_version=version))
+            reviews.append(_review(999, "owner", "2026-02-01T00:00:00Z"))
+            changed = server.github_pr_reviews(pr_number=5, offset=200, limit=100,
+                                               listing_version=version)
+
+        self.assertEqual(3, len(pages))
+        self.assertEqual([False, False, True], [p["listing_complete"] for p in pages])
+        self.assertEqual(230, len({r["id"] for p in pages for r in p["reviews"]}))
+        self.assertFalse(changed["listing_complete"])
+        self.assertTrue(changed["listing_changed"])
+
+
 class TestCompanionPaging(unittest.TestCase):
     """Merging companion listings keeps each repository's paging fields."""
 
@@ -641,6 +736,25 @@ class TestCompanionPaging(unittest.TestCase):
         self.assertEqual(["aaaa", "bbbb"],
                          [p["listing_version"] for p in result["prs"]])
         self.assertNotIn("listing_version", result)
+
+    def test_listing_complete_needs_every_repository(self):
+        def listing(item_id, version, total):
+            page = {"ok": True, "comments": [{"id": item_id}], "listing_version": version,
+                    **review_threads.page_fields(total, total - 1, 1)}
+            return review_threads.apply_listing_version(page, "aaaa,bbbb")
+
+        for dep_version, expected in (("bbbb", True), ("cccc", False)):
+            listings = {("owner", "repo"): listing(1, "aaaa", 300),
+                        ("other", "dep"): listing(2, dep_version, 250)}
+            with patch.object(companion_prs, "find_prs",
+                              return_value=[{"repo": "other/dep", "found": True,
+                                             "number": 9}]):
+                result = companion_prs.combine(
+                    "comments", "owner", "repo", 7, "feature/x", [("other", "dep")],
+                    lambda o, r, n: listings[(o, r)])
+            self.assertEqual(expected, result["listing_complete"], msg=dep_version)
+            self.assertEqual([True, expected],
+                             [p["listing_complete"] for p in result["prs"]])
 
 
 if __name__ == "__main__":

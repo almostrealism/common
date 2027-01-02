@@ -22,18 +22,21 @@ import io.almostrealism.lifecycle.Setup;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationProfile;
 import org.almostrealism.CodeFeatures;
-import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.CellularPropagation;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.layers.Tracking;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -98,13 +101,22 @@ import java.util.stream.Stream;
  * @author Michael Murray
  */
 public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
+	/** The learning rate of a model created without one. */
+	private static final double DEFAULT_LEARNING_RATE = 1e-5;
+
 	/** The sequential chain of blocks that constitutes this model's forward path. */
 	private SequentialBlock blocks;
 	/** Auxiliary input blocks whose outputs are injected at specific points in the forward path. */
 	private List<Block> inputs;
 
-	/** The parameter-update strategy applied during training; may be {@code null}. */
+	/**
+	 * The parameter-update strategy installed on every block, {@link ParameterUpdate#excluding
+	 * excluding} the {@link #frozen} weights; may be {@code null}.
+	 */
 	private ParameterUpdate<PackedCollection> parameterUpdate;
+
+	/** The weights training must leave unchanged, compared by identity; see {@link #freeze(Collection)}. */
+	private final Set<MemoryData> frozen = Collections.newSetFromMap(new IdentityHashMap<>());
 
 	/** The number of times this model has been compiled; used to warn on repeated compilation. */
 	private int compilations;
@@ -119,7 +131,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Creates a new model with no initial shape.
 	 */
 	public Model() {
-		this(null);
+		this((TraversalPolicy) null);
 	}
 
 	/**
@@ -128,7 +140,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param shape the expected input shape for the model
 	 */
 	public Model(TraversalPolicy shape) {
-		this(shape, 1e-5);
+		this(shape, DEFAULT_LEARNING_RATE);
 	}
 
 	/**
@@ -138,7 +150,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param learningRate the learning rate for gradient-based optimization
 	 */
 	public Model(TraversalPolicy shape, double learningRate) {
-		this(shape, ParameterUpdate.scaled(CollectionFeatures.getInstance().c(learningRate)));
+		this(shape, ParameterUpdate.scaled(learningRate));
 	}
 
 	/**
@@ -148,7 +160,37 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param parameterUpdate the strategy for updating model parameters during training
 	 */
 	public Model(TraversalPolicy shape, ParameterUpdate<PackedCollection> parameterUpdate) {
-		this.blocks = new SequentialBlock(shape);
+		this(new SequentialBlock(shape), parameterUpdate);
+	}
+
+	/**
+	 * Creates a new model with the default learning rate whose main chain is the given empty block,
+	 * as {@link #Model(SequentialBlock, ParameterUpdate)} does.
+	 *
+	 * @param blocks the empty chain that the model's layers are added to; its input shape is the
+	 *               model's
+	 * @throws IllegalArgumentException if the chain already holds blocks
+	 */
+	public Model(SequentialBlock blocks) {
+		this(blocks, ParameterUpdate.scaled(DEFAULT_LEARNING_RATE));
+	}
+
+	/**
+	 * Creates a new model whose main chain is the given empty block, which the model owns from
+	 * here on. A model whose layers are built over weights it creates passes a
+	 * {@link WeightedBlock}, which then owns those weights and computes them during setup.
+	 *
+	 * @param blocks          the empty chain that the model's layers are added to; its input
+	 *                        shape is the model's
+	 * @param parameterUpdate the strategy for updating model parameters during training
+	 * @throws IllegalArgumentException if the chain already holds blocks
+	 */
+	public Model(SequentialBlock blocks, ParameterUpdate<PackedCollection> parameterUpdate) {
+		if (!blocks.getBlocks().isEmpty()) {
+			throw new IllegalArgumentException("A model's chain must start empty");
+		}
+
+		this.blocks = blocks;
 		this.inputs = new ArrayList<>();
 		setParameterUpdate(parameterUpdate);
 	}
@@ -162,13 +204,29 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * @param update the parameter update strategy to use during training
 	 */
 	public void setParameterUpdate(ParameterUpdate<PackedCollection> update) {
-		this.parameterUpdate = update;
-		blocks.setParameterUpdate(update);
+		this.parameterUpdate = update == null ? null : update.excluding(frozen);
+		blocks.setParameterUpdate(parameterUpdate);
 		inputs.forEach(b -> {
 			if (b instanceof Learning) {
-				((Learning) b).setParameterUpdate(update);
+				((Learning) b).setParameterUpdate(parameterUpdate);
 			}
 		});
+	}
+
+	/**
+	 * Declares weights of this model that training must leave unchanged. The update this model
+	 * installs on its blocks is {@link ParameterUpdate#excluding(Collection) excluding} them,
+	 * whether it is installed before or after this call and however often it is replaced, so no
+	 * gradient is formed for them and they are never updated. Freezing a weight freezes every
+	 * view of it; freezing a view leaves the rest of the memory it views trainable. Freezing
+	 * takes effect for backward passes compiled after this call.
+	 *
+	 * @param weights the weights to freeze
+	 * @return this model for method chaining
+	 */
+	public Model freeze(Collection<? extends MemoryData> weights) {
+		frozen.addAll(weights);
+		return this;
 	}
 
 	/**
@@ -259,13 +317,15 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 
 	/**
 	 * Adds a block to this model using a factory function.
-	 * The factory receives the current output shape and produces a block.
+	 * The factory receives the current output shape and produces a block. If the block cannot
+	 * be added, for example because of its input shape, it is destroyed before the failure
+	 * propagates, since nothing else holds it.
 	 *
 	 * @param block a function that creates a block from the current output shape
 	 * @return this model for method chaining
 	 */
 	public Model add(Function<TraversalPolicy, ? extends Block> block) {
-		add(block.apply(blocks.getOutputShape()));
+		blocks.add(block);
 		return this;
 	}
 
@@ -273,6 +333,10 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	 * Adds an auxiliary input block for multi-input architectures.
 	 * Auxiliary inputs are used for architectures like attention mechanisms
 	 * that require multiple separate input streams.
+	 *
+	 * <p>A compiled forward pass runs the auxiliary inputs in reverse order of addition, and all
+	 * of them before the main chain, so the main chain may read what any auxiliary input writes,
+	 * and an auxiliary input may read what an input added after it writes.</p>
 	 *
 	 * @param b the auxiliary input block
 	 * @return this model for method chaining
@@ -451,7 +515,8 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * Destroys this model and releases all resources.
+	 * Destroys this model and releases all resources: its blocks, its auxiliary inputs and the
+	 * {@link io.almostrealism.lifecycle.Owned} fields of subclasses.
 	 * After calling this method, the model should not be used.
 	 */
 	@Override
@@ -465,5 +530,7 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 			inputs.forEach(Block::destroy);
 			inputs = null;
 		}
+
+		Destroyable.super.destroy();
 	}
 }

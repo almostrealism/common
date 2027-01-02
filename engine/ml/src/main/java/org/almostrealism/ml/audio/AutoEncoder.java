@@ -53,7 +53,9 @@ public interface AutoEncoder extends Destroyable {
 	double getMaximumDuration();
 
 	/**
-	 * Encodes raw audio into a latent representation.
+	 * Encodes raw audio into a latent representation. The returned producer has the shape of
+	 * the latent, whose last two axes are its channels and its frames, so that a computation can be
+	 * composed over the encoding before anything is evaluated.
 	 *
 	 * @param input producer for the raw audio tensor
 	 * @return producer for the compressed latent tensor

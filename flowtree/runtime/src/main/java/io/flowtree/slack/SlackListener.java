@@ -17,7 +17,7 @@
 package io.flowtree.slack;
 
 import io.flowtree.Server;
-import io.flowtree.jobs.CiPromptScript;
+import io.flowtree.controller.CiPromptScript;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
@@ -26,6 +26,7 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -36,6 +37,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import io.flowtree.api.FlowTreeApiEndpoint;
 import io.flowtree.controller.FlowTreeController;
+import io.flowtree.controller.JobStateUnavailableException;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.workstream.Workstream;
 import io.flowtree.workstream.WorkstreamConfig;
@@ -723,6 +725,11 @@ public class SlackListener implements ConsoleFeatures {
         JobCompletionEvent startEvent = JobCompletionEvent.started(factory.getTaskId(), factory.getDisplaySummary());
         startEvent.withGitInfo(workstream.getDefaultBranch(), null, null, null, false);
 
+        JobStatsStore statsStore = wsNotifier.getStatsStore();
+        if (statsStore != null) {
+            statsStore.recordJobSubmitted(factory, null, workstream.getWorkstreamId(),
+                    factory.getDisplaySummary(), null, Instant.now());
+        }
         wsNotifier.onJobSubmitted(workstream.getWorkstreamId(), startEvent, replyTo);
 
         // Queue locally — the NodeGroup relay mechanism distributes
@@ -826,7 +833,7 @@ public class SlackListener implements ConsoleFeatures {
                     if (job != null) {
                         Workstream ws = workstreamFor(subcommand, channelId, workspaceId, responder);
                         if (ws != null) {
-                            standardJobs.submit(job, ws, args, submissionPath, notifier.getStatsStore(),
+                            standardJobs.submit(job, ws, args, submissionPath,
                                     resolveNotifier(ws.getWorkspaceId()), responder);
                         }
                         break;
@@ -1061,7 +1068,7 @@ public class SlackListener implements ConsoleFeatures {
 
         boolean submitted = submitJob(ws, args.trim(), null, null);
         if (submitted) {
-            ctx.respond(":arrow_forward: Task submitted: " + SlackNotifier.truncate(args.trim(), 100));
+            ctx.respond(":arrow_forward: Task submitted: " + new SlackText(args.trim()).truncated(100));
         }
     }
 
@@ -1201,7 +1208,7 @@ public class SlackListener implements ConsoleFeatures {
                     emoji = ":grey_question:";
                     statusText = "";
             }
-            sb.append("   ").append(emoji).append(" `").append(SlackNotifier.truncate(entry.getKey(), 8)).append("` - ");
+            sb.append("   ").append(emoji).append(" `").append(new SlackText(entry.getKey()).truncated(8)).append("` - ");
             sb.append(event.shortDescription(60)).append(statusText).append("\n");
             count++;
         }
@@ -1359,7 +1366,14 @@ public class SlackListener implements ConsoleFeatures {
         }
 
         SlackNotifier wsNotifier = resolveNotifier(ws.getWorkspaceId());
-        List<String> active = wsNotifier.getActiveJobIds(ws.getWorkstreamId());
+        List<String> active;
+        try {
+            active = wsNotifier.getActiveJobIds(ws.getWorkstreamId());
+        } catch (JobStateUnavailableException e) {
+            ctx.respond(":warning: Cannot archive: whether a job is still running cannot be read ("
+                + e.getMessage() + "). Try again once the controller's job record is available.");
+            return;
+        }
         if (!active.isEmpty()) {
             ctx.respond(":warning: Cannot archive while " + active.size()
                 + " job(s) are still running: `" + String.join("`, `", active) + "`");

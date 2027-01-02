@@ -33,7 +33,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -224,7 +223,7 @@ public class PdslLanguageReferenceExamplesTest extends TestSuiteBase {
 		Set<String> names = new LinkedHashSet<>();
 		Matcher row = CATALOG_ROW.matcher(catalog);
 		while (row.find()) names.add(row.group(1));
-		Assert.assertEquals("primitives named in the extension catalog", 11, names.size());
+		Assert.assertEquals("primitives named in the extension catalog", 12, names.size());
 
 		Assert.assertFalse("an unknown name must not resolve", resolves("not_a_primitive"));
 		for (String name : names) {
@@ -284,7 +283,7 @@ public class PdslLanguageReferenceExamplesTest extends TestSuiteBase {
 	 */
 	private static boolean dispatches(String name) {
 		try {
-			return new PdslBuiltins().call(name, new ArrayList<>(), new HashSet<>()) != null;
+			return new PdslBuiltins().call(name, new ArrayList<>(), new PdslProgramScope()) != null;
 		} catch (RuntimeException rejectedArguments) {
 			return true;
 		}

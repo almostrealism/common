@@ -505,6 +505,64 @@ class RepositoryScopingTest(GitRepositoryTestCase):
         self.assertTrue(any("acmestudio" in w.lower() for w in result["warnings"]), result)
 
 
+class PrivateRepositoryTest(GitRepositoryTestCase):
+    """A configured private repository may not be named or linked from another repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.saved = {name: os.environ.get(name) for name in (
+            commit_check.PRIVATE_NAMES_VARIABLE, commit_check.PRIVATE_REPOSITORIES_VARIABLE)}
+        os.environ[commit_check.PRIVATE_NAMES_VARIABLE] = ""
+        os.environ[commit_check.PRIVATE_REPOSITORIES_VARIABLE] = "Example-Owner/closed-app"
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        super().tearDown()
+
+    def test_the_configured_repositories_are_read_as_owner_and_name(self):
+        self.assertEqual(["example-owner/closed-app"],
+                         commit_check.private_repositories(" Example-Owner/closed-app, ,not-a-repo,a/b/c"))
+
+    def test_the_origin_slug_is_owner_and_name(self):
+        self.assertEqual("acme/widgets", commit_check.repository_slug("git@github.com:acme/widgets.git"))
+        self.assertEqual("acme/widgets", commit_check.repository_slug("https://github.com/acme/widgets/"))
+        self.assertIsNone(commit_check.repository_slug(""))
+
+    def test_a_link_to_a_private_repository_in_a_public_commit_is_refused(self):
+        self.git("remote", "add", "origin", "git@github.com:example-owner/open-lib.git")
+        self.stage("change\n")
+        (self.root / "commit.txt").write_text(
+            "Change a\n\nNeeded by https://github.com/example-owner/closed-app/pull/12.\n")
+
+        result = server.check_commit(str(self.root))
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(p.startswith("private product: commit.txt:3") for p in result["problems"]),
+                        result)
+
+    def test_a_cross_reference_to_a_private_repository_is_refused(self):
+        self.git("remote", "add", "origin", "git@github.com:example-owner/open-lib.git")
+        self.stage("change\n")
+        (self.root / "commit.txt").write_text("Change a\n\nSee EXAMPLE-OWNER/closed-app#4.\n")
+
+        result = server.check_commit(str(self.root))
+
+        self.assertFalse(result["ok"])
+
+    def test_the_private_repository_itself_may_name_itself(self):
+        self.git("remote", "add", "origin", "git@github.com:example-owner/closed-app.git")
+        self.stage("change\n")
+        (self.root / "commit.txt").write_text("Change a\n\nFollows example-owner/closed-app#4.\n")
+
+        result = server.check_commit(str(self.root))
+
+        self.assertTrue(result["ok"], result)
+
+
 class PlanDirectoryConfigTest(GitRepositoryTestCase):
     """The commit tool honours AR_PLAN_DIRECTORIES for the plan-path exemption.
 

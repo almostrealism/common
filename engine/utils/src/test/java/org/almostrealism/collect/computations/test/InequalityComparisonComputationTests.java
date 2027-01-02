@@ -266,6 +266,45 @@ public class InequalityComparisonComputationTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies the derivative of a comparison of a matrix, whose condition operands have the
+	 * matrix's shape while the derivatives of its branches also carry the target's dimensions:
+	 * each element of the Jacobian is chosen by the condition of its own output element.
+	 */
+	@Test(timeout = 60000)
+	public void matrixComparisonDeltaHasJacobianValues() {
+		try (PackedCollection data = pack(1.0, -2.0, 3.0, -1.0, 2.0, -3.0).reshape(shape(2, 3))) {
+			CollectionProducer x = cp(data);
+			PackedCollection jacobian = greaterThan(x, c(0.0), x.multiply(2.0), x).delta(x).evaluate();
+
+			Assert.assertEquals(36, jacobian.getShape().getTotalSize());
+			for (int i = 0; i < 6; i++) {
+				for (int j = 0; j < 6; j++) {
+					double expected = i != j ? 0.0 : (data.toDouble(i) > 0 ? 2.0 : 1.0);
+					Assert.assertEquals(expected, jacobian.toDouble(i * 6 + j), 1e-6);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Verifies that the derivative of a comparison whose branches do not depend on the target
+	 * is zero, for operands of any shape: the comparison is linear in its branches.
+	 */
+	@Test(timeout = 60000)
+	public void comparisonOfConstantBranchesHasZeroDelta() {
+		try (PackedCollection data = pack(0.0, -0.5, -1.0, 1.0, 0.5, 0.0, 2.0, 1.5, 1.0).reshape(shape(3, 3))) {
+			CollectionProducer x = cp(data);
+			CollectionProducer other = repeat(3, x.reshape(shape(9))).traverse(0);
+			PackedCollection jacobian = greaterThan(other, c(0.0), c(1.0), c(0.0)).delta(x).evaluate();
+
+			Assert.assertEquals(27 * 9, jacobian.getShape().getTotalSize());
+			for (int i = 0; i < jacobian.getShape().getTotalSize(); i++) {
+				Assert.assertEquals(0.0, jacobian.toDouble(i), 0.0);
+			}
+		}
+	}
+
+	/**
 	 * The diagonal scalar of a comparison between scalar matrices is a comparison of their
 	 * scalars, and it has the scalars' shape rather than the matrix shape of the comparison it
 	 * was extracted from. A matrix multiplication by a diagonal matrix multiplies by this scalar,

@@ -134,6 +134,22 @@ host path the script uses (secrets, data, configuration) derives from
 machine that is not the deploy host points it at a scratch directory. CI runs
 the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`docs/ci/deployment.md`](../../docs/ci/deployment.md).
 
+### Deploy the rehearsed images
+
+```bash
+./flowtree/runtime/rebuild.sh --images=<manifest>
+./flowtree/runtime/rebuild.sh --images=/Users/Shared/flowtree/deploy/previous.manifest   # roll back
+```
+
+The deploy workflow builds nothing. Master's rehearsal publishes the
+controller-stack images it tested (`--publish=PREFIX`) and records their
+content digests in an image manifest; `--images` pulls exactly those digests,
+refuses an image that does not carry its recorded digest, and only then runs
+the preflight and the swap. A successful `--images` deploy keeps its manifest
+as `deploy/current.manifest` under `FLOWTREE_HOST_DIR`, and the one it replaced
+as `previous.manifest`, so a rollback to the digests deployed before is the
+second command above.
+
 ### The agent worker image
 
 ```bash
@@ -210,7 +226,7 @@ installed on the host (a launchd daemon on macOS, a systemd unit on Linux) and
 configured with a typed list of **Nodes**. A native Node runs jobs in the
 Server's own process on the host; a `docker` or `colima` Node starts one
 container per job from the agent worker image, whose entrypoint runs a single
-`CodingAgentJobWorker` and exits. There is no Server inside a container. Every
+`JobWorker` and exits. There is no Server inside a container. Every
 Node takes part in routing and relay exactly as before, each with its own
 labels, and the Server connects outbound to the controller on port 7766
 (`FLOWTREE_ROOT_HOST`).
@@ -261,6 +277,12 @@ nodes.3.image=flowtree/agent:latest
   `colima` context when none is set — never the ambient context. A `docker` Node
   uses `nodes.<i>.context` when set and the ambient context otherwise.
 - `nodes.<i>.cpus` and `nodes.<i>.memory` become `docker run --cpus/--memory`.
+- `nodes.<i>.engine=podman` runs a `docker` Node's containers with rootless
+  podman, and refuses to start unless those limits are enforced
+  (`nodes.<i>.limits=optional` accepts a Node without them).
+- `nodes.<i>.devices` and `nodes.<i>.mounts` list the devices and read-only host
+  directories a podman Node's jobs may use. See
+  [Container Nodes on a podman host](../docs/operations/PODMAN_HOST.md).
 
 Credentials are unchanged: they ride the serialized job as they always have.
 The values a job does not carry — the agent token (`CLAUDE_CODE_OAUTH_TOKEN` or
@@ -390,8 +412,9 @@ Servers discover each other through explicit connection (host + port) or through
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
 | `NodeKind` | A Node's kind (`native`, `docker`, `colima` or `account`); constructs the matching `Node` subtype |
 | `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context, account) read from `nodes.<i>.*` |
-| `WorkerProcessNode` | A `Node` that runs each job in a separate `CodingAgentJobWorker` process: launch, output, cancellation and silence guard |
+| `WorkerProcessNode` | A `Node` that runs each job in a separate `JobWorker` process: launch, output, cancellation and silence guard |
 | `DockerNode` | A `WorkerProcessNode` that runs each job in a fresh Docker container for isolation |
+| `ContainerEngine` | The engine a `DockerNode` uses (`docker` by default, or `podman`); supplies the matching launcher |
 | `AccountNode` | A `WorkerProcessNode` that runs each job on the host as another account, through `sudo` |
 | `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
@@ -406,6 +429,7 @@ Servers discover each other through explicit connection (host + port) or through
 - **[Slack Integration](docs/slack-integration.md)** — Operate coding agents through Slack, with real-time status updates and bidirectional messaging via MCP tools. Includes dynamic workstream registration with auto-created private Slack channels.
 - **[CI Integration](docs/ci-integration.md)** — Auto-resolve CI failures and implement plan goals via the verify-completion workflow, with workstream registration, prompt generation, and quality gates.
 - **[Node Relay and Job Routing](docs/node-relay.md)** — How jobs move through the network: server vs. peer connections, the relay loop, label-based routing, and the controller's relay Node. **Read this before modifying Node, NodeGroup, or Connection.**
+- **[Memory Channels](docs/memory-channels.md)** — Workspace-scoped channels that workstreams publish memories and messages to and subscribe to, with channel conversations and job syndication (`io.flowtree.channel`, `ChannelEndpointHandler`, `ChannelMessageHandler`).
 - **[Agent Pool](docs/agent-pool.md)** — Self-contained Docker setup for running a scalable pool of agent nodes, plus a native macOS agent (launchd) for jobs that require `platform=macos`.
 - **[MCP Tools for Agent Jobs](../tools/mcp/README.md)** — Which MCP tools are available to coding agents, how they are delivered, and how to configure `workstreams.yaml`.
 
@@ -459,7 +483,7 @@ flowtree/
   agent/                    # Agent worker image + host Server installers
     Dockerfile              # Worker image: one container per job for docker/colima Nodes
     docker-compose.yml      # Builds the worker image (defines no long-running agent)
-    entrypoint.sh           # Image entrypoint: runs one CodingAgentJobWorker
+    entrypoint.sh           # Image entrypoint: runs one JobWorker
     macos/                  # Native macOS host Server (launchd service)
       install.sh
       run.sh

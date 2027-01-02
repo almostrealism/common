@@ -16,7 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
@@ -95,7 +95,7 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase {
 				Assert.assertArrayEquals("pass " + p, expected, actual, 0.0);
 			}
 		} finally {
-			Destroyable.releaseAll(List.of(compiled::destroy, ring::destroy, factors::destroy,
+			Try.runAll(List.of(compiled::destroy, ring::destroy, factors::destroy,
 					values::destroy, w1::destroy, w0::destroy));
 		}
 	}

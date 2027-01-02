@@ -58,6 +58,9 @@ import java.util.Map;
  * // Load from tokenizer.bin
  * Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
  *
+ * // Or load the files a Hugging Face checkpoint publishes beside its weights
+ * Qwen3Tokenizer published = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
+ *
  * // Encode text with special tokens
  * int[] tokens = tokenizer.encode("Hello, world!", true, false);  // BOS, no EOS
  *

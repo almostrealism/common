@@ -19,6 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerRoutingFeatures;
+import org.almostrealism.layers.SequenceTopKRoutingBlock;
 import org.almostrealism.layers.TopKRoutingBlock;
 
 /**
@@ -80,5 +81,30 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	 */
 	public TopKRoutingBlock routing(TraversalPolicy inputShape) {
 		return topKRouting(inputShape, weights, k, renormalize);
+	}
+
+	/**
+	 * Returns whether an input of the given shape holds more than one router-width row, which a
+	 * {@code mixture} routes row by row with {@link #sequenceRouting(TraversalPolicy)} and applies
+	 * grouped by member, rather than as the single row {@link #routing(TraversalPolicy)} routes.
+	 *
+	 * @param inputShape the shape of the input being routed
+	 * @return whether the input holds several rows
+	 */
+	public boolean routesRows(TraversalPolicy inputShape) {
+		return inputShape.getTotalSize() > weights.getShape().length(1);
+	}
+
+	/**
+	 * Returns the stage that routes every row of an input of the given shape, each to its own
+	 * {@code k} members. The stage owns the {@code [members, rows]} gates it records its decision in:
+	 * its caller weighs each member's output, row by row, through
+	 * {@link SequenceTopKRoutingBlock#gate(TraversalPolicy, int)}.
+	 *
+	 * @param inputShape the shape of the input being routed, a whole number of router-width rows
+	 * @return the routing stage, which passes its input through unchanged
+	 */
+	public SequenceTopKRoutingBlock sequenceRouting(TraversalPolicy inputShape) {
+		return sequenceTopKRouting(inputShape, weights, k, renormalize);
 	}
 }

@@ -111,7 +111,7 @@ public class AcceleratedTimeSeriesValueAt extends CollectionProducerComputationB
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
 		Scope<PackedCollection> scope = createScope(Scope::new);
 
-		ArrayVariable<?> outputVariable = (ArrayVariable) getOutputVariable();
+		ArrayVariable<?> outputVariable = getOutputVariable();
 
 		Expression left = new StaticReference(Integer.class, getVariableName(0));
 		Expression right = new StaticReference(Integer.class, getVariableName(1));
@@ -120,12 +120,12 @@ public class AcceleratedTimeSeriesValueAt extends CollectionProducerComputationB
 		Expression t1 = new StaticReference(Double.class, getVariableName(4));
 		Expression t2 = new StaticReference(Double.class, getVariableName(5));
 
-		scope.getVariables().add(new ExpressionAssignment(true, left, new IntegerConstant(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, right, new IntegerConstant(-1)));
-		scope.getVariables().add(new ExpressionAssignment(true, v1, new DoubleConstant(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, v2, new DoubleConstant(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, t1, new DoubleConstant(0.0)));
-		scope.getVariables().add(new ExpressionAssignment(true, t2, new DoubleConstant(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, left, new IntegerConstant(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, right, new IntegerConstant(-1)));
+		scope.getStatements().add(new ExpressionAssignment(true, v1, new DoubleConstant(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, v2, new DoubleConstant(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, t1, new DoubleConstant(0.0)));
+		scope.getStatements().add(new ExpressionAssignment(true, t2, new DoubleConstant(0.0)));
 
 		Expression res = outputVariable.reference(e(0));
 		Expression bank0 = getArgument(1).valueAt(0);

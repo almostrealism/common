@@ -231,7 +231,8 @@ def resolve_primary_pr(owner: str, repo: str, branch: str,
 
 PAGE_FIELDS = ("total", "offset", "limit", "next_offset", "complete", "truncated",
                "omitted", "omitted_before", "omitted_after", "thread_count", "author",
-               "changed_threads", "listing_version")
+               "changed_threads", "listing_version", "listing_complete",
+               "listing_changed")
 """Fields a listing reports about which part of its PR's items it returned;
 :func:`combine` keeps them on that repository's ``prs`` entry."""
 
@@ -274,7 +275,9 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         reported one reported the same login. A listing's paging fields
         (:data:`PAGE_FIELDS`) are kept on its ``prs`` entry, and the merged
         result's ``truncated`` is ``True`` when any listing's is, so a page
-        cut in one repository is never hidden by the merge.
+        cut in one repository is never hidden by the merge; its
+        ``listing_complete``, when the listings report one, is ``True`` only
+        when every repository with a PR (or a failed read) reports it.
     """
     if primary_error:
         primary: dict = primary_error
@@ -324,6 +327,9 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
     merged = {"agent_login": next(iter(agent_logins))} if len(agent_logins) == 1 else {}
     if any("truncated" in p for p in prs):
         merged["truncated"] = any(p.get("truncated") for p in prs)
+    if any("listing_complete" in p for p in prs):
+        merged["listing_complete"] = all(p.get("listing_complete") for p in prs
+                                         if p.get("found") or "error" in p)
     return {
         **merged,
         "ok": True,

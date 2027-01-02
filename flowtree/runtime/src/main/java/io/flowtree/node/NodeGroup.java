@@ -34,10 +34,12 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * A {@link NodeGroup} manages a collection of child {@link Node}s and
@@ -84,6 +86,33 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 */
 	public static final String KEY_VALUE_SEPARATOR = ":=";
 
+	/** Property naming the milliseconds the group thread sleeps between iterations. */
+	public static final String SLEEP_PROPERTY = "group.thread.sleep";
+
+	/** Property naming the number of worker Nodes built by the legacy path. */
+	public static final String INITIAL_NODES_PROPERTY = "nodes.initial";
+
+	/** Property naming the maximum number of concurrent jobs per Node. */
+	public static final String NODE_JOBS_MAX_PROPERTY = "nodes.jobs.max";
+
+	/** Property naming the peer limit of each worker Node; must be positive. */
+	public static final String NODE_PEERS_MAX_PROPERTY = "nodes.peers.max";
+
+	/** Property naming the peer limit of the relay Node; must be positive. */
+	public static final String RELAY_PEERS_MAX_PROPERTY = "nodes.relay.peers.max";
+
+	/** Group thread sleep, in milliseconds, used when {@link #SLEEP_PROPERTY} is unset. */
+	public static final int DEFAULT_SLEEP_MILLIS = 10000;
+
+	/** Maximum concurrent jobs per Node used when {@link #NODE_JOBS_MAX_PROPERTY} is unset. */
+	public static final int DEFAULT_NODE_JOBS_MAX = 4;
+
+	/**
+	 * Peer limit used when {@link #NODE_PEERS_MAX_PROPERTY} or
+	 * {@link #RELAY_PEERS_MAX_PROPERTY} is unset.
+	 */
+	public static final int DEFAULT_PEERS_MAX = 10;
+
 	/**
 	 * Additive offset applied to the raw average-activity computation in
 	 * {@link #getAverageActivityRating()}. A negative value biases the reported
@@ -127,6 +156,9 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * {@link Job} objects up to {@link #maxTasks} factories per cycle.
 	 */
 	private final List<JobFactory> tasks;
+
+	/** The peer each relayed job was last handed to; see {@link RelayHandOffs}. */
+	private final RelayHandOffs handOffs = new RelayHandOffs();
 
 	/**
 	 * String-encoded task representations received while their
@@ -207,7 +239,26 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	 * every 21 null results.
 	 */
 	private int jobWasNull = 1;
-	
+
+	/**
+	 * Reads a Node peer limit, which defaults to {@link #DEFAULT_PEERS_MAX}. A Node with no peer slots could
+	 * never connect and would report an undefined connectivity, so a limit that is
+	 * not positive is rejected here rather than accepted silently.
+	 *
+	 * @param p   the group properties
+	 * @param key {@link #NODE_PEERS_MAX_PROPERTY} or {@link #RELAY_PEERS_MAX_PROPERTY}
+	 * @return the configured peer limit
+	 * @throws IllegalArgumentException if the limit is not a positive integer
+	 */
+	private static int parsePeerLimit(Properties p, String key) {
+		int limit = Integer.parseInt(p.getProperty(key, String.valueOf(DEFAULT_PEERS_MAX)));
+		if (limit <= 0) {
+			throw new IllegalArgumentException(key + " must be positive: " + limit);
+		}
+
+		return limit;
+	}
+
 	/**
 	 * Constructs a new NodeGroup object using the specified JobFactory object
 	 * and the properties defined in the specified Properties object.
@@ -221,15 +272,16 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 		
 		this.defaultFactory = f;
 		
-		this.setSleep(Integer.parseInt(p.getProperty("group.thread.sleep", "10000")));
-		
+		this.setSleep(Integer.parseInt(p.getProperty(SLEEP_PROPERTY, String.valueOf(DEFAULT_SLEEP_MILLIS))));
+
 		String pass = p.getProperty("group.proxy.password");
 		char[] passwd = pass == null ? null : pass.toCharArray();
 
-		int nodeCount = Integer.parseInt(p.getProperty("nodes.initial", "1"));
-		int nodeMaxJobs = Integer.parseInt(p.getProperty("nodes.jobs.max", "4"));
-		int nodeMaxPeers = Integer.parseInt(p.getProperty("nodes.peers.max", "10"));
-		int relayMaxPeers = Integer.parseInt(p.getProperty("nodes.relay.peers.max", "10"));
+		int nodeCount = Integer.parseInt(p.getProperty(INITIAL_NODES_PROPERTY, "1"));
+		int nodeMaxJobs = Integer.parseInt(p.getProperty(NODE_JOBS_MAX_PROPERTY,
+				String.valueOf(DEFAULT_NODE_JOBS_MAX)));
+		int nodeMaxPeers = parsePeerLimit(p, NODE_PEERS_MAX_PROPERTY);
+		int relayMaxPeers = parsePeerLimit(p, RELAY_PEERS_MAX_PROPERTY);
 		
 		int serverCount = Integer.parseInt(p.getProperty("servers.total", "0"));
 		
@@ -1026,32 +1078,67 @@ public class NodeGroup extends Node implements Runnable, NodeProxy.EventListener
 	Node getRelayNode() { return this.relayNode; }
 
 	/**
-	 * Returns whether a job with the given task id is still queued anywhere in
-	 * this group — an accepted {@link JobFactory} the run loop has not yet turned
-	 * into a job, the group's own queue, any worker {@link Node}, or the relay
-	 * node. The controller uses this to distinguish a job it still physically
-	 * holds (never handed to a peer) from one that has already left it.
+	 * Returns whether this group holds a job with the given task id — that is, whether
+	 * {@link #appendHeldTaskIds(Set)} would report it: an accepted {@link JobFactory} the run
+	 * loop has not yet turned into a job, the group's own queue, the relay node, or a worker
+	 * {@link Node}'s queue or running job.
 	 *
-	 * <p>The task-factory list is included because an API submission is held
-	 * there until {@link #run()} dispatches it; without it, a job accepted but
-	 * not yet dispatched (for instance while the group is stalled or backlogged)
-	 * would be misreported as already handed to a peer.</p>
+	 * <p>The task-factory list is included because an API submission is held there until
+	 * {@link #run()} dispatches it; without it, a job accepted but not yet dispatched (for
+	 * instance while the group is stalled or backlogged) would be misreported as already
+	 * handed to a peer.</p>
 	 *
-	 * @param taskId the task id to look for
-	 * @return {@code true} if the job is queued somewhere in this group
+	 * @param taskId the task id to look for; {@code null} is never held
+	 * @return {@code true} if the job is held somewhere in this group
 	 */
-	public boolean hasQueuedJob(String taskId) {
+	public boolean holdsJob(String taskId) {
 		if (taskId == null) return false;
-		if (super.hasJob(taskId) || this.relayNode.hasJob(taskId)) return true;
+		Set<String> held = new HashSet<>();
+		appendHeldTaskIds(held);
+		return held.contains(taskId);
+	}
+
+	/**
+	 * Adds the task id of every job this group holds — an accepted {@link JobFactory} not yet
+	 * turned into a job, the group's own queue, the relay node, and each worker {@link Node}'s
+	 * queue and running job — to {@code ids}. A worker reports these to the controller in its
+	 * {@link NodeStatusReport status}, so the controller can tell a job a worker holds from one
+	 * nothing holds.
+	 *
+	 * @param ids  receives the task ids
+	 */
+	@Override
+	public void appendHeldTaskIds(Set<String> ids) {
 		synchronized (this.tasks) {
 			for (JobFactory f : this.tasks) {
-				if (taskId.equals(f.getTaskId())) return true;
+				if (f.getTaskId() != null) ids.add(f.getTaskId());
 			}
 		}
+		super.appendHeldTaskIds(ids);
+		this.relayNode.appendHeldTaskIds(ids);
+		for (Node n : this.nodes) n.appendHeldTaskIds(ids);
+	}
+
+	/**
+	 * Returns how many worker {@link Node}s are not running a job.
+	 *
+	 * @return  the number of free execution slots
+	 */
+	public int getFreeSlotCount() {
+		int free = 0;
 		for (Node n : this.nodes) {
-			if (n.hasJob(taskId)) return true;
+			if (!n.isWorking()) free++;
 		}
-		return false;
+		return free;
+	}
+
+	/**
+	 * Returns the record of the peer each job this group relayed was last handed to.
+	 *
+	 * @return  the hand-off ledger; never {@code null}
+	 */
+	public RelayHandOffs getHandOffs() {
+		return this.handOffs;
 	}
 
 	/**

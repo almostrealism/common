@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -371,6 +372,8 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"channel_list",
 			"channel_update",
 			"job_syndicate",
+			"workstream_withdraw_queued_job",
+			"workstream_release_held_job",
 			"consult",
 			"inference_health",
 			"workstream_context",
@@ -384,6 +387,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"github_pr_reviews",
 			"github_pr_conversation",
 			"github_pr_reply",
+			"github_pr_comment",
 			"github_list_open_prs",
 			"github_create_pr",
 			"github_update_pr",
@@ -416,6 +420,9 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"tracker_add_artifact",
 			"tracker_list_artifacts",
 			"tracker_delete_artifact",
+			"incident_report",
+			"incident_list",
+			"incident_summary",
 			"workspace_secret_list_names",
 			"workspace_secret_render_file"
 		));
@@ -452,6 +459,18 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			+ " directory; a silent skip here would let MCP tool/schema drift go"
 			+ " undetected", managerSources.isEmpty());
 
+		List<String> queueParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "workstream_submit_task");
+		for (String param : List.of("queue_on_branch", "run_if_ahead_fails", "concurrent_on_branch")) {
+			assertTrue("workstream_submit_task must declare " + param + " in signature",
+				queueParams.contains(param));
+		}
+		for (String tool : List.of("workstream_withdraw_queued_job", "workstream_release_held_job")) {
+			List<String> params = McpToolDiscovery.discoverToolParameters(managerSources, tool);
+			assertTrue(tool + " must declare queue_id and reason in signature",
+				params.contains("queue_id") && params.contains("reason"));
+		}
+
 		List<String> copilotParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_request_copilot_review");
 		assertTrue("github_request_copilot_review must declare pr_number in signature",
@@ -483,6 +502,13 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		assertTrue("github_update_pr must declare branch in signature",
 			updatePrParams.contains("branch"));
 
+		List<String> commentParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "github_pr_comment");
+		for (String param : List.of("pr_number", "body", "workstream_id", "branch", "org", "repo")) {
+			assertTrue("github_pr_comment must declare " + param + " in signature",
+				commentParams.contains(param));
+		}
+
 		List<String> setStateParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_set_pr_state");
 		assertTrue("github_set_pr_state must declare state in signature",
@@ -498,6 +524,21 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			startTestRunParams.contains("branch"));
 		assertTrue("github_start_test_run must declare workstream_id in signature",
 			startTestRunParams.contains("workstream_id"));
+
+		List<String> incidentReportParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "incident_report");
+		for (String param : Arrays.asList("category", "source_kind", "excerpt", "action",
+				"source_location", "beneficiary", "notes", "repo_url")) {
+			assertTrue("incident_report must declare " + param + " in signature",
+				incidentReportParams.contains(param));
+		}
+
+		List<String> incidentSummaryParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "incident_summary");
+		for (String param : Arrays.asList("days", "category", "source_kind", "repo_url", "since", "until")) {
+			assertTrue("incident_summary must declare " + param + " in signature",
+				incidentSummaryParams.contains(param));
+		}
 
 		List<String> rerunFailedJobsParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_rerun_failed_jobs");
@@ -904,10 +945,15 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 * <p>The tool side is the source of truth (what the client can send). The
 	 * controller side is scanned for genuine consumption: {@code (body, "key")}
 	 * extraction calls in {@code FlowTreeApiEndpoint} and {@code .get("key")} /
-	 * {@code .has("key")} reads in {@code PhaseConfigResolver}. The check is
+	 * {@code .has("key")} reads in {@code PhaseConfigResolver}, plus the body
+	 * reads of the collaborators {@code handleSubmit} delegates to
+	 * ({@code WorkstreamRegistrationHandler}, {@code ResourceLimitOverrides}
+	 * and {@code JobOptionOverrides}, which reads the per-job behaviour
+	 * switches such as {@code protectTestFiles} and {@code useTmux}). The check is
 	 * one-directional on purpose — the controller may read keys no MCP tool
 	 * sends (Slack, CI, and other clients post the same endpoint), but a tool
-	 * key the controller drops is always a bug.</p>
+	 * key the controller drops is always a bug. {@code BranchQueue} is scanned
+	 * too: it reads the queue and concurrency keys off the body.</p>
 	 */
 	@Test(timeout = 30000)
 	public void submitTaskPayloadKeysAreAllConsumedByController() {
@@ -941,12 +987,20 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"src/main/java/io/flowtree/submission/ResourceLimitOverrides.java");
 		assertNotNull("ResourceLimitOverrides.java must be locatable for the"
 			+ " submit parity guard", limits);
+		Path queue = locateModuleSource("src/main/java/io/flowtree/api/BranchQueue.java");
+		assertNotNull("BranchQueue.java must be locatable for the submit parity guard", queue);
+		Path options = locateModuleSource(
+			"src/main/java/io/flowtree/submission/JobOptionOverrides.java");
+		assertNotNull("JobOptionOverrides.java must be locatable for the"
+			+ " submit parity guard", options);
 
 		Set<String> consumed = new HashSet<>();
 		consumed.addAll(controllerConsumedKeys(endpoint));
 		consumed.addAll(controllerConsumedKeys(resolver));
 		consumed.addAll(controllerConsumedKeys(registration));
 		consumed.addAll(controllerConsumedKeys(limits));
+		consumed.addAll(controllerConsumedKeys(queue));
+		consumed.addAll(controllerConsumedKeys(options));
 
 		List<String> missing = new ArrayList<>();
 		for (String key : toolKeys) {
@@ -964,7 +1018,11 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	/**
 	 * Reads the JSON request-body keys a controller source file consumes:
 	 * {@code (body, "key")} extraction-helper arguments and {@code .get("key")} /
-	 * {@code .has("key")} {@code JsonNode} reads. Returns an empty set when the
+	 * {@code .has("key")} {@code JsonNode} reads. A {@code (body, NAME)} argument
+	 * naming a {@code static final String NAME = "key"} constant of the same file
+	 * counts as the key. A class the file hands the whole body to
+	 * ({@code new Collaborator(body)}) reads its keys on the file's behalf, so
+	 * that class's source is scanned the same way. Returns an empty set when the
 	 * file is {@code null} or cannot be read.
 	 *
 	 * @param source the controller source file to scan; may be {@code null}
@@ -972,18 +1030,64 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 	 */
 	private static Set<String> controllerConsumedKeys(Path source) {
 		Set<String> keys = new HashSet<>();
-		if (source == null) return keys;
+		appendConsumedKeys(source, new HashSet<>(), keys);
+		return keys;
+	}
+
+	/**
+	 * Adds the request-body keys {@code source} consumes to {@code keys},
+	 * following each {@code new Collaborator(body)} delegation to the
+	 * collaborator's source. A file already in {@code visited} is skipped.
+	 *
+	 * @param source  the source file to scan; may be {@code null}
+	 * @param visited the files already scanned
+	 * @param keys    the consumed keys found so far
+	 */
+	private static void appendConsumedKeys(Path source, Set<Path> visited, Set<String> keys) {
+		if (source == null || !visited.add(source.toAbsolutePath().normalize())) return;
 		String text;
 		try {
 			text = Files.readString(source, StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			return keys;
+			return;
 		}
 		Matcher body = Pattern.compile("body\\s*,\\s*\"([A-Za-z0-9_]+)\"").matcher(text);
 		while (body.find()) keys.add(body.group(1));
 		Matcher node = Pattern.compile("\\.(?:get|has)\\(\\s*\"([A-Za-z0-9_]+)\"").matcher(text);
 		while (node.find()) keys.add(node.group(1));
-		return keys;
+		Map<String, String> constants = new HashMap<>();
+		Matcher constant = Pattern.compile("static final String ([A-Z0-9_]+) = \"([A-Za-z0-9_]+)\";").matcher(text);
+		while (constant.find()) constants.put(constant.group(1), constant.group(2));
+		Matcher named = Pattern.compile("body\\s*,\\s*([A-Z0-9_]+)\\s*\\)").matcher(text);
+		while (named.find()) {
+			if (constants.containsKey(named.group(1))) keys.add(constants.get(named.group(1)));
+		}
+		Matcher delegate = Pattern.compile("new\\s+([A-Z][A-Za-z0-9_]*)\\(\\s*body\\s*\\)").matcher(text);
+		while (delegate.find()) {
+			appendConsumedKeys(delegateSource(source, text, delegate.group(1)), visited, keys);
+		}
+	}
+
+	/**
+	 * Resolves the source file of a class named in {@code text}, either through
+	 * its {@code import} or, without one, in the same package as {@code source}.
+	 *
+	 * @param source    the file that names the class
+	 * @param text      the contents of {@code source}
+	 * @param className the simple name of the class
+	 * @return the class's source file, or {@code null} when it is not found
+	 */
+	private static Path delegateSource(Path source, String text, String className) {
+		Matcher imported = Pattern.compile("import\\s+([a-z][A-Za-z0-9_.]*)\\." + className + "\\s*;")
+				.matcher(text);
+		Matcher pkg = Pattern.compile("package\\s+([a-z][A-Za-z0-9_.]*)\\s*;").matcher(text);
+		if (!pkg.find()) return null;
+		Path root = source.toAbsolutePath().getParent();
+		for (int i = 0; i < pkg.group(1).split("\\.").length && root != null; i++) root = root.getParent();
+		if (root == null) return null;
+		String packageName = imported.find() ? imported.group(1) : pkg.group(1);
+		Path candidate = root.resolve(packageName.replace('.', '/')).resolve(className + ".java");
+		return Files.isRegularFile(candidate) ? candidate : null;
 	}
 
 	/**

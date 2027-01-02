@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
 /**
@@ -54,6 +55,54 @@ public class EnvironmentManagedJobTest extends TestSuiteBase {
 			Path file = dataFile(root, i);
 			Files.createDirectories(file.getParent());
 			Files.writeString(file, "payload");
+		}
+	}
+
+	/**
+	 * A job with no Python requirements of its own, such as a job in a
+	 * repository whose MCP servers ship in a dependent checkout, still starts
+	 * those servers with the provisioned venv's interpreter when the venv exists.
+	 */
+	@Test(timeout = 30000)
+	public void jobWithoutRequirementsUsesTheProvisionedVenv() throws Exception {
+		Path venv = Files.createTempDirectory("environment-managed-job-venv");
+		String previous = System.getProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY);
+		CodingAgentJob job = new CodingAgentJob();
+		try {
+			Path python = venv.resolve("bin").resolve("python3");
+			Files.createDirectories(python.getParent());
+			Files.writeString(python, "");
+			System.setProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY, venv.toString());
+			job.prepareEnvironment();
+			assertEquals(python.toAbsolutePath().toString(), job.getPythonCommand());
+		} finally {
+			restoreVenvProperty(previous);
+			job.deleteDirectory(venv);
+		}
+	}
+
+	/** Without a provisioned venv, a job without requirements falls back to {@code python3} from PATH. */
+	@Test(timeout = 30000)
+	public void jobWithoutRequirementsOrVenvUsesPython3() throws Exception {
+		Path venv = Files.createTempDirectory("environment-managed-job-novenv");
+		String previous = System.getProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY);
+		CodingAgentJob job = new CodingAgentJob();
+		try {
+			System.setProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY, venv.toString());
+			job.prepareEnvironment();
+			assertEquals("python3", job.getPythonCommand());
+		} finally {
+			restoreVenvProperty(previous);
+			job.deleteDirectory(venv);
+		}
+	}
+
+	/** Restores the venv directory property to {@code previous}, clearing it when that is {@code null}. */
+	private static void restoreVenvProperty(String previous) {
+		if (previous == null) {
+			System.clearProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY);
+		} else {
+			System.setProperty(EnvironmentManagedJob.VENV_DIR_PROPERTY, previous);
 		}
 	}
 

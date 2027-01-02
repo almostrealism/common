@@ -34,10 +34,10 @@ import org.almostrealism.ml.StateDictionary;
 StateDictionary stateDict = new StateDictionary("/path/to/weights");
 
 // Access weights by HuggingFace-style keys
-PackedCollection<?> embeddings = stateDict.get("model.embed_tokens.weight");
-PackedCollection<?> wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
-PackedCollection<?> wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
-PackedCollection<?> wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+PackedCollection wq = stateDict.get("model.layers.0.self_attn.q_proj.weight");
+PackedCollection wk = stateDict.get("model.layers.0.self_attn.k_proj.weight");
+PackedCollection wv = stateDict.get("model.layers.0.self_attn.v_proj.weight");
 ```
 
 **Loading from different sources:**
@@ -179,8 +179,10 @@ int nextToken = generator.next();
 ```java
 import org.almostrealism.ml.qwen3.Qwen3Tokenizer;
 
-// Load tokenizer
+// Load tokenizer from an exported tokenizer.bin (merges.txt beside it)...
 Qwen3Tokenizer tokenizer = new Qwen3Tokenizer("/path/to/tokenizer.bin");
+// ...or from a Hugging Face checkpoint directory (vocab.json, merges.txt, tokenizer_config.json)
+Qwen3Tokenizer fromCheckpoint = Qwen3Tokenizer.fromCheckpoint("/path/to/checkpoint");
 
 // Encode text to token IDs (addBos, addEos)
 String text = "Hello, world!";
@@ -272,18 +274,36 @@ reason not yet found.
 `engine/ml/scripts/qwen3_omni_caption_reference.py` computes the same caption with numpy alone.
 For describing a whole sample library, see `SampleCaptions` in `studio/compose`.
 
+A user message can also hold two clips and a text question after them, which the chat template
+renders in that order (`<|audio_start|>` placeholders `<|audio_end|>` for each clip, then the
+question's text):
+
+```java
+String answer = captioner.describe(waveform, "Is the bass sustained or plucked?");
+String compared = captioner.describe(first, second, "Which of the two is brighter?");
+int[] tokens = captioner.describeTokens(List.of(first, second), question, 64);
+```
+
+The published captioner's model card describes it as taking one clip and no text prompt; the
+template and processor accept both forms, and the framework builds them exactly as the reference
+does, but how well that fine-tune answers questions is a property of the checkpoint. The
+reference script takes `--question` and several `--synthetic-wave`/`--wav` values for the same
+prompts. `SampleQuestion` in `studio/compose` asks a question about one or two audio files from
+the command line.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
 
 ```java
 // WeightGroup (org.almostrealism.model, ar-graph) is the contract PDSL models read weights through
-public class StateDictionary implements WeightGroup, Destroyable {
-    public StateDictionary(String directory);
-    public PackedCollection<?> get(String key);
+public class StateDictionary extends AssetGroup implements WeightGroup, Destroyable, ConsoleFeatures {
+    public StateDictionary(String weightsDirectory) throws IOException;
+    public PackedCollection get(String key);
     public PackedCollection require(String key);   // fails, naming the closest keys
     public StateDictionary group(String name);     // non-owning view of the keys under name
     public List<String> members();                 // first segments of the keys (layers numerically)
+    public CollectionProducer stacked(String key); // (WeightGroup) each member's weight key as rows of one producer
 
     @Override
     public void destroy();  // Cleanup resources
@@ -411,6 +431,11 @@ and the Java methods only create weights and build the asset layers:
   `c` at `(2i + p, 2j + q)` becomes channel `4c + 2p + q` at `(i, j)`) followed by a 1x1
   convolution. The methods create the convolution's randomly initialized `[dimOut, in, k, k]`
   weight and `[dimOut]` bias. The asset's `conv2d` rejects a map whose channel count is not `dim`.
+- `upsample(inputShape, height, width, weight, bias)` — the same upsampling with given weights,
+  ending at a given height and width (the `unet_upsample_to` layer). A strided downsampling
+  convolution rounds an odd size up, so a latent height of 102 passes through 51, 26 and 13; on the
+  way up each stage ends at the size of the encoder map it joins, 26, 51 and 102, as the reference
+  latent diffusion U-Nets do. Each size is double the input's or one less.
 
 ### AutoregressiveModel
 
@@ -427,6 +452,8 @@ public class AutoregressiveModel<T> implements Destroyable {
     public void setTemperature(double temperature);
     public void setTopP(double topP);  // nucleus sampling threshold in (0, 1]; default 1.0
     public T next();  // Generate next token
+    // reset, feed the prompt, then generate until limit tokens or one that stop accepts (included)
+    public List<T> generate(T[] prompt, int limit, Predicate<T> stop);
 }
 ```
 
@@ -563,33 +590,48 @@ model.run(
 
 ### Pattern 2: Custom Model with Attention
 
+`attention` and `feedForward` are default methods available on `AttentionFeatures` (package
+`org.almostrealism.ml`; `feedForward` is inherited from `FeedForwardFeatures`), so the builder
+implements that interface. Each block applies its own
+RMSNorm first; the residual connection around it is added with `residual(...)`.
+
 ```java
-import static org.almostrealism.layers.AttentionFeatures.*;
+public class CustomDecoder implements AttentionFeatures {
+    public CompiledModel build(StateDictionary stateDict, PackedCollection position,
+                               int dim, int nLayers, int nHeads, int kvHeads,
+                               int seqLen, double ropeTheta) {
+        CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(ropeTheta, dim / nHeads, seqLen);
+        Model model = new Model(shape(1, dim));
 
-Model customModel = new Model(shape(dim));
+        for (int layer = 0; layer < nLayers; layer++) {
+            String prefix = "model.layers." + layer + ".";
 
-for (int layer = 0; layer < nLayers; layer++) {
-    // Load weights for this layer
-    PackedCollection<?> wq = stateDict.get("layer." + layer + ".attn.wq");
-    PackedCollection<?> wk = stateDict.get("layer." + layer + ".attn.wk");
-    PackedCollection<?> wv = stateDict.get("layer." + layer + ".attn.wv");
-    PackedCollection<?> wo = stateDict.get("layer." + layer + ".attn.wo");
+            // Self-attention: pre-attention RMSNorm weights, then wk, wv, wq, wo
+            model.add(residual(attention(nHeads, kvHeads,
+                    stateDict.get(prefix + "input_layernorm.weight"),
+                    stateDict.get(prefix + "self_attn.k_proj.weight"),
+                    stateDict.get(prefix + "self_attn.v_proj.weight"),
+                    stateDict.get(prefix + "self_attn.q_proj.weight"),
+                    stateDict.get(prefix + "self_attn.o_proj.weight"),
+                    null, null, null,  // no projection biases (bk, bv, bq)
+                    null, null,        // no QK-Norm
+                    freqCis, p(position))));
 
-    // Add attention block
-    customModel.add(attention(
-        nHeads, kvHeads, headDim,
-        wq, wk, wv, wo,
-        null, null,  // No QK-Norm
-        freqCis,
-        ComputeRequirement.ACROSS_CELLS
-    ));
+            // SwiGLU feed-forward: RMSNorm weights, then w1 (gate), w2 (down), w3 (up)
+            model.add(residual(feedForward(
+                    stateDict.get(prefix + "post_attention_layernorm.weight"),
+                    stateDict.get(prefix + "mlp.gate_proj.weight"),
+                    stateDict.get(prefix + "mlp.down_proj.weight"),
+                    stateDict.get(prefix + "mlp.up_proj.weight"))));
+        }
 
-    // Add FFN
-    customModel.add(feedForward(wGate, wUp, wDown));
+        // Final RMSNorm and projection to vocabulary logits
+        model.add(norm(NormalizationType.RMS, stateDict.get("model.norm.weight"), null));
+        model.add(dense(stateDict.get("lm_head.weight")));
+
+        return model.compile();
+    }
 }
-
-// Compile model
-CompiledModel compiled = customModel.compile();
 ```
 
 ### Pattern 3: Temperature-Based Sampling
@@ -632,32 +674,39 @@ public class MyTokenizer extends ByteLevelBPETokenizer {
 
 ### Pattern 5: Manual Token Loop
 
-```java
-// Encode prompt (addBos, addEos)
-int[] promptTokens = tokenizer.encode("Hello, world!", false, false);
+`AutoregressiveModel` performs each step: `next()` feeds one token's embedding at the current
+position, runs the compiled model and returns the token for that step (a prompt token while the
+prompt lasts, a sampled one afterwards). `compiled` and `position` are the model and position
+collection from Pattern 2.
 
-// Initialize model state
-PackedCollection<?> input = tokenEmbeddings.get(promptTokens[0]);
+```java
+// Look up each token's row of the embedding table as the model input
+PackedCollection embeddings = stateDict.get("model.embed_tokens.weight");
+AutoregressiveModel<Integer> generator = AutoregressiveModel.of(compiled, position,
+        token -> embeddings.range(shape(1, dim), token * dim));
+generator.setTemperature(0.7);
+
+// Encode prompt (addBos, addEos)
+int[] promptIds = tokenizer.encode("Hello, world!", false, false);
+Integer[] prompt = Arrays.stream(promptIds).boxed().toArray(Integer[]::new);
+
+// Feed the prompt, one token per position
+generator.reset();
+generator.setPrompt(prompt, prompt.length);
+for (int i = 0; i < prompt.length; i++) {
+    generator.next();
+}
 
 // Generation loop
 for (int step = 0; step < maxTokens; step++) {
-    // Forward pass
-    PackedCollection<?> logits = model.forward(input);
-
-    // Sample next token
-    int nextToken = sampleFromLogits(logits, temperature);
-
-    // Decode and print
-    String tokenText = tokenizer.decode(new int[]{nextToken});
-    System.out.print(tokenText);
-
-    // Check for EOS
+    int nextToken = generator.next();
+    System.out.print(tokenizer.decode(new int[] { nextToken }));
     if (nextToken == Qwen3Tokenizer.EOS_TOKEN) break;
-
-    // Update input for next iteration
-    input = tokenEmbeddings.get(nextToken);
 }
 ```
+
+`generator.generate(prompt, maxTokens, token -> token == Qwen3Tokenizer.EOS_TOKEN)` performs
+the same prompt feeding and loop and returns the generated tokens.
 
 ## Audio Diffusion Models
 
@@ -759,6 +808,23 @@ value projections as well as the query projection. Differential attention
 (`DifferentialAttentionFeatures.differentialSequenceAttention`) takes the same arguments, bound by
 the shared `sequenceAttentionArguments`, plus a per-head lambda, and builds a layer of the
 `differential_attention.pdsl` asset.
+
+A model whose queries, keys and values are already computed uses
+`SequenceAttentionFeatures.scaledDotProductAttention` directly instead of carrying an attention of
+its own. The queries are the block's input; the keys and values are either producers or blocks (as
+blocks, their projections are trained too). Two optional masks combine: `keyMask`
+`[batch, keys]` removes keys for every query, and `logitMask`, added to the scores, says which key
+each query may read. The logit mask has the shape `[batch, heads, queries, keys]` or trailing axes
+of it, such as one `[queries, keys]` mask for the whole batch. All of these take a batch
+of any size, as `sequenceAttention` and `sequenceCrossAttention` do.
+
+`windowedScaledDotProductAttention(batch, seqLen, heads, dimHead, before, after, k, v, keyMask)`
+lets each query read only the keys from `before` positions before its own to `after` positions
+after it. The result is that of full attention with the equivalent logit mask, but the scores are
+formed in blocks, each against the run of keys its queries can reach. Memory therefore grows with
+the sequence length times the window rather than with the square of the length, which is what lets a
+decoder with local attention process long clips. A window too wide for the blocks to hold fewer
+scores than full attention is built as full attention under the equivalent mask.
 
 ### Conditioning Approach: Prepended Conditioning vs AdaLayerNorm
 
@@ -862,6 +928,11 @@ shorter request is generated at that length with the padding mask covering the r
 plus headroom, then truncated. Classifier-free guidance is off by default and is enabled with
 `setGuidance(scale, negativePrompt)`, whose negative prompt is pre-tokenized ids.
 
+`DiffusionSampler` makes the two predictions of guidance with one model call when
+`DiffusionModel.supportsBatchSize` accepts twice the latent's batch, and with two calls otherwise.
+A compiled model accepts the one batch size it was built for, so a model built for twice the
+latent's batch gets batched guidance.
+
 `generate` takes pre-tokenized prompt ids. To generate directly from prompt text, supply a
 `Tokenizer` (the released models use a SentencePiece BPE tokenizer from
 `org.almostrealism.ml.tokenization`) and call `generateFromText`, which encodes the text and
@@ -877,6 +948,38 @@ PackedCollection audio = sa3.generateFromText(seed, "a prompt", seconds).evaluat
 non-empty prompt; without one such a call is rejected, asking for `setTokenizer` or pre-tokenized
 ids. A `null` or empty prompt needs no tokenizer — it yields no tokens and selects the
 unconditional prompt.
+
+`StableAudio3` is an `AudioDiffusionPipeline`: the contract (sample rate, batched latent shape,
+conditioner, denoiser, the shared `DiffusionSampler`, `generate` and `generateFrom`) that the
+studio-level `AudioGenerator` drives, so the same encode/compose/blend/decode flow runs against
+native Stable Audio 3 or against the older model's `AudioDiffusionGenerator`.
+
+**Inpainting and continuation.** The released transformer has a local additive input of
+`latentDim + 1` channels: a keep mask (one per latent frame, one to keep and zero to generate)
+followed by the source latent multiplied by the mask. `inpaint(seed, prompt, seconds, source,
+startSeconds, endSeconds)` regenerates `[startSeconds, endSeconds)` of a source latent (encoded with
+the same SAME autoencoder at `getAudioLength()` samples), `continuation(..., keepSeconds)` keeps the
+beginning and generates the rest, and `keepMask(...)` builds the mask as the released pipeline does
+(zero over the region and past the duration, each frame taking its first sample). The input is
+cleared after each inpainting, so plain generation keeps seeing zeros. By default the kept frames of
+the sampled latent are replaced by the source's before decoding; `setPreserveSource(false)` leaves
+them to the model, as the released pipeline does.
+
+**Adapters.** `AdapterCheckpoint` (package `org.almostrealism.ml`) reads an adapter checkpoint in the
+layout the reference training code saves (`<module>.parametrizations.weight.0.<part>`, with the
+adapter type and `alpha` in the file's `lora_config` metadata) for the types `lora`, `dora-rows`,
+`dora-cols`, `bora` and their `-xs` variants. Each module becomes a `LowRankAdapter`
+(`org.almostrealism.layers`), whose delta is added with `MatrixFeatures.lowRankUpdate`, as
+`LoRALinear.mergeWeights` adds it. `applyTo(base, prefix)` returns the base `StateDictionary`
+overlaid with the adapted weights; use `StableAudio3.TRANSFORMER_ADAPTER_PREFIX` for the `dit`
+weights and `StableAudio3.CONDITIONER_ADAPTER_PREFIX` for the conditioner weights. The `-xs` types
+store only their core, so their `U`/`V` bases must be supplied separately.
+
+```java
+AdapterCheckpoint adapters = AdapterCheckpoint.load(adapterDirectory, null);
+StateDictionary adapted = adapters.applyTo(transformerWeights, StableAudio3.TRANSFORMER_ADAPTER_PREFIX);
+// build StableAudio3 from `adapted`; keep `adapters` alive while the model is in use
+```
 
 Other Stable Audio 3 building blocks:
 - **`ClassifierFreeGuidance`** — combines a conditional and unconditional denoiser prediction

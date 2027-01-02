@@ -91,7 +91,7 @@ public class StatsQueryHandlerHeartbeatTest extends TestSuiteBase {
         JobStatsStore store = newStore();
         try {
             store.recordJobSubmitted("job-1", "ws-1", "job", "submitter", null,
-                    Instant.now().minusSeconds(300));
+                    Instant.now().minusSeconds(300), null, null);
 
             StatsQueryHandler handler = new StatsQueryHandler(store);
             handler.setLostThreshold(Duration.ofSeconds(60));
@@ -120,9 +120,9 @@ public class StatsQueryHandlerHeartbeatTest extends TestSuiteBase {
                     Duration.ofHours(3), PendingJob.DEFAULT_LOST_THRESHOLD);
 
             store.recordJobSubmitted("job-waiting", "ws-1", "job", "submitter", null,
-                    Instant.now().minus(Duration.ofMinutes(179)));
+                    Instant.now().minus(Duration.ofMinutes(179)), null, null);
             store.recordJobSubmitted("job-dropped", "ws-2", "job", "submitter", null,
-                    Instant.now().minus(Duration.ofMinutes(181)));
+                    Instant.now().minus(Duration.ofMinutes(181)), null, null);
 
             StatsQueryHandler handler = new StatsQueryHandler(store);
 
@@ -175,7 +175,7 @@ public class StatsQueryHandlerHeartbeatTest extends TestSuiteBase {
                     Instant.now().minusSeconds(30));
             // A SUBMITTED-but-not-started job in a different workstream.
             store.recordJobSubmitted("job-pending", "ws-2", "job", "submitter", null,
-                    Instant.now().minusSeconds(10));
+                    Instant.now().minusSeconds(10), null, null);
             // A terminal job that must NOT count.
             store.recordJobStarted("job-done", "ws-1", "job", "node-b",
                     Instant.now().minusSeconds(600));

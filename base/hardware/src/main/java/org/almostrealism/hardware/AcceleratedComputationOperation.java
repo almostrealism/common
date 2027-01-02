@@ -37,7 +37,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.uml.Named;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.arguments.ProcessArgumentMap;
@@ -524,6 +523,10 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 * <p>This method enables efficient instruction set reuse while allowing each
 	 * operation instance to maintain its own argument bindings.</p>
 	 *
+	 * <p>The evaluables of the operation's arguments are then resolved, compiling the kernels
+	 * of those that are computations ({@link ProcessDetailsFactory#prepareEvaluables()}), so
+	 * an operation that was loaded does no compilation when it first runs.</p>
+	 *
 	 * @return The loaded execution operator
 	 */
 	@Override
@@ -555,6 +558,9 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 			}
 		}
 
+		// Loading is what get() does to compile an operation, so the evaluables of its
+		// arguments, and their kernels, are prepared here rather than by the first run
+		getDetailsFactory().prepareEvaluables();
 		return operator;
 	}
 
@@ -854,7 +860,7 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	 *
 	 * @return The output variable
 	 */
-	public Variable getOutputVariable() {
+	public ArrayVariable<?> getOutputVariable() {
 		return getComputation().getOutputVariable();
 	}
 

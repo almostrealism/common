@@ -13,10 +13,18 @@ Callers present a bearer token from a token file in the ar-manager format::
 an absent or empty value means ``"*"``, as it does in ar-manager. A
 *delegating* token belongs to a service acting for someone else (ar-manager,
 the controller). It sends ``X-AR-Workspace-Scopes`` with the scope of the
-caller it acts for, and the effective scope of the request is the token's
-scope intersected with that assertion. A delegating token that sends no
-header gets an empty scope, never its own full scope. A non-delegating
-token's header is ignored.
+caller it acts for, and proves that claim with ``X-AR-Workspace-Delegation``:
+a short-lived HMAC over the exact header value, keyed by the delegation
+secret (``AR_MEMORY_DELEGATION_SECRET``) that only the delegating services
+and this server hold (see ``tools/mcp/common/memory_auth.py``). The effective
+scope of the request is the token's scope intersected with a verified claim.
+
+Every request that cannot be verified gets the empty scope, never a wider
+one: a delegating token that sends no claim, or a claim whose delegation is
+missing, malformed, expired, signed with another secret or signed for another
+scope; any delegated claim while the server has no delegation secret; and
+every request while no token is configured. A non-delegating token's header
+is ignored.
 
 Scope governs channel rows only. Legacy branch rows (``channel IS NULL``)
 are served as before, whatever the scope.
@@ -30,6 +38,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -39,9 +48,14 @@ _COMMON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "co
 if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 
-from memory_auth import ALL_WORKSPACES, SCOPE_HEADER
+from memory_auth import ALL_WORKSPACES, DELEGATION_HEADER, DELEGATION_TTL_SECONDS
+from memory_auth import DELEGATION_VERSION, SCOPE_HEADER, delegation_signature
+from memory_auth import delegation_secret as configured_delegation_secret
 
 log = logging.getLogger(__name__)
+
+# Clock difference tolerated between a delegating service and this server.
+_CLOCK_SKEW_SECONDS = 60
 
 
 def parse_scope(value) -> Optional[frozenset]:
@@ -113,14 +127,20 @@ class AccessControl:
     """Authenticates requests and computes their effective workspace scope.
 
     With no tokens configured, authentication is off: every request is
-    accepted, and a scope header (from any caller) can only narrow the
-    unrestricted scope. That is the pre-channel behaviour, kept so an
-    unconfigured development server still works; a deployment that stores
-    channel memories configures a token file.
+    accepted, but no caller is verifiable, so every request gets the empty
+    scope. Branch rows are served as before; channel rows and the workspace
+    routes need a configured token.
+
+    Args:
+        tokens: The configured bearer tokens.
+        delegation_secret: The secret that signs delegated scope claims.
+            Empty means no delegated claim can be verified, so every one is
+            refused.
     """
 
-    def __init__(self, tokens: list[TokenEntry]):
+    def __init__(self, tokens: list[TokenEntry], delegation_secret: str = ""):
         self._tokens = [t for t in tokens if t.value]
+        self._delegation_secret = delegation_secret or ""
 
     @property
     def enabled(self) -> bool:
@@ -132,6 +152,7 @@ class AccessControl:
         cls,
         token_file: Optional[str] = None,
         legacy_token: Optional[str] = None,
+        delegation_secret: Optional[str] = None,
     ) -> "AccessControl":
         """Load tokens from ``AR_MEMORY_TOKEN_FILE`` or the legacy shared token.
 
@@ -142,6 +163,9 @@ class AccessControl:
                 only when no token file is configured. It becomes a
                 delegating ``"*"`` token, so a caller that asserts a scope is
                 confined to it and one that asserts none sees no channel rows.
+            delegation_secret: The secret that verifies delegated claims.
+                Defaults to the ``AR_MEMORY_DELEGATION_SECRET`` environment
+                variable.
 
         Returns:
             The configured access control.
@@ -151,6 +175,8 @@ class AccessControl:
                 configured but unreadable file must not silently turn
                 authentication off.
         """
+        secret = (delegation_secret if delegation_secret is not None
+                  else configured_delegation_secret())
         path = token_file if token_file is not None else os.environ.get(
             "AR_MEMORY_TOKEN_FILE", "").strip()
         if path:
@@ -161,12 +187,17 @@ class AccessControl:
                 raise ValueError(f"cannot load AR_MEMORY_TOKEN_FILE {path}: {exc}") from exc
             tokens = [TokenEntry.from_dict(item) for item in data.get("tokens", [])]
             log.info("loaded %d ar-memory token(s) from %s", len(tokens), path)
-            return cls(tokens)
+            return cls(tokens, secret)
         legacy = (legacy_token if legacy_token is not None
                   else os.environ.get("AR_MEMORY_AUTH_TOKEN", "")).strip()
         if legacy:
-            return cls([TokenEntry(legacy, "legacy-shared-token", None, True)])
-        return cls([])
+            return cls([TokenEntry(legacy, "legacy-shared-token", None, True)], secret)
+        return cls([], secret)
+
+    @property
+    def verifies_delegation(self) -> bool:
+        """Whether a delegation secret is configured, so delegated claims can be verified."""
+        return bool(self._delegation_secret)
 
     def authenticate(self, authorization: str) -> tuple[bool, Optional[TokenEntry]]:
         """Match an ``Authorization`` header against the configured tokens.
@@ -185,25 +216,57 @@ class AccessControl:
                 return True, entry
         return False, None
 
-    @staticmethod
-    def effective_scope(entry: Optional[TokenEntry], header: Optional[str]) -> Optional[frozenset]:
+    def effective_scope(
+        self,
+        entry: Optional[TokenEntry],
+        header: Optional[str],
+        delegation: Optional[str],
+        now: Optional[float] = None,
+    ) -> Optional[frozenset]:
         """The workspace scope a request acts with.
 
         Args:
             entry: The authenticated token, or ``None`` with authentication off.
             header: The ``X-AR-Workspace-Scopes`` value, or ``None``.
+            delegation: The ``X-AR-Workspace-Delegation`` value, or ``None``.
+            now: The current Unix time; defaults to the clock.
 
         Returns:
-            ``None`` for every workspace, else the frozenset of ids.
+            ``None`` for every workspace, else the frozenset of ids. Any
+            request that cannot be verified gets the empty frozenset.
         """
-        if header is not None and not header.strip():
-            asserted: Optional[frozenset] = frozenset()
-        else:
-            asserted = parse_scope(header) if header is not None else None
         if entry is None:
-            return asserted
+            return frozenset()
         if not entry.delegating:
             return entry.workspace_scope
         if header is None:
             return frozenset()
+        reason = self._delegation_refusal(header, delegation, time.time() if now is None else now)
+        if reason is not None:
+            log.warning("refused delegated workspace claim of token %s: %s", entry.label, reason)
+            return frozenset()
+        asserted = parse_scope(header) if header.strip() else frozenset()
         return intersect_scopes(entry.workspace_scope, asserted)
+
+    def _delegation_refusal(self, header: str, delegation: Optional[str],
+                            now: float) -> Optional[str]:
+        """Why a delegated claim of ``header`` is not proven, or ``None`` when it is.
+
+        The returned reason never contains the delegation or the secret.
+        """
+        if not self._delegation_secret:
+            return "no delegation secret is configured on this server"
+        if not delegation:
+            return "no delegation was sent"
+        parts = delegation.strip().split(".")
+        if len(parts) != 3 or parts[0] != DELEGATION_VERSION or not parts[1].isdigit():
+            return "the delegation is malformed"
+        expires = int(parts[1])
+        if expires < now:
+            return "the delegation has expired"
+        if expires > now + DELEGATION_TTL_SECONDS + _CLOCK_SKEW_SECONDS:
+            return "the delegation outlives the permitted lifetime"
+        expected = delegation_signature(self._delegation_secret, header, expires)
+        if not hmac.compare_digest(expected, parts[2]):
+            return "the delegation signature does not match the claimed scope"
+        return None

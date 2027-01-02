@@ -195,6 +195,24 @@ public final class FileStagingConfig {
     }
 
     /**
+     * Returns whether {@code branch} is a build-structure branch, on which the
+     * dependency and module structure of {@code pom.xml} files may change.
+     *
+     * <p>A branch whose name starts with {@code structure/} declares the Maven
+     * dependency and module graph as its subject. It is the same exemption the
+     * agent edit hook ({@code .claude/hooks/lib/pom_structure_check.py}) and the
+     * CI check ({@code tools/ci/agent-protection/check-pom-structure.sh}) apply,
+     * so a structural change the harness keeps is never one the pipeline rejects.
+     * It does not unlock CI files; only {@link #isCiBranch(String)} does.</p>
+     *
+     * @param branch the target branch, or {@code null}
+     * @return {@code true} when the branch name starts with {@code structure/}
+     */
+    public static boolean isStructureBranch(String branch) {
+        return branch != null && branch.startsWith("structure/");
+    }
+
+    /**
      * Returns the maximum file size in bytes. Files exceeding this
      * threshold are skipped during staging.
      *

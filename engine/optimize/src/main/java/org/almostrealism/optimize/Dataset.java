@@ -17,7 +17,6 @@
 package org.almostrealism.optimize;
 
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.MemoryData;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -73,7 +72,10 @@ import java.util.function.Function;
  * }
  * }</pre>
  *
- * @param <T> the type of data stored in the dataset (typically {@link PackedCollection})
+ * @param <T> the type of data stored in the dataset. It is bounded by {@link PackedCollection}
+ *            because {@link #batch(int) batching} stacks samples with
+ *            {@link ValueTarget#stack(List)}, which works on collections only, so every dataset
+ *            can be batched.
  *
  * @see ValueTarget
  * @see FunctionalDataset
@@ -81,7 +83,7 @@ import java.util.function.Function;
  *
  * @author Michael Murray
  */
-public interface Dataset<T extends MemoryData> extends Iterable<ValueTarget<T>> {
+public interface Dataset<T extends PackedCollection> extends Iterable<ValueTarget<T>> {
 
 	/**
 	 * Randomly splits the dataset into two parts based on the given ratio.
@@ -112,11 +114,21 @@ public interface Dataset<T extends MemoryData> extends Iterable<ValueTarget<T>> 
 	/**
 	 * Creates a batched version of this dataset.
 	 * <p>
-	 * Combines consecutive samples into batches of the specified size.
-	 * The resulting dataset yields batched tensors where the first dimension
-	 * is the batch size. When the number of samples is not a multiple of the
-	 * batch size, the last batch holds the remaining samples and its first
-	 * dimension is that smaller count.
+	 * Combines consecutive samples into batches of the specified size, each laid
+	 * out as the model the dataset feeds reads a batch of that many samples. The
+	 * default implementation stacks the samples' tensors, so that the first
+	 * dimension of every batched tensor is the batch size; an implementation whose
+	 * model reads a batch in another layout yields that layout instead and documents
+	 * it (a causal language model, for example, reads its targets as one row per
+	 * position of every sample, with no separate batch axis).
+	 * </p>
+	 *
+	 * <p>
+	 * By default, when the number of samples is not a multiple of the batch size,
+	 * the last batch holds the remaining samples. An implementation whose samples
+	 * can only feed a model compiled for exactly {@code batchSize} samples may
+	 * instead yield whole batches only, as {@link #batch(int, boolean)} does when
+	 * {@code dropLast} is set, and documents that it does.
 	 * </p>
 	 *
 	 * @param batchSize the number of samples per batch
@@ -129,7 +141,8 @@ public interface Dataset<T extends MemoryData> extends Iterable<ValueTarget<T>> 
 
 	/**
 	 * Creates a batched version of this dataset, choosing what happens to a
-	 * trailing batch with fewer than {@code batchSize} samples.
+	 * trailing batch with fewer than {@code batchSize} samples. Every batch, including
+	 * a kept trailing one, is laid out as {@link #batch(int)} describes.
 	 *
 	 * @param batchSize the number of samples per batch
 	 * @param dropLast  {@code true} to omit a trailing partial batch, for consumers
@@ -139,7 +152,7 @@ public interface Dataset<T extends MemoryData> extends Iterable<ValueTarget<T>> 
 	 * @return a new dataset yielding batched samples
 	 */
 	default Dataset<PackedCollection> batch(int batchSize, boolean dropLast) {
-		return batches(batchSize, dropLast, (Iterable) this);
+		return batches(batchSize, dropLast, this);
 	}
 
 	/**
@@ -149,7 +162,7 @@ public interface Dataset<T extends MemoryData> extends Iterable<ValueTarget<T>> 
 	 * @param targets the iterable of input-output pairs
 	 * @return a new dataset wrapping the targets
 	 */
-	static <T extends MemoryData> Dataset<T> of(Iterable<ValueTarget<T>> targets) {
+	static <T extends PackedCollection> Dataset<T> of(Iterable<ValueTarget<T>> targets) {
 		return () -> targets.iterator();
 	}
 

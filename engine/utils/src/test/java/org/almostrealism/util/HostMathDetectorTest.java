@@ -20,8 +20,10 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -74,6 +76,34 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 	private List<String> rules(String content) throws IOException {
 		return scan(MAIN, content, ViolationBaseline.empty()).stream()
 				.map(PolicyViolationDetector.Violation::getRule).collect(Collectors.toList());
+	}
+
+	/**
+	 * Every case of the table shared with the edit hook's parity test is reported under
+	 * the rule it names, and a {@code NONE} case is not reported.
+	 */
+	@Test(timeout = 10000)
+	public void matchesSharedCases() throws IOException {
+		int cases = 0;
+		for (String row : Files.readAllLines(Path.of(getClass().getResource("host-math-cases.tsv").getPath()))) {
+			if (row.startsWith("#")) continue;
+			String[] parts = row.split("\t", 3);
+			Set<String> expected = "NONE".equals(parts[0]) ? Set.of() : Set.of(parts[0]);
+			Assert.assertEquals(parts[2], expected, Set.copyOf(rules(body(parts[2].split("\\\\n")))));
+			cases++;
+		}
+		Assert.assertTrue(cases > 0);
+	}
+
+	/**
+	 * A name declared as an array is a Vector only when indexed, so a collection of the same
+	 * name elsewhere in the file is not judged.
+	 */
+	@Test(timeout = 10000)
+	public void arrayNameIsAReceiverOnlyWhenIndexed() throws IOException {
+		Assert.assertEquals(List.of(), rules(body("Vector[] points = load();", "this.points.add(q);")));
+		Assert.assertEquals(List.of(HostMathDetector.VECTOR_RULE),
+				rules(body("Vector points[] = load();", "Object r = points[i + 1].add(q);")));
 	}
 
 	/** Every deprecated Vector arithmetic shape is reported. */
@@ -173,14 +203,14 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		Assert.assertEquals(List.of(), rules(content));
 	}
 
-	/** Test sources and {@code Vector.java} itself are not judged. */
+	/** Test sources are not judged; {@code Vector.java} is, like any other main source. */
 	@Test(timeout = 10000)
-	public void ignoresTestSourcesAndVector() throws IOException {
+	public void ignoresTestSourcesButNotVector() throws IOException {
 		String content = body("a.addTo(b);");
 		Assert.assertEquals(List.of(), scan("domain/space/src/test/java/ShapeTest.java", content,
 				ViolationBaseline.empty()));
-		Assert.assertEquals(List.of(), scan("compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java",
-				content, ViolationBaseline.empty()));
+		Assert.assertEquals(1, scan("compute/algebra/src/main/java/org/almostrealism/algebra/Vector.java",
+				content, ViolationBaseline.empty()).size());
 	}
 
 	/** A grandfathered site passes; a second occurrence and an edited line fail. */
@@ -206,6 +236,13 @@ public class HostMathDetectorTest extends PolicyDetectorTestBase {
 		ViolationBaseline ledger = ViolationBaseline.parse(
 				HostMathDetector.VECTOR_RULE + "\t" + MAIN + "\t1\t" + line + "\n");
 		Assert.assertEquals(1, scan(MAIN, body(line), ledger).size());
+	}
+
+	/** A damaged or missing ledger is reported, not read as one that tolerates less. */
+	@Test(timeout = 10000)
+	public void malformedOrMissingLedgerFails() {
+		Assert.assertThrows(IllegalArgumentException.class, () -> ViolationBaseline.parse("a row with no fields\n"));
+		Assert.assertThrows(IllegalStateException.class, () -> ViolationBaseline.load("/no/such/ledger.tsv"));
 	}
 
 	/** A ledger generated from a scan tolerates exactly that scan's violations. */

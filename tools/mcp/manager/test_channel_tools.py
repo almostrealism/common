@@ -522,6 +522,29 @@ class TestJobSyndicate(_ChannelTestBase):
             server.job_syndicate(workstream_id="w1", job_id="j1")
         self.client.store.assert_not_called()
 
+    def test_reports_the_synthesis_cost_on_every_outcome_after_a_synthesis(self):
+        self.llm.synthesize.return_value = Synthesis(
+            "The job changed src/WidgetParser.java [I4].", "fake", cost_usd=0.0042)
+        self.assertEqual(0.0042, server.job_syndicate(workstream_id="w1", job_id="j1")["cost_usd"])
+        self.llm.synthesize.return_value = Synthesis("NOTHING-TO-REPORT", "fake", cost_usd=0.001)
+        nothing = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual(("nothing", 0.001), (nothing["outcome"], nothing["cost_usd"]))
+
+    def test_an_unreported_synthesis_cost_is_null_not_zero(self):
+        result = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual("stored", result["outcome"])
+        self.assertIn("cost_usd", result)
+        self.assertIsNone(result["cost_usd"])
+
+    def test_a_call_that_made_no_synthesis_costs_zero(self):
+        self.client.search_by_origin_job.return_value = [
+            {"channel": c, "tags": ["syndicated", "prompt:1"]} for c in ("digest", "ops")]
+        already = server.job_syndicate(workstream_id="w1", job_id="j1")
+        self.assertEqual(("already-stored", 0.0), (already["outcome"], already["cost_usd"]))
+        self.job["status"] = "STARTED"
+        self.assertEqual(0.0, server.job_syndicate(workstream_id="w1", job_id="j1")["cost_usd"])
+        self.llm.synthesize.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

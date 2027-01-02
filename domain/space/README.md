@@ -291,9 +291,13 @@ SpacePartition<ShadableSurface> partition = new SpacePartition<>(
     4  // Max depth
 );
 
-// Intersection automatically uses BSP for culling
+// Closest intersection over every surface the loaded tree holds
 ContinuousField intersection = partition.intersectAt(ray);
 ```
+
+Intersection with a loaded tree does not yet cull subtrees: the ray is a `Producer` whose
+value is unknown while the graph is built, so every surface in the tree is tested. Culling
+by the side of a splitting plane would require a tree traversal expressed in the graph.
 
 ### KdTree (Spatial Indexing)
 

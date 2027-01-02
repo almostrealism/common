@@ -214,13 +214,15 @@ stage_runtime() {
 # A host Server runs every Node listed in NODES_FILE (see
 # ../linux/nodes.properties.example): native Nodes run jobs in-process, and
 # docker/colima Nodes start one container per job from the agent worker
-# image. The runtime reads the file with java.util.Properties, which ends a
+# image, with docker or, for nodes.<i>.engine=podman, with podman. The runtime reads the file with java.util.Properties, which ends a
 # key at the first `=`, `:` or whitespace; NodeKind matches the kind
 # case-insensitively while keys stay lowercase. The parser below follows the
 # same rules.
 
 # Prints one line per Node in NODES_FILE: "<index> <kind> <context> <image>
-# <account>", the kind lowercased, and "-" for every value not configured.
+# <account>", the kind lowercased, and "-" for every value not configured. An
+# entry whose engine is not docker goes on with "<engine> <limits> <cpus>
+# <memory>", the engine lowercased.
 # Prints nothing when there is no node list.
 node_entries() {
     [ -f "${NODES_FILE:-}" ] || return 0
@@ -229,7 +231,7 @@ node_entries() {
             line = $0
             sub(/^[ \t]+/, "", line)
             if (line == "" || line ~ /^[#!]/) next
-            if (!match(line, /^nodes\.[0-9]+\.(kind|image|context|account)([ \t]*[=:][ \t]*|[ \t]+)/)) next
+            if (!match(line, /^nodes\.[0-9]+\.(kind|image|context|account|engine|limits|cpus|memory)([ \t]*[=:][ \t]*|[ \t]+)/)) next
             key = substr(line, 1, RLENGTH)
             value = substr(line, RLENGTH + 1)
             sub(/[ \t]+$/, "", value)
@@ -244,7 +246,9 @@ node_entries() {
                 kind = tolower(field[i SUBSEP "kind"])
                 if (kind == "") continue
                 out = i " " kind
-                n = split("context image account", names, " ")
+                engine = field[i SUBSEP "engine"] = tolower(field[i SUBSEP "engine"])
+                n = split("context image account engine limits cpus memory", names, " ")
+                if (engine == "" || engine == "docker") n = 3
                 for (k = 1; k <= n; k++) {
                     v = field[i SUBSEP names[k]]
                     out = out " " (v == "" ? "-" : v)
@@ -256,19 +260,19 @@ node_entries() {
 }
 
 # Prints one line per container Node in NODES_FILE: "<index> <kind> <context>
-# <image>", where <context> is the docker context the Node drives ("-" for the
-# ambient one) and <image> its worker image ("-" when none is configured). A
-# colima Node with no context drives Colima's own `colima` context, exactly as
-# ColimaNode resolves it. Prints nothing when there is no node list.
+# <image> <engine>", where <context> is the docker context the Node drives ("-"
+# for the ambient one), <image> its worker image ("-" when none is configured)
+# and <engine> the engine it names, left out for docker. A colima Node with no context drives Colima's own `colima` context, exactly as
+# NodeKind.COLIMA resolves it. Prints nothing when there is no node list.
 container_nodes() {
-    local index kind context image account
-    node_entries | while read -r index kind context image account; do
+    local index kind context image account engine
+    node_entries | while read -r index kind context image account engine _; do
         case "${kind}" in
             docker) ;;
             colima) [ "${context}" = "-" ] && context="colima" ;;
             *) continue ;;
         esac
-        echo "${index} ${kind} ${context} ${image}"
+        echo "${index} ${kind} ${context} ${image}${engine:+ ${engine}}"
     done
 }
 
@@ -276,7 +280,7 @@ container_nodes() {
 # "-" when the entry names no account.
 account_nodes() {
     local index kind context image account
-    node_entries | while read -r index kind context image account; do
+    node_entries | while read -r index kind context image account _; do
         if [ "${kind}" = "account" ]; then
             echo "${index} ${account}"
         fi
@@ -294,17 +298,124 @@ docker_in_context() {
     fi
 }
 
+# Runs the podman CLI against this account's own podman service, as
+# PodmanCliContainerLauncher does: this script may run from a unit that
+# forbids gaining privileges, where podman cannot set up a user namespace.
+podman_service() {
+    podman --url "unix://${XDG_RUNTIME_DIR}/podman/podman.sock" "$@"
+}
+
+# Prints "<cpus> <memory in MiB>", the sums of the limits of every podman Node,
+# or "invalid <index>" for one that must have both limits and does not. Whether
+# the limits work is for require_podman_nodes; only the sum is decided here, so
+# every form podman reads (1.5g, 8gb, 512MiB) has to be read here too.
+podman_limits() {
+    node_entries | awk '
+        $2 == "docker" && $6 == "podman" {
+            size = tolower($9)
+            if ($8 !~ /^([0-9]+\.?[0-9]*|\.[0-9]+)$/ || size !~ /^[0-9]+(\.[0-9]+)?([kmgt]i?)?b?$/) {
+                if ($7 != "optional") invalid = $1 ""
+                next
+            }
+            unit = size
+            gsub(/[0-9.ib]/, "", unit)
+            scale = unit == "t" ? 1048576 : unit == "g" ? 1024 : unit == "m" ? 1 : unit == "k" ? 1 / 1024 : 1 / 1048576
+            cpus += $8
+            memory += $9 * scale
+        }
+        END {
+            if (invalid != "") print "invalid " invalid
+            else printf "%.2f %d\n", cpus, memory
+        }
+    '
+}
+
+# Fails unless this account can run podman containers as podman Node $1 needs:
+# podman is installed and new enough to map the account to the image's, its
+# service answers, and the limits of all podman Nodes together leave part of
+# the machine to whatever else runs on it.
+require_podman() {
+    local index="$1" version major minor cpus memory
+    if [ "$(uname -s)" != "Linux" ]; then
+        echo "ERROR: ${NODES_FILE} gives Node ${index} engine=podman, which needs a Linux host." >&2
+        exit 1
+    fi
+    if ! command -v podman >/dev/null 2>&1; then
+        echo "ERROR: ${NODES_FILE} gives Node ${index} engine=podman, but podman is not on PATH for $(id -un)." >&2
+        exit 1
+    fi
+    version="$(podman --version 2>/dev/null | sed -n 's/^podman version \([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+    read -r major minor <<< "${version}"
+    if [ -z "${version}" ] || [ "${major}" -lt 4 ] || { [ "${major}" -eq 4 ] && [ "${minor}" -lt 3 ]; }; then
+        echo "ERROR: a podman Node needs podman 4.3 or later, to map $(id -un) to the image's account." >&2
+        exit 1
+    fi
+
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if ! systemctl --user enable --now podman.socket >/dev/null 2>&1 \
+            || ! podman_service info >/dev/null 2>&1; then
+        echo "ERROR: ${NODES_FILE} gives Node ${index} engine=podman, but the podman service of" >&2
+        echo "  $(id -un) does not answer at ${XDG_RUNTIME_DIR}/podman/podman.sock." >&2
+        echo "  An administrator runs 'loginctl enable-linger $(id -un)' once, so that the account's" >&2
+        echo "  systemd manager runs without a login; podman.socket comes with the podman package." >&2
+        exit 1
+    fi
+
+    read -r cpus memory <<< "$(podman_limits)"
+    if [ "${cpus}" = "invalid" ]; then
+        echo "ERROR: podman Node ${memory} needs nodes.${memory}.cpus and nodes.${memory}.memory (such as 4 and" >&2
+        echo "  8g), so that it cannot starve what else runs on this host. To accept a Node without" >&2
+        echo "  limits, set nodes.${memory}.limits=optional." >&2
+        exit 1
+    fi
+    if ! awk -v cpus="${cpus}" -v memory="${memory}" -v all_cpus="$(getconf _NPROCESSORS_ONLN)" '
+            /^MemTotal:/ { all = $2 / 1024 }
+            END { exit !(cpus < all_cpus && memory < all) }' /proc/meminfo; then
+        echo "ERROR: the podman Nodes in ${NODES_FILE} together may use ${cpus} CPUs and ${memory} MiB," >&2
+        echo "  which is this whole machine or more. Lower nodes.<i>.cpus and nodes.<i>.memory, or" >&2
+        echo "  the number of Nodes, so that something is left for the rest of the host." >&2
+        exit 1
+    fi
+}
+
+# Fails unless every podman Node can run a container as it is configured: under
+# both limits, with its devices open to the image's account, its standard input
+# delivered and the env file's SSH keys and transcript root mounted. The runtime
+# in the given lib directory makes the check, the one the Server makes when it
+# starts, so running it on the staged runtime leaves the installed Server alone
+# when a Node is refused.
+require_podman_nodes() {
+    local lib="$1" keys transcripts
+    case "$(container_nodes)" in
+        *" podman"*) ;;
+        *) return 0 ;;
+    esac
+    keys="$(read_env_key SSH_KEY_DIR)"
+    transcripts="$(read_env_key TRANSCRIPT_DIR_HOST)"
+    echo "Starting a container for each podman Node to check its limits and devices"
+    echo "  (the first container of a new image can take minutes)..."
+    if ! SSH_KEY_DIR="${keys}" TRANSCRIPT_DIR_HOST="${transcripts}" \
+            java -cp "${lib}/*" io.flowtree.node.ContainerEngine "${NODES_FILE}"; then
+        echo "ERROR: a podman Node in ${NODES_FILE} cannot run on this host; see the reason above." >&2
+        exit 1
+    fi
+}
+
 # Fails unless every container Node can reach its daemon and names an image.
 # A Node whose daemon this account cannot drive would accept work it can
 # never run, so this is found out at install, not at the first job.
 require_container_runtimes() {
-    local index kind context image
-    while read -r index kind context image; do
-        if ! command -v docker >/dev/null 2>&1; then
+    local index kind context image engine
+    while read -r index kind context image engine; do
+        if [ "${engine}" = "podman" ]; then
+            require_podman "${index}"
+        elif [ -n "${engine}" ]; then
+            echo "ERROR: ${NODES_FILE} gives Node ${index} the unknown engine '${engine}'; use docker or podman." >&2
+            exit 1
+        elif ! command -v docker >/dev/null 2>&1; then
             echo "ERROR: ${NODES_FILE} configures a ${kind} Node, but docker is not on PATH for $(id -un)." >&2
             exit 1
-        fi
-        if ! docker_in_context "${context}" info >/dev/null 2>&1; then
+        elif ! docker_in_context "${context}" info >/dev/null 2>&1; then
             echo "ERROR: ${NODES_FILE} configures ${kind} Node ${index}, but 'docker info' fails for" >&2
             echo "  $(id -un) in docker context '${context}' ('-' is the ambient context)." >&2
             echo "  The account must be able to reach that daemon (for Docker on Linux, be in" >&2
@@ -325,14 +436,21 @@ require_container_runtimes() {
 # the JARs build_runtime produced, so it is rebuilt whenever they are; under
 # --no-build the images already in those daemons are left as they are.
 build_worker_images() {
-    local index kind context image built=" "
-    while read -r index kind context image; do
+    local index kind context image engine built=" "
+    while read -r index kind context image engine; do
         case "${built}" in
-            *" ${context}|${image} "*) continue ;;
+            *" ${engine}|${context}|${image} "*) continue ;;
         esac
-        built="${built}${context}|${image} "
+        built="${built}${engine}|${context}|${image} "
         if [ "${BUILD}" != true ]; then
             echo "Skipping the worker image ${image} for context '${context}' (--no-build)"
+            continue
+        fi
+        if [ "${engine}" = "podman" ]; then
+            echo "Building the agent worker image ${image} with podman..."
+            podman_service build \
+                -f "${PROJECT_ROOT}/flowtree/runtime/agent/Dockerfile" \
+                -t "${image}" "${PROJECT_ROOT}"
             continue
         fi
         echo "Building the agent worker image ${image} in docker context '${context}'..."
@@ -381,6 +499,112 @@ require_account_access() {
             exit 1
         fi
     done < <(account_nodes)
+}
+
+# ── MCP server environment ─────────────────────────────────────────
+#
+# An agent session starts every stdio MCP server .mcp.json declares with the
+# interpreter of ~/.flowtree/venv of the account the job runs as
+# (EnvironmentManagedJob.getPythonCommand), and nothing else installs those
+# servers' requirements on a native host: the python3 on its PATH has none of
+# them, so a session whose job did not create the venv itself could start no
+# server at all. tools/mcp/host_environment.py creates or updates the venv
+# from every MCP requirements file (again whenever one changes) and then
+# starts each declared server, failing with the host, account and server
+# names when one does not answer.
+#
+# The files it needs are staged under AGENT_HOME/mcp, because account Nodes
+# run as accounts that can read AGENT_HOME but not this checkout. The stage is
+# swapped in whole, like lib/, so an account never reads half a copy.
+
+# The installed copy of the MCP server sources every account provisions from.
+mcp_source() {
+    printf '%s' "${AGENT_HOME}/mcp"
+}
+
+# Copies .mcp.json, .claude/settings.json, tools/mcp and docs/mcp from the
+# checkout to $(mcp_source), leaving out run records and caches, together with
+# the files ar-commit imports from outside tools/mcp (SUPPORT_PATHS of
+# host_environment.py): the hook checks, their allowlist and the
+# temporary-identifier script.
+stage_mcp_source() {
+    local staging="${AGENT_HOME}/mcp.staging" target
+    target="$(mcp_source)"
+    rm -rf "${staging}"
+    mkdir -p "${staging}"
+    (cd "${PROJECT_ROOT}" && tar --exclude runs --exclude __pycache__ --exclude .pytest_cache \
+        -cf - .mcp.json .claude/settings.json tools/mcp docs/mcp .claude/hooks/lib \
+        .claude/hooks/exfil-allowlist.txt scripts/check-temporary-identifiers.py) | tar -C "${staging}" -xf -
+    rm -rf "${target}.previous"
+    if [ -d "${target}" ]; then
+        mv "${target}" "${target}.previous"
+    fi
+    mv "${staging}" "${target}"
+    rm -rf "${target}.previous"
+}
+
+# Installs the MCP requirements into this account's venv, then checks that
+# each server starts.
+provision_own_mcp_environment() {
+    python3 "$(mcp_source)/tools/mcp/host_environment.py" install --source "$(mcp_source)" \
+        && check_own_mcp_environment ""
+}
+
+# Checks, without installing anything, that each MCP server starts for this
+# account; appends the result to the summary file $1 unless it is empty.
+check_own_mcp_environment() {
+    local script
+    script="$(mcp_source)/tools/mcp/host_environment.py"
+    if [ -n "$1" ]; then
+        python3 "${script}" check --source "$(mcp_source)" --summary "$1"
+    else
+        python3 "${script}" check --source "$(mcp_source)"
+    fi
+}
+
+# Runs the MCP check as every account Node's account, through the installed
+# account worker (`account-worker.sh mcp <mode>`), the way the Server starts
+# its jobs. $1 is install-and-check or check; each account's per-server result
+# lines are appended to the summary file $2 unless it is empty or absent.
+account_mcp_environments() {
+    local mode="$1" summary="${2:-}" index account failed="" output status
+    local script="${AGENT_HOME}/bin/account-worker.sh"
+    while read -r index account; do
+        [ "${account}" = "-" ] && continue
+        status=0
+        # stdin is the node list; a prompting pip or server must not consume the accounts after this one.
+        output="$(sudo -n -H -u "${account}" -- "${script}" mcp "${mode}" 2>&1 < /dev/null)" || status=$?
+        printf '%s\n' "${output}"
+        if [ -n "${summary}" ]; then
+            # The account cannot write the summary file itself; its result lines go in as a code block.
+            {
+                printf '\n#### MCP servers for account %s\n\n' "${account}"
+                printf '%s\n' "${output}" | grep -E '^(host=|ERROR)' | sed 's/^/    /' || true
+            } >> "${summary}"
+        fi
+        if [ "${status}" -ne 0 ]; then
+            failed="${failed} ${account}"
+        fi
+    done < <(account_nodes)
+    if [ -n "${failed}" ]; then
+        echo "ERROR: on host $(hostname), the MCP servers do not start for account(s)${failed}; see above." >&2
+        return 1
+    fi
+}
+
+# The install step: stages the sources, provisions this account's venv and
+# every account Node's, and fails (naming host, account and server) unless
+# every declared MCP server starts for each of them. Run before the runtime is
+# swapped in, so a host that cannot serve its MCP servers is not restarted
+# into accepting jobs it cannot do properly.
+provision_mcp_environments() {
+    echo "Provisioning the MCP server environment for $(id -un) and every account Node..."
+    stage_mcp_source
+    if ! provision_own_mcp_environment; then
+        echo "ERROR: on host $(hostname), the MCP servers do not start for $(id -un); see above." >&2
+        exit 1
+    fi
+    account_mcp_environments install-and-check || exit 1
 }
 
 # Installs the module's agent.properties with the operator's node list

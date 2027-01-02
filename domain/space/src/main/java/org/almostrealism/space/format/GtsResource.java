@@ -103,7 +103,8 @@ public class GtsResource extends UnicodeResource {
 			Mesh m = initial == null ? new Mesh() : initial;
 			TextFormatReader in = new TextFormatReader("GTS", r.getInputStream());
 
-			Vector[] existing = m.getVectors();
+			// getVectors() returns null for a mesh with a mesh source, but its vertices still precede these
+			Vector[] existing = m.getVectors(true);
 			int base = existing == null ? 0 : existing.length;
 
 			double[] counts = in.values(in.next(), 3);

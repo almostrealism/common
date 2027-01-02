@@ -20,7 +20,12 @@
 #      colima Node, this account's Colima VM).
 #   3. Stages them into a fresh lib directory under FLOWTREE_AGENT_HOME and
 #      swaps it in. The running agent keeps the old JARs open until it is
-#      restarted; they are never overwritten underneath it.
+#      restarted; they are never overwritten underneath it. Before the swap,
+#      the MCP servers' Python requirements are installed into
+#      ~/.flowtree/venv (again whenever a requirements file changes) for this
+#      account and every account Node, and each declared MCP server is started
+#      with it; one that does not start stops the install, naming the host,
+#      the account and the server (tools/mcp/host_environment.py).
 #   4. Renders the launchd plist into FLOWTREE_AGENT_HOME/conf and checks
 #      that the copy an administrator loaded into the system domain
 #      (/Library/LaunchDaemons) matches it. The service is a LaunchDaemon
@@ -191,6 +196,9 @@ assemble_runtime
 # ../host/install-lib.sh.
 install_account_worker
 require_account_access "${AGENT_HOME}/lib.staging"
+# Every MCP server must start, for this account and every account Node, with
+# the venv its sessions use; see provision_mcp_environments in ../host/install-lib.sh.
+provision_mcp_environments
 stage_runtime
 install_agent_properties
 # Written fresh and renamed into place, so a file a looser umask left writable by others is replaced.

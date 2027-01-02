@@ -93,6 +93,25 @@ class TestProvenanceFromToken(_FollowUpToolTestBase):
         server.tracker_create_task(project_id="p1", title="t", release_id="r1")
         self.assertEqual("r1", mock_post.call_args.args[1]["release_id"])
 
+    @patch.object(server, "_tracker_post")
+    def test_confirmed_distinct_ids_are_forwarded_as_a_list(self, mock_post):
+        mock_post.return_value = {"ok": True, "task": {"id": "t1"}}
+        server.tracker_create_task(project_id="p1", title="t", not_duplicate_of="a1, b2,")
+        self.assertEqual(["a1", "b2"], mock_post.call_args.args[1]["not_duplicate_of"])
+
+    @patch.object(server, "_tracker_post")
+    def test_no_confirmation_is_sent_unless_given(self, mock_post):
+        mock_post.return_value = {"ok": True, "task": {"id": "t1"}}
+        server.tracker_create_task(project_id="p1", title="t")
+        self.assertNotIn("not_duplicate_of", mock_post.call_args.args[1])
+
+    @patch.object(server, "_tracker_post")
+    def test_the_trackers_duplicate_refusal_reaches_the_caller(self, mock_post):
+        refusal = {"ok": False, "error": "Not created", "not_duplicate_of": ["a1"],
+                   "possible_duplicates": [{"id": "a1", "same_workstream": True}]}
+        mock_post.return_value = refusal
+        self.assertEqual(refusal, server.tracker_create_task(project_id="p1", title="t"))
+
 
 class TestTokenBindingRequired(_FollowUpToolTestBase):
     """A caller with no job binding is a person, whose task is recorded as

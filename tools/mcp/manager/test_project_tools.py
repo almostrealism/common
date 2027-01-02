@@ -28,6 +28,79 @@ import plan_front_matter  # noqa: E402
 
 class TestProjectCreateBranch(unittest.TestCase):
 
+    def setUp(self):
+        # The dispatched workflow registers a workstream, so the tool first
+        # passes the controller's registration gate; these tests start from a
+        # gate that has cleared the dispatch.
+        patcher = patch.object(server, "_controller_post",
+                               return_value={"ok": True, "cleared": True})
+        self.mock_gate = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @patch.object(server, "_github_request")
+    def test_gate_refusal_stops_the_dispatch(self, mock_gh):
+        """A first call is refused by the gate, and nothing is dispatched: the
+        workflow would register a workstream without the gate otherwise."""
+        _grant_all_scopes()
+        self.mock_gate.return_value = {
+            "ok": False, "refusal": "confirmation-required", "confirmationToken": "tok",
+            "ownerAnnouncement": "You MUST also tell the owner."}
+        mock_gh.return_value = {"ok": True, "status": 204}
+        result = server.project_create_branch(
+            plan_title="HPC enforcement bootstrap", justification="x" * 60)
+        self.assertFalse(result["ok"])
+        self.assertEqual("tok", result["confirmationToken"])
+        self.assertIn("You MUST also tell the owner.", result["next_steps"])
+        self.assertFalse(any("/dispatches" in c[0][1] for c in mock_gh.call_args_list))
+
+    @patch.object(server, "_github_request")
+    def test_uncleared_ok_answer_is_reported_as_not_dispatched(self, mock_gh):
+        """An ``ok`` answer without ``cleared`` (the branch already has a
+        workstream) dispatches nothing, so the tool must not report success."""
+        _grant_all_scopes()
+        self.mock_gate.return_value = {"ok": True, "workstreamId": "ws-existing"}
+        mock_gh.return_value = {"ok": True, "status": 204}
+        result = server.project_create_branch(
+            plan_title="HPC enforcement bootstrap", justification="x" * 60)
+        self.assertFalse(result["ok"])
+        self.assertIn("did not clear", result["error"])
+        self.assertFalse(any("/dispatches" in c[0][1] for c in mock_gh.call_args_list))
+
+    @patch.object(server, "_github_request")
+    def test_gate_request_is_dispatch_only_and_attributed(self, mock_gh):
+        """The gate is asked to clear, not create, and is told who is asking
+        and why, so the justification is recorded before the dispatch."""
+        _grant_all_scopes()
+        mock_gh.return_value = {"ok": True, "status": 204}
+        server.project_create_branch(
+            plan_title="HPC enforcement bootstrap", justification="j" * 50,
+            confirmation_token="tok", checked_workstreams="statement")
+        path, body = self.mock_gate.call_args[0]
+        self.assertEqual("/api/workstreams", path)
+        self.assertTrue(body["dispatchOnly"])
+        self.assertEqual("project/plan-hpc-enforcement-bootstrap", body["defaultBranch"])
+        self.assertEqual("j" * 50, body["justification"])
+        self.assertEqual("tok", body["confirmationToken"])
+        self.assertEqual("statement", body["checkedStatement"])
+        self.assertTrue(body["registrationCaller"].startswith("ar-manager:"))
+
+    @patch.object(server, "_github_request")
+    def test_gate_branch_for_titles_without_slug_characters(self, mock_gh):
+        """A title with no letters or digits, or none at all, is judged as
+        ``project/plan-untitled``; punctuation runs collapse to one hyphen and
+        never lead or trail, so the first and second gate calls agree."""
+        _grant_all_scopes()
+        mock_gh.return_value = {"ok": True, "status": 204}
+        expected = {
+            "": "project/plan-untitled",
+            "!!! ???": "project/plan-untitled",
+            "  --Data / Loader v2!! ": "project/plan-data-loader-v2",
+        }
+        for title, branch in expected.items():
+            server.project_create_branch(plan_title=title, justification="j" * 50)
+            body = self.mock_gate.call_args[0][1]
+            self.assertEqual(branch, body["defaultBranch"], title)
+
     @patch.object(server, "_github_request")
     def test_dispatch_default_repo(self, mock_gh):
         _grant_all_scopes()

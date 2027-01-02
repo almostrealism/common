@@ -224,6 +224,7 @@ in generated kernel code:
 public interface IndexSet {
     Expression<Boolean> containsIndex(Expression<Integer> index);
     default Optional<Boolean> containsIndex(int index);
+    default OptionalInt getIndexCount();   // leading indices [0, count) it is defined over; empty = unbounded
 }
 ```
 
@@ -239,9 +240,11 @@ public interface TraversalOrdering extends IndexSet, Signature {
     default String signature();                                     // null by default
     default int indexOf(int idx);
     default OptionalInt getLength();                                // physical element count
+    default OptionalInt getIndexCountWithin(int positions);         // indices with positions below it
     default Optional<OrderingSegments> segments(int segmentLength); // empty by default
     default Optional<TraversalOrdering> transpose(int rows, int cols); // empty by default
     default TraversalOrdering compose(TraversalOrdering other);     // DelegatedTraversalOrdering
+    default TraversalOrdering from(int offset);                     // elements from offset on
 }
 ```
 
@@ -259,6 +262,16 @@ that remaps indices before they reach the underlying memory. Orderings compose:
 - **Physical length, not logical length.** `getLength()` is the length of the backing memory
   the ordering reads from: every non-negative position `indexOf` returns is less than it. It
   sizes and bound-checks memory; it is not the number of logical indices the ordering maps.
+- **Index count.** `getIndexCount()` is the number of leading logical indices the ordering is
+  defined over (empty when every non-negative index is). An ordering that reads a lookup table
+  is defined only over the table's entries, so data read through it must have no more elements
+  than its index count; a composition takes its count from `getIndexCountWithin`, which counts
+  the indices of the first ordering whose positions fall within the second's index count.
+- **Views of ordered data.** `from(offset)` is the ordering of a view that starts `offset`
+  logical elements into data laid out by this ordering: it composes a `DefaultTraversalOrdering`
+  shift before it and addresses the same memory. `MemoryData.getViewOrdering` uses it so that a
+  view's single `getMemOrdering()` already includes what it inherits from the data it views;
+  the delegate is never consulted to find where an element is stored.
 - **Kernel binding.** An ordering whose `indexOf` is a closed-form function of the index
   appears in generated code as it is. An ordering that reads a collection (a lookup table, a
   mask, a pair of index lanes) must have that collection delivered to the kernel as an
@@ -301,7 +314,7 @@ computation.
 
 | Ordering | Module | Mapping |
 |---|---|---|
-| `DefaultTraversalOrdering` | `base/code` | Identity, optionally with a fixed length |
+| `DefaultTraversalOrdering` | `base/code` | Identity, optionally with a fixed length; also the shift `idx + offset` that `from(int)` composes |
 | `RepeatTraversalOrdering` | `base/code` | `idx % length`, so the sequence repeats |
 | `IndexExpressionTraversalOrdering` | `base/code` | Positions read from a `TraversableExpression` |
 | `DelegatedTraversalOrdering` | `base/code` | One ordering applied after another (what `compose` returns) |
@@ -363,7 +376,7 @@ rearranged; only the `TraversalPolicy` interpretation changes.
 | `permute(order)`             | Reorder dimensions (like NumPy transpose)            |
 | `repeat(count)`              | Tile along the traversal axis                        |
 | `repeat(axis, count)`        | Tile along a specific axis                           |
-| `withRate(axis, num, denom)` | Change the traversal rate for an axis                |
+| `withRate(axis, num, denom)` | Change the traversal rate of the input axis an output axis reads |
 | `subset(shape, index, loc)`  | Compute index mapping for extracting a sub-region    |
 
 These methods return new `TraversalPolicy` instances; the original is immutable

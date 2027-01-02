@@ -27,7 +27,7 @@ import org.almostrealism.studio.AudioSceneLoader;
 import org.almostrealism.studio.AudioSceneRealtimeRunner;
 import org.almostrealism.studio.arrange.MixdownManager;
 import org.almostrealism.studio.health.MultiChannelAudioOutput;
-import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.error.Try;
 import org.almostrealism.audio.AudioTestFeatures;
 import org.almostrealism.audio.WaveOutput;
 import org.almostrealism.audio.CellFeatures;
@@ -1003,7 +1003,7 @@ public abstract class AudioSceneTestBase extends TestSuiteBase implements CellFe
 				releases.add(runner::destroy);
 			}
 			releases.add(out::destroy);
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		}
 	}
 }

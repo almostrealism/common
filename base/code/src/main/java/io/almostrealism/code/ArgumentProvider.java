@@ -18,7 +18,6 @@ package io.almostrealism.code;
 
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.Variable;
 
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -91,15 +90,16 @@ public interface ArgumentProvider {
 	 * @param arg the argument variable to configure
 	 */
 	static void processOutputVariableDelegation(ArrayVariable arg) {
-		if (arg.getProducer() instanceof Computation && ((Computation) arg.getProducer()).getOutputVariable() != null) {
-			Variable<?, ?> output = ((Computation) arg.getProducer()).getOutputVariable();
+		ArrayVariable<?> output = arg.getProducer() instanceof Computation ?
+				((Computation<?>) arg.getProducer()).getOutputVariable() : null;
 
+		if (output != null) {
 			// New variables should not be created when referencing the result of another computation
 			// as this introduces the need to copy the result somewhere unnecessarily
 			// Instead the resulting variable will delegate directly to the output variable
 			if (enableOutputVariableDelegation) {
-				arg.setDelegate(((ArrayVariable<?>) output).getRootDelegate());
-				arg.setDelegateOffset(((ArrayVariable<?>) output).getOffset());
+				arg.setDelegate(output.getRootDelegate());
+				arg.setDelegateOffset(output.getOffset());
 			} else {
 				arg.setName(output.getName());
 			}

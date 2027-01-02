@@ -89,8 +89,9 @@ A directory that holds any `.safetensors` file is read as a published checkpoint
 safetensors files are the weights, and its other files (configuration, tokenizer) are
 ignored. Each file's JSON header is read to locate its tensors (`SafetensorsReference.locate`),
 and the values stay in the file and are read through the same mapping as the protobuf path.
-BF16, F16, F32, F64, I32 and I64 tensors are supported, the integer types with the exactness
-limits above. A file of any size can be read. One mapping addresses at most 2 GB, so a larger
+BF16, F16, F32, F64, U8, I32 and I64 tensors are supported, the integer types with the exactness
+limits above. A U8 tensor reads as the values 0 to 255 of its bytes; the protobuf format has no
+byte payload, so saving it writes `data_i32`. A file of any size can be read. One mapping addresses at most 2 GB, so a larger
 file, such as a 4 GB shard of a published checkpoint, is mapped as overlapping windows: one starts
 every 1 GB (`FileMapping.WINDOW_STRIDE`) and runs for up to 2 GB. Each tensor reads its values
 through `FileMapping.range`, a view of exactly its own bytes. A tensor in such a file can be at
@@ -179,6 +180,28 @@ for (int i = 0; i < config.layerCount; i++) {
 ```
 
 See `Qwen3.java` for a complete example of this pattern.
+
+## Overlaying Replacement Tensors
+
+`overlay(StateDictionary replacements)` returns the dictionary with the named tensors of
+`replacements` in place of its own, for example a base checkpoint's projections with low-rank
+adapters merged into them (`W + B A`, computed on the device with a Producer graph such as
+`cp(w).add(matmul(cp(b), cp(a))).evaluate()`). Every other name holds the base dictionary's own
+tensor instance, so the base is neither copied nor read, and its file-mapped tensors stay lazy:
+
+```java
+StateDictionary base = new StateDictionary(checkpointDirectory);
+StateDictionary adapters = new StateDictionary(merged);  // the replacement tensors, by base name
+Qwen3 adapted = new Qwen3(config, base.overlay(adapters), tokenizer);
+```
+
+The overlay is a non-owning view like `group(...)`: destroying it releases nothing, and the base
+and the replacements must outlive every model built from it. Each replacement must name a tensor
+the base has, in the same shape; all of them are checked before the overlay is built.
+
+An overlay holds the base's tensor instances as they are when it is taken, so a group of the
+overlay, and `stacked(...)` of that group (for example the experts of a mixture-of-experts
+checkpoint), reads each replacement in its member's place and every other member from the base.
 
 ## Saving and Serialization
 

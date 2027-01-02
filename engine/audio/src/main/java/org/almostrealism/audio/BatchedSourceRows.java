@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -162,7 +163,7 @@ public class BatchedSourceRows implements CollectionFeatures, Destroyable {
 			for (PackedCollection layer : layers) releases.add(() -> Destroyable.destroy(layer));
 
 		try {
-			Destroyable.releaseAll(releases);
+			Try.runAll(releases);
 		} finally {
 			clears.clear();
 			layers = null;

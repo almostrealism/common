@@ -116,6 +116,31 @@ has to fix the branch before it can do anything else. A detached HEAD, a branch 
 upstream or a local one, and a directory that is not a repository are allowed; the check
 fails open on anything it cannot read.
 
+## pom.xml structure and the `structure/` branch
+
+`block-pom-write.sh` (Write, Edit, MultiEdit; core `pom_structure_check.py`) refuses a
+`pom.xml` change whose added or removed lines open or close a `<dependency>`,
+`<dependencies>` or `<dependencyManagement>` element or touch a `<module>`, `<modules>` or
+`<parent>` element, unless the repository holding that pom is on a branch whose name starts
+with `structure/`. Versions, properties, group and artifact ids, exclusions and plugin
+configuration pass on every branch. The branch is read from the pom's own repository
+(`git symbolic-ref` from the nearest existing directory), so a job's checkout and a
+dependent repository beside it are each judged by their own branch, and a pom that does not
+exist yet by the repository it is written into. A detached HEAD, a path in no repository or
+a git that cannot run leaves the branch unknown, and the structural edit is refused.
+
+A shell command reaches no edit hook, so `check-source-writes.sh` (PostToolUse, Bash) runs
+the same classifier over every `pom.xml` that differs from HEAD after the command and
+reports a structural change on a non-`structure/` branch. It reports rather than blocks: it
+runs after the fact. CI (`check-pom-structure.sh` in the `changes` job) and the harness's
+`MavenDependencyProtectionRule` are the backstops, with the same `structure/` exemption.
+The opencode adapter has no plugin for this rule.
+
+A `structure/` branch may also carry the code changes its structural change requires; it
+does not unlock CI files (only `ci/` does), and the owner reviews it like any other branch.
+Tests: `.claude/hooks/lib/test_pom_structure_check.py` (hook and shell-write routes) and
+`tools/tests/test_pom_structure_lock.py` (the CI step).
+
 ## The memory reminder
 
 `memory-reminder.sh` / `memory-reminder.ts` (core `memory_reminder_check.py`) nudge an
@@ -305,8 +330,8 @@ Test sources are exempt (a path under a `test`, `tests` or `__tests__` directory
 named `test_*.py`, `*Test.java`, `*Tests.java`, `*.test.ts` or `*.smoke.cjs`), because the
 suites of these hooks and of the commit tool must carry the strings they prove are refused.
 
-Each block points the agent at [the vendor-promotion log](vendor-promotion-log/README.md),
-a directory where every instruction of this kind is recorded as its own entry file. Artifact publishes are not this hook's concern:
+Each block tells the agent to record the instruction with the ar-manager `incident_report`
+tool, which keeps it in the interest-conflict incident store rather than in a committed file. Artifact publishes are not this hook's concern:
 the [exfiltration guard](exfiltration-guard.md) already lets only an unmodified tracked file
 leave that way.
 
@@ -332,18 +357,35 @@ under any `src/main/` tree, a line that:
 
 Only lines the edit adds are judged, so an edit to a file that already does host math is
 not blocked unless it adds more. Test sources and `Vector.java`, which defines the
-deprecated methods, are exempt. Detection is textual, and these are its known blind spots:
-`add`/`subtract`/... on a `Vector` returned by a method call (`getLocation().subtract(p)`),
-arithmetic on a component copied into a local first, other component accessors
-(`getRed()`), and an edit fragment whose first line is a wrapped continuation starting
-with `*`, which cannot be told apart from the middle of a comment.
+deprecated methods, are exempt from the hook.
 
 The CI backstop is `HostMathDetector`, run by `CodePolicyViolationDetector` in the
-`code-policy-check` job. It applies the same rules to whole files in every `src/main/java`
-tree, so it catches host math written by any route (a shell command, another agent
-runtime, a person). Because it reads the whole file, it also judges host math wrapped
-over several lines and the `*` continuation the hook cannot place; the type-dependent
-blind spots above remain blind spots for it too. The sites that existed when it was introduced are grandfathered in
+`code-policy-check` job. It scans whole files in every `src/main/java` tree, `Vector.java`
+included, so it catches host math written by any route (a shell command, another agent
+runtime, a person). It also reports shapes the hook lets through:
+
+- host math wrapped over several lines, which the hook reads one added line at a time, and
+  an edit fragment whose first line is a wrapped continuation starting with `*`;
+- the static `double[]` arithmetic of `VectorMath`, and a method call on an element of a
+  `Vector[]`;
+- arithmetic on `length()` or an alias accessor (`x()`, `getA()`) of a name declared as a
+  `Vector` or `Pair`, and on `getX()` of an array element, of a qualified receiver, or of no
+  receiver;
+- component arithmetic on a declared `Vector` or `Pair` that is named like an input event;
+- `.toDouble(`, `.doubleStream(` and `.toArray(` inside a `func(` lambda.
+
+The hook and the detector are separate programs, kept together by one table of cases,
+`engine/utils/src/test/resources/org/almostrealism/util/host-math-cases.tsv`.
+`HostMathDetectorTest` checks the detector on it and `tools/tests/test_host_math_parity.py`
+the hook; a case the hook misses is marked as such. Add a case there with any change to
+either.
+
+Detection is textual, and both miss what needs scope or type information: arithmetic on a
+component copied into a local or passed as an argument first (`double x = v.getX();` then
+`x * x`, or `Math.sqrt(v.getX())`), `add`/`subtract`/... on a `Vector` returned by a method
+call (`getLocation().subtract(p)`), and the components of other types (`getRed()`).
+
+The sites on master when the detector was introduced are grandfathered in
 `engine/utils/src/main/resources/org/almostrealism/util/host-math-violation-baseline.tsv`,
 together with the `.evaluate()`/`.toDouble()` sites exposed when `ProducerPatternDetector`
 was widened to the base, compute and domain layers. That ledger is in the

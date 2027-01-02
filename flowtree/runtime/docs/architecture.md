@@ -119,7 +119,7 @@ Job (interface)
  |               overrides: createEvent() -> returns a populated CodingAgentJobEvent
  |               |
  |               +-- ClaudeCodeJob.Factory (static inner class)
- |                       extends: AbstractJobFactory
+ |                       extends: GitManagedJobFactory
  |                       holds: List<String> prompts
  |                       produces: ClaudeCodeJob instances via nextJob()
  |
@@ -128,7 +128,10 @@ Job (interface)
 
 AbstractJobFactory
  |
- +-- ClaudeCodeJob.Factory
+ +-- GitManagedJobFactory (abstract)
+         |
+         +-- ClaudeCodeJob.Factory
+         +-- ShellCommandJob.Factory
 ```
 
 ### Helper Classes
@@ -424,7 +427,9 @@ build upon:
 
 ### ClaudeCodeJob.Factory
 
-The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
+The `ClaudeCodeJob.Factory` extends `GitManagedJobFactory` (an `AbstractJobFactory` that holds the
+repository, target branch, working directories and workstream URL of any git-managed job, shared
+with the shell-command job's factory) and adds:
 
 - **Prompt list storage** -- Prompts are joined with the `;;PROMPT;;` separator, Base64-encoded,
   and stored under the `"prompts"` property key. On the receiving side, `getPrompts()` decodes
@@ -439,10 +444,10 @@ The `ClaudeCodeJob.Factory` extends `AbstractJobFactory` and adds:
   parent's property map (via `super.set()`) and populates the factory's typed fields. This
   ensures the value is available both for re-serialization and for typed access.
 
-- **Task ID persistence** -- The factory generates a random task ID in its constructor and
-  stores it under the `"factoryTaskId"` property key. This is necessary because
-  `AbstractJobFactory.encode()` does not serialize the `taskId` field -- it only serializes
-  the properties map. Without this, a deserialized factory would receive a new random ID.
+- **Task ID persistence** -- The factory generates a random task ID in its constructor, and
+  `AbstractJobFactory` keeps it in the properties map under the `"factoryTaskId"` key. The ID
+  is therefore encoded with the other properties, and decoding restores it in place of the ID
+  the receiving instance generated.
 
 ```java
 public Job nextJob() {
@@ -497,41 +502,40 @@ headless environments.
 
 ### Phase 2: Working Directory Preparation
 
-`prepareWorkingDirectory()` ensures the repository is in a clean, up-to-date state before the
-agent starts work:
+`BranchSynchronization.prepare()` brings a repository's target branch up to date before the
+agent starts work. The primary repository and every dependent repository each have one, and go
+through the same steps:
 
 ```
-prepareWorkingDirectory()
+BranchSynchronization.prepare()
     |
-    +-- 1. Check for uncommitted changes
-    |       - Get git status --porcelain
-    |       - Filter out files matching excluded patterns
-    |       - If dirty files remain: git checkout . && git clean -fd
+    +-- 1. Stash uncommitted residue
+    |       - git stash push --include-untracked
+    |       - If the stash fails: abort any merge, git reset --hard, git clean -fd
     |
     +-- 2. Fetch latest from origin
-    |       - git fetch origin
+    |       - git fetch --prune origin
     |
     +-- 3. Checkout target branch
     |       - If branch exists locally or on origin: git checkout <branch>
-    |       - If branch does not exist and createBranchIfMissing:
+    |       - If branch does not exist (and, for the primary, createBranchIfMissing):
     |           git checkout -b <targetBranch> --no-track origin/<baseBranch>
     |
     +-- 4. Sync with remote target branch (if it exists)
-    |       - git pull --ff-only origin <targetBranch>
-    |       - If ff-only fails (diverged): git reset --hard origin/<targetBranch>
+    |       - If origin lacks local commits: record the local tip first
+    |         (a job that does not push keeps them and skips the reset)
+    |       - git reset --hard origin/<targetBranch>
     |
     +-- 5. Synchronize with base branch
-            - Merge origin/<baseBranch> into current branch
-            - If merge conflicts:
-                - Record conflicted files in mergeConflictFiles
-                - git merge --abort
-                - Set mergeConflictsDetected = true
-                - Agent will be instructed to resolve conflicts in its prompt
+            - Already merged into the base: fast-forward to it
+            - Content already in the base (squash merge): restart from the base's content
+            - Otherwise: merge origin/<baseBranch>; a conflict is left in progress and
+              the agent is instructed to resolve it in its prompt
 ```
 
-The cleaning behavior in step 1 is intentional: agent workers should never have manual edits,
-so any uncommitted changes are residue from a prior (likely failed) job run and can be safely
-discarded.
+Uncommitted changes are residue from a prior (likely failed) job run, because agent workers
+never have manual edits. See `git-operations.md` for each step, and for when a synchronization
+the agent added nothing to is published.
 
 The `--no-track` flag in step 3 is critical: it prevents the new branch from inheriting
 `origin/<baseBranch>` as its upstream. The `pushToOrigin()` method later sets the upstream
@@ -627,7 +631,7 @@ run()
  |       checkForUncommittedChanges()
  |       git fetch origin
  |       ensureOnTargetBranch()
- |       git pull --ff-only || git reset --hard
+ |       git reset --hard origin/<targetBranch>
  |       synchronizeWithBaseBranch()
  |
  +-- doWork()                              <-- subclass implements
@@ -1162,7 +1166,7 @@ configuration:
 | GitHub instructions | ar-manager allowlist is granted (always true for controller-dispatched jobs) |
 | Test Integrity Policy | protectTestFiles is enabled |
 | Git commit instructions | targetBranch is set |
-| Merge Conflicts | mergeConflictsDetected is true |
+| Merge Conflicts | `getMergeConflicts()` is not empty |
 | Branch Context | always included |
 | Branch Awareness and Continuity | targetBranch is set |
 | Budget and turn limits | maxBudgetUsd > 0 or maxTurns > 0 |

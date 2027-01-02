@@ -24,7 +24,9 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.GeometryFeatures;
 
+import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Factory interface for creating activation function layers.
@@ -70,6 +72,32 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 */
 	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Factor<PackedCollection> operator, ComputeRequirement... requirements);
+
+	/**
+	 * Creates a cellular layer with learnable weights, that owns the collections which were
+	 * allocated for it, and an explicit setup operation.
+	 *
+	 * <p>Declared abstractly so that the convolutions and normalizations of the interfaces that
+	 * extend this one can give a layer what they allocate for it and compute
+	 * the values during its setup. The default implementation lives on {@link LayerFeatures}.</p>
+	 *
+	 * @param name         a human-readable label for the layer
+	 * @param inputShape   the expected input shape
+	 * @param outputShape  the shape produced by the operator
+	 * @param operator     the differentiable forward operator
+	 * @param weights      the learnable parameter collections
+	 * @param owned        the weights, or other state only this layer uses, that it releases when
+	 *                     it is destroyed
+	 * @param setup        the setup operation to run before the first forward pass
+	 * @param requirements optional compute requirements
+	 * @return the constructed {@link CellularLayer}
+	 */
+	CellularLayer layer(String name, TraversalPolicy inputShape, TraversalPolicy outputShape,
+						Factor<PackedCollection> operator,
+						List<PackedCollection> weights,
+						List<PackedCollection> owned,
+						Supplier<Runnable> setup,
+						ComputeRequirement... requirements);
 
 	/**
 	 * Creates a Softmax activation layer factory.
@@ -277,6 +305,59 @@ public interface ActivationFeatures extends GeometryFeatures {
 	}
 
 	/**
+	 * Creates a leaky ReLU activation layer factory: {@code x} for non-negative inputs and
+	 * {@code slope * x} for negative ones.
+	 *
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return function that creates a leaky ReLU layer for any input shape
+	 */
+	default Function<TraversalPolicy, CellularLayer> leakyRelu(double slope, ComputeRequirement... requirements) {
+		return shape -> leakyRelu(shape, slope, requirements);
+	}
+
+	/**
+	 * Creates a leaky ReLU layer for the given shape.
+	 *
+	 * @param shape        the input/output shape
+	 * @param slope        the gradient applied to negative inputs, in {@code [0, 1]}
+	 * @param requirements optional compute requirements
+	 * @return the leaky ReLU {@link CellularLayer}
+	 */
+	default CellularLayer leakyRelu(TraversalPolicy shape, double slope, ComputeRequirement... requirements) {
+		return layer("leakyRelu", shape, shape, input -> leakyRelu(traverseEach(input), slope), requirements);
+	}
+
+	/**
+	 * The gated tanh activation of a channel-split input: the input's {@code axis} is divided
+	 * into two equal halves {@code a} and {@code b}, and the result is
+	 * {@code tanh(a) * sigmoid(b)}, with the halved axis. This is the gate of gated
+	 * convolutional stacks (dilated residual networks for audio and the coupling networks of
+	 * normalising flows), where a convolution produces both halves at once.
+	 *
+	 * @param input the input, whose {@code axis} has an even length
+	 * @param axis  the axis to split
+	 * @return the gated activation, shaped like {@code input} with {@code axis} halved
+	 * @throws IllegalArgumentException if the axis length is odd
+	 */
+	default CollectionProducer gatedTanh(Producer<PackedCollection> input, int axis) {
+		TraversalPolicy shape = shape(input);
+		int length = shape.length(axis);
+		if (length % 2 != 0) {
+			throw new IllegalArgumentException("gatedTanh requires an even length on axis " + axis + ", not " + shape);
+		}
+
+		TraversalPolicy half = shape.replaceDimension(axis, length / 2);
+		int[] secondPosition = new int[shape.getDimensions()];
+		secondPosition[axis] = length / 2;
+
+		CollectionProducer in = c(input);
+		CollectionProducer filter = in.subset(half, new int[shape.getDimensions()]);
+		CollectionProducer gate = in.subset(half, secondPosition);
+		return tanh(filter).multiply(sigmoid(gate));
+	}
+
+	/**
 	 * Creates a SiLU (Sigmoid Linear Unit) activation layer factory.
 	 * SiLU is defined as: f(x) = x * sigmoid(x)
 	 *
@@ -441,8 +522,15 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * @param alpha The frequency parameter for the sinusoidal component
 	 * @param requirements Optional compute requirements
 	 * @return CellularLayer implementing Snake activation
+	 * @throws IllegalArgumentException if {@code alpha} or its reciprocal is not finite (zero
+	 *         or a subnormal value), since the layer would then multiply an infinite constant
+	 *         by {@code sin^2(0) = 0} and produce NaN
 	 */
 	default CellularLayer snake(TraversalPolicy shape, double alpha, ComputeRequirement... requirements) {
+		if (!Double.isFinite(alpha) || !Double.isFinite(1.0 / alpha)) {
+			throw new IllegalArgumentException("Snake alpha must be finite with a finite reciprocal, was " + alpha);
+		}
+
 		return layer("snake", shape, shape, input -> {
 			CollectionProducer x = c(input).traverseEach();
 			// f(x) = x + (1/alpha) * sin^2(alpha * x)
@@ -477,9 +565,11 @@ public interface ActivationFeatures extends GeometryFeatures {
 	 * <p>For input shape (batch, channels, length), alpha and beta should have shape (channels,).
 	 * The activation is applied element-wise with channel-specific parameters.</p>
 	 *
-	 * <p>This implementation precomputes the broadcasted alpha/beta tensors to avoid
-	 * creating large expression trees during compilation, which significantly improves
-	 * compilation performance for long sequences.</p>
+	 * <p>Every element reads the parameters of its channel by index, inside the one element-wise
+	 * expression of the activation, so {@code alpha} and {@code beta} are borrowed and read each time
+	 * the layer runs. Whether any part of that expression is stored in a buffer is left to
+	 * {@link io.almostrealism.compute.Process#optimize()}. The layer does not register them as its
+	 * weights, so its own backward pass does not update them.</p>
 	 *
 	 * @param shape Input shape, typically (batch, channels, length)
 	 * @param alpha Per-channel frequency parameter, shape (channels,)
@@ -493,24 +583,15 @@ public interface ActivationFeatures extends GeometryFeatures {
 		int seqLen = shape.length(2);
 		int batch = shape.length(0);
 
-		// Precompute broadcasted alpha and beta tensors to avoid creating large
-		// expression trees during compilation. This is much faster than using
-		// repeat() chains in the expression graph for long sequences.
-		PackedCollection alphaExpanded = new PackedCollection(shape(batch, channels, seqLen));
-		PackedCollection betaExpanded = new PackedCollection(shape(batch, channels, seqLen));
+		TraversalPolicy elements = shape(batch, channels, seqLen);
 
-		CollectionProducer channelIndex = mod(
-				floor(integers(0, batch * channels * seqLen).divide(c((double) seqLen))),
-				c((double) channels));
-		a(cp(alphaExpanded), c(alphaExpanded.getShape(), cp(alpha), channelIndex)).get().run();
-		a(cp(betaExpanded), c(betaExpanded.getShape(), cp(beta), channelIndex)).get().run();
+		CollectionProducer channelIndex = gridIndex(elements, 1)
+				.reshape(shape(elements.getTotalSize()));
 
 		return layer("snakeLearnable", shape, shape, input -> {
 			CollectionProducer x = c(input);
-
-			// Use precomputed broadcasted tensors - no repeat() needed in expression graph
-			CollectionProducer alphaBC = cp(alphaExpanded);
-			CollectionProducer betaBC = cp(betaExpanded);
+			CollectionProducer alphaBC = c(elements, cp(alpha), channelIndex);
+			CollectionProducer betaBC = c(elements, cp(beta), channelIndex);
 
 			// f(x) = x + (1/beta) * sin^2(alpha * x)
 			CollectionProducer sinPart = sin(x.multiply(alphaBC));

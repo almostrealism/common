@@ -18,7 +18,7 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Setup;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -51,7 +51,7 @@ import java.util.function.Supplier;
  *   <li><strong>Simple layers</strong> ({@link LayerFeatures}): dense, rmsnorm, softmax, activation —
  *       apply a transformation to one input and produce one output</li>
  *   <li><strong>Routing layers</strong> ({@link LayerRoutingFeatures}): accum, concat, product,
- *       residual, similarity, weightedSum — combine or route outputs of multiple sub-blocks</li>
+ *       residual, similarity, scaledDotProduct — combine or route outputs of multiple sub-blocks</li>
  * </ul>
  *
  * <h2>Typical Usage</h2>
@@ -68,33 +68,6 @@ import java.util.function.Supplier;
  * @see org.almostrealism.ml.AttentionFeatures
  */
 public interface LayerRoutingFeatures extends LayerFeatures {
-
-	/**
-	 * Creates an accumulation layer that adds the output of the given cell to the layer's input.
-	 *
-	 * @deprecated Does not support backpropagation. Use {@link #accum(TraversalPolicy, CellularPropagation, ComputeRequirement...)} instead.
-	 * @param shape        the input and output shape
-	 * @param value        the cell whose output is accumulated with the input
-	 * @param requirements optional compute requirements
-	 * @return the constructed accumulation {@link CellularLayer}
-	 */
-	@Deprecated
-	default CellularLayer accum(TraversalPolicy shape, Cell<PackedCollection> value, ComputeRequirement... requirements) {
-		if (!allowNonComposites) {
-			throw new UnsupportedOperationException("accum will not support backpropagation");
-		}
-
-		warn("accum will not support backpropagation");
-		return layer("accum", shape, shape, Cell.of((input, next) -> {
-			Cell.CaptureReceptor<PackedCollection> r = new Cell.CaptureReceptor<>();
-			value.setReceptor(r);
-
-			OperationList ops = new OperationList();
-			ops.add(value.push(input));
-			if (next != null) ops.add(next.push(add(traverseEach(input), traverseEach(r.getReceipt()))));
-			return ops;
-		}), null, requirements);
-	}
 
 	/**
 	 * Creates an accumulation layer that element-wise adds the output of an auxiliary
@@ -171,38 +144,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Creates a product layer that computes the element-wise product of the outputs of two cells.
-	 *
-	 * @deprecated Does not support backpropagation.
-	 * @param inputShape   the input shape fed to both cells
-	 * @param outputShape  the shape of the resulting product
-	 * @param a            the first cell
-	 * @param b            the second cell
-	 * @param requirements optional compute requirements
-	 * @return the constructed product {@link CellularLayer}
-	 */
-	@Deprecated
-	default CellularLayer product(TraversalPolicy inputShape, TraversalPolicy outputShape,
-								  Cell<PackedCollection> a, Cell<PackedCollection> b,
-								  ComputeRequirement... requirements) {
-		warn("product will not support backpropagation");
-		return layer("product", inputShape, outputShape, Cell.of((input, next) -> {
-			Cell.CaptureReceptor<PackedCollection> ar = new Cell.CaptureReceptor<>();
-			a.setReceptor(ar);
-
-			Cell.CaptureReceptor<PackedCollection> br = new Cell.CaptureReceptor<>();
-			b.setReceptor(br);
-
-			OperationList ops = new OperationList();
-			ops.add(a.push(input));
-			ops.add(b.push(input));
-			if (next != null)
-				ops.add(next.push(multiply(traverseEach(ar.getReceipt()), traverseEach(br.getReceipt()))));
-			return ops;
-		}), null, requirements);
-	}
-
-	/**
 	 * Apply each of the given blocks to the same input and sum their outputs element-wise.
 	 * Every block must produce the same output shape; that shape is also the layer's
 	 * output shape. The N-block generalisation of {@link SequentialBlock#accum(Block, Block,
@@ -265,6 +206,26 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
 										 boolean renormalize) {
 		return new TopKRoutingBlock(inputShape, router, k, renormalize);
+	}
+
+	/**
+	 * Creates the routing stage of a sparse mixture of experts over every row of a sequence, a
+	 * {@link SequenceTopKRoutingBlock} that routes each router-width row of its input to that row's own
+	 * {@code k} members and owns the {@code [members, rows]} gates the members' gate stages read. See
+	 * {@link SequenceTopKRoutingBlock} for the scoring, selection and gate computation, and for how a
+	 * mixture applies its members grouped by member after it.
+	 *
+	 * @param inputShape   the input shape, a whole number of router-width rows
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param k            how many members each row is routed to
+	 * @param renormalize  whether the gates are normalized over each row's chosen members only
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default SequenceTopKRoutingBlock sequenceTopKRouting(TraversalPolicy inputShape, PackedCollection router,
+														 int k, boolean renormalize) {
+		return new SequenceTopKRoutingBlock(inputShape, router, k, renormalize);
 	}
 
 	/**
@@ -474,12 +435,14 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * into the branch's backward cell. The record exists only while
 	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error.</p>
 	 *
-	 * <p>With assignment-based recording ({@link DefaultCellularLayer#enableMemoryDataCopy} false) the
-	 * auxiliary record is a computation that may be compiled into the same kernel as the operator,
-	 * so a reached branch hands the operator the branch's output itself rather than the record, which
-	 * the operator could otherwise read while another thread is still writing it. The record is still
-	 * written for the backward pass and for a branch that this pass does not reach. A memory-copy
-	 * record completes before the operator runs, so in that mode the operator reads the record.</p>
+	 * <p>The auxiliary record is a kernel assignment that may be compiled into the same kernel as the
+	 * operator, so a reached branch hands the operator the branch's output itself rather than the
+	 * record, which the operator could otherwise read while another thread is still writing it. The
+	 * record is still written for the backward pass and for a branch that this pass does not reach.</p>
+	 *
+	 * <p>The composed layer owns the auxiliary input record and releases it when it is destroyed;
+	 * the auxiliary branch itself belongs to whoever placed it in the model, which runs the
+	 * branch's setup and destroys it.</p>
 	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
@@ -505,8 +468,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 			} else {
 				OperationList op = new OperationList(name + " composed layer (Entry)");
 				op.add(into(name + " composed layer (Input Record)", in,
-						p(auxInput), DefaultCellularLayer.enableMemoryDataCopy));
-				op.add(next.push(DefaultCellularLayer.enableMemoryDataCopy ? p(auxInput) : in));
+						p(auxInput), false));
+				op.add(next.push(in));
 				return op;
 			}
 		});
@@ -514,11 +477,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		Cell.CaptureReceptor<PackedCollection> auxReceptor = new Cell.CaptureReceptor<>();
 		auxExit.setReceptor(auxReceptor);
-
-		Supplier<Runnable> setup = new OperationList();
-		if (aux instanceof Setup) {
-			setup = ((Setup) aux).setup();
-		}
 
 		DefaultCellularLayer layer = new DefaultCellularLayer(name, outputShape,
 				Cell.of((input, next) -> {
@@ -537,7 +495,9 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 					return next.push(operator.compose(input, auxOutput));
 				}),
-				null, Collections.emptyList(), setup);
+				null, Collections.emptyList(),
+				auxInput == null ? Collections.emptyList() : List.of(auxInput),
+				new OperationList());
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);
@@ -572,6 +532,15 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 			@Override
 			public void setReceptor(Receptor<PackedCollection> r) {
 				mainBackward.setReceptor(r);
+			}
+
+			@Override
+			public Receptor<PackedCollection> getReceptor() { return mainBackward.getReceptor(); }
+
+			/** Releases the gradients stored for the main and auxiliary inputs. */
+			@Override
+			public void destroy() {
+				Destroyable.destroy(List.of(mainBackward, auxBackward));
 			}
 		});
 		return layer;
@@ -624,48 +593,66 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	}
 
 	/**
-	 * Creates a weighted-sum (attention value aggregation) layer factory that multiplies
-	 * attention weights against a value block and sums over the head dimension.
+	 * Creates a layer factory for the batched matrix product of the layer's input and the output
+	 * of another block, {@link #scaledDotProduct(CollectionProducer, CollectionProducer, boolean)
+	 * scaledDotProduct} read from the block by {@link #compose}, so a backward pass reaches both.
+	 * This is each of the products attention is built from: the scores {@code Q Kᵀ} of queries and
+	 * keys, and the aggregation of values by the attention weights.
 	 *
-	 * <p>The value block must produce a 4-D output of shape {@code (batch, heads, dimHead, size)}.
-	 * The resulting layer output has shape {@code (batch, heads, size, dimHead)}.</p>
-	 *
-	 * @param v       the value block whose output is aggregated by the attention weights
-	 * @param heads   the number of attention heads
-	 * @param dimHead the per-head feature dimension
-	 * @param size    the sequence length (number of key/value positions)
-	 * @return a function that creates the weighted-sum {@link CellularLayer} for any attention-weight input shape
+	 * @param other     the block whose output, {@code (batch, heads, rows, cols)}, is the second operand
+	 * @param transpose whether the operand's last two axes are transposed before the product
+	 * @return a function that creates the product {@link CellularLayer} for any input shape that
+	 *         {@link #scaledDotProductShape} accepts
 	 */
-	default Function<TraversalPolicy, CellularLayer> weightedSum(
-			Block v, int heads, int dimHead, int size) {
-		if (v.getOutputShape().getDimensions() != 4 ||
-				v.getOutputShape().length(1) != heads ||
-				v.getOutputShape().length(2) != dimHead ||
-				v.getOutputShape().length(3) != size) {
-			throw new IllegalArgumentException();
+	default Function<TraversalPolicy, CellularLayer> scaledDotProduct(Block other, boolean transpose) {
+		return inputShape -> compose("scaledDotProduct", inputShape, other,
+				scaledDotProductShape(inputShape, other.getOutputShape(), transpose),
+				(a, b) -> scaledDotProduct(c(a), c(b), transpose));
+	}
+
+	/**
+	 * Creates a layer factory for the batched matrix product of the layer's input and a tensor, as
+	 * {@link #scaledDotProduct(Block, boolean)} does for the output of a block. The tensor enters
+	 * the product as a constant: a backward pass gives it no gradient.
+	 *
+	 * @param other     the second operand, {@code (batch, heads, rows, cols)}
+	 * @param transpose whether the operand's last two axes are transposed before the product
+	 * @return a function that creates the product {@link CellularLayer} for any input shape that
+	 *         {@link #scaledDotProductShape} accepts
+	 */
+	default Function<TraversalPolicy, CellularLayer> scaledDotProduct(CollectionProducer other, boolean transpose) {
+		return inputShape -> layer("scaledDotProduct", inputShape,
+				scaledDotProductShape(inputShape, shape(other), transpose),
+				input -> scaledDotProduct(c(input), other, transpose));
+	}
+
+	/**
+	 * Returns the shape of the batched matrix product of two 4-D operands, checking that they agree
+	 * on the batch, head and contracted axes rather than reinterpreting one to fit the other.
+	 *
+	 * @param inputShape the first operand's shape, {@code (batch, heads, queries, contracted)}
+	 * @param otherShape the second operand's shape, {@code (batch, heads, contracted, cols)}, or
+	 *                   {@code (batch, heads, cols, contracted)} when it is transposed
+	 * @param transpose  whether the second operand's last two axes are transposed before the product
+	 * @return the product's shape, {@code (batch, heads, queries, cols)}
+	 * @throws IllegalArgumentException if either operand is not 4-D, or the two disagree
+	 */
+	default TraversalPolicy scaledDotProductShape(TraversalPolicy inputShape,
+												  TraversalPolicy otherShape, boolean transpose) {
+		if (inputShape.getDimensions() != 4 || otherShape.getDimensions() != 4) {
+			throw new IllegalArgumentException("operands must be [batch, heads, rows, cols], got "
+					+ inputShape + " and " + otherShape);
 		}
 
-		int batchSize = v.getOutputShape().length(0);
-
-		if (enableWeightedSum) {
-			return null;
-		} else {
-			return compose("weightedSum", v, shape(batchSize, heads, size, dimHead),
-					(a, b) -> {
-						CollectionProducer pa = c(a)
-								.traverse(4)
-								.repeat(dimHead);
-						CollectionProducer pb = c(b)
-								.traverse(2)
-								.enumerate(3, 1)
-								.traverse(2)
-								.repeat(size);
-						return multiply(pa, pb)
-								.reshape(batchSize, heads, size, size, dimHead)
-								.traverse(3)
-								.enumerate(4, 1)
-								.sum(4);
-					});
+		int contracted = transpose ? 3 : 2;
+		if (inputShape.length(0) != otherShape.length(0)
+				|| inputShape.length(1) != otherShape.length(1)
+				|| inputShape.length(3) != otherShape.length(contracted)) {
+			throw new IllegalArgumentException("input " + inputShape
+					+ " is incompatible with other " + otherShape + " for transpose=" + transpose);
 		}
+
+		return shape(inputShape.length(0), inputShape.length(1),
+				inputShape.length(2), otherShape.length(transpose ? 2 : 3));
 	}
 }

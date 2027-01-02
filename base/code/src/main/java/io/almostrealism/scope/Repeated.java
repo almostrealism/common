@@ -263,10 +263,8 @@ public class Repeated<T> extends Scope<T> {
 
 	@Override
 	public void write(CodePrintWriter w) {
-		w.renderMetadata(getMetadata());
-		for (Method m : getMethods()) { w.println(m); }
+		writeMetadata(w);
 		for (Statement s : getStatements()) { w.println(s); }
-		for (ExpressionAssignment<?> v : getVariables()) { w.println(v); }
 
 		w.println("for (int " + getIndex().getName() + " = 0; " + getCondition().getExpression(w.getLanguage()) + ";) {");
 		for (Scope v : getChildren()) { v.write(w); }
@@ -503,19 +501,9 @@ public class Repeated<T> extends Scope<T> {
 		// The result stands in for this loop; see the method documentation for what moves. It is
 		// a plain Scope wrapper, not a Repeated — generate() would reproduce this loop's own type
 		// and render a for-loop with the null condition and interval this wrapper does not carry.
-		Scope<T> result = new Scope<>(getName(), getMetadata());
-		copyConfigurationTo(result);
-		result.getParameters().addAll(getParameters());
-		result.getRequiredScopes().addAll(getRequiredScopes());
-		result.getMethods().addAll(getMethods());
+		Scope<T> result = createStandIn(loop);
 		result.getStatements().addAll(getStatements());
-		result.getStatements().addAll(getVariables());
-		result.getMetrics().addAll(getMetrics());
-		loop.getRequiredScopes().clear();
-		loop.getMethods().clear();
 		loop.getStatements().clear();
-		loop.getVariables().clear();
-		loop.getMetrics().clear();
 
 		// Seed the accumulators before the loop and store them back after it closes.
 		Scope<T> stores = new Scope<>(getName() + "_stores");
@@ -583,10 +571,10 @@ public class Repeated<T> extends Scope<T> {
 	 * sub-expressions, creates new declarations for them, replaces the sub-expressions
 	 * with references to the declarations, and returns the declarations for hoisting.</p>
 	 *
-	 * <p>Both declaration and non-declaration assignments are processed, as well as
-	 * scope variables. Declaration assignments use a lower extraction depth threshold
-	 * ({@code minDepth = 1}) while non-declaration assignments use a higher threshold
-	 * ({@code minDepth = 3}) to avoid extracting trivially cheap sub-expressions.</p>
+	 * <p>Both declaration and non-declaration assignments are processed. Declaration
+	 * assignments use a lower extraction depth threshold ({@code minDepth = 1}) while
+	 * non-declaration assignments use a higher threshold ({@code minDepth = 3}) to avoid
+	 * extracting trivially cheap sub-expressions.</p>
 	 *
 	 * @param variantNames the set of loop-variant variable names
 	 * @param writtenArrays the arrays the loop body may write, and those it declares
@@ -645,22 +633,6 @@ public class Repeated<T> extends Scope<T> {
 		if (statementsChanged) {
 			scope.getStatements().clear();
 			scope.getStatements().addAll(updatedStatements);
-		}
-
-		// Also process the deprecated variables list which may contain assignments
-		List<ExpressionAssignment<?>> updatedVariables = new ArrayList<>();
-		boolean variablesChanged = false;
-
-		for (ExpressionAssignment<?> var : scope.getVariables()) {
-			ExpressionAssignment<?> result = extractSubExpressionsFromAssignment(
-					var, variantNames, writtenArrays, loopIndices, extracted, extractIdx, declarations);
-			updatedVariables.add(result);
-			if (result != var) variablesChanged = true;
-		}
-
-		if (variablesChanged) {
-			scope.getVariables().clear();
-			scope.getVariables().addAll(updatedVariables);
 		}
 
 		for (Scope<?> child : scope.getChildren()) {
@@ -935,6 +907,17 @@ public class Repeated<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>The loop also replaces the value of its {@link #getIndex() index} on every iteration.</p>
+	 */
+	@Override
+	public void appendReplacedNames(Set<String> names) {
+		if (index != null && index.getName() != null) names.add(index.getName());
+		super.appendReplacedNames(names);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>The loop also reads whatever its {@link #getCondition() condition} and
 	 * {@link #getInterval() interval} read, on every iteration.</p>
 	 */
@@ -943,6 +926,19 @@ public class Repeated<T> extends Scope<T> {
 		super.appendReadPositions(reads);
 		if (condition != null && reads.visit(condition)) condition.appendReadPositions(reads);
 		if (interval != null && reads.visit(interval)) interval.appendReadPositions(reads);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop also holds its {@link #getCondition() condition} and
+	 * {@link #getInterval() interval}.</p>
+	 */
+	@Override
+	public void appendExpressionRoots(List<Expression<?>> roots) {
+		super.appendExpressionRoots(roots);
+		if (getCondition() != null) roots.add(getCondition());
+		if (getInterval() != null) roots.add(getInterval());
 	}
 
 	/**
@@ -1085,6 +1081,29 @@ public class Repeated<T> extends Scope<T> {
 	@Override
 	public List<ExpressionAssignment<?>> collectAssignments() {
 		return null;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop condition and interval are part of the program as well.</p>
+	 */
+	@Override
+	public boolean containsNonFiniteLiteral() {
+		return super.containsNonFiniteLiteral()
+				|| (condition != null && condition.containsNonFiniteLiteral())
+				|| (interval != null && interval.containsNonFiniteLiteral());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Always {@code false}: the children of a loop are its body, which runs once per
+	 * iteration after the statements that precede the loop.</p>
+	 */
+	@Override
+	public boolean isSequence() {
+		return false;
 	}
 
 	/**

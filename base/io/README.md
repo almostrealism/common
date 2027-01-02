@@ -287,9 +287,13 @@ knowing anything about what they contain:
   (`ArchiveLimits.DEFAULT`, adjusted with the `with...` methods)
 - `ArchiveReport` — what was extracted, skipped and rejected, with a reason for each rejection
 
-Symbolic-link, encrypted and duplicate-name entries are rejected. An entry-level problem rejects
-that entry and extraction continues; an archive-level problem (such as exceeding a limit) rolls
-the whole extraction back. A particular kind of archive is supported by subclassing
+Symbolic-link, encrypted and duplicate-name entries are rejected. Each entry is read from its own
+data region rather than through a whole-archive reader, so an entry that cannot be read (encrypted,
+an unknown compression method, a corrupt stream or a size or CRC that disagrees with the central
+directory) is rejected on its own. An archive that declares more entries than the limit allows is
+refused from that count, before any central-directory record is parsed. An entry-level problem
+rejects that entry and extraction continues; an archive-level problem (such as exceeding a limit)
+rolls the whole extraction back. A particular kind of archive is supported by subclassing
 `Archive.Extraction` — overriding `accepts`, `isValidContent` and `locateExisting` — and returning
 it from `Archive.extraction(...)`; `SamplePackArchive` in `ar-audio` is built this way.
 

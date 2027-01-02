@@ -18,7 +18,6 @@ package org.almostrealism.audio;
 
 import org.almostrealism.io.archive.Archive;
 import org.almostrealism.io.archive.ArchiveReport.Outcome;
-import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -38,7 +37,7 @@ import java.nio.file.attribute.FileTime;
  * verifies that the destination handed to the extraction engine is expressed on the
  * library root's real path, so a root reached through a symbolic link is importable.
  */
-public class SamplePackArchiveStagingTest extends TestSuiteBase {
+public class SamplePackArchiveStagingTest extends SamplePackArchiveTestBase {
 
 	/** The number of frames in each fixture WAV. */
 	private static final int FRAMES = 4410;
@@ -94,7 +93,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void markerDirectoryDoesNotEstablishOwnership() throws Exception {
-		File root = SamplePackArchiveTest.newRoot();
+		File root = newRoot();
 		Path dest = root.toPath().resolve("incoming");
 		Path foreign = dest.resolve(Archive.STAGING_PREFIX + "odd");
 		Files.createDirectories(foreign.resolve(Archive.STAGING_MARKER));
@@ -115,7 +114,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void libraryRootThroughSymbolicLinkImports() throws Exception {
-		File real = SamplePackArchiveTest.newRoot();
+		File real = newRoot();
 		Path linked = Files.createTempDirectory("linked-library").resolve("root");
 		try {
 			Files.createSymbolicLink(linked, real.toPath());
@@ -141,11 +140,11 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 * @throws Exception if the fixture or import fails
 	 */
 	private static Path runImportBeside(String name, boolean marked, FileTime modified) throws Exception {
-		File root = SamplePackArchiveTest.newRoot();
+		File root = newRoot();
 		Path dest = root.toPath().resolve("incoming");
 		Path dir = dest.resolve(name);
 		Files.createDirectories(dir);
-		Files.write(dir.resolve("keep.wav"), SamplePackArchiveTest.wavBytes(0.7, FRAMES));
+		Files.write(dir.resolve("keep.wav"), wavBytes(0.7, FRAMES));
 		if (marked) Files.createFile(dir.resolve(Archive.STAGING_MARKER));
 		Files.setLastModifiedTime(dir, modified);
 
@@ -163,8 +162,8 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	private static void importOne(File root, Path dest) throws Exception {
 		AudioLibrary library = new AudioLibrary(root, 44100);
 		try {
-			Path archive = SamplePackArchiveTest.newArchive("pack",
-					SamplePackArchiveTest.singleEntry("Pack/k.wav", SamplePackArchiveTest.wavBytes(0.1, FRAMES)),
+			Path archive = newArchive("pack",
+					singleEntry("Pack/k.wav", wavBytes(0.1, FRAMES)),
 					StandardCharsets.UTF_8);
 			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
 			Assert.assertEquals(Outcome.COMPLETED, report.outcome());

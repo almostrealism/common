@@ -22,6 +22,7 @@ import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.Computer;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContextBase;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.ArrayDeque;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -411,6 +413,24 @@ public class DefaultComputer implements Computer<MemoryData>, ConsoleFeatures {
 				SystemUtils.getInt("AR_INSTRUCTION_CACHE_SIZE").orElse(500), 0.4);
 		this.instructionsCache.setEvictionListener(
 				(key, mgr) -> mgr.destroy());
+		ProcessContextBase.setDefaultArgumentLimits(this::getArgumentLimit);
+	}
+
+	/**
+	 * Returns the argument limit of the {@link ComputeContext} that {@link #getContext(Computation)}
+	 * selects for the given process, which is the context its kernel compiles for when the
+	 * process is a {@link Computation}; any other process compiles no kernel of its own and has
+	 * no limit. The constructor installs this as the
+	 * {@link ProcessContextBase#setDefaultArgumentLimits default} of every optimization pass, so
+	 * that {@link Process#optimize} decides kernel boundaries for the context that compiles each
+	 * kernel, under the {@link ComputeRequirement}s active when it runs.
+	 *
+	 * @param process the process whose kernel is in question
+	 * @return the argument limit of the context the process compiles for, if it has one
+	 */
+	public OptionalInt getArgumentLimit(Process<?, ?> process) {
+		if (!(process instanceof Computation<?> computation)) return OptionalInt.empty();
+		return getContext(computation).getArgumentLimit();
 	}
 
 	/**

@@ -26,6 +26,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
+import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerComputation;
@@ -170,11 +171,23 @@ public class IndexProjectionProducerComputation
 	public static boolean enableInputIsolate = false;
 
 	/**
+	 * The name of the symbolic output index a projection is applied to when it is
+	 * {@link #projectionSignature() described}.
+	 */
+	protected static final String PROJECTION_INDEX = "projectionIndex";
+
+	/**
 	 * The index projection function that transforms output indices to input indices.
 	 * This function defines how elements from the input collection are mapped to 
 	 * positions in the output collection.
 	 */
 	private final UnaryOperator<Expression<?>> indexProjection;
+
+	/**
+	 * The {@link #projectionSignature() description of the projection}, computed the first
+	 * time the {@link #signature() signature} is requested.
+	 */
+	private String projectionSignature;
 
 	/**
 	 * Creates a new index projection computation with the specified parameters.
@@ -193,6 +206,26 @@ public class IndexProjectionProducerComputation
 											  UnaryOperator<Expression<?>> indexProjection,
 											  Producer<?> collection) {
 		this(name, shape, indexProjection, collection, new Producer[0]);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A projection only chooses which element of its collection to read, so when the collection
+	 * is a constant that is trivial to inline everywhere (an arithmetic sequence or a uniform
+	 * fill), so is the projection: a large repeat of a sequence stays an expression of the index
+	 * instead of becoming a buffer the size of the repeat. A projection that reads further inputs
+	 * to choose the element is judged by the general rule. The projection is still
+	 * {@link #isConstant() constant} when this returns {@code false} for that reason: its values
+	 * never change, but recomputing them is as cheap as reading them.</p>
+	 */
+	@Override
+	public boolean isMaterializableConstant() {
+		if (!super.isMaterializableConstant()) return false;
+		if (getInputs().size() > 2) return true;
+
+		Producer<PackedCollection> in = getInputs().get(1);
+		return !(in instanceof CollectionProducer) || ((CollectionProducer) in).isMaterializableConstant();
 	}
 
 	/**
@@ -261,6 +294,45 @@ public class IndexProjectionProducerComputation
 	 */
 	protected Expression<?> projectIndex(Expression<?> index) {
 		return indexProjection.apply(index);
+	}
+
+	/**
+	 * Returns the signature of this computation, which includes a
+	 * {@link #projectionSignature() description of the projection}. The name, shape and
+	 * inputs alone do not identify an index projection: two projections of the same input
+	 * that map indices differently (a reversal and the identity, or two permutations with
+	 * the same output shape) would otherwise share one compiled kernel, and the second
+	 * would silently produce the values of the first.
+	 *
+	 * @return the signature, or {@code null} when the inputs or the projection cannot be
+	 *         described, in which case the kernel is never shared
+	 */
+	@Override
+	public String signature() {
+		String signature = super.signature();
+		if (signature == null) return null;
+
+		if (projectionSignature == null) {
+			projectionSignature = projectionSignature();
+		}
+
+		return projectionSignature == null ? null :
+				signature + "{projection=" + projectionSignature + "}";
+	}
+
+	/**
+	 * Describes the index mapping of this projection, for its {@link #signature()}. Two
+	 * projections of the same input that map indices differently must never return the
+	 * same description. The default renders the {@link #projectIndex(Expression) projected
+	 * index} of a symbolic output index, which is exactly the mapping the kernel uses; a
+	 * subclass whose projection reads kernel arguments, and so cannot be applied before
+	 * they exist, describes its parameters instead.
+	 *
+	 * @return a description of the projection, or {@code null} if it cannot be described
+	 */
+	protected String projectionSignature() {
+		Expression<?> projected = projectIndex(new DefaultIndex(PROJECTION_INDEX));
+		return projected == null ? null : projected.signature();
 	}
 
 	/**
@@ -461,9 +533,9 @@ public class IndexProjectionProducerComputation
 	 *   <li>{@link ReduceAxis#IN}: the tangent of the output is the same projection of the
 	 *       input's tangent, which holds for every index projection.</li>
 	 *   <li>{@link ReduceAxis#OUT}: the weight is carried back to the input by the transpose
-	 *       of the projection, which for a projection that is a permutation is its inverse
-	 *       ({@link #inverseProjection}), and the input's own reduced delta takes it from
-	 *       there.</li>
+	 *       of the projection ({@link #transposeProjection}), which for a permutation is its
+	 *       inverse and for a subset places the weight at the subset's position among zeros,
+	 *       and the input's own reduced delta takes it from there.</li>
 	 * </ul>
 	 *
 	 * <p>The inputs after the projected collection only choose which position is read
@@ -489,7 +561,7 @@ public class IndexProjectionProducerComputation
 			return projectionOf(tangent);
 		}
 
-		CollectionProducer back = inverseProjection(weight == null
+		CollectionProducer back = transposeProjection(weight == null
 				? constant(getShape(), 1.0) : c(weight).reshape(getShape()));
 		if (back == null) return null;
 
@@ -510,17 +582,20 @@ public class IndexProjectionProducerComputation
 	}
 
 	/**
-	 * Returns the inverse of this projection applied to {@code values}, which have the
-	 * shape of this projection's output: the collection, in the shape of its input, that
-	 * this projection maps to {@code values}. Only a projection that is a permutation of
-	 * its input has an inverse, and only one that knows its inverse returns it; any other
-	 * returns {@code null}, and its {@link ReduceAxis#OUT} delta contracts the Jacobian.
+	 * Returns the transpose of this projection applied to {@code values}, which have the
+	 * shape of this projection's output: the collection, in the shape of its input, whose
+	 * element {@code i} is the sum of the values of every output that reads input element
+	 * {@code i}. For a projection that reads each input element once (a permutation) this is
+	 * the inverse; for one that reads some elements once and skips the rest (a subset) it is
+	 * the values at the positions they were read from, with zero everywhere else. Only a
+	 * projection that knows its transpose returns it; any other returns {@code null}, and
+	 * its {@link ReduceAxis#OUT} delta contracts the Jacobian.
 	 *
 	 * @param values a producer with the shape of this projection's output
-	 * @return the inverse projection of {@code values}, or {@code null} when this
-	 *         projection has no inverse it can express
+	 * @return the transpose of this projection applied to {@code values}, or {@code null}
+	 *         when this projection has no transpose it can express
 	 */
-	protected CollectionProducer inverseProjection(Producer<PackedCollection> values) {
+	protected CollectionProducer transposeProjection(Producer<PackedCollection> values) {
 		return null;
 	}
 }

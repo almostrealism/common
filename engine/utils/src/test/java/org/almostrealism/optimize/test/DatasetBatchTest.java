@@ -16,21 +16,18 @@
 
 package org.almostrealism.optimize.test;
 
-import io.almostrealism.code.Memory;
-import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.optimize.Dataset;
 import org.almostrealism.optimize.ValueTarget;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -39,7 +36,7 @@ import java.util.Set;
  * lands in a batch, in order, and a trailing partial batch is kept unless it is explicitly
  * dropped.
  */
-public class DatasetBatchTest extends TestSuiteBase {
+public class DatasetBatchTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** A dataset smaller than the batch size yields one batch holding every sample. */
 	@Test(timeout = 30000)
@@ -81,6 +78,18 @@ public class DatasetBatchTest extends TestSuiteBase {
 		assertBatch(batches.get(1), 3, 3);
 
 		Assert.assertTrue(batches(samples(2), 3, true).isEmpty());
+	}
+
+	/**
+	 * Batching stacks samples with {@link ValueTarget#stack(List)}, which accepts only
+	 * {@link PackedCollection} samples, so {@link Dataset} may only be parameterized by
+	 * {@link PackedCollection} types. A wider bound would let a dataset of another memory
+	 * type compile and then fail inside the stacking at run time.
+	 */
+	@Test(timeout = 30000)
+	public void datasetElementsAreBatchable() {
+		TypeVariable<?> element = Dataset.class.getTypeParameters()[0];
+		Assert.assertArrayEquals(new Type[] { PackedCollection.class }, element.getBounds());
 	}
 
 	/** A batch size that is not positive is rejected rather than producing empty batches. */
@@ -215,46 +224,16 @@ public class DatasetBatchTest extends TestSuiteBase {
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(matrix));
 
-		Set<NativeRef<?>> before = liveBlocks();
+		Set<NativeRef<?>> before = allocatedBlocks();
 		assertRejected(() -> ValueTarget.stack(countMismatch));
 		assertRejected(() -> ValueTarget.stack(shapeMismatch));
-		Assert.assertEquals("A rejected batch left stacked tensors allocated", 0, newBlocks(before));
+		Assert.assertEquals("A rejected batch left stacked tensors allocated", 0, blocksSince(before).size());
 
 		ValueTarget<PackedCollection> batch = ValueTarget.stack(List.of(
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector),
 				ValueTarget.<PackedCollection>of(input, expected).withArguments(vector)));
-		Assert.assertEquals(3, newBlocks(before));
+		Assert.assertEquals(3, blocksSince(before).size());
 		Assert.assertEquals(2048, batch.getInput().getShape().getTotalSize());
-	}
-
-	/**
-	 * Returns the live native blocks across the hardware memory providers of the local
-	 * hardware, compared by identity, without requesting a collection.
-	 */
-	private static Set<NativeRef<?>> liveBlocks() {
-		Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (MemoryProvider<? extends Memory> provider :
-				Hardware.getLocalHardware().getDataContext().getMemoryProviders()) {
-			if (provider instanceof HardwareMemoryProvider) {
-				blocks.addAll(((HardwareMemoryProvider<?>) provider).getAllocated());
-			}
-		}
-
-		return blocks;
-	}
-
-	/**
-	 * Returns the number of live native blocks that are absent from {@code before}. Blocks
-	 * released since {@code before} was taken do not affect the result, so unrelated garbage
-	 * reclaimed by the reference queue in the meantime cannot hide or fake an allocation.
-	 */
-	private static int newBlocks(Set<NativeRef<?>> before) {
-		int count = 0;
-		for (NativeRef<?> block : liveBlocks()) {
-			if (!before.contains(block)) count++;
-		}
-
-		return count;
 	}
 
 	/**

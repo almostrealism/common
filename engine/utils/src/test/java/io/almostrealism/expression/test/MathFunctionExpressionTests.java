@@ -135,33 +135,45 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 	}
 
 	/**
-	 * {@link Logarithm#of} folds a constant operand only when {@code Math.log} of it is finite.
-	 * {@code log(1)} folds to {@code 0.0}, while {@code log(0)} ({@code -Infinity}) and
-	 * {@code log(negative)} ({@code NaN}) are kept as {@link Logarithm} nodes so the device
-	 * computes the IEEE-754 result rather than reading a masked literal (a non-finite
-	 * {@link io.almostrealism.expression.DoubleConstant} renders as a finite value). A
-	 * {@code +Infinity} operand is likewise not folded; its own literal is still subject to
-	 * that rendering, so only the node is asserted here. This finiteness guard is specific to
-	 * {@link Logarithm} among the folding factories.
+	 * {@link Logarithm#of} folds every constant operand, as the other folding factories do,
+	 * including those whose logarithm is not finite: {@code log(0)} folds to
+	 * {@code -Infinity} and {@code log(negative)} to {@code NaN}. A non-finite
+	 * {@link io.almostrealism.expression.DoubleConstant} renders as the IEEE-754 value itself,
+	 * so the fold no longer changes what the device computes.
 	 */
 	@Test(timeout = 30000)
-	public void logarithmFactoryFoldsOnlyFiniteConstants() {
+	public void logarithmFactoryFoldsEveryConstant() {
 		Expression<?> one = Logarithm.of(e(1.0));
 		Assert.assertFalse(one instanceof Logarithm);
 		Assert.assertEquals(0.0, one.doubleValue().getAsDouble(), 0.0);
 
 		Expression<?> zero = Logarithm.of(e(0.0));
-		Assert.assertTrue(zero instanceof Logarithm);
+		Assert.assertFalse(zero instanceof Logarithm);
+		Assert.assertEquals(Double.NEGATIVE_INFINITY, zero.doubleValue().getAsDouble(), 0.0);
 
 		Expression<?> negative = Logarithm.of(e(-1.0));
-		Assert.assertTrue(negative instanceof Logarithm);
+		Assert.assertFalse(negative instanceof Logarithm);
+		Assert.assertTrue(Double.isNaN(negative.doubleValue().getAsDouble()));
 
 		Expression<?> positiveInfinity = Logarithm.of(e(Double.POSITIVE_INFINITY));
-		Assert.assertTrue(positiveInfinity instanceof Logarithm);
+		Assert.assertFalse(positiveInfinity instanceof Logarithm);
+		Assert.assertEquals(Double.POSITIVE_INFINITY, positiveInfinity.doubleValue().getAsDouble(), 0.0);
 
 		Expression<?> integerZero = Logarithm.of(new IntegerConstant(0));
-		Assert.assertTrue(integerZero instanceof Logarithm);
-		Assert.assertEquals(Double.class, integerZero.getChildren().get(0).getType());
+		Assert.assertFalse(integerZero instanceof Logarithm);
+		Assert.assertEquals(Double.NEGATIVE_INFINITY, integerZero.doubleValue().getAsDouble(), 0.0);
+	}
+
+	/**
+	 * Every folding factory renders a non-finite folded value as that value rather than a
+	 * finite stand-in, so {@code exp(1000)}, {@code acos(2)} and {@code log(0)} all read on the
+	 * device as the device's own function call would have produced them.
+	 */
+	@Test(timeout = 30000)
+	public void nonFiniteFoldsRenderAsTheirValue() {
+		Assert.assertEquals("(1.0 / 0.0)", ((Expression) Exp.of(e(1000.0))).getExpression(lang));
+		Assert.assertEquals("(0.0 / 0.0)", ((Expression) ArcCosine.of(e(2.0))).getExpression(lang));
+		Assert.assertEquals("(-1.0 / 0.0)", ((Expression) Logarithm.of(e(0.0))).getExpression(lang));
 	}
 
 	/**

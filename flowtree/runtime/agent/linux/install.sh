@@ -14,8 +14,8 @@
 #      by this account only, since it holds the credential), without
 #      Maven 3.9 or later (jobs isolate their Maven installs with a split
 #      local repository, which older Maven silently ignores), and — when the
-#      node list configures a Docker Node — without a Docker daemon this
-#      account can reach. Fail in seconds, not after a build.
+#      node list configures a container Node — without a container engine
+#      this account can reach. Fail in seconds, not after a build.
 #   2. Builds the flowtree JARs (mvn install + dependency:copy-dependencies,
 #      the same two commands rebuild.sh runs for the container images), and
 #      the agent worker image into the daemon of every container Node.
@@ -24,6 +24,13 @@
 #      restarted; they are never overwritten underneath it. The module's
 #      agent.properties is installed with the operator's typed node list
 #      (nodes.properties, see nodes.properties.example) appended.
+#      Before the swap, every podman Node runs one container, which proves
+#      its limits are enforced and its devices open; a Node that fails stops
+#      the install. Then the MCP servers' Python requirements are installed
+#      into ~/.flowtree/venv (again whenever a requirements file changes) for
+#      this account and every account Node, and each declared MCP server is
+#      started with it; one that does not start stops the install, naming the
+#      host, the account and the server (tools/mcp/host_environment.py).
 #   4. Renders the systemd unit into FLOWTREE_AGENT_HOME/conf and checks that
 #      the unit systemd has loaded is byte-for-byte that file, that systemd
 #      is not holding an older definition in memory, and that the unit is
@@ -185,7 +192,7 @@ if [ "${MVN_SPLIT_SUPPORTED}" = false ]; then
     exit 1
 fi
 
-# Every docker/colima Node in the node list must be able to reach its daemon;
+# Every container Node in the node list must be able to reach its engine;
 # see require_container_runtimes in ../host/install-lib.sh.
 require_container_runtimes
 
@@ -229,6 +236,12 @@ assemble_runtime
 # ../host/install-lib.sh.
 install_account_worker
 require_account_access "${AGENT_HOME}/lib.staging"
+# Every podman Node must run a container as configured, likewise; see
+# require_podman_nodes in ../host/install-lib.sh.
+require_podman_nodes "${AGENT_HOME}/lib.staging"
+# Every MCP server must start, for this account and every account Node, with
+# the venv its sessions use; see provision_mcp_environments in ../host/install-lib.sh.
+provision_mcp_environments
 stage_runtime
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any

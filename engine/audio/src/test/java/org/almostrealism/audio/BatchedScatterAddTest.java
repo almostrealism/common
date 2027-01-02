@@ -25,7 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies {@link BatchedPatternRenderer#buildScatterAdd}, the offset-aware
+ * Verifies {@link BatchedSignalChainFactory#sumRowsAtOffsets}, the offset-aware
  * scatter-add that places each note's row into the output window at its
  * destination offset. This is the batched generalization of the per-note ranged
  * accumulate in {@code PatternFeatures.sumToDestination}; correctness here is the
@@ -62,7 +62,7 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 2, 5);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.buildScatterAdd(rows, destOffsets, noteCount, rowLength, windowWidth)
+				.getSignalChain().sumRowsAtOffsets(cp(rows), destOffsets, windowWidth)
 				.get().evaluate();
 
 		double[] expected = { 1, 2, 13, 24, 30, 140, 200, 300 };
@@ -90,10 +90,39 @@ public class BatchedScatterAddTest extends TestSuiteBase implements TemporalFeat
 		PackedCollection destOffsets = pack(0, 0);
 
 		PackedCollection out = renderer(noteCount, rowLength)
-				.buildScatterAdd(rows, destOffsets, noteCount, rowLength, windowWidth)
+				.getSignalChain().sumRowsAtOffsets(cp(rows), destOffsets, windowWidth)
 				.get().evaluate();
 
 		double[] expected = { 6, 8, 10, 12 };
+		for (int i = 0; i < windowWidth; i++) {
+			Assert.assertEquals("frame " + i, expected[i], out.toDouble(i), 1e-6);
+		}
+	}
+
+	/**
+	 * Placement with a window of {@code 41} frames, a width whose single-precision reciprocal is
+	 * not exact: every note must reach the frames of its own row of the intermediate rather than
+	 * the first frame of a row being attributed to the note before it.
+	 */
+	@Test(timeout = 120000)
+	public void testScatterPlacementNonPowerOfTwoWindow() {
+		int noteCount = 3;
+		int rowLength = 20;
+		int windowWidth = 41;
+		int[] offsets = { 0, 15, 30 };
+
+		PackedCollection rows = new PackedCollection(shape(noteCount, rowLength)).randFill();
+		double[] expected = new double[windowWidth];
+		for (int note = 0; note < noteCount; note++) {
+			for (int j = 0; j < rowLength; j++) {
+				if (offsets[note] + j < windowWidth) expected[offsets[note] + j] += rows.toDouble(note * rowLength + j);
+			}
+		}
+
+		PackedCollection out = renderer(noteCount, rowLength)
+				.getSignalChain().sumRowsAtOffsets(cp(rows), pack(0, 15, 30), windowWidth)
+				.get().evaluate();
+
 		for (int i = 0; i < windowWidth; i++) {
 			Assert.assertEquals("frame " + i, expected[i], out.toDouble(i), 1e-6);
 		}

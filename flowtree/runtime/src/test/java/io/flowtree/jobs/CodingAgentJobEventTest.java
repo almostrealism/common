@@ -77,6 +77,33 @@ public class CodingAgentJobEventTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A blocked event's structured owner-action verdict (gate and paths) travels
+	 * from the worker to the controller beside the free-text detail, and a block
+	 * without one carries none.
+	 */
+	@Test(timeout = 30000)
+	public void fromStatusBodyRoundTripsTheOwnerActionVerdict() {
+		CodingAgentJobEvent original = CodingAgentJobEvent.blocked("cc-own", "Resolve quality gate failures",
+				new BlockReport(BlockReport.GUARDRAIL, "needs an owner override", false,
+						true, "test-integrity", List.of("a/FooTest.java", "b/BarTest.java")))
+				.withClaudeCodeInfo("the prompt", "sess-1", 0);
+		JobCompletionEvent rebuilt = JobCompletionEvent.fromStatusBody("cc-own",
+				JobCompletionEvent.Status.BLOCKED, "Resolve quality gate failures", original.toJson());
+		assertTrue(rebuilt.isBlockedOwnerAction());
+		assertEquals("test-integrity", rebuilt.getBlockedGate());
+		assertEquals(List.of("a/FooTest.java", "b/BarTest.java"), rebuilt.getBlockedPaths());
+		assertEquals("needs an owner override", rebuilt.getBlockedDetail());
+
+		CodingAgentJobEvent plain = CodingAgentJobEvent.blocked("cc-plain", "Review",
+				new BlockReport(BlockReport.OUT_OF_SCOPE, "not mine", false))
+				.withClaudeCodeInfo("the prompt", "sess-2", 0);
+		JobCompletionEvent rebuiltPlain = JobCompletionEvent.fromStatusBody("cc-plain",
+				JobCompletionEvent.Status.BLOCKED, "Review", plain.toJson());
+		assertFalse(rebuiltPlain.isBlockedOwnerAction());
+		assertTrue(rebuiltPlain.getBlockedPaths().isEmpty());
+	}
+
+	/**
 	 * A body carrying neither prompt nor sessionId reconstructs as the base
 	 * {@link JobCompletionEvent} type, not a coding-agent one.
 	 */

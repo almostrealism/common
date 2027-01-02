@@ -74,6 +74,12 @@ public class SecretsRequestHandler implements ConsoleFeatures {
     /** Registry used to resolve the Slack workspace for a given workstream. */
     private final NotifierRegistry notifiers;
 
+    /** Reads the body of a request that writes a secret. */
+    private final GitHubProxyHandler.BodyReader bodyReader;
+
+    /** Builds the 400 response for a rejected request. */
+    private final GitHubProxyHandler.ErrorResponder badRequest;
+
     /** Shared secret for HMAC token validation and admin-token authentication. */
     private String sharedSecret;
 
@@ -87,10 +93,15 @@ public class SecretsRequestHandler implements ConsoleFeatures {
      * <p>The registry is used to resolve the owning Slack workspace for
      * workstream-scoped secret requests.</p>
      *
-     * @param notifiers the notifier registry; must not be {@code null}
+     * @param notifiers  the notifier registry; must not be {@code null}
+     * @param bodyReader reads the body of a request that writes a secret
+     * @param badRequest builds the 400 response for a rejected request
      */
-    SecretsRequestHandler(NotifierRegistry notifiers) {
+    SecretsRequestHandler(NotifierRegistry notifiers, GitHubProxyHandler.BodyReader bodyReader,
+                          GitHubProxyHandler.ErrorResponder badRequest) {
         this.notifiers = notifiers;
+        this.bodyReader = bodyReader;
+        this.badRequest = badRequest;
     }
 
     /**
@@ -223,13 +234,9 @@ public class SecretsRequestHandler implements ConsoleFeatures {
      * @param session  the HTTP session
      * @param method   the HTTP method
      * @param uri      the full request URI (must start with {@code /api/secrets})
-     * @param readBody callback to read the raw request body (used for PUT)
-     * @param error    callback to build a 400 error response
      * @return a JSON response
      */
-    public Response handle(IHTTPSession session, Method method, String uri,
-                    GitHubProxyHandler.BodyReader readBody,
-                    GitHubProxyHandler.ErrorResponder error) {
+    public Response handle(IHTTPSession session, Method method, String uri) {
         String afterPrefix = uri.substring("/api/secrets".length());
         String secretName = null;
         if (afterPrefix.startsWith("/") && afterPrefix.length() > 1) {
@@ -283,7 +290,7 @@ public class SecretsRequestHandler implements ConsoleFeatures {
         }
 
         if (Method.PUT.equals(method) && secretName != null && workspaceId != null) {
-            return handleCreateOrUpdateSecret(session, secretName, workspaceId, readBody, error);
+            return handleCreateOrUpdateSecret(session, secretName, workspaceId);
         }
 
         if (Method.DELETE.equals(method) && secretName != null && workspaceId != null) {
@@ -479,18 +486,14 @@ public class SecretsRequestHandler implements ConsoleFeatures {
      * @param session     the HTTP session carrying the JSON body
      * @param secretName  the secret name
      * @param workspaceId the owning workspace ID
-     * @param readBody    callback to read the raw request body
-     * @param error       callback to build an error response
      * @return JSON response
      */
     private Response handleCreateOrUpdateSecret(IHTTPSession session,
                                                 String secretName,
-                                                String workspaceId,
-                                                GitHubProxyHandler.BodyReader readBody,
-                                                GitHubProxyHandler.ErrorResponder error) {
-        String body = readBody.read(session);
+                                                String workspaceId) {
+        String body = bodyReader.read(session);
         if (body == null || body.isBlank()) {
-            return error.respond("Missing request body");
+            return badRequest.respond("Missing request body");
         }
         Map<String, String> payload;
         try {
@@ -498,7 +501,7 @@ public class SecretsRequestHandler implements ConsoleFeatures {
             payload = mapper.readValue(body,
                     new TypeReference<Map<String, String>>() { });
         } catch (Exception e) {
-            return error.respond("Invalid JSON payload: " + e.getMessage());
+            return badRequest.respond("Invalid JSON payload: " + e.getMessage());
         }
 
         Map<String, WorkspaceSecretEntry> wsSecrets =
