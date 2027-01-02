@@ -1,0 +1,46 @@
+# The regular expressions of the host-math policy, as NAME<TAB>REGEX. HostMathDetector and
+# ProducerPatternDetector (CI) and .claude/hooks/lib/host_math_check.py (the edit hook) all read
+# this file, so the policy has one definition. {{NAME}} stands for the expression of an earlier
+# row, {{RECEIVERS}} for the names a file declares as a Vector. Use only syntax java.util.regex
+# and Python's re read alike. Every expression matches comment- and string-masked source.
+#
+# How many characters before and after a component call an operator is looked for, across lines.
+OPERATOR_WINDOW	200
+# Vector arithmetic method names no Producer type declares; any receiver.
+VECTOR_ONLY	\.\s*(addTo|subtractFrom|multiplyBy|divideBy)\s*\(
+# The static double[] arithmetic of VectorMath; clone only copies.
+VECTOR_MATH	\bVectorMath\s*\.\s*(?!clone\b)(\w+)\s*\(
+# dotProduct/crossProduct on a receiver, host math when it passes one argument; group 2 is the method.
+RECEIVER_PRODUCT	([\w$]+|[)\]])\s*\.\s*(dotProduct|crossProduct)\s*\(
+# A call of a method whose name the Producer, Expression and java.nio.file.Path APIs share.
+SHARED_CALL	\s*\.\s*(add|subtract|multiply|divide|minus|normalize)\s*\(
+# A constructed or factory-made Vector used directly as a receiver.
+VECTOR_EXPRESSION_CALL	(?:\bnew\s+Vector\s*\([^()]*(?:\([^()]*\)[^()]*)*\)|\bVector\s*\.\s*\w+\s*\([^()]*\)){{SHARED_CALL}}
+# One or more array indices.
+ELEMENT	(?:\s*\[[^\[\]]*\])+
+# A field, local, parameter or loop variable declared as a Vector (or its subclass Vertex) or a Pair,
+# or an array of them; group 1 is the type, 2 and 4 any array marker, 3 the name.
+VALUE_DECLARATION	(?<![\w$.<])(Vector|Vertex|Pair(?:\s*<[^<>;]*>)?)((?:\s*\[\s*\]|\s*\.\.\.)*)\s+([A-Za-z_$][\w$]*)((?:\s*\[\s*\])*)\s*(?=[=;,):])
+# A shared method called on a name declared as a Vector, or on an element of a declared array.
+VECTOR_RECEIVER_CALL	(?<![\w$.])(?:this\s*\.\s*)?(?:{{RECEIVERS}}){{SHARED_CALL}}
+# A name, a call or an array element, as one segment of a receiver expression.
+SEGMENT	[A-Za-z_$][\w$]*(?:\s*\([^()]*\)|{{ELEMENT}})?
+# A component accessor call; group 1 is any qualifier, 2 the receiver, 3 the accessor.
+COMPONENT	(?:((?:{{SEGMENT}}\s*\.\s*)*)({{SEGMENT}})\s*\.\s*|[)\]]\s*\.\s*|(?<![\w$.]))(get[XYZ]|getA|getB|getLeft|getRight|getTheta|getPhi|length|x|y|a|b|left|right|theta|phi|r|i|_1|_2)\s*\(\s*\)
+# The accessors judged on any receiver; the others only on a declared Vector or Pair.
+COMPONENT_ANY_RECEIVER	^get[XYZ]$
+# The parentheses and primitive casts that may stand between an operator and its operand.
+OPENING	(?:\s*\(\s*(?:double|float|long|int|short|byte)\s*\)|\s*\()*\s*
+# An arithmetic operator that follows a component call, closing parentheses skipped.
+OPERATOR_AFTER	^\s*\)*\s*(?:[*/%]|\+(?!\+)|-(?![->]))
+# An arithmetic operator, or a negation, that precedes a component call.
+OPERATOR_BEFORE	(?:[*/%]|(?<!\+)\+|(?<!-)-)=?{{OPENING}}$
+# A java.lang.Math call of which a component call is a direct argument.
+MATH_BEFORE	\bMath\s*\.\s*\w+\s*\((?:[^()]*,)?{{OPENING}}$
+# A name declared with a pointer input-event type of AWT or JavaFX, whose getX()/getY() are pixels;
+# group 1 is the name. Only these types: any other type named ...Event is judged like any receiver.
+EVENT_DECLARATION	(?<![\w$])(?:Mouse|MouseWheel|MouseDrag|Drag|DragSourceDrag|Scroll|Gesture|Zoom|Rotate|Swipe|ContextMenu)Event\s+([A-Za-z_$][\w$]*)\s*(?=[=;,):])
+# The start of a func( call that is not a member of another object.
+FUNC_CALL	(?<![\w$.])func\s*\(
+# A call that computes or reads collection contents on the host; group 1 is the method.
+HOST_CALL	\.\s*(evaluate|toDouble|doubleStream|toArray)\s*\(

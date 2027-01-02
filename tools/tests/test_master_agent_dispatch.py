@@ -1039,6 +1039,19 @@ class MasterAgentDispatchTests(unittest.TestCase):
         self.assertLessEqual(required, prefixes,
                              "QA_PREFIXES misses: " + str(required - prefixes))
 
+    def test_the_retrospective_survey_covers_the_master_fix_round(self):
+        """The master-fix round is a QA round too, dispatched from another
+        workflow (master-failure-dispatch.yaml), so the check above, which reads
+        only this workflow's jobs, cannot see it. Its prefix is read from that
+        workflow's caller of qa-round.yaml and must be in the survey's
+        QA_PREFIXES: it was once the most frequent round of a window and the
+        list omitted it."""
+        with open(_MASTER_FAILURE) as f:
+            master_fix = yaml.safe_load(f)["jobs"]["master-fix"]
+        prefix = master_fix["with"]["branch-prefix"]
+        template_vars = json.loads(self.jobs["qa-retrospective"]["with"]["template-vars"])
+        self.assertIn(prefix, template_vars["QA_PREFIXES"].split())
+
     def test_the_flaky_hunt_is_a_test_locked_opus_pilot(self):
         """The flaky-test hunt is a pilot that must never weaken the test that
         revealed the flake: it fixes the production/helper cause or files a

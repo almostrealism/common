@@ -117,7 +117,9 @@ write is computing, not how to spell the write.
 - **`setmem-violation-baseline.tsv`** — a *temporary* burn-down ledger of sites not yet
   migrated, plus the detector's `KNOWN_EXCLUSIONS`. It is not a list of blessed
   exceptions; it only shrinks, and when it reaches zero the ledger machinery is deleted.
-  Running `SetMemLiteralsDetector <root>` prints the live/stale exemption summary.
+  Running `SetMemLiteralsDetector <root>` prints the live/stale exemption summary, and
+  `HostMathDetectorTest` fails on a row that matches no code, so a migrated site takes its
+  row with it.
 
 ## Failure modes seen during the migration
 

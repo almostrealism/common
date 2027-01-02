@@ -1,0 +1,58 @@
+# The host-math policy by example, read by HostMathDetectorTest (the CI detectors) and by
+# tools/tests/test_host_math_parity.py (the edit hook): RULE<TAB>SOURCE. RULE is the host-math
+# rule HostMathDetector or ProducerPatternDetector (for HOST_COMPUTATION_IN_FUNC_LAMBDA) reports
+# for SOURCE, and the hook refuses it; or NONE, and the hook allows it. SOURCE is the body of a
+# method with parameters Vector a and Vector b; \n in it is a line break.
+VECTOR_HOST_ARITHMETIC	color.addTo(other);
+VECTOR_HOST_ARITHMETIC	getNormal().divideBy(len);
+VECTOR_HOST_ARITHMETIC	Vector n = edge1.crossProduct(edge2);
+VECTOR_HOST_ARITHMETIC	double d = n.dotProduct(q);
+VECTOR_HOST_ARITHMETIC	double d = a\n.dotProduct(\nb);
+VECTOR_HOST_ARITHMETIC	Object r = a.subtract(b);
+VECTOR_HOST_ARITHMETIC	a.normalize();
+VECTOR_HOST_ARITHMETIC	Vector r = new Vector(1, 2, 3).add(b);
+VECTOR_HOST_ARITHMETIC	Vector r = Vector.xAxis().multiply(2.0);
+VECTOR_HOST_ARITHMETIC	VectorMath.addTo(s, t);
+VECTOR_HOST_ARITHMETIC	double[] d = VectorMath.subtract(s, t);
+VECTOR_HOST_ARITHMETIC	Object r = a\n.subtract(b);
+VECTOR_HOST_ARITHMETIC	Vector[] points = load();\nObject r = points[i].add(q);
+VECTOR_HOST_ARITHMETIC	Vertex v1 = at();\nObject r = v1.subtract(b);
+COMPONENT_HOST_ARITHMETIC	double nn = a.getX() * a.getX() + a.getY() * a.getY();
+COMPONENT_HOST_ARITHMETIC	double d = 1.0 / a.getY();
+COMPONENT_HOST_ARITHMETIC	sum += a.getX();
+COMPONENT_HOST_ARITHMETIC	double d = -a.getX();
+COMPONENT_HOST_ARITHMETIC	int dx = e.getX() - lastX;
+COMPONENT_HOST_ARITHMETIC	double x = a.getX()\n* 2.0;
+COMPONENT_HOST_ARITHMETIC	double y = 2.0 *\nb.getY();
+COMPONENT_HOST_ARITHMETIC	double d = a.length() / n;
+COMPONENT_HOST_ARITHMETIC	Pair<?> uv = at();\ndouble d = uv.x() * uv.getA();
+COMPONENT_HOST_ARITHMETIC	Vector e = at();\ndouble d = e.getX() * e.getX();
+COMPONENT_HOST_ARITHMETIC	double d = 2.0 * ray.getOrigin().getX();
+COMPONENT_HOST_ARITHMETIC	double d = 2.0 * getX();
+COMPONENT_HOST_ARITHMETIC	double d = points[0].getX() * 2.0;
+COMPONENT_HOST_ARITHMETIC	double d = 2 * (float) a.getX();
+COMPONENT_HOST_ARITHMETIC	double d = n - ((double) a.getY());
+COMPONENT_HOST_ARITHMETIC	double d = Math.sqrt(a.getX());
+COMPONENT_HOST_ARITHMETIC	double d = Math.max(0.0, (double) a.getZ());
+COMPONENT_HOST_ARITHMETIC	Object r = points.map(e -> e.getX() * e.getX());
+HOST_COMPUTATION_IN_FUNC_LAMBDA	return func(shape(3), args -> p.get().evaluate(args));
+HOST_COMPUTATION_IN_FUNC_LAMBDA	return func(shape(3), args -> {\nPackedCollection v = p.get().evaluate(args);\nreturn v;\n});
+HOST_COMPUTATION_IN_FUNC_LAMBDA	return func(shape(3), args -> c(args[0].doubleStream().map(d -> d * 2).toArray()));
+HOST_COMPUTATION_IN_FUNC_LAMBDA	return func(shape(3), args -> c(args[0].toDouble(0) * 2));
+NONE	Object r = p.add(q).multiply(2.0);
+NONE	Object d = dotProduct(p, q);
+NONE	Object c = Ops.o().crossProduct(p, q);
+NONE	Object t = destination.resolve(relative).normalize();
+NONE	double x = a.getX();
+NONE	log("x=" + a.getX());
+NONE	int n = text.length() - 1;
+NONE	double[] d = VectorMath.clone(s);
+NONE	// edge1.crossProduct(edge2) is host math
+NONE	warn("call a.addTo(b) instead");
+NONE	PackedCollection out = func(shape(3), args -> p).get().evaluate();
+NONE	MouseEvent e = next();\nint dx = e.getX() - lastX;
+NONE	ScrollEvent e = next();\ndouble dy = e.getY() * speed;
+COMPONENT_HOST_ARITHMETIC	PatternEvent e = next();\nint dx = e.getX() - lastX;
+COMPONENT_HOST_ARITHMETIC	SimulationEvent e = next();\ndouble d = e.getX() * scale;
+NONE	log("x=" + (float) a.getX());
+NONE	double d = Math.abs(n); double x = a.getX();

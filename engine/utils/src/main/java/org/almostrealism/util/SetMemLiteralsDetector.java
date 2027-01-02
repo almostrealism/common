@@ -22,12 +22,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -410,19 +407,10 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][\\w$]*");
 
 	/**
-	 * Remaining tolerated occurrences of each grandfathered violation, keyed by
-	 * {@code path\0source} and decremented as matching occurrences are found
-	 * during the scan. Loaded from {@link #BASELINE_RESOURCE}; empty when the
-	 * baseline is disabled or absent.
+	 * The grandfathered violations still tolerated, loaded from {@link #BASELINE_RESOURCE};
+	 * empty when the baseline is disabled. Its occurrences are spent as the scan finds them.
 	 */
-	private final Map<String, Integer> baseline;
-
-	/**
-	 * The tolerated occurrence count of each baseline entry before any were consumed by
-	 * the scan, so {@link #exemptionSummary()} can report how many grandfathered
-	 * occurrences are still present in source versus how many ledger rows are stale.
-	 */
-	private final Map<String, Integer> baselineInitial;
+	private final ViolationBaseline baseline;
 
 	/**
 	 * The {@link #KNOWN_EXCLUSIONS} entries actually encountered during the scan, keyed
@@ -451,32 +439,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 */
 	public SetMemLiteralsDetector(Path rootDir, boolean useBaseline) {
 		super(rootDir);
-		this.baseline = useBaseline ? loadBaseline() : new HashMap<>();
-		this.baselineInitial = new HashMap<>(baseline);
-	}
-
-	/**
-	 * Loads the grandfathered-violation inventory from {@link #BASELINE_RESOURCE}.
-	 *
-	 * @return remaining tolerated occurrences keyed by {@code path\0source};
-	 *         empty when the resource is absent
-	 */
-	private static Map<String, Integer> loadBaseline() {
-		Map<String, Integer> entries = new HashMap<>();
-
-		try (InputStream in = SetMemLiteralsDetector.class.getResourceAsStream(BASELINE_RESOURCE)) {
-			if (in == null) return entries;
-
-			for (String line : new String(in.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
-				String[] parts = line.split("\t", 4);
-				if (parts.length != 4) continue;
-				entries.merge(parts[1] + '\0' + parts[3], Integer.parseInt(parts[2]), Integer::sum);
-			}
-		} catch (IOException e) {
-			throw new RuntimeException("Could not read " + BASELINE_RESOURCE, e);
-		}
-
-		return entries;
+		this.baseline = useBaseline ? ViolationBaseline.load(BASELINE_RESOURCE) : ViolationBaseline.empty();
 	}
 
 	/**
@@ -516,29 +479,15 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 	/**
 	 * Consumes one tolerated occurrence of the given violation from the grandfathered
-	 * baseline, if any budget remains for its file and source line.
+	 * baseline, if any budget remains for its rule, file and source line.
 	 *
+	 * @param rule  the rule the violation breaks
 	 * @param file  the file containing the violation
 	 * @param line  the trimmed source line of the violation
 	 * @return      {@code true} if the occurrence was grandfathered and should not be reported
 	 */
-	private boolean consumeBaseline(Path file, String line) {
-		String path = file.toString().replace('\\', '/');
-
-		for (Map.Entry<String, Integer> entry : baseline.entrySet()) {
-			if (entry.getValue() <= 0) continue;
-
-			int split = entry.getKey().indexOf('\0');
-			String entryPath = entry.getKey().substring(0, split);
-			String entryLine = entry.getKey().substring(split + 1);
-
-			if (line.equals(entryLine) && (path.endsWith("/" + entryPath) || path.equals(entryPath))) {
-				entry.setValue(entry.getValue() - 1);
-				return true;
-			}
-		}
-
-		return false;
+	private boolean consumeBaseline(String rule, Path file, String line) {
+		return baseline.consume(rule, file, line);
 	}
 
 	/**
@@ -583,7 +532,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 * grandfathered-violation baseline.
 	 *
 	 * <p>With only a root directory argument, runs the scan (honouring the current baseline)
-	 * and exits with status 1 when any unbaselined violation is found. With
+	 * and exits with status 1 when any unbaselined violation or stale baseline row is found. With
 	 * {@code --generate <file>}, scans with the baseline disabled and writes the resulting
 	 * inventory to the given file in {@link #BASELINE_RESOURCE} format.</p>
 	 *
@@ -598,26 +547,13 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 		detector.scan();
 
 		if (generate) {
-			Map<String, Integer> counts = new TreeMap<>();
-			for (Violation v : detector.getViolations()) {
-				String path = root.toAbsolutePath().relativize(
-						v.getFile().toAbsolutePath()).toString().replace('\\', '/');
-				counts.merge(v.getRule() + '\t' + path + '\0' + v.getLine().trim(), 1, Integer::sum);
-			}
-
-			StringBuilder out = new StringBuilder();
-			for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-				int split = entry.getKey().indexOf('\0');
-				out.append(entry.getKey(), 0, split).append('\t')
-						.append(entry.getValue()).append('\t')
-						.append(entry.getKey().substring(split + 1)).append('\n');
-			}
-
-			Files.writeString(Path.of(args[2]), out.toString());
+			Files.writeString(Path.of(args[2]), ViolationBaseline.of(root, detector.getViolations()).toText());
 		} else {
 			detector.log(detector.generateReport());
 			detector.log(detector.exemptionSummary());
-			if (detector.hasViolations()) System.exit(1);
+			List<String> stale = detector.unspentExemptions();
+			stale.forEach(row -> detector.log("Ledger row matches no code, remove it: " + row));
+			if (detector.hasViolations() || !stale.isEmpty()) System.exit(1);
 		}
 	}
 
@@ -647,7 +583,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 			if (!sanction.test(argString)) {
 				int lineNum = countLines(content, m.start());
 				String line = lineText(content, lineNum);
-				if (isKnownExclusion(file, line) || consumeBaseline(file, line)) continue;
+				if (isKnownExclusion(file, line) || consumeBaseline(rule, file, line)) continue;
 				violations.add(new Violation(file, lineNum, line, rule, guidance));
 			}
 		}
@@ -690,7 +626,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 			int lineNum = countLines(content, m.start());
 			String line = lineText(content, lineNum);
-			if (isKnownExclusion(file, line) || consumeBaseline(file, line)) continue;
+			if (isKnownExclusion(file, line) || consumeBaseline(rule, file, line)) continue;
 			violations.add(new Violation(file, lineNum, line, rule, guidance));
 		}
 	}
@@ -893,11 +829,11 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 			String bufferId = bufferIdentifier(arg);
 			if (bufferId != null && isHostStaged(masked, bufferId, m.start())
-					&& !isKnownExclusion(file, line) && !consumeBaseline(file, line)) {
+					&& !isKnownExclusion(file, line) && !consumeBaseline(STAGED_RULE, file, line)) {
 				violations.add(new Violation(file, lineNum, line, STAGED_RULE, STAGED_GUIDANCE));
 			}
 
-			if (!allowlisted && !isKnownExclusion(file, line) && !consumeBaseline(file, line)) {
+			if (!allowlisted && !isKnownExclusion(file, line) && !consumeBaseline(INGEST_RULE_A, file, line)) {
 				violations.add(new Violation(file, lineNum, line, INGEST_RULE_A, INGEST_A_GUIDANCE));
 			}
 		}
@@ -1131,6 +1067,16 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	}
 
 	/**
+	 * Returns the {@linkplain #BASELINE_RESOURCE grandfathered} occurrences the scan did not
+	 * find. After a scan of the whole repository their rows have to be removed.
+	 *
+	 * @return one ledger row per occurrence that matches no code
+	 */
+	public List<String> unspentExemptions() {
+		return baseline.unspent();
+	}
+
+	/**
 	 * Summarizes the exemptions that remain after a scan: how many grandfathered
 	 * occurrences are still present in source, how many baseline ledger rows no longer
 	 * match any code (fully migrated, awaiting removal from the inventory), and how many
@@ -1144,28 +1090,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 * @return a multi-line summary of remaining exemptions
 	 */
 	public String exemptionSummary() {
-		int initialOccurrences = 0;
-		int remainingBudget = 0;
-		int liveEntries = 0;
-		int staleEntries = 0;
-
-		for (Map.Entry<String, Integer> entry : baseline.entrySet()) {
-			int initial = baselineInitial.getOrDefault(entry.getKey(), 0);
-			initialOccurrences += initial;
-			remainingBudget += entry.getValue();
-			if (entry.getValue() < initial) {
-				liveEntries++;
-			} else {
-				staleEntries++;
-			}
-		}
-
-		int liveOccurrences = initialOccurrences - remainingBudget;
-
-		return "Exemptions remaining: " + liveOccurrences + " grandfathered occurrences across " +
-				liveEntries + " baseline entries still present in source\n" +
-				"  (inventory holds " + baseline.size() + " entries tolerating " + initialOccurrences +
-				" occurrences; " + staleEntries + " entries no longer match any code and can be removed)\n" +
+		return baseline.summary() + "\n" +
 				"  plus " + exclusionsMatched.size() + " of " + KNOWN_EXCLUSIONS.size() +
 				" acknowledged burn-down exclusions encountered in source";
 	}
@@ -1337,28 +1262,6 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	}
 
 	/**
-	 * Returns the index of the {@code )} that closes the {@code (} preceding {@code start},
-	 * accounting for nested parentheses. Assumes the opening parenthesis has already been
-	 * consumed (so {@code start} is the first character of the argument list).
-	 *
-	 * @param text   the text to scan
-	 * @param start  index of the first character after the opening {@code (}
-	 * @return       index of the matching {@code )}, or {@code -1} if unbalanced
-	 */
-	private int matchingParen(String text, int start) {
-		int depth = 1;
-		for (int i = start; i < text.length(); i++) {
-			char c = text.charAt(i);
-			if (c == '(') depth++;
-			else if (c == ')') {
-				depth--;
-				if (depth == 0) return i;
-			}
-		}
-		return -1;
-	}
-
-	/**
 	 * Splits an argument list on top-level commas (ignoring commas nested inside parentheses,
 	 * brackets, or braces).
 	 *
@@ -1394,62 +1297,5 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	private void add(List<String> args, StringBuilder cur) {
 		String trimmed = cur.toString().trim();
 		if (!trimmed.isEmpty()) args.add(trimmed);
-	}
-
-	/**
-	 * Returns a copy of {@code text} with the contents of line, block, and Javadoc comments and
-	 * of string/char literals replaced by spaces, preserving length and newlines so that
-	 * character offsets and line numbers are unchanged.
-	 *
-	 * @param text  the source text
-	 * @return      the masked text
-	 */
-	private String maskCommentsAndStrings(String text) {
-		char[] out = text.toCharArray();
-		int n = text.length();
-		int i = 0;
-		while (i < n) {
-			char c = text.charAt(i);
-			if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
-				while (i < n && text.charAt(i) != '\n') out[i++] = ' ';
-			} else if (c == '/' && i + 1 < n && text.charAt(i + 1) == '*') {
-				out[i++] = ' ';
-				if (i < n) out[i++] = ' ';
-				while (i < n && !(text.charAt(i) == '*' && i + 1 < n && text.charAt(i + 1) == '/')) {
-					if (text.charAt(i) != '\n') out[i] = ' ';
-					i++;
-				}
-				if (i < n) out[i++] = ' ';
-				if (i < n) out[i++] = ' ';
-			} else if (c == '"' || c == '\'') {
-				char quote = c;
-				i++;
-				while (i < n && text.charAt(i) != quote) {
-					if (text.charAt(i) == '\\' && i + 1 < n) {
-						out[i++] = ' ';
-						out[i++] = ' ';
-						continue;
-					}
-					if (text.charAt(i) != '\n') out[i] = ' ';
-					i++;
-				}
-				if (i < n) i++;
-			} else {
-				i++;
-			}
-		}
-		return new String(out);
-	}
-
-	/**
-	 * Returns the 1-based {@code lineNum} line of {@code content}, trimmed, for violation display.
-	 *
-	 * @param content  the file content
-	 * @param lineNum  the 1-based line number
-	 * @return         the trimmed line, or an empty string if out of range
-	 */
-	private String lineText(String content, int lineNum) {
-		String[] lines = content.split("\n", -1);
-		return lineNum >= 1 && lineNum <= lines.length ? lines[lineNum - 1].trim() : "";
 	}
 }
