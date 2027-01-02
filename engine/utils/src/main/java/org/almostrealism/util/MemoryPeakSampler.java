@@ -17,11 +17,15 @@
 package org.almostrealism.util;
 
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
+import org.almostrealism.hardware.mem.NativeRef;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,6 +41,14 @@ import java.util.regex.Pattern;
  * {@code AR_HARDWARE_MEMORY_SCALE} caps. <em>Physical</em> memory is the {@code Footprint:} total
  * reported by {@code /usr/bin/footprint} for this process, and its {@code IOAccelerator (graphics)}
  * category is the GPU-buffer part of it; both read 0 where {@code footprint} is unavailable.</p>
+ *
+ * <p><em>Added</em> memory is the part of tracked memory held by blocks allocated since the last
+ * reset. Memory that was already allocated at the reset, and is released while the stage runs,
+ * lowers tracked memory but not added memory: when other work left blocks behind that are only
+ * released later, such as compiled kernels evicted from the instruction cache or memory the
+ * collector finds unreachable during the stage, the peak of added memory still measures what the
+ * stage itself holds at once, whereas the peak of tracked memory less its starting reading would
+ * understate it by what was released.</p>
  *
  * <p>Tracked memory is sampled every {@link #TICK_MILLIS} ms and the footprint only every
  * {@link #PHYSICAL_EVERY_TICKS} ticks, because each footprint sample starts a process. A peak is
@@ -73,6 +85,15 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 	/** The peak physical footprint since the last reset, in bytes. */
 	private final AtomicLong peakPhysical = new AtomicLong();
+
+	/** The peak {@link #addedBytes() added} memory since the last reset, in bytes. */
+	private final AtomicLong peakAdded = new AtomicLong();
+
+	/**
+	 * The blocks the accounting memory providers held at the last reset, identified by reference,
+	 * which {@link #addedBytes()} leaves out.
+	 */
+	private Set<NativeRef<?>> baseline = Collections.emptySet();
 
 	/**
 	 * Guards every read-and-accumulate of a peak and every reset, so a sample read before a reset
@@ -160,9 +181,16 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		stop();
 	}
 
-	/** Resets the peaks to the current readings, at the start of a stage. */
+	/**
+	 * Resets the peaks to the current readings, at the start of a stage, and takes the blocks
+	 * allocated now as the baseline that {@linkplain #addedBytes() added} memory leaves out.
+	 */
 	public void resetPeaks() {
 		synchronized (sampleLock) {
+			Set<NativeRef<?>> blocks = Collections.newSetFromMap(new IdentityHashMap<>());
+			accountingMemoryProviders().forEach(provider -> blocks.addAll(provider.getAllocated()));
+			baseline = blocks;
+			peakAdded.set(0);
 			peakTracked.set(trackedBytes());
 			peakPhysical.set(footprint()[0]);
 		}
@@ -171,6 +199,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/**
 	 * Takes a tracked-memory sample now, in addition to the sampling thread's, so a caller that
 	 * knows it is at a high point (just before releasing a large buffer) cannot have it missed.
+	 * The {@linkplain #addedBytes() added} memory is sampled with it.
 	 *
 	 * @return the tracked bytes read
 	 */
@@ -178,6 +207,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		synchronized (sampleLock) {
 			long tracked = trackedBytes();
 			peakTracked.accumulateAndGet(tracked, Math::max);
+			peakAdded.accumulateAndGet(addedBytes(), Math::max);
 			return tracked;
 		}
 	}
@@ -199,6 +229,16 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	 */
 	public long getPeakTracked() {
 		return Math.max(peakTracked.get(), trackedBytes());
+	}
+
+	/**
+	 * The peak {@linkplain #addedBytes() added} memory since the last reset: the most memory held
+	 * at once, at a sample, by blocks allocated after the reset.
+	 *
+	 * @return the peak, in bytes
+	 */
+	public long getPeakAdded() {
+		return Math.max(peakAdded.get(), addedBytes());
 	}
 
 	/**
@@ -241,6 +281,27 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	 */
 	public long trackedBytes() {
 		return accountingMemoryProviders().stream().mapToLong(HardwareMemoryProvider::getAllocatedMemory).sum();
+	}
+
+	/**
+	 * Returns the bytes the accounting memory providers of the configured backends hold in blocks
+	 * allocated since the last {@linkplain #resetPeaks() reset}. A block released and allocated
+	 * again at the same address is a new block, and counts.
+	 *
+	 * @return the added bytes
+	 */
+	public long addedBytes() {
+		// TODO(review): getAllocated() sorts every block on each 200 ms tick, and baseline is read here without sampleLock or volatile
+		Set<NativeRef<?>> before = baseline;
+		long bytes = 0;
+
+		for (HardwareMemoryProvider<?> provider : accountingMemoryProviders()) {
+			for (NativeRef<?> block : provider.getAllocated()) {
+				if (!before.contains(block)) bytes += block.getSize();
+			}
+		}
+
+		return bytes;
 	}
 
 	/**

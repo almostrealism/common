@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.MemoryPeakSampler;
 import org.almostrealism.util.TestSuiteBase;
@@ -88,6 +89,44 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 			assertTrue("the buffer must be tracked", bufferBytes > 0);
 			assertTrue("the peak must rise by the whole buffer",
 					sampler.getPeakTracked() - initial >= bufferBytes);
+			buffer.destroy();
+		}
+	}
+
+	/**
+	 * A release of memory allocated before the reset does not offset the added memory of the
+	 * stage: a buffer that already existed is released while a new one of the same size is held,
+	 * which leaves tracked memory where it started, and the added peak is still the new buffer's
+	 * whole size. Neither buffer counts once a reset has taken the new one into the baseline.
+	 */
+	@Test(timeout = 120000)
+	public void earlierMemoryReleasedDuringStageDoesNotOffsetAdded() {
+		PackedCollection earlier = new PackedCollection(SIZE);
+		earlier.fill(1.0);
+
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
+			assertEquals(0, sampler.addedBytes());
+
+			long initial = sampler.trackedBytes();
+			PackedCollection buffer = new PackedCollection(SIZE);
+			buffer.fill(1.0);
+			long bufferBytes = (long) SIZE * Hardware.getLocalHardware().getPrecision().bytes();
+			assertTrue("the buffer must be tracked", allocatedMemory() - initial >= bufferBytes);
+
+			earlier.destroy();
+			long after = settledAllocatedMemory(initial, SETTLE_MILLIS);
+			assertTrue("the earlier buffer must be released", after <= initial);
+			sampler.sampleTracked();
+
+			assertTrue("the added memory must include the whole buffer",
+					sampler.addedBytes() >= bufferBytes);
+			assertTrue("the added peak must include the whole buffer",
+					sampler.getPeakAdded() >= bufferBytes);
+			assertTrue("tracked memory alone shows no growth",
+					sampler.trackedBytes() - initial < bufferBytes);
+
+			sampler.resetPeaks();
+			assertEquals(0, sampler.addedBytes());
 			buffer.destroy();
 		}
 	}

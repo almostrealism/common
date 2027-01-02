@@ -39,7 +39,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -86,9 +85,6 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/** Bundle configuration key of the number of positions the adapters were trained over. */
 	public static final String SEQ_LEN = "seq_len";
-
-	/** Bundle configuration key of the projections the adapters wrap. */
-	public static final String TARGETS = "targets";
 
 	/** The number of positions every example is padded to. */
 	private final int seqLen;
@@ -424,8 +420,6 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 				.config(ADAPTED_LAYERS, String.valueOf(upper.getLastLayer() - upper.getFirstLayer()))
 				.config(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()))
 				.config(SEQ_LEN, String.valueOf(seqLen))
-				.config(TARGETS, adapters.getTargets().stream().map(Enum::name).sorted()
-						.collect(Collectors.joining(",")))
 				.withMetrics(metrics);
 		provenance.forEach(bundle::config);
 		bundle.save(file);
@@ -433,12 +427,14 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Reads adapters written by {@link #save} into this tuning's adapters, after checking that they
-	 * were trained on the same checkpoint and the same layers with adapters of the same rank.
+	 * were trained on the same checkpoint and the same layers with adapters of the same rank, scale
+	 * and targets, as the bundle's adapter configuration records them.
 	 *
 	 * @param file the bundle file
 	 * @throws IOException              if the file cannot be read or is not an adapter bundle
-	 * @throws IllegalArgumentException if the bundle was trained on another checkpoint, other layers or
-	 *                                  another rank, or its matrices do not match the adapters
+	 * @throws IllegalArgumentException if the bundle was trained on another checkpoint, other layers,
+	 *                                  another rank, scale or targets, or its matrices do not match the
+	 *                                  adapters
 	 */
 	public void loadAdapter(Path file) throws IOException {
 		ModelBundle bundle = ModelBundle.load(file);
@@ -454,6 +450,11 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
 			bundle.requireConfig("rank", String.valueOf(upper.getAdapterConfig().getRank()));
 			bundle.requireConfig("alpha", String.valueOf(upper.getAdapterConfig().getAlpha()));
+			if (!upper.getAdapterConfig().getTargets().equals(bundle.toAdapterConfig().getTargets())) {
+				throw new IllegalArgumentException("The adapters of " + file + " wrap "
+						+ bundle.toAdapterConfig().getTargets() + ", not " + upper.getAdapterConfig().getTargets());
+			}
+
 			upper.loadAdapterWeights(bundle.getWeights());
 		} finally {
 			bundle.destroy();
@@ -520,9 +521,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		CollectionProducer mask = greaterThanOrEqual(next, prompt).multiply(lessThan(next, length));
 		CollectionProducer targets = concat(1, cp(nextTokens).reshape(column), mask.reshape(column));
 
-		TraversalPolicy flat = shape(seqLen * MaskedTokenCrossEntropy.TARGET_WIDTH);
 		OperationList labels = new OperationList("Instruction Labels");
-		labels.add(a("Instruction Targets", cp(labelTargets.reshape(flat)), targets.reshape(flat)));
+		labels.add(a("Instruction Targets", cp(labelTargets), targets));
 		labels.add(a("Instruction Verdicts", cp(labelVerdicts), equals(next, prompt, token, c(-1.0))));
 		return labels;
 	}

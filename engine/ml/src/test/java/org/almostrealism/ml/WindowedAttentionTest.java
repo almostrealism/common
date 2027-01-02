@@ -223,7 +223,8 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 
 	/**
 	 * Measures the most memory in use while banded attention over a random sequence is built,
-	 * compiled and run, beyond what was in use before.
+	 * compiled and run, in blocks allocated for it. Memory that earlier work left behind and that
+	 * is released meanwhile does not offset the measurement (see {@link MemoryPeakSampler#getPeakAdded()}).
 	 *
 	 * @param length the sequence length
 	 * @param reach  the positions each query attends to on either side of its own
@@ -236,14 +237,13 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 		PackedCollection v = new PackedCollection(shape).randnFill();
 
 		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long initial = sampler.trackedBytes();
 			Model model = new Model(shape);
 			model.add(windowedScaledDotProductAttention(1, length, 1, DIM_HEAD,
 					reach, reach, cp(k), cp(v), null));
 			CompiledModel compiled = model.compile(false);
 			Assert.assertEquals(shape.getTotalSize(), compiled.forward(q).getMemLength());
 			sampler.sampleTracked();
-			long peak = sampler.getPeakTracked() - initial;
+			long peak = sampler.getPeakAdded();
 			compiled.destroy();
 			return peak;
 		}
