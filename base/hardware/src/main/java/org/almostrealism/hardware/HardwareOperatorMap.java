@@ -80,9 +80,15 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 	 * @param key      the operator key
 	 * @param argCount the number of arguments the kernel expects
 	 * @return this thread's operator for the key
+	 * @throws IllegalStateException if this map has been destroyed
 	 */
 	@Override
 	public synchronized O get(String key, int argCount) {
+		if (isDestroyed()) {
+			throw new IllegalStateException("Cannot get " + key +
+					" because the instruction set " + name + " has been destroyed");
+		}
+
 		Map<String, O> ops = operators.get();
 		if (ops == null) {
 			ops = new HashMap<>();

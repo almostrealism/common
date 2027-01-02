@@ -748,9 +748,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 */
 	@Override
 	public List<ComputeContext<MemoryData>> getComputeContexts() {
-		lifecycleLock.readLock().lock();
-
-		try {
+		return whileAlive("create a compute context for", () -> {
 			List<ComputeContext<MemoryData>> current = computeContexts.get();
 
 			if (!current.isEmpty() && current.stream().anyMatch(ComputeContext::isDestroyed)) {
@@ -768,9 +766,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 			}
 
 			return current;
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+		});
 	}
 
 	/**
@@ -789,9 +785,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 		// Held for the whole scope, not just creation, so destroy() (which takes the
 		// write lock) cannot retire the context this scope is about to dispatch through
 		// between its creation here and its use inside exec.call().
-		lifecycleLock.readLock().lock();
-
-		try {
+		return whileAlive("create a compute context for", () -> {
 			List<ComputeContext<MemoryData>> current = computeContexts.get();
 			List<ComputeContext<MemoryData>> next = List.of(createContext(expectations));
 
@@ -815,9 +809,7 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 				if (Hardware.enableVerbose) log("Hardware[" + getName() + "]: Destroyed " + ccName);
 				computeContexts.set(current);
 			}
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+		});
 	}
 
 	/**

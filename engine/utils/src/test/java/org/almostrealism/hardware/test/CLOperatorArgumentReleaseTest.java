@@ -334,6 +334,36 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Managers of two live compute contexts, asked on one thread for the same function, each
+	 * provide the operator of their own context, so a kernel is dispatched on the command queues
+	 * of the context that was requested rather than those of the context that was used first.
+	 */
+	@Test(timeout = 120000)
+	public void operatorBelongsToRequestedContext() {
+		CLDataContext context = startContext();
+
+		try {
+			DefaultExecutionKey key = new DefaultExecutionKey("operatorBelongsToRequestedContext", 1);
+			CLComputeContext first = new CLComputeContext(context, context.getClContext());
+
+			try {
+				CLComputeContext second = (CLComputeContext) context.getComputeContexts().get(0);
+				Execution fromFirst = new CLInstructionsManager(first, getClass()).getOperator(key);
+				Execution fromSecond = new CLInstructionsManager(second, getClass()).getOperator(key);
+				Assert.assertNotSame(fromFirst, fromSecond);
+
+				first.destroy();
+				Assert.assertTrue(fromFirst.isDestroyed());
+				Assert.assertFalse(fromSecond.isDestroyed());
+			} finally {
+				first.destroy();
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Once a compute context starts its destruction, its operators report that they are destroyed
 	 * even while their programs have not been released yet, and the cache of operators for loaded
 	 * kernels refuses its cached operator instead of handing it out for a dispatch on queues that

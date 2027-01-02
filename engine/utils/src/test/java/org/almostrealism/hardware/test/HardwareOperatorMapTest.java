@@ -188,6 +188,22 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A destroyed map refuses to hand out an operator, including one this thread had cached,
+	 * since the program it would dispatch has been released.
+	 */
+	@Test(timeout = 30000)
+	public void destroyedMapRefusesOperators() {
+		TestMap map = new TestMap("kernel", new TestProgram());
+		map.get("a", 1);
+		map.destroy();
+
+		IllegalStateException refused =
+				Assert.assertThrows(IllegalStateException.class, () -> map.get("a", 1));
+		Assert.assertEquals("Cannot get a because the instruction set kernel has been destroyed",
+				refused.getMessage());
+	}
+
+	/**
 	 * A map destroyed before any operator was requested still releases its program and
 	 * reports the release, with no operators to release.
 	 */

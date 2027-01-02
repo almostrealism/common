@@ -403,7 +403,7 @@ arrays:
 
 - `CLOperator` sets the arguments of its one `cl_kernel` on every dispatch, so each call mutates
   state that belongs to the instance. Its `accept(...)` is `synchronized`, and instances are deliberately **thread-local**
-  (`CLInstructionsManager`), so a single instance is never shared across threads in the first place.
+  (`HardwareOperatorMap.get`), so a single instance is never shared across threads in the first place.
 - `MetalOperator.accept(...)` is `synchronized`, serializing concurrent calls on one instance; it
   inlines the per-dispatch offset/size arrays into the command so that batched commands do not share
   mutable argument buffers.

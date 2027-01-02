@@ -294,7 +294,7 @@ kernel fails with `CompilationInterruptedException` (a `HardwareException`) inst
 compiling it. The interrupt status is only read, never cleared, and nothing is cached for the
 cancelled attempt, so a later call on an uninterrupted thread compiles normally. Reusing an
 already compiled kernel is not affected; an interrupt there is reported at dispatch by
-`AcceleratedOperation.awaitCompletion`. OpenCL repeats the check in `CLOperatorMap.init`
+`AcceleratedOperation.awaitCompletion`. OpenCL repeats the check in `CLProgram.create`
 (before a `cl_program` is created) and in `CLProgram.compile()` (before the build thread
 starts). A build that has already started is never abandoned: `CLProgram.compile()` waits for
 it uninterruptibly and restores the interrupt afterwards, so a loop that compiles a kernel per

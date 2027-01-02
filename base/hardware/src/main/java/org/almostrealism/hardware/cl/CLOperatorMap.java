@@ -37,11 +37,11 @@ import java.util.function.Consumer;
  * <h2>Basic Usage</h2>
  *
  * <pre>{@code
- * CLOperatorMap map = new CLOperatorMap(context, metadata, source, profile);
- * // Compiles source to cl_program during construction
+ * InstructionSet map = context.deliver(scope);
+ * // Compiles to a cl_program that the context releases when it is destroyed
  *
  * // Get operator for kernel function
- * CLOperator matmul = map.get("matmul", 3);  // 3 arguments
+ * Execution matmul = map.get("matmul", 3);  // 3 arguments
  * matmul.accept(args);
  *
  * // Thread-local operators
