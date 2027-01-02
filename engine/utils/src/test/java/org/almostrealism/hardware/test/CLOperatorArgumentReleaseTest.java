@@ -28,6 +28,7 @@ import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.cl.CLOperator;
 import org.almostrealism.hardware.cl.CLOperatorMap;
+import org.almostrealism.hardware.cl.CLOperatorSources;
 import org.almostrealism.hardware.cl.CLProgram;
 import org.almostrealism.hardware.mem.Bytes;
 import org.almostrealism.hardware.profile.RunData;
@@ -133,8 +134,9 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A compute context that was destroyed refuses to compile. This needs no OpenCL device,
-	 * because the refusal comes before any use of one.
+	 * A compute context that was destroyed refuses to compile, before it creates a program. This
+	 * needs no OpenCL device, because the refusal comes before any use of one: the context has no
+	 * OpenCL context to create a program with.
 	 */
 	@Test(timeout = 30000)
 	public void destroyedContextRefusesDelivery() {
@@ -148,19 +150,21 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * When a compute context is destroyed while it compiles, the instruction set it was compiling
-	 * is destroyed and the delivery fails, since the context has already released the instruction
-	 * sets it knew of and would never release this one.
+	 * When a compute context is destroyed while a delivery is compiling, after the delivery found
+	 * it alive and before its program exists, the program the delivery then creates is released
+	 * and the delivery fails, since the destroyed context would never release the program.
 	 */
 	@Test(timeout = 120000)
-	public void destructionDuringDeliveryReleasesInstructionSet() {
+	public void destructionDuringDeliveryReleasesProgram() {
 		CLDataContext context = startContext();
 
 		try {
 			InterruptedDelivery compute = new InterruptedDelivery(context);
-			Assert.assertThrows(IllegalStateException.class,
+			IllegalStateException refused = Assert.assertThrows(IllegalStateException.class,
 					() -> compute.deliver(emptyScope("interrupted")));
 
+			Assert.assertEquals("Cannot compile interrupted because the compute context has been destroyed",
+					refused.getMessage());
 			Assert.assertEquals(1, compute.released.size());
 			Assert.assertTrue(compute.released.get(0).isDestroyed());
 		} finally {
@@ -169,23 +173,75 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The programs a context loads from kernel source files are released with the context, as the
-	 * programs it compiles from scopes are.
+	 * A data context destroyed while a delivery is under way waits for the delivery to finish
+	 * before it releases its OpenCL context, so the program is compiled against a live context
+	 * and the delivery succeeds.
 	 */
 	@Test(timeout = 120000)
-	public void contextReleasesLoadedPrograms() {
+	public void dataContextDestructionWaitsForDelivery() throws InterruptedException {
+		CLDataContext context = startContext();
+		DestroyingDelivery compute = new DestroyingDelivery(context);
+
+		try {
+			InstructionSet instructions = compute.deliver(emptyScope("outlived"));
+
+			Assert.assertEquals("The data context was destroyed during a delivery",
+					Thread.State.WAITING, compute.destroyerState);
+			Assert.assertFalse(instructions.isDestroyed());
+
+			compute.destroyer.join(60000);
+			Assert.assertFalse("The data context destruction did not finish", compute.destroyer.isAlive());
+			Assert.assertTrue(context.isDestroyed());
+		} finally {
+			compute.destroy();
+			if (!context.isDestroyed()) context.destroy();
+		}
+	}
+
+	/**
+	 * The programs a context loads from kernel source files are released with the context, as the
+	 * programs it compiles from scopes are, and the destroyed context neither keeps the loader
+	 * reachable nor loads them again.
+	 */
+	@Test(timeout = 120000)
+	public void contextReleasesLoadedPrograms() throws InterruptedException {
 		CLDataContext context = startContext();
 
 		try {
 			CLComputeContext compute = (CLComputeContext) context.getComputeContexts().get(0);
-			CLOperatorMap loaded = compute.getFunctions().getOperators(getClass());
-			Assert.assertFalse(loaded.isDestroyed());
+			WeakReference<CLOperatorSources> sources = loadAndDestroy(compute);
 
-			compute.destroy();
-			Assert.assertTrue(loaded.isDestroyed());
+			for (int i = 0; i < 100 && sources.get() != null; i++) {
+				System.gc();
+				Thread.sleep(20);
+			}
+
+			Assert.assertNull("The destroyed context holds its kernel source loader", sources.get());
+
+			IllegalStateException refused =
+					Assert.assertThrows(IllegalStateException.class, compute::getFunctions);
+			Assert.assertEquals("Cannot compile AcceleratedFunctions because the compute context has been destroyed",
+					refused.getMessage());
 		} finally {
 			context.destroy();
 		}
+	}
+
+	/**
+	 * Loads the kernels of this class, destroys the context and checks that the loaded kernels
+	 * were released. Nothing here refers to the loader once this method returns.
+	 *
+	 * @param compute the compute context to load with, which is destroyed
+	 * @return a weak reference to the loader
+	 */
+	private WeakReference<CLOperatorSources> loadAndDestroy(CLComputeContext compute) {
+		CLOperatorSources sources = compute.getFunctions();
+		CLOperatorMap loaded = sources.getOperators(getClass());
+		Assert.assertFalse(loaded.isDestroyed());
+
+		compute.destroy();
+		Assert.assertTrue(loaded.isDestroyed());
+		return new WeakReference<>(sources);
 	}
 
 	/**
@@ -297,8 +353,8 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A compute context that is destroyed in the middle of each delivery, after the delivery has
-	 * begun and before its program exists, and records the instruction sets released afterwards.
+	 * A compute context that is destroyed in the middle of each delivery, after the compilation
+	 * found it alive and before its program exists, and records the instruction sets released.
 	 */
 	private static class InterruptedDelivery extends CLComputeContext {
 		/** The instruction sets that reported their release to this context. */
@@ -311,7 +367,7 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		 */
 		InterruptedDelivery(CLDataContext context) { super(context, context.getClContext()); }
 
-		/** Destroys this context. Called by a delivery just before it creates its program. */
+		/** Destroys this context. Called by a compilation just before it creates its program. */
 		@Override
 		protected Consumer<RunData> profileFor(String name) {
 			destroy();
@@ -323,6 +379,56 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		protected void destroyed(CLOperatorMap instructions) {
 			super.destroyed(instructions);
 			released.add(instructions);
+		}
+	}
+
+	/**
+	 * A compute context that, in the middle of its first compilation and before the program exists,
+	 * starts destroying its data context on another thread and records the state that thread
+	 * reached: {@link Thread.State#WAITING} while it waits for the delivery, or
+	 * {@link Thread.State#TERMINATED} if the destruction did not wait.
+	 */
+	private static class DestroyingDelivery extends CLComputeContext {
+		/** The data context that is destroyed. */
+		private final CLDataContext context;
+
+		/** The thread destroying the data context, once started. */
+		private Thread destroyer;
+
+		/** The state the destroying thread reached during the delivery. */
+		private Thread.State destroyerState;
+
+		/**
+		 * Creates the context.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		DestroyingDelivery(CLDataContext context) {
+			super(context, context.getClContext());
+			this.context = context;
+		}
+
+		/** Starts destroying the data context, and waits until the destruction waits or ends. */
+		@Override
+		protected Consumer<RunData> profileFor(String name) {
+			if (destroyer == null) {
+				destroyer = new Thread(context::destroy, "destroy " + context.getName());
+				destroyer.setDaemon(true);
+				destroyer.start();
+
+				long deadline = System.currentTimeMillis() + 30000;
+				Thread.State state = destroyer.getState();
+
+				while (state != Thread.State.WAITING && state != Thread.State.TERMINATED
+						&& System.currentTimeMillis() < deadline) {
+					Thread.onSpinWait();
+					state = destroyer.getState();
+				}
+
+				destroyerState = state;
+			}
+
+			return super.profileFor(name);
 		}
 	}
 }

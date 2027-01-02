@@ -158,7 +158,8 @@ import java.util.function.Consumer;
  *     fastQueue = CL.clCreateCommandQueue(ctx, device, flags, null);
  * }
  *
- * // WARNING: Known consistency issues when enabled
+ * // WARNING: kernels may behave differently depending on whether their arguments
+ * // were read back first; see enableFastQueue
  * }</pre>
  *
  * <h2>FP64 Extension</h2>
@@ -207,7 +208,7 @@ import java.util.function.Consumer;
  * @see CLOperatorMap
  * @see CLOperator
  */
-public class CLComputeContext extends AbstractComputeContext implements ConsoleFeatures {
+public class CLComputeContext extends AbstractComputeContext<CLDataContext> implements ConsoleFeatures {
 	/**
 	 * Enables creation of a separate fast command queue for certain operations.
 	 *
@@ -251,8 +252,19 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	/** Map of profile names to their collected profiling data. */
 	private Map<String, ProfileData> profiles;
 
-	/** Loader for manually-authored .cl kernel source files (deprecated). */
-	private CLOperatorSources functions;
+	/**
+	 * Loader for manually-authored .cl kernel source files (deprecated). Its instruction sets
+	 * belong to this context, and {@link #destroy()} drops it so that they do not stay reachable
+	 * through a destroyed context.
+	 */
+	private volatile CLOperatorSources functions;
+
+	/**
+	 * Guards the creation of {@link #functions}. It is not this context's monitor, and
+	 * {@link #destroy()} never takes it, so creating the loader, which compiles, cannot hold up
+	 * a destruction that {@link CLDataContext#destroy()} performs under its lifecycle lock.
+	 */
+	private final Object functionsLock = new Object();
 
 	/**
 	 * The instruction sets created by this context and not yet destroyed, for cleanup. One may be
@@ -314,35 +326,45 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	/**
 	 * Returns the shared operator sources for this context, initializing if needed.
 	 *
+	 * <p>The loader's programs are compiled by {@link #compile(OperationMetadata, String, String)},
+	 * so they belong to this context. {@link #destroy()} marks this context destroyed before it
+	 * drops the loader, so a loader published concurrently with destruction is dropped here.</p>
+	 *
 	 * @return the CLOperatorSources instance
+	 * @throws IllegalStateException if this context is destroyed before the loader is created
 	 * @deprecated Use {@link #deliver(Scope)} instead for scope compilation
 	 */
 	@Deprecated
-	public synchronized CLOperatorSources getFunctions() {
-		if (functions == null) {
-			functions = new CLOperatorSources();
-			functions.init(this);
-		}
+	public CLOperatorSources getFunctions() {
+		synchronized (functionsLock) {
+			CLOperatorSources sources = functions;
 
-		return functions;
+			if (sources == null) {
+				sources = new CLOperatorSources();
+				sources.init(this);
+				functions = sources;
+				if (isDestroyed()) functions = null;
+			}
+
+			return sources;
+		}
 	}
 
 	/**
 	 * Compiles a scope to OpenCL C code and creates an instruction set for execution.
 	 * Adds the {@link #programPragmas(Scope, boolean) pragmas} the program needs.
 	 *
-	 * <p>A destroyed context delivers nothing. When the context is destroyed while the program is
-	 * being compiled, the new instruction set is destroyed rather than returned, since the
-	 * context would no longer release it.</p>
+	 * <p>Rendering the source uses no OpenCL resource; the program is created by
+	 * {@link #compile(OperationMetadata, String, String)}, which refuses when this context or
+	 * its data context has been destroyed.</p>
 	 *
 	 * @param scope  the scope containing the computation graph to compile
 	 * @return an instruction set containing the compiled OpenCL kernels
-	 * @throws IllegalStateException if this context is destroyed before delivery completes
+	 * @throws IllegalStateException if this context or its data context is destroyed before
+	 *                               the program is compiled
 	 */
 	@Override
 	public InstructionSet deliver(Scope scope) {
-		if (isDestroyed()) throw compilationRefused(scope.getName());
-
 		long start = System.nanoTime();
 		StringBuilder buf = new StringBuilder();
 
@@ -354,7 +376,7 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 					Accessibility.EXTERNAL);
 			buf.append(enc.apply(scope));
 
-			return compile(scope.getMetadata(), buf.toString(), profileFor(scope.getName()));
+			return compile(scope.getMetadata(), buf.toString(), scope.getName());
 		} finally {
 			recordCompilation(scope, buf::toString, System.nanoTime() - start);
 		}
@@ -366,31 +388,46 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	 * here, whether its source was generated from a {@link Scope} or loaded by
 	 * {@link CLOperatorSources}.
 	 *
-	 * <p>The context is marked destroyed before {@link #destroy()} copies the list of instruction
-	 * sets, so a new one is either in that copy or refused here. This context's monitor is not
-	 * held during compilation: {@link CLDataContext#destroy()} destroys its compute contexts
-	 * while it holds the lock that compilation needs to read the precision, so the two would
-	 * wait for each other.</p>
+	 * <p>A destroyed context creates no program. Compilation runs while the {@link CLDataContext}
+	 * is kept alive by {@code CLDataContext.whileAlive}, so the
+	 * OpenCL context it compiles against is not released underneath it: the destruction of the
+	 * data context waits for it, and then destroys this context with the new instruction set.
+	 * This context itself may still be destroyed directly during compilation, so it is marked
+	 * destroyed before {@link #destroy()} copies the list of instruction sets, and a new one is
+	 * either in that copy or destroyed here.</p>
 	 *
-	 * @param metadata metadata describing the operation
-	 * @param src      the OpenCL C source code
-	 * @param profile  consumer for recording execution timing, or null to skip profiling
+	 * <p>{@link #destroy()} takes no lock that a caller of this method may hold while it
+	 * compiles: {@link CLDataContext#destroy()} destroys its compute contexts while it holds the
+	 * write side of the lock compilation holds the read side of, so such a lock would make the
+	 * two wait for each other.</p>
+	 *
+	 * @param metadata    metadata describing the operation
+	 * @param src         the OpenCL C source code
+	 * @param profileName the {@link #profileFor(String) profile} to record execution timing
+	 *                    under, or null to skip profiling
 	 * @return the compiled instruction set
-	 * @throws IllegalStateException if this context was destroyed in the meantime, in which case
-	 *                               the new instruction set has been destroyed
+	 * @throws IllegalStateException if this context or its data context was destroyed, in which
+	 *                               case any new instruction set has been destroyed
 	 */
-	CLOperatorMap compile(OperationMetadata metadata, String src, Consumer<RunData> profile) {
-		CLOperatorMap instructions = new CLOperatorMap(this, metadata, src, profile);
+	CLOperatorMap compile(OperationMetadata metadata, String src, String profileName) {
+		String name = metadata.getDisplayName();
 
-		synchronized (instructionSets) {
-			if (!isDestroyed()) {
-				instructionSets.add(instructions);
-				return instructions;
+		return getDataContext().whileAlive("compile " + name + " with", () -> {
+			if (isDestroyed()) throw compilationRefused(name);
+
+			Consumer<RunData> profile = profileName == null ? null : profileFor(profileName);
+			CLOperatorMap instructions = new CLOperatorMap(this, metadata, src, profile);
+
+			synchronized (instructionSets) {
+				if (!isDestroyed()) {
+					instructionSets.add(instructions);
+					return instructions;
+				}
 			}
-		}
 
-		instructions.destroy();
-		throw compilationRefused(metadata.getDisplayName());
+			instructions.destroy();
+			throw compilationRefused(name);
+		});
 	}
 
 	/** Returns the failure to report when this context is asked to compile after its destruction. */
@@ -416,7 +453,7 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 
 	/** Returns true if the underlying OpenCL device is a CPU. */
 	@Override
-	public boolean isCPU() { return ((CLDataContext) getDataContext()).isCPU(); }
+	public boolean isCPU() { return getDataContext().isCPU(); }
 
 	/** Returns true if profiling is enabled on the command queues. */
 	@Override
@@ -610,6 +647,7 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 		}
 
 		toDestroy.forEach(CLOperatorMap::destroy);
+		functions = null;
 
 		if (queue != null) CL.clReleaseCommandQueue(queue);
 		if (fastQueue != null) CL.clReleaseCommandQueue(fastQueue);

@@ -47,6 +47,7 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -512,17 +513,36 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * @return a new {@link ComputeContext} configured for the specified requirements
 	 */
 	private ComputeContext createContext(ComputeRequirement... expectations) {
+		return whileAlive("create a compute context for", () -> {
+			ComputeContext<MemoryData> context = newContext(expectations);
+			allComputeContexts.add(context);
+			return context;
+		});
+	}
+
+	/**
+	 * Runs work that uses the OpenCL resources of this data context, holding the read side of
+	 * {@link #lifecycleLock} throughout, so that {@link #destroy()} waits for the work to finish
+	 * instead of releasing what it uses. The read side is shared and reentrant, so the work may
+	 * call other methods that take it, and unrelated work on other threads runs concurrently.
+	 *
+	 * @param <T>    the type of the result
+	 * @param action what the work does, as it reads in "Cannot <i>action</i> <i>name</i>"
+	 * @param work   the work to run
+	 * @return the result of the work
+	 * @throws IllegalStateException if this data context has already been destroyed, in which
+	 *                               case the work is not run
+	 */
+	<T> T whileAlive(String action, Supplier<T> work) {
 		lifecycleLock.readLock().lock();
 
 		try {
 			if (destroyed) {
-				throw new IllegalStateException("Cannot create a compute context for " +
-						name + " because the data context has been destroyed");
+				throw new IllegalStateException("Cannot " + action + " " + name +
+						" because the data context has been destroyed");
 			}
 
-			ComputeContext<MemoryData> context = newContext(expectations);
-			allComputeContexts.add(context);
-			return context;
+			return work.get();
 		} finally {
 			lifecycleLock.readLock().unlock();
 		}
@@ -566,22 +586,15 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * @throws IllegalStateException if this data context has already been destroyed
 	 */
 	private void ensureStarted() {
-		lifecycleLock.readLock().lock();
-
-		try {
-			if (destroyed) {
-				throw new IllegalStateException("Cannot use " + name +
-						" because the data context has been destroyed");
-			}
-
+		whileAlive("use", () -> {
 			if (start != null) {
 				synchronized (startLock) {
 					if (start != null) start.run();
 				}
 			}
-		} finally {
-			lifecycleLock.readLock().unlock();
-		}
+
+			return null;
+		});
 	}
 
 	/**
