@@ -20,10 +20,12 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.function.IntFunction;
@@ -35,7 +37,7 @@ import java.util.function.IntFunction;
  * itself, and unrelated features score near zero. The pairwise and the batched
  * paths must agree.
  */
-public class WaveDetailsSimilarityTest extends TestSuiteBase {
+public class WaveDetailsSimilarityTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Audio sample rate of the test items. */
 	private static final int SAMPLE_RATE = 44100;
@@ -64,7 +66,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 	 * {@link WaveDetailsFactory#frameCosines} compares row {@code i} of one tensor with row
 	 * {@code i} of the other, and only the first {@code frames} rows: identical, opposite,
 	 * orthogonal and partly aligned rows give 1, -1, 0 and their cosine, a row that is zero
-	 * in one tensor has no direction, and the rows of a longer tensor past the compared
+	 * in one tensor has no direction and gives 0, and the rows of a longer tensor past the compared
 	 * {@code range} view are not reported.
 	 */
 	@Test(timeout = 60000)
@@ -81,7 +83,7 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 		Assert.assertEquals("opposite rows", -1.0, cosines[1], 1e-5);
 		Assert.assertEquals("orthogonal rows", 0.0, cosines[2], 1e-5);
 		Assert.assertEquals("partly aligned rows", 24.0 / 25.0, cosines[3], 1e-5);
-		Assert.assertTrue("a zero row has no direction", Double.isNaN(cosines[4]));
+		Assert.assertEquals("a zero row has no direction", 0.0, cosines[4], 0.0);
 	}
 
 	/**
@@ -132,6 +134,92 @@ public class WaveDetailsSimilarityTest extends TestSuiteBase {
 			Assert.assertEquals("batched rescaled similarity " + label, 1.0, batch[1], 1e-4);
 			Assert.assertEquals("batched and pairwise agree " + label, unrelated, batch[2], 1e-4);
 		}
+	}
+
+	/**
+	 * Whatever native memory {@link WaveDetailsFactory#batchSimilarity} uses to compare a batch
+	 * belongs to that batch alone, so repeating a search must leave the memory the backends hold
+	 * where the first search left it, without waiting for the garbage collector. Ten searches
+	 * together may not keep as much as one copy of a full batch's features.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedBatchSimilarityKeepsNoNativeMemory() {
+		int frames = 64;
+		int bins = 64;
+		int runs = 10;
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		WaveDetails query = item("query", frames, bins, 11, 1.0);
+		List<WaveDetails> targets = new ArrayList<>(List.of(query));
+		while (targets.size() < WaveDetailsFactory.SIMILARITY_BATCH_SIZE) {
+			targets.add(item("t" + targets.size(), frames, bins, 11 + targets.size(), 1.0));
+		}
+
+		// The first run compiles the kernel, so what that keeps is part of the baseline
+		double[] first = factory.batchSimilarity(query, targets);
+		long baseline = allocatedMemory();
+
+		for (int i = 0; i < runs; i++) {
+			double[] again = factory.batchSimilarity(query, targets);
+			Assert.assertArrayEquals("run " + i + " repeats the first", first, again, 1e-9);
+		}
+
+		// One batch's features at the narrowest number size, which is still larger
+		// than the per-run results (one value per frame, not per bin) of every run
+		long batchBytes = (long) WaveDetailsFactory.SIMILARITY_BATCH_SIZE * frames * bins * Float.BYTES;
+		long allocated = settledAllocatedMemory(baseline + batchBytes, 5000);
+		Assert.assertTrue(runs + " searches grew native memory by " + (allocated - baseline)
+						+ " bytes; the features of one batch are " + batchBytes,
+				allocated - baseline < batchBytes);
+		Assert.assertEquals("self-similarity", 1.0, first[0], 1e-4);
+	}
+
+	/**
+	 * A search over more targets than one kernel compares (so several full batches and a partial
+	 * last one) scores every target exactly as the pairwise path does, in target order, including
+	 * targets longer than the query (compared over the query's frames) and shorter than it
+	 * (compared over the target's frames, without shortening the comparison of any other target
+	 * of the batch). A target without features, or with a different number of bins than the query,
+	 * scores {@code -Double.MAX_VALUE} on both paths wherever it falls in a batch, and does not
+	 * disturb the scores of the targets around it.
+	 */
+	@Test(timeout = 120000)
+	public void batchSimilarityMatchesPairwiseAcrossBatches() {
+		int frames = 16;
+		int bins = 8;
+		int count = 2 * WaveDetailsFactory.SIMILARITY_BATCH_SIZE + 47;
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		WaveDetails query = item("query", frames, bins, 100, 1.0);
+
+		List<WaveDetails> targets = new ArrayList<>();
+		for (int i = 0; i < count; i++) {
+			if (i == 3 || i == 130) {
+				targets.add(item("other-bins-" + i, frames, bins * 2, 200 + i, 1.0));
+			} else if (i == 21) {
+				targets.add(new WaveDetails("no-features", SAMPLE_RATE));
+			} else if (i == 5) {
+				targets.add(query);
+			} else if (i % 10 == 7) {
+				targets.add(item("short-" + i, frames / 4, bins, 300 + i, 1.0));
+			} else {
+				targets.add(item("t" + i, i % 2 == 0 ? frames : frames * 2, bins, 300 + i, 1.0));
+			}
+		}
+
+		double[] batch = factory.batchSimilarity(query, targets);
+		Assert.assertEquals(count, batch.length);
+
+		for (int i = 0; i < count; i++) {
+			double pairwise = factory.similarity(query, targets.get(i));
+			if (i == 3 || i == 21 || i == 130) {
+				Assert.assertEquals("target " + i + " cannot be compared", -Double.MAX_VALUE, batch[i], 0.0);
+				Assert.assertEquals("target " + i + " alone", -Double.MAX_VALUE, pairwise, 0.0);
+			} else {
+				Assert.assertEquals("target " + i, pairwise, batch[i], 1e-4);
+			}
+		}
+
+		Assert.assertEquals("self-similarity", 1.0, batch[5], 1e-4);
+		Assert.assertEquals("no targets", 0, factory.batchSimilarity(query, List.of()).length);
 	}
 
 	/** Frames of features per clip in {@link #oneShotsAndLoopsStaySeparate}, as for a fixed-length clip. */

@@ -25,8 +25,8 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Paths;
@@ -211,9 +211,11 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * rewritten with different content in the same JVM would report its old
 	 * identity and samples, and a valid file written where a malformed one once
 	 * failed to read would be reported unreadable. Code that writes new content to a path a
-	 * provider may already have read (sample-pack import placing a file), or that
-	 * probes a temporary file it is about to delete, calls this. It is on this
-	 * type because this type owns the caches.</p>
+	 * provider may already have read (sample-pack import placing a file), that
+	 * probes a temporary file it is about to delete, or that reads a file another
+	 * program may have saved again since, calls this. It is on this type because
+	 * this type owns the caches. Forgetting an unchanged file only costs reading it
+	 * again: samples already handed out stay valid.</p>
 	 *
 	 * @param path the file path to forget; a null path is ignored
 	 */
@@ -320,14 +322,21 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * that has failed once in this JVM is reported unreadable without being
 	 * reopened, unless it was absent then and is there now. For a file not yet marked corrupt the sample rate is read from the
 	 * header (lazily, and cached), so a header reporting a non-positive rate is
-	 * reported unreadable rather than entering analysis with a zero rate.
+	 * reported unreadable rather than entering analysis with a zero rate. A header
+	 * that cannot be read makes the file unreadable too: that is the answer, not a
+	 * failure of the question, so the cause is logged and nothing is thrown for it.
 	 *
-	 * @return true if the file is not marked corrupt and its header reports a
-	 *         positive sample rate
+	 * @return true if the file is not marked corrupt and its header can be read and
+	 *         reports a positive sample rate
 	 */
 	@Override
 	public boolean isReadable() {
-		return !isCorrupt() && getSampleRate() > 0;
+		try {
+			return !isCorrupt() && getSampleRate() > 0;
+		} catch (UncheckedIOException e) {
+			warn(getResourcePath() + " cannot be read", e);
+			return false;
+		}
 	}
 
 	@Override
@@ -367,8 +376,8 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * again. A file that cannot be probed is recorded as corrupt.
 	 *
 	 * @return the header
-	 * @throws UncheckedIOException wrapping the {@link IOException} if the header
-	 *                          cannot be read, after marking the file corrupt
+	 * @throws UncheckedIOException if the header cannot be read, after marking
+	 *                              the file corrupt
 	 */
 	private AudioFileHeader header() {
 		CachedHeader current = header;
@@ -407,7 +416,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * Loads the audio file and returns its audio data.
 	 *
 	 * @return the loaded WaveData, or null if the file is marked corrupt
-	 * @throws UncheckedIOException wrapping any IOException encountered during loading
+	 * @throws UncheckedIOException if the file cannot be read
 	 */
 	@Override
 	protected WaveData load() {
@@ -433,7 +442,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * @param <T>       the type of value produced by the read
 	 * @return the value produced by {@code operation}
 	 * @throws UncheckedIOException wrapping any {@link IOException} encountered,
-	 *                          after marking the file corrupt
+	 *                              after marking the file corrupt
 	 */
 	private <T> T readTracking(FileOperation<T> operation) {
 		try {
