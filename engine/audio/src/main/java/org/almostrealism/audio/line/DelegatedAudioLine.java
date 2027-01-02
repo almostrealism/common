@@ -16,8 +16,12 @@
 
 package org.almostrealism.audio.line;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Delegated;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+
+import java.util.function.Supplier;
 
 /**
  * A delegating implementation of {@link AudioLine} that forwards input and output operations
@@ -28,6 +32,12 @@ import org.almostrealism.collect.PackedCollection;
  * or routing audio through different hardware or virtual devices without modifying the
  * core processing logic.
  * </p>
+ * <p>
+ * The delegates may be replaced from any thread while another thread, such as that of a
+ * {@link BufferedOutputScheduler}, reads from and writes to this line: a read or write that
+ * begins after the replacement uses the new delegate. One already in progress finishes with
+ * the delegate it began with.
+ * </p>
  *
  * @see AudioLine
  * @see InputLine
@@ -35,10 +45,10 @@ import org.almostrealism.collect.PackedCollection;
  */
 public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 	/** The input line used for reading audio data; may be null if no input is configured. */
-	private InputLine inputDelegate;
+	private volatile InputLine inputDelegate;
 
 	/** The output line used for writing audio data; may be null if no output is configured. */
-	private OutputLine outputDelegate;
+	private volatile OutputLine outputDelegate;
 
 	/** Nominal buffer size in frames reported by {@link #getBufferSize()}. */
 	private final int bufferSize;
@@ -76,7 +86,8 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 
 	@Override
 	public AudioLine getDelegate() {
-		return outputDelegate == inputDelegate ? (AudioLine) outputDelegate : null;
+		OutputLine out = outputDelegate;
+		return out == inputDelegate ? (AudioLine) out : null;
 	}
 
 	/**
@@ -120,19 +131,23 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 
 	@Override
 	public int getWritePosition() {
-		return inputDelegate == null ? 0 : inputDelegate.getWritePosition();
+		InputLine in = inputDelegate;
+		return in == null ? 0 : in.getWritePosition();
 	}
 
 	@Override
 	public int getReadPosition() {
-		return outputDelegate == null ? 0 : outputDelegate.getReadPosition();
+		OutputLine out = outputDelegate;
+		return out == null ? 0 : out.getReadPosition();
 	}
 
 	@Override
 	public int getBufferSize() {
-		if (outputDelegate != null && bufferSize != outputDelegate.getBufferSize()) {
+		InputLine in = inputDelegate;
+		OutputLine out = outputDelegate;
+		if (out != null && bufferSize != out.getBufferSize()) {
 			throw new UnsupportedOperationException();
-		} else if (inputDelegate != null && bufferSize != inputDelegate.getBufferSize()) {
+		} else if (in != null && bufferSize != in.getBufferSize()) {
 			throw new UnsupportedOperationException();
 		}
 
@@ -152,23 +167,40 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 	 * Propagates the current passthrough level to the delegate if it provides a single unified line.
 	 */
 	protected void updateDelegateSettings() {
-		if (getDelegate() != null) {
-			getDelegate().setPassthroughLevel(getPassthroughLevel());
-		}
+		AudioLine line = getDelegate();
+		if (line != null) line.setPassthroughLevel(getPassthroughLevel());
 	}
 
 	@Override
 	public void read(PackedCollection sample) {
-		if (inputDelegate != null) {
-			inputDelegate.read(sample);
-		}
+		InputLine in = inputDelegate;
+		if (in != null) in.read(sample);
+	}
+
+	/**
+	 * Returns an operation that runs the input delegate's own {@link InputLine#read(Producer)}
+	 * operation, so a delegate that cannot be read immediately works through this line.
+	 *
+	 * <p>The delegate's operation is compiled when this one is. Because the delegate can be
+	 * replaced while the operation is in use, each run checks for a change, and the first run
+	 * after one compiles the operation of the new delegate and destroys the one it replaces.
+	 * A run with no input delegate leaves the destination unchanged.</p>
+	 *
+	 * <p>The compiled operation is {@link Destroyable}; destroying it releases the operation of
+	 * the delegate in use, but not the delegate itself.</p>
+	 *
+	 * @param destination a Producer yielding the buffer into which audio data will be read
+	 * @return the operation that reads from whichever input delegate is set when it is run
+	 */
+	@Override
+	public Supplier<Runnable> read(Producer<PackedCollection> destination) {
+		return () -> new DelegatedRead(destination);
 	}
 
 	@Override
 	public void write(PackedCollection sample) {
-		if (outputDelegate != null) {
-			outputDelegate.write(sample);
-		}
+		OutputLine out = outputDelegate;
+		if (out != null) out.write(sample);
 	}
 
 	/**
@@ -211,5 +243,61 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 	public void reset() {
 		OutputLine out = outputDelegate;
 		if (out != null) out.reset();
+	}
+
+	/**
+	 * Runs the read operation of the current input delegate, compiling it when the delegate
+	 * changes. It owns that operation, and destroys it when it is replaced or when this is
+	 * destroyed.
+	 */
+	private final class DelegatedRead implements Runnable, Destroyable {
+		/** Yields the buffer every delegate reads into. */
+		private final Producer<PackedCollection> destination;
+
+		/** The delegate that {@link #operation} reads from, or null if there is none. */
+		private InputLine source;
+
+		/** The compiled read operation of {@link #source}, or null if there is no delegate. */
+		private Runnable operation;
+
+		/**
+		 * Compiles the read operation of the current input delegate, if there is one.
+		 *
+		 * @param destination yields the buffer to read into
+		 */
+		private DelegatedRead(Producer<PackedCollection> destination) {
+			this.destination = destination;
+			update();
+		}
+
+		/**
+		 * Compiles the operation of the current input delegate if it is not the one in use, and
+		 * destroys the one it replaces. If the new operation cannot be compiled, the previous
+		 * one is kept.
+		 */
+		private void update() {
+			InputLine current = inputDelegate;
+			if (current == source) return;
+
+			Runnable previous = operation;
+			operation = current == null ? null : current.read(destination).get();
+			source = current;
+			Destroyable.destroy(previous);
+		}
+
+		@Override
+		public void run() {
+			update();
+			if (operation != null) operation.run();
+		}
+
+		@Override
+		public void destroy() {
+			Runnable previous = operation;
+			operation = null;
+			source = null;
+			Destroyable.destroy(previous);
+			Destroyable.super.destroy();
+		}
 	}
 }
