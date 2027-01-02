@@ -186,6 +186,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	/** Running average loss from the most recent training iteration. */
 	private double averageLoss;
 
+	/** Whether the next training run goes on from the epoch whose average is {@link #averageLoss}; see {@link #resume}. */
+	private boolean resuming;
+
 	/** Loss threshold for early stopping; training halts when loss falls below this value. */
 	private double lossTarget;
 
@@ -641,6 +644,20 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	}
 
 	/**
+	 * Has the next call to {@link #optimize(int)}, and only that one, go on from an epoch trained
+	 * before it, such as by another optimizer whose training was interrupted. Its first epoch is then
+	 * compared with that epoch as the second epoch of a run is compared with the first, so training
+	 * whose average loss stopped changing, or that diverged, across the interruption ends where it
+	 * would have ended without one. The patience counts, which span more than one epoch, start afresh.
+	 *
+	 * @param loss the average loss of the epoch trained before, as {@link #getLoss()} gave it
+	 */
+	public void resume(double loss) {
+		this.averageLoss = loss;
+		this.resuming = true;
+	}
+
+	/**
 	 * Returns the total number of training iterations completed.
 	 *
 	 * @return the total iteration count across all calls to {@link #optimize(int)}
@@ -722,6 +739,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 		double bestTrainingLoss = Double.MAX_VALUE;
 		int trainingEpochsWithoutImprovement = 0;
 		int totalSteps = 0;
+
+		boolean resumed = resuming;
+		resuming = false;
 
 		for (int i = 0; i < iterations; i++) {
 			double totalLoss = 0.0;
@@ -851,8 +871,10 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 			}
 
 			// Gate on the loop index, not the previous loss value: averageLoss persists across
-			// optimize calls, so the first epoch of a run has no prior epoch to compare against.
-			if (divergenceThreshold > 0 && i > 0 &&
+			// optimize calls, so the first epoch of a run has no prior epoch to compare against,
+			// unless the run was told to go on from one.
+			boolean comparable = i > 0 || resumed;
+			if (divergenceThreshold > 0 && comparable &&
 					averageLoss > previousLoss + divergenceThreshold) {
 				log("Training stopped at epoch " + (i + 1) + " after the average loss rose from " +
 						previousLoss + " to " + averageLoss);
@@ -865,7 +887,7 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 				break;
 			}
 
-			if (i > 0 && averageLoss == previousLoss) {
+			if (comparable && averageLoss == previousLoss) {
 				earlyStopped = true;
 				break;
 			}

@@ -95,6 +95,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	/** Bundle configuration key of the projections the adapters wrap. */
 	public static final String TARGETS = "targets";
 
+	/** Bundle metric of the average loss of the last epoch trained, beside the training state. */
+	public static final String AVERAGE_LOSS = "average_loss";
+
 	/** The captioner whose decoder is tuned, which encodes the clips and lays out the prompts. */
 	private final Qwen3OmniCaptioner captioner;
 
@@ -454,12 +457,14 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Writes the adapters as {@link #save} does, with the state of their Adam updates as the bundle's
-	 * {@link ModelBundle#getTrainingState() training state} and without figures, such as at the end of
+	 * {@link ModelBundle#getTrainingState() training state} and, as its only figure, the average loss
+	 * of the last epoch trained ({@link #AVERAGE_LOSS}), such as at the end of
 	 * an epoch from the {@link #setProgressCallback progress callback}. Once {@link #loadAdapter} has
 	 * read the bundle, into this tuning or a fresh one, {@link #train} updates the adapters for the
-	 * epochs left exactly as it would have without the interruption. Only the optimizer's rule that
-	 * an epoch repeating the previous epoch's average loss ends training does not reach back across
-	 * the interruption: the first epoch of a run has none before it.
+	 * epochs left exactly as it would have without the interruption, and ends early where it would
+	 * have: its first epoch is compared with the last one trained before ({@link ModelOptimizer#resume}).
+	 * The bundle is written before the optimizer decides whether that last epoch itself ended the
+	 * training, so a caller that needs to know keeps it from {@link TrainingResult#isEarlyStopped()}.
 	 *
 	 * @param file       the bundle file to write
 	 * @param provenance further configuration entries to record
@@ -468,7 +473,10 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                               checkpoint's hashing, needed the first time, to stop
 	 */
 	public void saveTraining(Path file, Map<String, String> provenance) throws IOException {
-		bundle(provenance).trainingState(trainingState()).save(file);
+		ModelBundle.Builder bundle = bundle(provenance).trainingState(trainingState());
+		double loss = optimizer().getLoss();
+		if (loss >= 0) bundle.withMetrics(Map.of(AVERAGE_LOSS, loss));
+		bundle.save(file);
 	}
 
 	/**
@@ -507,7 +515,7 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Reads adapters written by {@link #save} or {@link #saveTraining} into this tuning's adapters,
-	 * and the state of their Adam updates when the bundle holds it, after checking that they
+	 * and the state of their Adam updates, with the loss training goes on from, when the bundle holds it, after checking that they
 	 * were trained on the same checkpoint and the same layers with adapters of the same rank, scale
 	 * and targets. The sequence length the bundle records ({@link #SEQ_LEN}) is not checked: it is
 	 * only how far the training examples were padded, and under the decoder's causal mask no
@@ -554,6 +562,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 			upper.loadAdapterWeights(bundle.getWeights());
 			state.forEach((name, values) -> values.setFrom(0, saved.require(name)));
+
+			Double loss = saved == null ? null : bundle.getMetrics().get(AVERAGE_LOSS);
+			if (loss != null) optimizer().resume(loss);
 		} finally {
 			bundle.destroy();
 		}

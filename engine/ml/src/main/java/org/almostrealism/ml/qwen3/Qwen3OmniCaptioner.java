@@ -439,6 +439,21 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	}
 
 	/**
+	 * Returns the identity of the checkpoint as {@link #getCheckpointHash(BooleanSupplier)} does, but
+	 * without a way to stop: the first call for a checkpoint loaded from a directory reads every
+	 * shard in full before it returns, and cannot be cancelled. This is the accessor for callers,
+	 * among them those written before hashing could be cancelled, that have nothing to stop it for.
+	 *
+	 * @return the checkpoint's hash
+	 * @throws UncheckedIOException  if a file of the checkpoint cannot be read
+	 * @throws IllegalStateException if the hash is not known yet and the files are no longer the ones
+	 *                               this captioner was loaded from
+	 */
+	public synchronized String getCheckpointHash() {
+		return getCheckpointHash(() -> false);
+	}
+
+	/**
 	 * Returns the fingerprint of the files this captioner was loaded from, taken before they were
 	 * read: while {@link #checkpointFingerprint} still returns it for their directory, the directory
 	 * holds the checkpoint this captioner answers with, as far as a fingerprint, which reads no

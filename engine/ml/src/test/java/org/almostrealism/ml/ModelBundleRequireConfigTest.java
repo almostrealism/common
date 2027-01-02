@@ -28,7 +28,8 @@ import java.util.Map;
 /**
  * Checks {@link ModelBundle#requireConfig(String, String)}: a bundle is accepted for a model whose
  * value of a configuration entry is the bundle's, and refused, naming the entry and both values,
- * when the values differ or the bundle records none.
+ * when the values differ or the bundle records none. Checks the same of the adapter configuration
+ * as a whole, {@link ModelBundle#requireAdapterConfig(AdapterConfig)}.
  */
 public class ModelBundleRequireConfigTest extends TestSuiteBase {
 
@@ -97,6 +98,55 @@ public class ModelBundleRequireConfigTest extends TestSuiteBase {
 		try {
 			Assert.assertThrows(BundleMismatchException.class, () -> bundle.requireConfig("rank", "8"));
 			Assert.assertThrows(BundleMismatchException.class, () -> bundle.requireConfig("seq_len", "64"));
+		} finally {
+			bundle.destroy();
+		}
+	}
+
+	/** The adapter configuration a bundle was made with is accepted, however it was put together. */
+	@Test(timeout = 60000)
+	public void matchingAdapterConfigIsAccepted() {
+		ModelBundle bundle = bundle();
+		try {
+			AdapterConfig same = new AdapterConfig().rank(4);
+			bundle.requireAdapterConfig(same.targets(same.getTargets().toArray(AdapterConfig.TargetLayer[]::new)));
+		} finally {
+			bundle.destroy();
+		}
+	}
+
+	/** A different rank, scale numerator or set of targets is refused, naming it and both values. */
+	@Test(timeout = 60000)
+	public void differentAdapterConfigIsRefused() {
+		ModelBundle bundle = bundle();
+		try {
+			AdapterConfig recorded = bundle.toAdapterConfig();
+			double alpha = recorded.getAlpha();
+			Map<String, AdapterConfig> refused = Map.of(
+					"The bundle's rank is 4, not 8", new AdapterConfig().rank(8),
+					"The bundle's alpha is " + alpha + ", not " + (alpha + 1),
+					new AdapterConfig().rank(4).alpha(alpha + 1),
+					"The bundle's targets is " + recorded.getTargets() + ", not [SELF_ATTENTION_QKV]",
+					new AdapterConfig().rank(4).targets(AdapterConfig.TargetLayer.SELF_ATTENTION_QKV));
+			refused.forEach((message, config) -> Assert.assertEquals(message,
+					Assert.assertThrows(BundleMismatchException.class,
+							() -> bundle.requireAdapterConfig(config)).getMessage()));
+		} finally {
+			bundle.destroy();
+		}
+	}
+
+	/** A bundle of a whole model, which records no adapter configuration, is refused. */
+	@Test(timeout = 60000)
+	public void missingAdapterConfigIsRefused() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("weight", new PackedCollection(4));
+		ModelBundle bundle = ModelBundle.forBaseModel(new StateDictionary(weights)).build();
+		try {
+			BundleMismatchException refused = Assert.assertThrows(BundleMismatchException.class,
+					() -> bundle.requireAdapterConfig(new AdapterConfig()));
+			Assert.assertTrue(refused.getMessage(),
+					refused.getMessage().startsWith("The bundle records no adapter configuration"));
 		} finally {
 			bundle.destroy();
 		}

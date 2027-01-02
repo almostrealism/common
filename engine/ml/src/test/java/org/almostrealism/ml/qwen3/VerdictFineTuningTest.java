@@ -352,6 +352,42 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * Training whose loss no longer changes, here because its updates are zero, stops by itself after
+	 * the second epoch; interrupted after the first and resumed in a fresh tuning from the bundle
+	 * {@link InstructionTuning#saveTraining} wrote, it stops after that same epoch rather than one later.
+	 *
+	 * @throws IOException if the bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void resumedTrainingStopsWhereUninterruptedDoes() throws IOException {
+		InstructionTuning whole = tuning(0.0);
+		InstructionTuning first = tuning(0.0);
+		InstructionTuning resumed = tuning(0.0);
+		InstructionCache training = whole.cache(trainingExamples());
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		try {
+			first.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			TrainingResult expected = whole.train(training, 4);
+			Assert.assertEquals(2, expected.getEpochsCompleted());
+			Assert.assertTrue(expected.isEarlyStopped());
+
+			first.train(training, 1);
+			first.saveTraining(state, Map.of());
+			resumed.loadAdapter(state);
+			TrainingResult rest = resumed.train(training, 3);
+			Assert.assertEquals(1, rest.getEpochsCompleted());
+			Assert.assertTrue(rest.isEarlyStopped());
+			Assert.assertEquals(expected.getFinalTrainLoss(), rest.getFinalTrainLoss(), 0.0);
+		} finally {
+			Files.deleteIfExists(state);
+			training.destroy();
+			whole.destroy();
+			first.destroy();
+			resumed.destroy();
+		}
+	}
+
+	/**
 	 * A training state that names every collection of the adapters' updates but holds one of them
 	 * with another shape is refused before anything is read, so the adapters of the tuning that
 	 * refuses it keep their values rather than resuming from a partly copied state.
@@ -489,6 +525,8 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 
 			same = captioner().overlay(zero);
 			Assert.assertEquals(CHECKPOINT_HASH, same.getCheckpointHash(() -> true));
+			Assert.assertEquals("the identity needs no cancellation to ask for",
+					CHECKPOINT_HASH, same.getCheckpointHash());
 			Assert.assertEquals("untrained adapters merge to the checkpoint's own weights",
 					base, same.caption(clip, 8));
 
@@ -1054,7 +1092,17 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	 * @return the tuning
 	 */
 	private InstructionTuning tuning() {
-		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), LEARNING_RATE);
+		return tuning(LEARNING_RATE);
+	}
+
+	/**
+	 * Creates a tuning of the shared captioner with the toy settings but another learning rate.
+	 *
+	 * @param learningRate the learning rate of the adapters' updates
+	 * @return the tuning
+	 */
+	private InstructionTuning tuning(double learningRate) {
+		return new InstructionTuning(captioner(), SEQ_LEN, ADAPTED, adapters(), learningRate);
 	}
 
 	/**

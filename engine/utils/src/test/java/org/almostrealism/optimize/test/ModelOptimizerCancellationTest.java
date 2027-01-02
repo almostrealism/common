@@ -110,7 +110,7 @@ public class ModelOptimizerCancellationTest extends TestSuiteBase implements Lay
 					pack(Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)));
 		}
 
-		ModelOptimizer optimizer = optimizer(samples);
+		ModelOptimizer optimizer = optimizer(samples, 1e-2);
 		Assert.assertEquals(0, optimizer.getDivergenceThreshold(), 0);
 		List<Double> told = new ArrayList<>();
 		optimizer.setProgressCallback(progress -> told.add(progress.getTrainLoss()));
@@ -126,19 +126,53 @@ public class ModelOptimizerCancellationTest extends TestSuiteBase implements Lay
 		optimizer.destroy();
 	}
 
+	/**
+	 * Training whose loss never changes ends after the second epoch. Interrupted after the first and
+	 * {@link ModelOptimizer#resume resumed} by another optimizer, it ends after one epoch more, where
+	 * it would have ended without the interruption; a run that is not resumed has nothing to compare
+	 * its first epoch with, and neither has a later run of the optimizer that was resumed once.
+	 */
+	@Test(timeout = 120000)
+	public void resumedTrainingStopsWhereItWouldHave() {
+		ModelOptimizer whole = optimizer(0.0);
+		TrainingResult expected = whole.optimize(5);
+		Assert.assertEquals(2, expected.getEpochsCompleted());
+		Assert.assertTrue(expected.isEarlyStopped());
+
+		ModelOptimizer first = optimizer(0.0);
+		Assert.assertFalse(first.optimize(1).isEarlyStopped());
+
+		ModelOptimizer resumed = optimizer(0.0);
+		resumed.resume(first.getLoss());
+		TrainingResult rest = resumed.optimize(4);
+		Assert.assertEquals(1, rest.getEpochsCompleted());
+		Assert.assertTrue(rest.isEarlyStopped());
+		Assert.assertEquals(expected.getFinalTrainLoss(), rest.getFinalTrainLoss(), 0.0);
+		Assert.assertEquals("only the next run is resumed", 2, resumed.optimize(4).getEpochsCompleted());
+
+		whole.destroy();
+		first.destroy();
+		resumed.destroy();
+	}
+
 	/** Returns an optimizer of a small dense layer over four samples, which logs nothing. */
 	private ModelOptimizer optimizer() {
+		return optimizer(1e-2);
+	}
+
+	/** Returns an optimizer of a small dense layer over four samples with a learning rate, which logs nothing. */
+	private ModelOptimizer optimizer(double learningRate) {
 		List<ValueTarget<PackedCollection>> samples = new ArrayList<>();
 		for (int i = 0; i < 4; i++) {
 			samples.add(ValueTarget.of(pack(i, 1.0, -1.0, 0.5 * i), pack(0.1 * i, -0.2, 0.3)));
 		}
 
-		return optimizer(samples);
+		return optimizer(samples, learningRate);
 	}
 
 	/** Returns an optimizer of a small dense layer over the given samples, which logs nothing. */
-	private ModelOptimizer optimizer(List<ValueTarget<PackedCollection>> samples) {
-		Model model = new Model(shape(4), 1e-2);
+	private ModelOptimizer optimizer(List<ValueTarget<PackedCollection>> samples, double learningRate) {
+		Model model = new Model(shape(4), learningRate);
 		model.add(dense(pack(0.12, -0.31, 0.25, 0.08, -0.17, 0.22, -0.05, 0.41, 0.33, -0.26, 0.14, -0.09)
 				.reshape(shape(3, 4)), pack(0.05, -0.1, 0.02)));
 		CompiledModel compiled = model.compile();
