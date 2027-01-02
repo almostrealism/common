@@ -156,11 +156,14 @@ public class MemoryRegionList {
 	 * overlaps}. An analysis that is only correct when the memory is not touched asks this, since
 	 * {@link #overlaps(MemoryRegionList)} answers false for memory a walk could not find.
 	 *
+	 * <p>A complete list that names regions is answered region by region, by
+	 * {@link #mayTouch(MemoryData)}, so both forms give one answer for the same memory.</p>
+	 *
 	 * @param memory the regions of the memory in question
 	 * @return false only if the operation is known not to touch the memory
 	 */
 	public boolean mayTouch(MemoryRegionList memory) {
-		return !isComplete() || !memory.isComplete() || memory.isEmpty() || overlaps(memory);
+		return !memory.isComplete() || memory.isEmpty() || memory.regions.stream().anyMatch(this::mayTouch);
 	}
 
 	/**

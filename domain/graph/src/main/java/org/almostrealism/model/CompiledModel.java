@@ -418,8 +418,9 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 	 * @param profile        operation profile for timing instrumentation; may be {@code null}
 	 * @return a compiled, ready-to-run model
 	 * @throws IllegalArgumentException if the input gradient is requested and the first block has no
-	 *                                  backward cell or does not keep the receptor for it, so that it
-	 *                                  would never be written
+	 *                                  backward cell, does not keep the receptor for it, or does not
+	 *                                  {@link Block#isGradientPropagated() propagate} a gradient, so
+	 *                                  that it would never be written
 	 */
 	public static CompiledModel compile(Model model,
 										boolean backprop, boolean returnGradient,
@@ -462,7 +463,9 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 						Receptor.to(existingBackwardReceptor, gradientReceptor);
 				if (firstBackward != null) firstBackward.setReceptor(installed);
 
-				if (firstBackward == null || firstBackward.getReceptor() != installed) {
+				// TODO(review): a forward-only block later in the chain, or leading a first SequentialBlock, is not caught here
+				if (firstBackward == null || firstBackward.getReceptor() != installed
+						|| !model.firstBlock().isGradientPropagated()) {
 					throw new IllegalArgumentException("The input gradient cannot be returned, because "
 							+ Named.nameOf(model.firstBlock()) + " does not propagate a gradient to its input");
 				}

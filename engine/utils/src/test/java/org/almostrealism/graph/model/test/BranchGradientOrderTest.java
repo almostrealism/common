@@ -26,6 +26,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.DefaultBlock;
+import org.almostrealism.model.ForwardOnlyBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.GradientRecorder;
@@ -324,6 +325,30 @@ public class BranchGradientOrderTest extends TestSuiteBase implements ModelTestF
 		try (CompiledModel inference = model.compile(false)) {
 			PackedCollection first = inference.forward(pack(1.0, 2.0, 3.0));
 			Assert.assertEquals(SIZE, first.getShape().getTotalSize());
+		}
+	}
+
+	/**
+	 * A model whose first block has a backward cell that discards every gradient, as a
+	 * {@link ForwardOnlyBlock} does, keeps the receptor set on that cell but never pushes into it. A
+	 * model asked to return the input gradient is refused rather than returning a buffer nothing
+	 * writes, and can still be compiled for training without it.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void forwardOnlyFirstBlockInputGradientIsRefused() {
+		Model model = new Model(shape(SIZE), new GradientRecorder());
+		model.add(new ForwardOnlyBlock(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(107)).evaluate())
+				.apply(shape(SIZE))));
+		model.add(dense(randn(shape(SIZE, SIZE), 0.0, 1.0, new Random(109)).evaluate()));
+
+		IllegalArgumentException refused =
+				Assert.assertThrows(IllegalArgumentException.class, () -> model.compile(true, true));
+		Assert.assertTrue(refused.getMessage(), refused.getMessage().contains("input gradient"));
+
+		try (CompiledModel compiled = model.compile(true)) {
+			PackedCollection output = compiled.forward(pack(1.0, 2.0, 3.0));
+			Assert.assertEquals(SIZE, output.getShape().getTotalSize());
+			Assert.assertNull(compiled.backward(pack(1.0, 1.0, 1.0)));
 		}
 	}
 
