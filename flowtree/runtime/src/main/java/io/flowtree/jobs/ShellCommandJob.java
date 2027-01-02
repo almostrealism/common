@@ -251,15 +251,11 @@ public class ShellCommandJob extends GitManagedJob {
 			applyEnvironmentTo(pb.environment());
 
 			Process process = OsProcessTree.startGrouped(pb);
-			boolean finished;
 			// Nothing the command started may keep running, or keep writing, once the job reports it.
-			try (OsProcessTree tree = new OsProcessTree(process)) {
-				finished = process.waitFor(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-				if (!finished) tree.end("the command timed out");
-			}
+			boolean finished = new OsProcessTree(process).awaitEnd(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			stdout = readCapped(outFile);
 			if (finished) {
-				exitCode = process.exitValue();
+				exitCode = process.waitFor();
 				stderr = readCapped(errFile);
 				log("Command completed with exit code " + exitCode);
 			} else {

@@ -114,12 +114,10 @@ public final class CiPromptScript {
             builder.redirectOutput(transcript.toFile());
             Process process = OsProcessTree.startGrouped(builder);
             // Ended before the files are deleted below, so nothing it started can recreate one.
-            try (OsProcessTree tree = new OsProcessTree(process)) {
-                if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    throw new IOException("Prompt builder timed out: " + script.getFileName());
-                }
+            if (!new OsProcessTree(process).awaitEnd(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw new IOException("Prompt builder timed out: " + script.getFileName());
             }
-            if (process.exitValue() != 0) {
+            if (process.waitFor() != 0) {
                 throw new IOException("Prompt builder " + script.getFileName() + " exited with "
                         + process.exitValue() + ": "
                         + new String(Files.readAllBytes(transcript), StandardCharsets.UTF_8).trim());

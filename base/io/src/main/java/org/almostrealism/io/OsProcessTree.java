@@ -73,9 +73,11 @@ import java.util.concurrent.TimeoutException;
  *
  * <p>The tree is {@link Destroyable}: a caller that ends it once the command is
  * over, however that happens, holds it in a try-with-resources statement, and
- * destroying it ends it as {@link #end(String)} does. A caller that must end it
- * from another thread, or with a reason of its own, calls {@link #end(String)};
- * a tree already ended is destroyed without effect.</p>
+ * destroying it ends it as {@link #end(String)} does. A caller that only waits
+ * for the command calls {@link #awaitEnd(long, TimeUnit)}, which ends the tree
+ * itself and does not let an interrupt hide a tree that could not be ended. A
+ * caller that must end it from another thread, or with a reason of its own,
+ * calls {@link #end(String)}; a tree already ended is destroyed without effect.</p>
  *
  * @author Michael Murray
  */
@@ -383,6 +385,42 @@ public final class OsProcessTree implements ConsoleFeatures, Destroyable {
             }
             return killAlive(reason);
         }
+    }
+
+    /**
+     * Waits at most {@code timeout} for the root to exit, and ends the tree before
+     * returning, whether the root exited, ran out of time, or the wait was
+     * interrupted. A failure to end the tree is always what this throws, also when
+     * the wait was interrupted (the interrupt is then attached to it, and the
+     * interrupt status set again): a caller that handles an interrupt as the end of
+     * the command must not do so while the command may still be running.
+     *
+     * @param timeout how long the root may take
+     * @param unit    the unit of {@code timeout}
+     * @return {@code true} when the root exited by itself in time
+     * @throws InterruptedException if the wait was interrupted, once the tree has ended
+     * @throws RuntimeException as {@link #end(String)} does
+     */
+    public boolean awaitEnd(long timeout, TimeUnit unit) throws InterruptedException {
+        boolean exited;
+        try {
+            root.onExit().get(timeout, unit);
+            exited = true;
+        } catch (TimeoutException | ExecutionException | CancellationException e) {
+            exited = !root.isAlive();
+        } catch (InterruptedException e) {
+            try {
+                end("waiting for pid " + root.pid() + " was interrupted");
+            } catch (RuntimeException | Error failure) {
+                failure.addSuppressed(e);
+                Thread.currentThread().interrupt();
+                throw failure;
+            }
+            throw e;
+        }
+        end("pid " + root.pid() + (exited ? " exited"
+                : " did not exit within " + unit.toMillis(timeout) + "ms"));
+        return exited;
     }
 
     /**

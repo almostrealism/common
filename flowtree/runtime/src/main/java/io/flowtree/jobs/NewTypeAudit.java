@@ -336,12 +336,10 @@ class NewTypeAudit {
             Process process = OsProcessTree.startGrouped(new ProcessBuilder(command).directory(root)
                     .redirectOutput(output.toFile())
                     .redirectError(ProcessBuilder.Redirect.DISCARD));
-            try (OsProcessTree tree = new OsProcessTree(process)) {
-                if (!process.waitFor(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
-                }
+            if (!new OsProcessTree(process).awaitEnd(SCAN_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                throw new IOException("scanner timed out after " + SCAN_TIMEOUT_SECONDS + "s");
             }
-            if (process.exitValue() != 0) {
+            if (process.waitFor() != 0) {
                 throw new IOException("scanner exited with " + process.exitValue());
             }
             return Files.readString(output, StandardCharsets.UTF_8);

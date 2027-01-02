@@ -542,9 +542,7 @@ public class OpencodeRunner implements AgentRunner {
             ProcessBuilder pb = new ProcessBuilder(binary.toString(), "--version");
             pb.redirectErrorStream(true);
             Process p = OsProcessTree.startGrouped(pb);
-            try (OsProcessTree tree = new OsProcessTree(p)) {
-                if (!p.waitFor(5, TimeUnit.SECONDS)) return null;
-            }
+            if (!new OsProcessTree(p).awaitEnd(5, TimeUnit.SECONDS)) return null;
             // Read only once the tree has ended, so nothing left running holds the output open
             byte[] data = p.getInputStream().readAllBytes();
             String text = new String(data, StandardCharsets.UTF_8).trim();

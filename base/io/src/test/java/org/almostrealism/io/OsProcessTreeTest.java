@@ -466,6 +466,63 @@ public class OsProcessTreeTest {
     }
 
     /**
+     * Waiting for a command ends what it left running, and tells a command that
+     * exited in time from one that had to be ended.
+     */
+    @Test(timeout = 30000)
+    public void awaitedCommandEndsWithItsTree() throws Exception {
+        Process exiting = new ProcessBuilder("sh", "-c", "sleep 60 & sleep 1; exit 3").start();
+        OsProcessTree tree = new OsProcessTree(exiting);
+        awaitChildren(exiting.toHandle(), 2);
+        List<ProcessHandle> children = exiting.descendants().collect(Collectors.toList());
+        assertTrue("the command exits in time", tree.awaitEnd(20, TimeUnit.SECONDS));
+        assertEquals(3, exiting.waitFor());
+        for (ProcessHandle child : children) assertFalse("its children have exited", child.isAlive());
+
+        Process running = new ProcessBuilder("sleep", "60").start();
+        assertFalse("the command runs out of time", new OsProcessTree(running).awaitEnd(200, TimeUnit.MILLISECONDS));
+        assertFalse("and is ended", running.isAlive());
+    }
+
+    /** An interrupted wait ends the tree before the interrupt reaches the caller. */
+    @Test(timeout = 30000)
+    public void interruptedAwaitEndsTheTree() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        OsProcessTree tree = new OsProcessTree(process);
+        Thread.currentThread().interrupt();
+        try {
+            tree.awaitEnd(20, TimeUnit.SECONDS);
+            fail("the interrupt must reach the caller");
+        } catch (InterruptedException e) {
+            assertFalse("the command has ended", process.isAlive());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * When an interrupted wait leaves the command running because it could not be
+     * killed, the caller is told that, not only that it was interrupted.
+     */
+    @Test(timeout = 30000)
+    public void interruptDoesNotHideAnUnkillableProcess() throws Exception {
+        Process process = new ProcessBuilder("sleep", "60").start();
+        OsProcessTree tree = new OsProcessTree(unkillable(process.toHandle()));
+        Thread.currentThread().interrupt();
+        try {
+            tree.awaitEnd(20, TimeUnit.SECONDS);
+            fail("a command that is still running must be reported");
+        } catch (IllegalStateException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("could not be killed"));
+            assertTrue("the interrupt is attached", e.getSuppressed()[0] instanceof InterruptedException);
+            assertTrue("the interrupt is preserved", Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+            process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
      * Ending a tree whose launched root has already exited leaves the root's
      * output readable, even when something it left running had to be ended.
      */

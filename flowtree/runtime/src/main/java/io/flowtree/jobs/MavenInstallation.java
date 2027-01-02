@@ -129,8 +129,8 @@ public class MavenInstallation {
                     .redirectOutput(output.toFile());
             GitOperations.augmentPath(pb);
             Process p = OsProcessTree.startGrouped(pb);
-            try (OsProcessTree tree = new OsProcessTree(p)) {
-                if (!p.waitFor(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) return new MavenInstallation(null);
+            if (!new OsProcessTree(p).awaitEnd(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                return new MavenInstallation(null);
             }
             return new MavenInstallation(Files.readString(output, StandardCharsets.UTF_8));
         } catch (IOException e) {

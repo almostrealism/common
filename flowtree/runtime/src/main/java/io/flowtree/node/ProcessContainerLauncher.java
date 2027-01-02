@@ -16,6 +16,7 @@
 
 package io.flowtree.node;
 
+import io.almostrealism.error.Try;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.OsProcessTree;
 
@@ -23,13 +24,15 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeoutException;
 
 /**
  * A {@link ContainerLauncher} that starts each worker by running one host command and
@@ -56,6 +59,9 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 * which takes minutes for a large image.
 	 */
 	private static final long COMMAND_TIMEOUT_MINUTES = 15;
+
+	/** How long the output of a command that has been ended may take to end as well. */
+	private static final Duration OUTPUT_WAIT = Duration.ofSeconds(5);
 
 	/**
 	 * Returns the command line that starts the worker for a request. The worker must read
@@ -134,23 +140,26 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 	 * leaves the machine behind on purpose, and a failure of this JVM to read what the
 	 * command wrote is no reason to stop that machine.
 	 *
+	 * <p>For the same reason the command is not started with
+	 * {@link OsProcessTree#startGrouped(ProcessBuilder)}, which would end what a successful
+	 * command left running. The output is read on a thread of its own, so the calling thread
+	 * alone decides whether the command ran out of time, and returns even when a command it
+	 * is not allowed to kill keeps the output open.</p>
+	 *
 	 * @param command  the command line, starting with the executable.
 	 * @param input    what the command reads from standard input.
 	 * @param timeout  how long the command may take.
 	 * @return  the command's combined output.
 	 * @throws IOException  If the command cannot be started, exits with a failure, or does
-	 *         not finish in {@code timeout}; the message carries its output.
+	 *         not finish in {@code timeout}; the message carries its output. A failure to
+	 *         end the command is the cause of the exception that reports it as unfinished,
+	 *         and is attached as suppressed to any other.
 	 */
 	String execute(List<String> command, String input, Duration timeout) throws IOException {
-		String unfinished = command.get(0) + " did not finish in " + timeout.toSeconds() + " seconds";
-		Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+		Process process = start(command);
 		OsProcessTree tree = new OsProcessTree(process);
-		// Set before the tree is ended, since the command's exit can be seen here before end returns
-		AtomicBoolean timedOut = new AtomicBoolean();
-		CompletableFuture<Void> deadline = CompletableFuture.runAsync(() -> {
-			timedOut.set(true);
-			tree.end(unfinished);
-		}, CompletableFuture.delayedExecutor(timeout.toMillis(), TimeUnit.MILLISECONDS));
+		long deadline = System.nanoTime() + timeout.toNanos();
+		CompletableFuture<String> reading = readOutput(process, command.get(0));
 
 		try {
 			IOException undelivered = null;
@@ -160,23 +169,120 @@ public abstract class ProcessContainerLauncher implements ContainerLauncher, Con
 				undelivered = e;
 			}
 
-			String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-			int exit = process.waitFor();
-			if (timedOut.get()) {
-				deadline.join(); // The command has exited, but what it started may not have yet
-				throw new IOException(unfinished + ": " + output.trim());
+			String output = awaitOutput(reading, timeout);
+			if (!process.waitFor(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+				throw new TimeoutException();
 			}
-			if (exit != 0) {
-				throw new IOException(command.get(0) + " exited with " + exit + ": "
+			if (process.exitValue() != 0) {
+				throw new IOException(command.get(0) + " exited with " + process.exitValue() + ": "
 						+ output.trim(), undelivered);
 			}
 			return output;
+		} catch (TimeoutException e) {
+			throw endUnfinished(command.get(0) + " did not finish in " + timeout.toSeconds() + " seconds",
+					tree, reading);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			throw new IOException("Interrupted while waiting for " + command.get(0), e);
-		} finally {
-			deadline.cancel(false);
-			if (process.isAlive()) tree.end("waiting for " + command.get(0) + " was abandoned");
+			throw endAbandoned(process, tree, new IOException("Interrupted while waiting for " + command.get(0), e));
+		} catch (IOException | RuntimeException | Error e) {
+			endAbandoned(process, tree, e);
+			throw e;
+		}
+	}
+
+	/**
+	 * Starts a host command for {@link #execute(List, String, Duration)}.
+	 *
+	 * @param command  the command line, starting with the executable.
+	 * @return  the started process, with its error output merged into its output.
+	 * @throws IOException  If the command cannot be started.
+	 */
+	Process start(List<String> command) throws IOException {
+		return new ProcessBuilder(command).redirectErrorStream(true).start();
+	}
+
+	/**
+	 * Ends a command that ran out of time, and returns the exception that reports it. The
+	 * output is read to its end only once the command has been ended, and is left out when
+	 * something that could not be ended still holds it open.
+	 *
+	 * @param unfinished  what to report.
+	 * @param tree        the command's process tree.
+	 * @param reading     the command's output, being read.
+	 * @return  the exception, caused by the failure to end the command when there was one.
+	 */
+	private static IOException endUnfinished(String unfinished, OsProcessTree tree,
+			CompletableFuture<String> reading) {
+		RuntimeException unended = null;
+		try {
+			tree.end(unfinished);
+		} catch (RuntimeException e) {
+			unended = e;
+		}
+
+		String message = unended == null ? unfinished : unfinished + " and could not be ended";
+		try {
+			return new IOException(message + ": " + awaitOutput(reading, OUTPUT_WAIT).trim(), unended);
+		} catch (IOException | TimeoutException e) {
+			return new IOException(message, unended == null ? e : unended);
+		}
+	}
+
+	/**
+	 * Ends a command that is still running although nothing waits for it any longer. One
+	 * that has exited by itself is left alone, with whatever it left running.
+	 *
+	 * @param process  the command.
+	 * @param tree     the command's process tree.
+	 * @param failure  why it is no longer waited for.
+	 * @param <T>      the type of the failure.
+	 * @return  {@code failure}, carrying a failure to end the command as suppressed.
+	 */
+	private static <T extends Throwable> T endAbandoned(Process process, OsProcessTree tree, T failure) {
+		if (!process.isAlive()) return failure;
+		return Try.runAfterFailure(failure, () -> tree.end("the command is no longer waited for"));
+	}
+
+	/**
+	 * Reads a command's output to its end on a thread of its own.
+	 *
+	 * @param process  the command.
+	 * @param name     the command's name, for the thread.
+	 * @return  the output, or the failure to read it.
+	 */
+	private static CompletableFuture<String> readOutput(Process process, String name) {
+		return CompletableFuture.supplyAsync(() -> {
+			try {
+				return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			} catch (IOException e) {
+				throw new UncheckedIOException(e);
+			}
+		}, task -> {
+			Thread reader = new Thread(task, "Command Output " + name);
+			reader.setDaemon(true);
+			reader.start();
+		});
+	}
+
+	/**
+	 * Waits for a command's output to end. An interrupt does not cut this short, so a
+	 * command that stops a worker still does when its caller has been interrupted.
+	 *
+	 * @param reading  the output, being read; it goes on being read when the time runs out.
+	 * @param timeout  how long to wait.
+	 * @return  the output.
+	 * @throws TimeoutException  If the output has not ended in {@code timeout}.
+	 * @throws IOException  If the output could not be read.
+	 */
+	private static String awaitOutput(CompletableFuture<String> reading, Duration timeout)
+			throws IOException, TimeoutException {
+		try {
+			return reading.copy().orTimeout(timeout.toNanos(), TimeUnit.NANOSECONDS).join();
+		} catch (CompletionException e) {
+			Throwable cause = e.getCause();
+			if (cause instanceof TimeoutException) throw (TimeoutException) cause;
+			if (cause instanceof Error) throw (Error) cause;
+			throw new IOException("Could not read a command's output", cause);
 		}
 	}
 

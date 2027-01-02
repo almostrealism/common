@@ -548,13 +548,16 @@ public final class AgentProcessRunner {
      * an error is rethrown unchanged; the session's tree has already been ended
      * by the time it arrives here. An interrupt is preserved so upstream
      * callers can react. An I/O failure or interrupt is logged either as a
-     * benign post-kill notice or as a real error, per {@code killed}.
+     * benign post-kill notice or as a real error, per {@code killed}. When the
+     * session's tree could not be ended either, which closing the session
+     * attached to {@code e} as suppressed, that failure is then thrown: the
+     * caller takes a normal return to mean the agent is no longer running.
      *
      * @param e      what ended the read loop
      * @param killed whether the session had been killed by a watchdog
      * @param logger target for the notice or error
      */
-    private static void accountFor(Throwable e, boolean killed, ConsoleFeatures logger) {
+    static void accountFor(Throwable e, boolean killed, ConsoleFeatures logger) {
         if (e instanceof RuntimeException) throw (RuntimeException) e;
         if (e instanceof Error) throw (Error) e;
         if (e instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -562,6 +565,10 @@ public final class AgentProcessRunner {
             logger.log("Read loop ended after process termination: " + e.getMessage());
         } else {
             logger.warn("Error: " + e.getMessage(), e);
+        }
+        for (Throwable unended : e.getSuppressed()) {
+            if (unended instanceof RuntimeException) throw (RuntimeException) unended;
+            if (unended instanceof Error) throw (Error) unended;
         }
     }
 }

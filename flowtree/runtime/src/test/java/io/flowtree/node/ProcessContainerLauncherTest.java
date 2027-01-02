@@ -20,6 +20,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -104,6 +107,46 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 	}
 
 	/**
+	 * What a command left running on purpose is kept whenever the command is reported as
+	 * having succeeded, even when its time runs out as it exits. The time allowed is moved
+	 * across the moment the command exits, so that the two coincide, and is ample in the
+	 * last run; the command runs for longer than the tree takes to observe the process it
+	 * leaves behind.
+	 */
+	@Test(timeout = 60000)
+	public void successfulCommandKeepsWhatItLeftRunning() throws Exception {
+		int succeeded = 0;
+		for (int step = 0; step <= 20; step++) {
+			int millis = step < 20 ? 300 + 5 * step : 20000;
+			Path pidFile = Files.createTempFile("launcher-", ".pid");
+			try {
+				boolean success = true;
+				try {
+					launcher.execute(List.of("sh", "-c",
+							"sleep 60 >/dev/null 2>&1 & echo $! > \"$0\"; sleep 0.3",
+							pidFile.toString()), "", Duration.ofMillis(millis));
+				} catch (IOException e) {
+					success = false;
+				}
+
+				String pid = Files.readString(pidFile).trim();
+				if (pid.isEmpty()) continue; // Ended before it left anything running
+				ProcessHandle left = ProcessHandle.of(Long.parseLong(pid)).orElse(null);
+				if (success) {
+					succeeded++;
+					Thread.sleep(50L);
+					assertTrue("kept after success with " + millis + "ms allowed",
+							left != null && left.isAlive());
+				}
+				if (left != null) left.destroyForcibly();
+			} finally {
+				Files.deleteIfExists(pidFile);
+			}
+		}
+		assertTrue("the command succeeds when allowed enough time", succeeded > 0);
+	}
+
+	/**
 	 * A command whose wait is interrupted is ended rather than left running with nothing
 	 * left to end it, and the interrupt is preserved.
 	 */
@@ -135,6 +178,84 @@ public class ProcessContainerLauncherTest extends TestSuiteBase {
 					ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
 		} finally {
 			Files.deleteIfExists(pidFile);
+		}
+	}
+
+	/**
+	 * A command that runs out of time and cannot be killed, as one running as another
+	 * user, is reported as unfinished by the exception callers handle, which names the
+	 * failure to end it, and does not hold the caller until the command exits.
+	 */
+	@Test(timeout = 60000)
+	public void unkillableOverdueCommandIsReported() throws Exception {
+		try (UnkillableLauncher unkillable = new UnkillableLauncher()) {
+			IOException e = assertThrows(IOException.class,
+					() -> unkillable.execute(List.of("sleep", "300"), "", Duration.ofSeconds(1)));
+			assertEquals("sleep did not finish in 1 seconds and could not be ended", e.getMessage());
+			assertTrue(e.getCause().getMessage(), e.getCause().getMessage().contains("could not be killed"));
+		}
+	}
+
+	/**
+	 * An interrupt is still what the caller is told of when the command cannot be killed,
+	 * with the failure to end the command attached to it.
+	 */
+	@Test(timeout = 60000)
+	public void unkillableInterruptedCommandIsReported() throws Exception {
+		try (UnkillableLauncher unkillable = new UnkillableLauncher()) {
+			Thread.currentThread().interrupt();
+			IOException e = assertThrows(IOException.class, () -> unkillable.execute(
+					List.of("sh", "-c", "exec >/dev/null 2>&1; exec sleep 300"), "", Duration.ofSeconds(30)));
+			assertTrue("the interrupt is preserved", Thread.interrupted());
+			assertEquals("Interrupted while waiting for sh", e.getMessage());
+			assertEquals(1, e.getSuppressed().length);
+			assertTrue(e.getSuppressed()[0].getMessage(),
+					e.getSuppressed()[0].getMessage().contains("could not be killed"));
+		}
+	}
+
+	/** A launcher whose host command cannot be killed until the launcher is closed. */
+	private static final class UnkillableLauncher extends ProcessContainerLauncher implements AutoCloseable {
+
+		/** The command last started. */
+		private Process started;
+
+		@Override
+		List<String> runCommand(ContainerRequest request) {
+			return List.of("true");
+		}
+
+		@Override
+		List<String> killCommand(String name) {
+			return List.of("true");
+		}
+
+		@Override
+		Process start(List<String> command) throws IOException {
+			Process process = super.start(command);
+			started = process;
+			ProcessHandle handle = (ProcessHandle) Proxy.newProxyInstance(getClass().getClassLoader(),
+					new Class<?>[] {ProcessHandle.class}, (proxy, method, args) -> {
+						if (method.getName().equals("destroyForcibly")) return false;
+						if (method.getName().equals("equals")) return proxy == args[0];
+						if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
+						return method.invoke(process.toHandle(), args);
+					});
+			return new Process() {
+				@Override public OutputStream getOutputStream() { return process.getOutputStream(); }
+				@Override public InputStream getInputStream() { return process.getInputStream(); }
+				@Override public InputStream getErrorStream() { return process.getErrorStream(); }
+				@Override public int waitFor() throws InterruptedException { return process.waitFor(); }
+				@Override public int exitValue() { return process.exitValue(); }
+				@Override public void destroy() { }
+				@Override public ProcessHandle toHandle() { return handle; }
+			};
+		}
+
+		@Override
+		public void close() {
+			Thread.interrupted(); // A failed assertion may have left the interrupt set
+			started.destroyForcibly().onExit().join();
 		}
 	}
 }

@@ -19,6 +19,10 @@ package io.flowtree.jobs;
 import io.almostrealism.error.Try;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -134,9 +138,11 @@ final class JobRun {
      * ({@link #failure()}); a later one is attached to it as suppressed. The
      * first {@link Error} is kept as well, for the job to rethrow
      * ({@link #fatal()}), including one that {@code thrown} carries as
-     * suppressed: {@link Try#runAll(Iterable)}, which runs the steps that
-     * finalise the job, attaches an error there when an earlier step failed
-     * with an exception.
+     * suppressed, at any depth: {@link Try#runAll(Iterable)}, which runs the
+     * steps that finalise the job, attaches an error there when an earlier step
+     * failed with an exception, and a step may itself have failed that way. An
+     * error that is the cause of an exception was translated by whoever threw
+     * the exception, and is reported through it.
      *
      * @param thrown what was thrown
      */
@@ -147,9 +153,23 @@ final class JobRun {
             failure.addSuppressed(thrown);
         }
         if (fatal == null) {
-            fatal = Stream.concat(Stream.of(thrown), Stream.of(thrown.getSuppressed()))
-                    .filter(Error.class::isInstance).map(Error.class::cast).findFirst().orElse(null);
+            fatal = error(thrown, Collections.newSetFromMap(new IdentityHashMap<>()));
         }
+    }
+
+    /**
+     * Returns the first {@link Error} among {@code thrown} and everything it
+     * carries as suppressed.
+     *
+     * @param thrown what to search
+     * @param seen   what has been searched already; {@code thrown} is added to it
+     * @return the error, or {@code null} when there is none
+     */
+    private static Error error(Throwable thrown, Set<Throwable> seen) {
+        if (thrown instanceof Error) return (Error) thrown;
+        if (!seen.add(thrown)) return null;
+        return Stream.of(thrown.getSuppressed()).map(suppressed -> error(suppressed, seen))
+                .filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     /**

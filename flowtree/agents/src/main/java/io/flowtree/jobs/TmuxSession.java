@@ -433,7 +433,9 @@ public final class TmuxSession implements AutoCloseable {
 
     /**
      * Ends the command's whole process tree, returning only once none of it is
-     * running, and kills the tmux session if it is still there. Idempotent.
+     * running, and kills the tmux session if it is still there. Closing it again
+     * ends whatever an earlier close could not, and fails again when that is still
+     * not possible, so a failure on a watchdog's thread also reaches the owner.
      *
      * <p>{@code tmux kill-session} alone is not enough: it sends {@code SIGHUP}
      * to the pane's processes, but a process the command started in a session or
@@ -452,10 +454,12 @@ public final class TmuxSession implements AutoCloseable {
      */
     @Override
     public synchronized void close() {
-        if (closed) return;
+        String reason = "tmux session " + sessionName + " closed";
         try {
-            if (started) {
-                endSession("tmux session " + sessionName + " closed");
+            if (started && closed) {
+                tree.end(reason);
+            } else if (started) {
+                endSession(reason);
             }
         } finally {
             closed = true;

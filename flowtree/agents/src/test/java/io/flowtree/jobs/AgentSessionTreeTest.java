@@ -21,6 +21,7 @@ import org.almostrealism.io.OsProcessTree;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -293,6 +294,28 @@ public class AgentSessionTreeTest extends TestSuiteBase {
         assertFalse("the runner must return once interrupted", runner.isAlive());
         assertTrue("the interrupt is preserved for the caller", interruptedAfter.get());
         assertFalse("the agent must not outlive an interrupted runner", isAlive(logger.pid("agent=")));
+    }
+
+    /**
+     * When a session's wait is interrupted or its read fails, and closing the
+     * session then fails to end its tree, the failed ending reaches the job
+     * rather than being logged with the interrupt: the agent may still be running.
+     */
+    @Test(timeout = 30000)
+    public void unendedTreeIsNotHiddenByAFailedRead() {
+        for (Exception ended : List.of(new InterruptedException("stopped"), new IOException("read failed"))) {
+            IllegalStateException unended = new IllegalStateException("still running");
+            ended.addSuppressed(unended);
+            try {
+                AgentProcessRunner.accountFor(ended, true, new RecordingLogger());
+                fail("the failure to end the session must reach the caller");
+            } catch (IllegalStateException e) {
+                assertSame(unended, e);
+            } finally {
+                assertEquals("only an interrupt is preserved",
+                        ended instanceof InterruptedException, Thread.interrupted());
+            }
+        }
     }
 
     /**

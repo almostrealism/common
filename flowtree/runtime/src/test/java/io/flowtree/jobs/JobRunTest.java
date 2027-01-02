@@ -156,4 +156,25 @@ public class JobRunTest extends TestSuiteBase {
         assertSame(thrown, run.failure());
         assertSame(suppressed, run.fatal());
     }
+
+    /**
+     * An {@link Error} suppressed by an exception that was itself suppressed is
+     * rethrown too, and exceptions that suppress each other do not trap the search.
+     */
+    @Test(timeout = 10000)
+    public void deeplySuppressedErrorIsFatal() {
+        IllegalStateException outer = new IllegalStateException("the capture failed");
+        IllegalStateException inner = new IllegalStateException("the release failed");
+        outer.addSuppressed(inner);
+        inner.addSuppressed(outer);
+        JobRun none = new JobRun();
+        none.fail(outer);
+        assertNull(none.fatal());
+
+        Error suppressed = new NoClassDefFoundError("io/flowtree/jobs/Missing");
+        inner.addSuppressed(suppressed);
+        JobRun run = new JobRun();
+        run.fail(outer);
+        assertSame(suppressed, run.fatal());
+    }
 }

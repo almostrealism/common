@@ -312,17 +312,13 @@ class PostCompletionCommandRule implements EnforcementRule {
             Process process = OsProcessTree.startGrouped(pb);
             lastTimedOut = false;
 
-            boolean finished;
-            try (OsProcessTree tree = new OsProcessTree(process)) {
-                finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-                if (!finished) tree.end("the post-completion command timed out");
-            }
+            boolean finished = new OsProcessTree(process).awaitEnd(timeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 lastTimedOut = true;
                 lastExitCode = 1;
                 lastOutput = readOutputFile(outputFile);
             } else {
-                lastExitCode = process.exitValue();
+                lastExitCode = process.waitFor();
                 lastOutput = readOutputFile(outputFile);
             }
         } catch (IOException e) {
