@@ -60,18 +60,8 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 	 * @param program the program, which this map releases when it is destroyed
 	 */
 	protected HardwareOperatorMap(String name, P program) {
-		this(name);
-		this.prog = program;
-	}
-
-	/**
-	 * Creates the instruction set for a program that the subclass creates during its own
-	 * construction, and then provides through {@link #setProgram(Destroyable)}.
-	 *
-	 * @param name the name of the kernel the program is compiled for
-	 */
-	protected HardwareOperatorMap(String name) {
 		this.name = name;
+		this.prog = program;
 		this.operators = new ThreadLocal<>();
 		this.allOperators = new ArrayList<>();
 	}
@@ -81,21 +71,6 @@ public abstract class HardwareOperatorMap<P extends Destroyable, O extends Hardw
 
 	/** Returns the compiled program, or {@code null} once it has been released. */
 	protected P getProgram() { return prog; }
-
-	/**
-	 * Provides the program, which this map releases when it is destroyed.
-	 *
-	 * @param program the program
-	 * @throws IllegalStateException if this map already has a program or has been destroyed
-	 */
-	protected synchronized void setProgram(P program) {
-		if (prog != null || isDestroyed()) {
-			throw new IllegalStateException("The instruction set for " + name +
-					" already has a program or has been destroyed");
-		}
-
-		this.prog = program;
-	}
 
 	/**
 	 * Returns this thread's operator for the given key, creating it on first use.

@@ -110,17 +110,6 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 		 */
 		TestMap(String name, TestProgram program) { super(name, program); }
 
-		/**
-		 * Creates a map whose program is provided later.
-		 *
-		 * @param name the kernel name
-		 */
-		TestMap(String name) { super(name); }
-
-		/** Makes the inherited method callable from the tests. */
-		@Override
-		protected void setProgram(TestProgram program) { super.setProgram(program); }
-
 		@Override
 		protected TestOperator createOperator(String key, int argCount) {
 			return new TestOperator(getProgram(), key, argCount);
@@ -213,28 +202,6 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 		Assert.assertEquals(1, program.destroyCount);
 		Assert.assertTrue(map.destroyedOperators.isEmpty());
 		Assert.assertEquals(1, map.reportsHoldingMonitor.size());
-	}
-
-	/**
-	 * A program provided after the map was created is dispatched by the map's operators and
-	 * released with the map. A second program is refused, and so is one provided after the map
-	 * was destroyed, since neither would ever be released.
-	 */
-	@Test(timeout = 30000)
-	public void programProvidedLaterIsReleasedOnce() {
-		TestProgram program = new TestProgram();
-		TestMap map = new TestMap("kernel");
-		map.setProgram(program);
-
-		Assert.assertSame(program, map.get("a", 1).program);
-		Assert.assertThrows(IllegalStateException.class, () -> map.setProgram(new TestProgram()));
-
-		map.destroy();
-		map.destroy();
-
-		Assert.assertEquals(1, program.destroyCount);
-		Assert.assertEquals(1, map.reportsHoldingMonitor.size());
-		Assert.assertThrows(IllegalStateException.class, () -> map.setProgram(new TestProgram()));
 	}
 
 	/**

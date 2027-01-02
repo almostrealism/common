@@ -22,6 +22,7 @@ import io.almostrealism.code.Memory;
 import io.almostrealism.code.Precision;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.ScopeEncoder;
+import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
@@ -330,11 +331,18 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 	 * Compiles a scope to OpenCL C code and creates an instruction set for execution.
 	 * Adds the {@link #programPragmas(Scope, boolean) pragmas} the program needs.
 	 *
+	 * <p>A destroyed context delivers nothing. When the context is destroyed while the program is
+	 * being compiled, the new instruction set is destroyed rather than returned, since the
+	 * context would no longer release it.</p>
+	 *
 	 * @param scope  the scope containing the computation graph to compile
 	 * @return an instruction set containing the compiled OpenCL kernels
+	 * @throws IllegalStateException if this context is destroyed before delivery completes
 	 */
 	@Override
 	public InstructionSet deliver(Scope scope) {
+		if (isDestroyed()) throw compilationRefused(scope.getName());
+
 		long start = System.nanoTime();
 		StringBuilder buf = new StringBuilder();
 
@@ -346,16 +354,49 @@ public class CLComputeContext extends AbstractComputeContext implements ConsoleF
 					Accessibility.EXTERNAL);
 			buf.append(enc.apply(scope));
 
-			CLOperatorMap instSet = new CLOperatorMap(this, scope.getMetadata(), buf.toString(), profileFor(scope.getName()));
-
-			synchronized (instructionSets) {
-				instructionSets.add(instSet);
-			}
-
-			return instSet;
+			return compile(scope.getMetadata(), buf.toString(), profileFor(scope.getName()));
 		} finally {
 			recordCompilation(scope, buf::toString, System.nanoTime() - start);
 		}
+	}
+
+	/**
+	 * Compiles OpenCL C source to an instruction set that this context owns: {@link #destroy()}
+	 * releases it, unless it is destroyed first. Every instruction set of this context is created
+	 * here, whether its source was generated from a {@link Scope} or loaded by
+	 * {@link CLOperatorSources}.
+	 *
+	 * <p>The context is marked destroyed before {@link #destroy()} copies the list of instruction
+	 * sets, so a new one is either in that copy or refused here. This context's monitor is not
+	 * held during compilation: {@link CLDataContext#destroy()} destroys its compute contexts
+	 * while it holds the lock that compilation needs to read the precision, so the two would
+	 * wait for each other.</p>
+	 *
+	 * @param metadata metadata describing the operation
+	 * @param src      the OpenCL C source code
+	 * @param profile  consumer for recording execution timing, or null to skip profiling
+	 * @return the compiled instruction set
+	 * @throws IllegalStateException if this context was destroyed in the meantime, in which case
+	 *                               the new instruction set has been destroyed
+	 */
+	CLOperatorMap compile(OperationMetadata metadata, String src, Consumer<RunData> profile) {
+		CLOperatorMap instructions = new CLOperatorMap(this, metadata, src, profile);
+
+		synchronized (instructionSets) {
+			if (!isDestroyed()) {
+				instructionSets.add(instructions);
+				return instructions;
+			}
+		}
+
+		instructions.destroy();
+		throw compilationRefused(metadata.getDisplayName());
+	}
+
+	/** Returns the failure to report when this context is asked to compile after its destruction. */
+	private IllegalStateException compilationRefused(String name) {
+		return new IllegalStateException("Cannot compile " + name +
+				" because the compute context has been destroyed");
 	}
 
 	/**

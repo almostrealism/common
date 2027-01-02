@@ -93,25 +93,25 @@ public class CLOperatorMap extends HardwareOperatorMap<CLProgram, CLOperator>
 	 * @param metadata  metadata describing the operation
 	 * @param src       the OpenCL C source code to compile
 	 * @param profile   consumer for recording execution timing, or null to skip profiling
+	 * @throws CompilationInterruptedException if the calling thread is interrupted, in which case
+	 *                                         no {@link cl_program} is created for a cancelled
+	 *                                         compilation
 	 */
 	public CLOperatorMap(CLComputeContext ctx, OperationMetadata metadata, String src, Consumer<RunData> profile) {
-		super(metadata.getDisplayName());
+		super(metadata.getDisplayName(), CLProgram.create(ctx, metadata, src));
 		this.context = ctx;
 		this.profile = profile;
 		init(metadata, src);
 	}
 
 	/**
-	 * Compiles the OpenCL source code and creates the program.
+	 * Compiles the OpenCL program.
 	 *
-	 * <p>If the calling thread has been interrupted, no {@link cl_program} is created and a
-	 * {@link CompilationInterruptedException} is thrown with the interrupt status left set.
-	 * If the build fails for any other reason, this map is {@link #destroy() destroyed} before
-	 * the failure is rethrown, releasing the program that was created for the build (see
-	 * {@link #createProgram(OperationMetadata, String)}), so a failed build does not leak a
-	 * native program. This happens only once {@link CLProgram#compile()} has returned, so no
-	 * build is outstanding against the program and releasing it cannot race with the
-	 * compiler.</p>
+	 * <p>If the build fails, or is refused because the calling thread has been interrupted, this
+	 * map is {@link #destroy() destroyed} before the failure is rethrown, releasing the program,
+	 * so a failed build does not leak a native program. This happens only once
+	 * {@link CLProgram#compile()} has returned, so no build is outstanding against the program
+	 * and releasing it cannot race with the compiler.</p>
 	 *
 	 * @param metadata  metadata describing the operation
 	 * @param src       the OpenCL C source code to compile
@@ -119,8 +119,6 @@ public class CLOperatorMap extends HardwareOperatorMap<CLProgram, CLOperator>
 	 * @throws RuntimeException if compilation fails
 	 */
 	protected void init(OperationMetadata metadata, String src) {
-		CompilationInterruptedException.throwIfInterrupted(metadata.getDisplayName());
-
 		if (CLOperator.enableLog) {
 			log("HardwareOperatorMap: init " + metadata.getDisplayName());
 		}
@@ -134,8 +132,6 @@ public class CLOperatorMap extends HardwareOperatorMap<CLProgram, CLOperator>
 			log(src);
 		}
 
-		setProgram(createProgram(metadata, src));
-
 		try {
 			getProgram().compile();
 		} catch (RuntimeException e) {
@@ -146,19 +142,6 @@ public class CLOperatorMap extends HardwareOperatorMap<CLProgram, CLOperator>
 			destroy();
 			throw e;
 		}
-	}
-
-	/**
-	 * Creates the (not yet built) {@link CLProgram} this map compiles and owns. Called by
-	 * {@link #init(OperationMetadata, String)} only after the interrupt check has passed,
-	 * so no program is created for a cancelled compilation.
-	 *
-	 * @param metadata  metadata describing the operation
-	 * @param src       the OpenCL C source code of the program
-	 * @return the new program, owned by this map
-	 */
-	protected CLProgram createProgram(OperationMetadata metadata, String src) {
-		return CLProgram.create(context, metadata, src);
 	}
 
 	/**

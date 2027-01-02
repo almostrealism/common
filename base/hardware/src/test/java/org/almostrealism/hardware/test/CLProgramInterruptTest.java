@@ -380,12 +380,11 @@ public class CLProgramInterruptTest {
 			super(ctx, metadata, src, null);
 		}
 
-		/** Creates the program and records it. */
+		/** Records the program this map was created with, and then compiles it. */
 		@Override
-		protected CLProgram createProgram(OperationMetadata metadata, String src) {
-			CLProgram program = super.createProgram(metadata, src);
-			created.set(program);
-			return program;
+		protected void init(OperationMetadata metadata, String src) {
+			created.set(getProgram());
+			super.init(metadata, src);
 		}
 	}
 }

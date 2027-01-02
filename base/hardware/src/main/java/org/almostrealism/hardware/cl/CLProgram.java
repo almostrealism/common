@@ -212,13 +212,17 @@ public class CLProgram implements OperationInfo, Destroyable {
 	}
 
 	/**
-	 * Releases the OpenCL program resources.
+	 * Releases the OpenCL program resources. Destroying a program a second time does nothing.
 	 * After calling this method, the program object should not be used.
 	 */
 	@Override
 	public void destroy() {
-		CL.clReleaseProgram(prog);
-		prog = null;
+		if (prog != null) {
+			CL.clReleaseProgram(prog);
+			prog = null;
+		}
+
+		Destroyable.super.destroy();
 	}
 
 	/** Returns whether the OpenCL program has been released. */
@@ -235,15 +239,20 @@ public class CLProgram implements OperationInfo, Destroyable {
 	}
 
 	/**
-	 * Creates a new CLProgram from OpenCL source code.
+	 * Creates a new CLProgram from OpenCL source code. If the calling thread has been interrupted,
+	 * no {@link cl_program} is created, since {@link #compile()} would refuse to build it.
 	 *
 	 * @param ctx      the compute context to create the program in
 	 * @param metadata the operation metadata (may be null)
 	 * @param src      the OpenCL source code
 	 * @return a new uncompiled CLProgram
+	 * @throws CompilationInterruptedException if the calling thread is interrupted, whose
+	 *                                         interrupt status is left set
 	 * @throws HardwareException if program creation fails
 	 */
 	public static CLProgram create(CLComputeContext ctx, OperationMetadata metadata, String src) {
+		CompilationInterruptedException.throwIfInterrupted(metadata == null ? null : metadata.getDisplayName());
+
 		int[] result = new int[1];
 		cl_program prog = CL.clCreateProgramWithSource(ctx.getCLContext(), 1, new String[] { src }, null, result);
 		if (result[0] != 0) throw new HardwareException("Error creating HardwareOperatorMap: " + result[0]);

@@ -34,6 +34,8 @@ import java.util.Map;
  * <p>Loads .cl files from resources and compiles them to {@link CLOperatorMap}.
  * This approach is deprecated in favor of generating OpenCL code from {@link io.almostrealism.scope.Scope}.</p>
  *
+ * <p>The operator maps belong to the {@link CLComputeContext}, which releases them when it is destroyed.</p>
+ *
  * @deprecated Use {@link CLComputeContext#deliver(io.almostrealism.scope.Scope)} for code generation
  * @see CLComputeContext
  */
@@ -58,7 +60,7 @@ public class CLOperatorSources {
 		context = ctx;
 
 		String src = loadSource();
-		base = new CLOperatorMap(context,
+		base = context.compile(
 				new OperationMetadata("AcceleratedFunctions", "Built in functions"), src, null);
 		extensions = new HashMap<>();
 	}
@@ -77,7 +79,7 @@ public class CLOperatorSources {
 				extensions.put(c, base);
 			} else {
 				boolean replaceDouble = context.getDataContext().getPrecision() != Precision.FP64;
-				extensions.put(c, new CLOperatorMap(context,
+				extensions.put(c, context.compile(
 						new OperationMetadata(c.getSimpleName(), "Custom CL Code"),
 						loadSource(in, true, replaceDouble), null));
 			}

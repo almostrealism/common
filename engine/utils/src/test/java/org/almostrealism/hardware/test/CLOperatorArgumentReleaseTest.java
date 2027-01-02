@@ -27,9 +27,15 @@ import org.almostrealism.hardware.cl.CLComputeContext;
 import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
 import org.almostrealism.hardware.cl.CLOperator;
+import org.almostrealism.hardware.cl.CLOperatorMap;
 import org.almostrealism.hardware.cl.CLProgram;
 import org.almostrealism.hardware.mem.Bytes;
+import org.almostrealism.hardware.profile.RunData;
 import org.almostrealism.util.TestSuiteBase;
+import org.jocl.CL;
+import org.jocl.Pointer;
+import org.jocl.Sizeof;
+import org.jocl.cl_program;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
@@ -37,13 +43,14 @@ import org.junit.Test;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Tests that a {@link CLOperator} does not keep the memory it was last dispatched with allocated.
  * Compiled operators are cached and outlive most of the memory they are used on, so one that
  * refers to its last arguments holds their device memory until its program is destroyed.
  * Also tests that a {@link CLComputeContext} does not keep an instruction set that has been
- * destroyed.
+ * destroyed, and does not hand out one that it will never destroy.
  */
 public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	/** Elements per block of memory passed to an operator. */
@@ -126,6 +133,105 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A compute context that was destroyed refuses to compile. This needs no OpenCL device,
+	 * because the refusal comes before any use of one.
+	 */
+	@Test(timeout = 30000)
+	public void destroyedContextRefusesDelivery() {
+		CLComputeContext compute = new CLComputeContext(dataContext(), null);
+		compute.destroy();
+
+		IllegalStateException refused = Assert.assertThrows(IllegalStateException.class,
+				() -> compute.deliver(emptyScope("refused")));
+		Assert.assertEquals("Cannot compile refused because the compute context has been destroyed",
+				refused.getMessage());
+	}
+
+	/**
+	 * When a compute context is destroyed while it compiles, the instruction set it was compiling
+	 * is destroyed and the delivery fails, since the context has already released the instruction
+	 * sets it knew of and would never release this one.
+	 */
+	@Test(timeout = 120000)
+	public void destructionDuringDeliveryReleasesInstructionSet() {
+		CLDataContext context = startContext();
+
+		try {
+			InterruptedDelivery compute = new InterruptedDelivery(context);
+			Assert.assertThrows(IllegalStateException.class,
+					() -> compute.deliver(emptyScope("interrupted")));
+
+			Assert.assertEquals(1, compute.released.size());
+			Assert.assertTrue(compute.released.get(0).isDestroyed());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * The programs a context loads from kernel source files are released with the context, as the
+	 * programs it compiles from scopes are.
+	 */
+	@Test(timeout = 120000)
+	public void contextReleasesLoadedPrograms() {
+		CLDataContext context = startContext();
+
+		try {
+			CLComputeContext compute = (CLComputeContext) context.getComputeContexts().get(0);
+			CLOperatorMap loaded = compute.getFunctions().getOperators(getClass());
+			Assert.assertFalse(loaded.isDestroyed());
+
+			compute.destroy();
+			Assert.assertTrue(loaded.isDestroyed());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a program releases its native program once, and destroying it again does not.
+	 * The test holds a reference of its own to the native program, so that the references
+	 * remaining can be counted after each call.
+	 */
+	@Test(timeout = 120000)
+	public void programIsReleasedOnce() {
+		CLDataContext context = startContext();
+
+		try {
+			CLProgram program = CLProgram.create((CLComputeContext) context.getComputeContexts().get(0),
+					new OperationMetadata("fillIndex", "Writes the work item index"), SOURCE);
+			cl_program handle = program.getProgram();
+			Assert.assertFalse(program.isDestroyed());
+
+			CL.clRetainProgram(handle);
+
+			try {
+				int references = referenceCount(handle);
+
+				program.destroy();
+				Assert.assertTrue(program.isDestroyed());
+				Assert.assertEquals(references - 1, referenceCount(handle));
+
+				program.destroy();
+				Assert.assertTrue(program.isDestroyed());
+				Assert.assertEquals(references - 1, referenceCount(handle));
+			} finally {
+				CL.clReleaseProgram(handle);
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/** Returns the number of references held to a native program. */
+	private static int referenceCount(cl_program program) {
+		int[] count = new int[1];
+		CL.clGetProgramInfo(program, CL.CL_PROGRAM_REFERENCE_COUNT, Sizeof.cl_uint,
+				Pointer.to(count), null);
+		return count[0];
+	}
+
+	/**
 	 * Compiles an instruction set and destroys it twice, checking that its operator reports the
 	 * destruction. Nothing here refers to the instruction set once this method returns.
 	 *
@@ -165,10 +271,15 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		Assume.assumeTrue("requires the OpenCL backend",
 				Hardware.getLocalHardware().isAvailable(ComputeRequirement.CL));
 
-		CLDataContext context = new CLDataContext("test-cl-arguments", Precision.FP32,
-				(long) BLOCKS_PER_CEILING * BLOCK_ELEMENTS, 1, CLMemoryProvider.Location.DEVICE);
+		CLDataContext context = dataContext();
 		context.init();
 		return context;
+	}
+
+	/** Returns a data context with the ceiling under test, which has not been initialized. */
+	private CLDataContext dataContext() {
+		return new CLDataContext("test-cl-arguments", Precision.FP32,
+				(long) BLOCKS_PER_CEILING * BLOCK_ELEMENTS, 1, CLMemoryProvider.Location.DEVICE);
 	}
 
 	/**
@@ -183,5 +294,35 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		operator.setGlobalWorkSize(BLOCK_ELEMENTS);
 		operator.accept(new Object[] { block }, null).waitFor();
 		assertEquals(BLOCK_ELEMENTS - 1.0, block.toDouble(BLOCK_ELEMENTS - 1));
+	}
+
+	/**
+	 * A compute context that is destroyed in the middle of each delivery, after the delivery has
+	 * begun and before its program exists, and records the instruction sets released afterwards.
+	 */
+	private static class InterruptedDelivery extends CLComputeContext {
+		/** The instruction sets that reported their release to this context. */
+		private final List<CLOperatorMap> released = new ArrayList<>();
+
+		/**
+		 * Creates the context.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		InterruptedDelivery(CLDataContext context) { super(context, context.getClContext()); }
+
+		/** Destroys this context. Called by a delivery just before it creates its program. */
+		@Override
+		protected Consumer<RunData> profileFor(String name) {
+			destroy();
+			return super.profileFor(name);
+		}
+
+		/** Records the released instruction set. */
+		@Override
+		protected void destroyed(CLOperatorMap instructions) {
+			super.destroyed(instructions);
+			released.add(instructions);
+		}
 	}
 }
