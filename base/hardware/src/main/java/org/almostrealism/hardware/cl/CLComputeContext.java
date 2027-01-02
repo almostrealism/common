@@ -106,8 +106,8 @@ import java.util.function.Consumer;
  *         Accessibility.EXTERNAL);
  *     buf.append(enc.apply(scope));
  *
- *     // Compile to cl_program and create operator map
- *     return new CLOperatorMap(this, scope.getMetadata(), buf.toString(), profile);
+ *     // Compile to an operator map this context owns
+ *     return compile(scope.getMetadata(), buf.toString(), scope.getName());
  * }
  * }</pre>
  *
@@ -260,13 +260,6 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	private volatile CLOperatorSources functions;
 
 	/**
-	 * Guards the creation of {@link #functions}. It is not this context's monitor, and
-	 * {@link #destroy()} never takes it, so creating the loader, which compiles, cannot hold up
-	 * a destruction that {@link CLDataContext#destroy()} performs under its lifecycle lock.
-	 */
-	private final Object functionsLock = new Object();
-
-	/**
 	 * The instruction sets created by this context and not yet destroyed, for cleanup. One may be
 	 * destroyed by a thread other than the one that compiled it, so access is synchronized on
 	 * the list.
@@ -328,26 +321,34 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	 *
 	 * <p>The loader's programs are compiled by {@link #compile(OperationMetadata, String, String)},
 	 * so they belong to this context. {@link #destroy()} marks this context destroyed before it
-	 * drops the loader, so a loader published concurrently with destruction is dropped here.</p>
+	 * destroys the loader's programs and drops the loader, so a destroyed context never hands out
+	 * a loader: one published concurrently with destruction is dropped here, and the call fails
+	 * instead of returning a loader whose programs have been released.</p>
+	 *
+	 * <p>{@link #destroy()} does not take this context's monitor, so creating the loader, which
+	 * compiles while holding it, does not hold up a destruction.</p>
 	 *
 	 * @return the CLOperatorSources instance
-	 * @throws IllegalStateException if this context is destroyed before the loader is created
+	 * @throws IllegalStateException if this context is destroyed before the loader is returned
 	 * @deprecated Use {@link #deliver(Scope)} instead for scope compilation
 	 */
 	@Deprecated
-	public CLOperatorSources getFunctions() {
-		synchronized (functionsLock) {
-			CLOperatorSources sources = functions;
+	public synchronized CLOperatorSources getFunctions() {
+		CLOperatorSources sources = functions;
 
-			if (sources == null) {
-				sources = new CLOperatorSources();
-				sources.init(this);
-				functions = sources;
-				if (isDestroyed()) functions = null;
-			}
-
-			return sources;
+		if (sources == null) {
+			sources = new CLOperatorSources();
+			sources.init(this);
+			functions = sources;
 		}
+
+		if (isDestroyed()) {
+			functions = null;
+			throw new IllegalStateException(
+					"Cannot load kernel sources because the compute context has been destroyed");
+		}
+
+		return sources;
 	}
 
 	/**

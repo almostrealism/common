@@ -44,6 +44,7 @@ import org.junit.Test;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.Consumer;
 
 /**
@@ -228,6 +229,77 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A context that is being destroyed does not hand out its kernel source loader, even while the
+	 * loader is still published: a request made after the context is marked destroyed, while its
+	 * programs are being released, fails instead of returning a loader whose programs are gone.
+	 */
+	@Test(timeout = 120000)
+	public void destroyingContextRefusesLoader() {
+		CLDataContext context = startContext();
+
+		try {
+			LoaderDuringDestruction compute = new LoaderDuringDestruction(context);
+			CLOperatorMap base = compute.getFunctions().getOperators(getClass());
+			Assert.assertFalse(base.isDestroyed());
+
+			compute.destroy();
+
+			Assert.assertTrue(base.isDestroyed());
+			Assert.assertNotNull("A destroyed context handed out its kernel source loader", compute.refusal);
+			Assert.assertEquals("Cannot load kernel sources because the compute context has been destroyed",
+					compute.refusal.getMessage());
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
+	 * Destroying a program from several threads at once releases its native program exactly once.
+	 * The test holds a reference of its own to the native program, so that the references
+	 * remaining can be counted once every thread has finished.
+	 */
+	@Test(timeout = 120000)
+	public void concurrentDestructionReleasesProgramOnce() throws InterruptedException {
+		CLDataContext context = startContext();
+
+		try {
+			CLProgram program = CLProgram.create((CLComputeContext) context.getComputeContexts().get(0),
+					new OperationMetadata("fillIndex", "Writes the work item index"), SOURCE);
+			cl_program handle = program.getProgram();
+			CL.clRetainProgram(handle);
+
+			try {
+				int references = referenceCount(handle);
+				CountDownLatch start = new CountDownLatch(1);
+				List<Thread> destroyers = new ArrayList<>();
+
+				for (int i = 0; i < 8; i++) {
+					Thread destroyer = new Thread(() -> {
+						try {
+							start.await();
+							program.destroy();
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+						}
+					}, "destroy program " + i);
+					destroyer.start();
+					destroyers.add(destroyer);
+				}
+
+				start.countDown();
+				for (Thread destroyer : destroyers) destroyer.join(60000);
+
+				Assert.assertTrue(program.isDestroyed());
+				Assert.assertEquals(references - 1, referenceCount(handle));
+			} finally {
+				CL.clReleaseProgram(handle);
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Loads the kernels of this class, destroys the context and checks that the loaded kernels
 	 * were released. Nothing here refers to the loader once this method returns.
 	 *
@@ -379,6 +451,40 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		protected void destroyed(CLOperatorMap instructions) {
 			super.destroyed(instructions);
 			released.add(instructions);
+		}
+	}
+
+	/**
+	 * A compute context that, when its first instruction set is released during its destruction,
+	 * asks itself for its kernel source loader and records the refusal.
+	 */
+	private static class LoaderDuringDestruction extends CLComputeContext {
+		/** The failure of the request for the loader, or null if the loader was handed out. */
+		private IllegalStateException refusal;
+
+		/** Whether the loader has been requested during the destruction. */
+		private boolean requested;
+
+		/**
+		 * Creates the context.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		LoaderDuringDestruction(CLDataContext context) { super(context, context.getClContext()); }
+
+		/** Requests the loader once, while this context is releasing its instruction sets. */
+		@Override
+		protected void destroyed(CLOperatorMap instructions) {
+			super.destroyed(instructions);
+			if (requested) return;
+
+			requested = true;
+
+			try {
+				getFunctions();
+			} catch (IllegalStateException e) {
+				refusal = e;
+			}
 		}
 	}
 

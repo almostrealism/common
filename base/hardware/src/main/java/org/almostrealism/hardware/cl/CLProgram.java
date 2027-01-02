@@ -77,8 +77,8 @@ public class CLProgram implements OperationInfo, Destroyable {
 	/** The compute context this program belongs to. */
 	private CLComputeContext ctx;
 
-	/** The underlying OpenCL program object. */
-	private cl_program prog;
+	/** The underlying OpenCL program object, or null once it has been released. */
+	private volatile cl_program prog;
 
 	/** Metadata describing this operation. */
 	private final OperationMetadata metadata;
@@ -212,14 +212,23 @@ public class CLProgram implements OperationInfo, Destroyable {
 	}
 
 	/**
-	 * Releases the OpenCL program resources. Destroying a program a second time does nothing.
-	 * After calling this method, the program object should not be used.
+	 * Releases the OpenCL program resources. The native program is released exactly once, even
+	 * when several threads destroy this program at the same time (for example a caller and the
+	 * {@link CLOperatorMap} or {@link CLComputeContext} that owns it): the handle is taken and
+	 * cleared atomically, and only the thread that took it releases it. Destroying a program a
+	 * second time does nothing. After calling this method, the program object should not be used.
 	 */
 	@Override
 	public void destroy() {
-		if (prog != null) {
-			CL.clReleaseProgram(prog);
+		cl_program released;
+
+		synchronized (this) {
+			released = prog;
 			prog = null;
+		}
+
+		if (released != null) {
+			CL.clReleaseProgram(released);
 		}
 
 		Destroyable.super.destroy();
