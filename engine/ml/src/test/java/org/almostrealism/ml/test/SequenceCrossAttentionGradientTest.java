@@ -17,18 +17,19 @@
 package org.almostrealism.ml.test;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.AttentionFeatures;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.function.DoubleSupplier;
@@ -69,8 +70,10 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 	private static final double MINIMUM_GRADIENT = 1e-3;
 
 	/**
-	 * Gradient of cross-attention with respect to the K and V halves of {@code toKvWeight}, the key
-	 * normalization weights, and the query and output projections matches finite differences.
+	 * Gradient of cross-attention with respect to the K and V halves of {@code toKvWeight}, the query
+	 * input, the key normalization weights, the query normalization weights and biases, and the query
+	 * and output projections matches finite differences. The key normalization bias is not checked: it
+	 * shifts every score of a query equally, which the softmax cancels, so its gradient is zero.
 	 */
 	@Test(timeout = 10 * 60000)
 	public void crossAttentionProjectionGradients() {
@@ -91,7 +94,8 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 		PackedCollection outputGradient = randn(queryShape, 0.0, 1.0, random).evaluate();
 
 		List<PackedCollection> captured = new ArrayList<>();
-		Model model = new Model(queryShape, gradientRecorder(captured));
+		GradientRecorder recorder = gradientRecorder(captured);
+		Model model = new Model(queryShape, recorder);
 		SequentialBlock context = new SequentialBlock(contextShape);
 		model.addInput(context);
 
@@ -102,51 +106,30 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 		CompiledModel compiled = model.compile(true, true);
 
 		compiled.forward(queryInput, contextInput);
-		compiled.backward(outputGradient);
+		double[] inputAnalytic = compiled.backward(outputGradient).toArray();
 
-		Evaluable<PackedCollection> loss = multiply(cv(queryShape, 0), cv(queryShape, 1)).sum().get();
-		DoubleSupplier objective = () ->
-				loss.evaluate(compiled.forward(queryInput, contextInput), outputGradient).toDouble();
+		DoubleSupplier objective = outputObjective(compiled, outputGradient, queryInput, contextInput);
 
-		PackedCollection kvAnalytic = gradientOfSize(captured, 2 * DIM * DIM);
+		int half = DIM * DIM;
+		double[] kvAnalytic = recorder.gradientOfSize(2 * half);
 		double[] kvNumeric = centralDifferences(toKv, EPS, objective);
-		assertRangeGradient("toKvWeight K half", kvNumeric, kvAnalytic, 0, DIM * DIM);
-		assertRangeGradient("toKvWeight V half", kvNumeric, kvAnalytic, DIM * DIM, 2 * DIM * DIM);
+		assertGradientMatches("toKvWeight K half", Arrays.copyOfRange(kvNumeric, 0, half),
+				Arrays.copyOfRange(kvAnalytic, 0, half), RELATIVE_TOLERANCE, MINIMUM_GRADIENT);
+		assertGradientMatches("toKvWeight V half", Arrays.copyOfRange(kvNumeric, half, 2 * half),
+				Arrays.copyOfRange(kvAnalytic, half, 2 * half), RELATIVE_TOLERANCE, MINIMUM_GRADIENT);
+		assertGradientMatches("query input", centralDifferences(queryInput, EPS, objective), inputAnalytic,
+				RELATIVE_TOLERANCE, MINIMUM_GRADIENT);
 
 		// The query and key normalization weights and biases are all [dimHead], and the query and output
 		// projections are both [dim, dim]; match each finite difference against whichever recorded
 		// gradient of that size it corresponds to, rather than relying on the order of recording.
 		assertMatchingGradient("kNormWeight", centralDifferences(kNormWeight, EPS, objective), captured, dimHead);
+		assertMatchingGradient("qNormWeight", centralDifferences(qNormWeight, EPS, objective), captured, dimHead);
+		assertMatchingGradient("qNormBias", centralDifferences(qNormBias, EPS, objective), captured, dimHead);
 		assertMatchingGradient("toQWeight", centralDifferences(toQ, EPS, objective), captured, DIM * DIM);
 		assertMatchingGradient("toOutWeight", centralDifferences(toOut, EPS, objective), captured, DIM * DIM);
 
 		compiled.destroy();
-	}
-
-	/**
-	 * Asserts that a contiguous range of the analytic gradient, in memory order, matches the
-	 * finite-difference estimate and is not trivially zero.
-	 *
-	 * @param label    what the gradient is of, for the messages
-	 * @param numeric  the finite-difference estimate of the whole weight, in memory order
-	 * @param analytic the gradient the backward pass delivered
-	 * @param from     the first index of the range
-	 * @param to       one past the last index of the range
-	 */
-	private void assertRangeGradient(String label, double[] numeric, PackedCollection analytic,
-									 int from, int to) {
-		double maxAbs = 0.0;
-		double maxDiff = 0.0;
-		for (int index = from; index < to; index++) {
-			double actual = analytic.toDouble(index);
-			maxAbs = Math.max(maxAbs, Math.abs(numeric[index]));
-			maxDiff = Math.max(maxDiff, Math.abs(numeric[index] - actual));
-		}
-
-		log(label + ": max |numeric|=" + maxAbs + " max |diff|=" + maxDiff);
-		Assert.assertTrue(label + " gradient is trivially zero", maxAbs > MINIMUM_GRADIENT);
-		Assert.assertTrue(label + " gradient differs from finite difference by " + maxDiff
-				+ " (max magnitude " + maxAbs + ")", maxDiff <= RELATIVE_TOLERANCE * maxAbs);
 	}
 
 	/**
@@ -181,21 +164,5 @@ public class SequenceCrossAttentionGradientTest extends TestSuiteBase
 				best < Double.POSITIVE_INFINITY);
 		Assert.assertTrue(label + " gradient differs from finite difference by " + best
 				+ " (max magnitude " + maxAbs + ")", best <= RELATIVE_TOLERANCE * maxAbs);
-	}
-
-	/**
-	 * Returns the one recorded weight gradient with the given number of values, failing if no weight
-	 * or more than one weight has that size (in which case the size alone does not identify it).
-	 *
-	 * @param recorded the gradients a backward pass recorded, one per weight
-	 * @param size     the number of values of the weight
-	 * @return the weight's gradient
-	 */
-	private static PackedCollection gradientOfSize(List<PackedCollection> recorded, int size) {
-		List<PackedCollection> matches = recorded.stream()
-				.filter(gradient -> gradient.getShape().getTotalSize() == size)
-				.toList();
-		Assert.assertEquals("gradients recorded for a weight of " + size + " values", 1, matches.size());
-		return matches.get(0);
 	}
 }

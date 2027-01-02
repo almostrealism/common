@@ -18,7 +18,6 @@ package org.almostrealism.layers;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Composition;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
@@ -433,7 +432,14 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * runs, and the same one the backward pass reads, so that model must run before this layer's.
 	 * The backward pass is wired identically in both cases and still pushes the auxiliary gradient
 	 * into the branch's backward cell. The record exists only while
-	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error.</p>
+	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error, and
+	 * so is pushing a gradient into the layer, which would have no record of its operands to
+	 * differentiate the operator at.</p>
+	 *
+	 * <p>A gradient pushed into the layer is refused when the auxiliary branch does not
+	 * {@link CellularPropagation#isGradientPropagated() propagate} one, such as a branch with no backward
+	 * cell or a chain that ends in one, since the gradient of the branch's output would be lost while
+	 * the layer still trained. Such a layer can still be compiled for inference.</p>
 	 *
 	 * <p>The auxiliary record is a kernel assignment that may be compiled into the same kernel as the
 	 * operator, so a reached branch hands the operator the branch's output itself rather than the
@@ -502,16 +508,14 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 		layer.init(inputShape, Layer.ioTracking, true);
 
-		String mainName = name + " main";
-		BackPropagationCell mainBackward = new BackPropagationCell(mainName,
-				DefaultGradientPropagation.create(mainName, in -> operator.compose(in, p(auxInput))));
-		mainBackward.setForwardInput(layer::getInput);
+		DefaultGradientPropagation propagation =
+				DefaultGradientPropagation.create(name, in -> operator.compose(in, p(auxInput)));
+		if (auxInput != null) {
+			propagation.addOperand(p(auxInput), gradient -> aux.getBackward().push(gradient));
+		}
 
-		String auxName = name + " aux";
-		BackPropagationCell auxBackward = new BackPropagationCell(auxName,
-				DefaultGradientPropagation.create(auxName, in -> operator.compose(p(layer.getInput()), in)));
-		auxBackward.setForwardInput(auxInput);
-		auxBackward.setReceptor(aux.getBackward());
+		BackPropagationCell backward = new BackPropagationCell(name, propagation);
+		backward.setForwardInput(layer::getInput);
 
 		layer.setBackward(new LayerFeatures.LearningCell() {
 			@Override
@@ -523,24 +527,29 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 
 			@Override
 			public Supplier<Runnable> push(Producer<PackedCollection> input) {
-				OperationList op = new OperationList(name + " Composed Backward");
-				op.add(auxBackward.push(input));
-				op.add(mainBackward.push(input));
-				return op;
+				if (auxInput == null) {
+					throw new IllegalStateException(name + " cannot propagate a gradient: AR_GRAPH_IO_TRACKING"
+							+ " is disabled, so no record of its operands exists");
+				} else if (!aux.isGradientPropagated()) {
+					throw new UnsupportedOperationException(name + " cannot propagate a gradient to its"
+							+ " auxiliary branch, which has no backward cell or ends in a block that has none");
+				}
+
+				return BackwardPass.join(name + " pass", pass -> backward.push(input));
 			}
 
 			@Override
 			public void setReceptor(Receptor<PackedCollection> r) {
-				mainBackward.setReceptor(r);
+				backward.setReceptor(r);
 			}
 
 			@Override
-			public Receptor<PackedCollection> getReceptor() { return mainBackward.getReceptor(); }
+			public Receptor<PackedCollection> getReceptor() { return backward.getReceptor(); }
 
-			/** Releases the gradients stored for the main and auxiliary inputs. */
+			/** Releases the gradients stored for the main input and the auxiliary operand. */
 			@Override
 			public void destroy() {
-				Destroyable.destroy(List.of(mainBackward, auxBackward));
+				backward.destroy();
 			}
 		});
 		return layer;

@@ -46,11 +46,8 @@ Convert logits to probabilities using the softmax function:
 ```java
 CollectionProducer<?> logits = ...;
 
-// Standard softmax with max subtraction for numerical stability
+// The maximum is subtracted first, so large logits do not overflow
 CollectionProducer<?> probs = features.softmax(logits);
-
-// Without max subtraction (same result, but can overflow for large logits)
-CollectionProducer<?> probs = features.softmax(logits, false);
 ```
 
 Every element is a logit, including one equal to `0.0`.

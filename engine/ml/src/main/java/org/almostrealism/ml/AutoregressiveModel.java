@@ -613,7 +613,7 @@ public class AutoregressiveModel<T> implements Destroyable {
 	static Evaluable<PackedCollection> distribution(int vocabSize) {
 		Ops ops = Ops.o();
 		return (Evaluable<PackedCollection>) Process.optimized(
-				ops.logSoftmax(ops.x(1, vocabSize).divide(ops.y(1))).exp()).get();
+				ops.softmax(ops.traverse(1, ops.x(1, vocabSize).divide(ops.y(1))))).get();
 	}
 
 	/**

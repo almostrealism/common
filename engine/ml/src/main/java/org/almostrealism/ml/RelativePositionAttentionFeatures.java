@@ -85,7 +85,7 @@ public interface RelativePositionAttentionFeatures extends LayerFeatures {
 		CollectionProducer relativeLogits = scaledDotProduct(q, perHead(relativeKeys, batch, heads), true);
 		CollectionProducer scores = scaledDotProduct(q, k, true)
 				.add(relativeToAbsolute(relativeLogits, window));
-		CollectionProducer weights = logSoftmax(scores).exp();
+		CollectionProducer weights = softmax(traverse(shape(scores).getDimensions() - 1, scores));
 
 		CollectionProducer attended = scaledDotProduct(weights, v, false)
 				.add(scaledDotProduct(absoluteToRelative(weights, window),

@@ -135,17 +135,18 @@ public class MemoryRegionList {
 	 * @return true when an overlapping pair of regions exists
 	 */
 	public boolean overlaps(MemoryRegionList other) {
-		for (MemoryData a : regions) {
-			for (MemoryData b : other.regions) {
-				if (a.getMem() == b.getMem() &&
-						a.getOffset() < b.getOffset() + b.getMemLength() &&
-						b.getOffset() < a.getOffset() + a.getMemLength()) {
-					return true;
-				}
-			}
-		}
+		return other.regions.stream().anyMatch(this::overlaps);
+	}
 
-		return false;
+	/**
+	 * Returns whether any region of this list {@link MemoryData#overlaps(MemoryData) overlaps}
+	 * the given memory.
+	 *
+	 * @param memory the memory to compare against
+	 * @return true when a region of this list overlaps it
+	 */
+	public boolean overlaps(MemoryData memory) {
+		return regions.stream().anyMatch(memory::overlaps);
 	}
 
 	/**
@@ -155,11 +156,26 @@ public class MemoryRegionList {
 	 * overlaps}. An analysis that is only correct when the memory is not touched asks this, since
 	 * {@link #overlaps(MemoryRegionList)} answers false for memory a walk could not find.
 	 *
+	 * <p>A complete list that names regions is answered region by region, by
+	 * {@link #mayTouch(MemoryData)}, so both forms give one answer for the same memory.</p>
+	 *
 	 * @param memory the regions of the memory in question
 	 * @return false only if the operation is known not to touch the memory
 	 */
 	public boolean mayTouch(MemoryRegionList memory) {
-		return !isComplete() || !memory.isComplete() || memory.isEmpty() || overlaps(memory);
+		return !memory.isComplete() || memory.isEmpty() || memory.regions.stream().anyMatch(this::mayTouch);
+	}
+
+	/**
+	 * Returns whether the operation whose walk built this list may touch the given memory, which
+	 * it may unless this list is {@link #isComplete() complete} and none of its regions
+	 * {@link #overlaps(MemoryData) overlaps} it.
+	 *
+	 * @param memory the memory in question
+	 * @return false only if the operation is known not to touch the memory
+	 */
+	public boolean mayTouch(MemoryData memory) {
+		return !isComplete() || overlaps(memory);
 	}
 
 	/**

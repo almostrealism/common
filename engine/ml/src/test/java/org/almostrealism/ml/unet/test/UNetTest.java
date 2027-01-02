@@ -274,7 +274,7 @@ public class UNetTest extends TestSuiteBase implements AttentionFeatures, Diffus
 
 		attention.add(scale(scale));
 		attention.add(similarity(k, heads, size, size));
-		attention.add(softmax(true));
+		attention.add(softmax2d());
 		attention.add(scaledDotProduct(v, true));
 		attention.reshape(batchSize, size, hiddenDim)
 				.enumerate(1, 2, 1)

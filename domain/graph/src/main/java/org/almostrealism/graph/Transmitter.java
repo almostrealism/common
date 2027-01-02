@@ -67,9 +67,12 @@ public interface Transmitter<T> {
 	 * Returns the current downstream receptor, if any.
 	 *
 	 * <p>This method allows inspection of the current receptor configuration,
-	 * which is useful for chaining receptors or debugging the computation graph.</p>
+	 * which is useful for chaining receptors or debugging the computation graph. Every
+	 * transmitter must answer it: a caller that chains another receptor after the existing one,
+	 * or puts the existing one back later, would discard a receptor that is not reported. A
+	 * transmitter that ignores the receptor it is given returns null.</p>
 	 *
 	 * @return the current receptor, or null if none is set
 	 */
-	default Receptor<T> getReceptor() { return null; }
+	Receptor<T> getReceptor();
 }

@@ -138,15 +138,12 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 		assertSameProgram(min(cp(x), c(0.25)), min(c(0.25), cp(x)));
 	}
 
-	/**
-	 * Finding: the square of {@code x} is a product through {@code sq(x)} and a power through
-	 * {@code pow(x, 2)} (and {@code x.pow(2)}). The two are simplified to the same kernel source,
-	 * but they are different computations.
-	 */
+	/** {@code pow(x, 2)} and {@code x.pow(2)} are {@code sq(x)}. */
 	@Test(timeout = 60000)
-	public void squareIsTwoComputations() {
+	public void squareIsPowerOfTwo() {
 		PackedCollection x = values();
-		assertSeparateComputations(sq(cp(x)), pow(cp(x), c(2.0)));
+		assertSameProgram(sq(cp(x)), pow(cp(x), c(2.0)));
+		assertSameProgram(sq(cp(x)), cp(x).pow(2.0));
 	}
 
 	/**
@@ -161,10 +158,9 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	}
 
 	/**
-	 * Finding: the softmax of each row is a quotient of exponentials through
-	 * {@code DistributionFeatures.softmax} and the exponential of the log-softmax (with the row
-	 * maximum held constant for differentiation) through the {@code ActivationFeatures} softmax
-	 * layers, so the two differ in program and in gradient graph.
+	 * The softmax of each row is a quotient of exponentials, which every softmax method and layer
+	 * builds. The exponential of the log-softmax is a formula over another request that gives the
+	 * same values with a second exponential of every element, so it is a different program.
 	 */
 	@Test(timeout = 60000)
 	public void softmaxIsTwoPrograms() {
@@ -177,7 +173,7 @@ public class CollectionRequestAuditTests extends TestSuiteBase implements Distri
 	 * Finding: the maximum of a vector is a {@code CollectionMaxComputation} through
 	 * {@code max(x)} and a row gather at {@code indexOfMax(x)} through
 	 * {@code rows(..., x, indexOfMax(x))}, which is how the top-k routing stage reads the largest
-	 * score it has already ranked, while computing {@code max(scores)} again beside it.
+	 * of the scores it has ranked, while the softmax of its gates computes a maximum of its own.
 	 */
 	@Test(timeout = 60000)
 	public void maximumIsTwoPrograms() {

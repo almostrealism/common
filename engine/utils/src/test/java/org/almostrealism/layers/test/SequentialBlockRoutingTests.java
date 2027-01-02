@@ -24,6 +24,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightedBlock;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -48,6 +49,25 @@ public class SequentialBlockRoutingTests extends TestSuiteBase implements LayerR
 	private static final int HIDDEN = 4;
 	/** Output size of the routed blocks. */
 	private static final int NODES = 3;
+
+	/**
+	 * The setup of a {@link WeightedBlock} runs the initialization of the weights it created, in
+	 * the order they were created, and then the setup of its children.
+	 */
+	@Test(timeout = 60000)
+	public void initializationRunsBeforeChildren() {
+		List<String> order = new ArrayList<>();
+		WeightedBlock child = new WeightedBlock(shape(INPUT));
+		child.weight(shape(1), w -> () -> () -> order.add("child"));
+
+		WeightedBlock block = new WeightedBlock(shape(INPUT));
+		block.weight(shape(1), w -> () -> () -> order.add("first"));
+		block.weight(shape(1), w -> () -> () -> order.add("second"));
+		block.add(child);
+
+		block.setup().get().run();
+		Assert.assertEquals(List.of("first", "second", "child"), order);
+	}
 
 	/**
 	 * {@code accum} appends one {@link AccumulationBlock} that takes the current output and

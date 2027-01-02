@@ -1172,6 +1172,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
 
 		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
+
+		@Override
 		public void reset() {}
 	}
 
@@ -1215,6 +1218,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
 
 		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
+
+		@Override
 		public void reset() {}
 	}
 
@@ -1248,6 +1254,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
 
 		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
+
+		@Override
 		public void reset() {}
 	}
 
@@ -1274,6 +1283,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 
 		@Override
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
+
+		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
 
 		@Override
 		public void reset() {
@@ -1304,6 +1316,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 
 		@Override
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
+
+		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
 
 		@Override
 		public void reset() {}
@@ -1337,6 +1352,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 
 		@Override
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
+
+		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
 
 		@Override
 		public void reset() {}
@@ -1382,6 +1400,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
 
 		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
+
+		@Override
 		public void reset() {}
 	}
 
@@ -1408,6 +1429,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 
 		@Override
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
+
+		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
 
 		@Override
 		public void reset() {}
@@ -1446,6 +1470,9 @@ public class CellListComprehensiveTests extends TestSuiteBase implements CellFea
 
 		@Override
 		public void setReceptor(Receptor<PackedCollection> receptor) { }
+
+		@Override
+		public Receptor<PackedCollection> getReceptor() { return null; }
 
 		@Override
 		public void reset() {

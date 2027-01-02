@@ -26,8 +26,8 @@ import org.junit.Test;
  * weights and no Stable Audio 3 data. These run in normal CI and prove the plumbing of the
  * learned-resampling primitive independently of the real-weight numerical-parity test
  * ({@link SAMEResamplingParityTest}): the building-block producers ({@link
- * TransformerResamplingFeatures#resamplingLinear} and {@link
- * TransformerResamplingFeatures#softmaxLastAxis}) are checked against hand-computed references, and the
+ * TransformerResamplingFeatures#resamplingLinear} and the softmax over the trailing axis) are
+ * checked against hand-computed references, and the
  * full encoder/decoder blocks are checked for the expected down-/up-sampled output shapes.
  */
 public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
@@ -61,8 +61,8 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	}
 
 	/**
-	 * {@link TransformerResamplingFeatures#softmaxLastAxis} must produce a valid probability
-	 * distribution over the trailing axis that matches a direct exp/sum reference.
+	 * The softmax over the trailing axis ({@code softmax(traverse(lastAxis, x))}) must produce a
+	 * valid probability distribution over that axis that matches a direct exp/sum reference.
 	 */
 	@Test(timeout = 120000)
 	public void softmaxMatchesReference() {
@@ -73,7 +73,7 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 		TraversalPolicy shape = shape(batch, heads, queries, keys);
 
 		PackedCollection scores = new PackedCollection(shape).randnFill();
-		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		PackedCollection probs = eval(softmax(traverse(3, cp(scores))));
 		assertEquals(shape.getTotalSize(), probs.getShape().getTotalSize());
 
 		for (int h = 0; h < heads; h++) {
@@ -101,57 +101,56 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	}
 
 	/**
-	 * {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-2 input must normalize each row
-	 * independently and keep the input's shape.
+	 * The softmax over the trailing axis of a rank-2 input must normalize each row independently and
+	 * keep the input's shape, traversed at the axis the input was.
 	 */
 	@Test(timeout = 120000)
 	public void softmaxRank2MatchesReference() {
 		PackedCollection scores = new PackedCollection(shape(3, 5)).randnFill();
-		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
-		assertEquals(shape(3, 5), probs.getShape());
+		PackedCollection probs = eval(softmax(traverse(1, cp(scores))));
+		assertEquals(shape(3, 5).traverse(1), probs.getShape());
 		assertRowSoftmax(scores, probs, 3, 5);
 	}
 
 	/**
-	 * {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-1 input normalizes the whole
-	 * vector as a single row.
+	 * The softmax of a rank-1 input traversed at axis 0 normalizes the whole vector as a single row.
 	 */
 	@Test(timeout = 120000)
 	public void softmaxRank1MatchesReference() {
 		PackedCollection scores = new PackedCollection(shape(6)).randnFill();
-		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		PackedCollection probs = eval(softmax(traverse(0, cp(scores))));
 		assertEquals(shape(6), probs.getShape());
 		assertRowSoftmax(scores.reshape(shape(1, 6)), probs.reshape(shape(1, 6)), 1, 6);
 	}
 
 	/**
-	 * {@link TransformerResamplingFeatures#softmaxLastAxis} must stay finite and exact for logits far
-	 * outside the range a direct {@code exp} could represent, because the row maximum is subtracted
-	 * before exponentiating.
+	 * The softmax over the trailing axis must stay finite and exact for logits far outside the range
+	 * a direct {@code exp} could represent, because the row maximum is subtracted before
+	 * exponentiating.
 	 */
 	@Test(timeout = 120000)
 	public void softmaxStableForLargeLogits() {
 		PackedCollection scores = new PackedCollection(shape(2, 4)).randnFill();
 		PackedCollection shifted = eval(cp(scores).add(1000.0));
-		PackedCollection probs = eval(softmaxLastAxis(cp(shifted)));
+		PackedCollection probs = eval(softmax(traverse(1, cp(shifted))));
 		assertFinite(probs);
 		assertRowSoftmax(scores, probs, 2, 4);
 	}
 
 	/**
-	 * {@link TransformerResamplingFeatures#softmaxLastAxis} must give every member of a row of equal
-	 * logits the same probability, including when the maximum is tied across the whole row.
+	 * The softmax over the trailing axis must give every member of a row of equal logits the same
+	 * probability, including when the maximum is tied across the whole row.
 	 */
 	@Test(timeout = 120000)
 	public void softmaxUniformRow() {
 		PackedCollection scores = new PackedCollection(shape(2, 4)).fill(3.0);
-		PackedCollection probs = eval(softmaxLastAxis(cp(scores)));
+		PackedCollection probs = eval(softmax(traverse(1, cp(scores))));
 		assertRowSoftmax(scores, probs, 2, 4);
 		assertEquals(0.25, probs.valueAt(1, 2), 1e-6);
 	}
 
 	/**
-	 * The Jacobian of {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-1 input must be
+	 * The Jacobian of the softmax over the trailing axis of a rank-1 input must be
 	 * the softmax Jacobian {@code p_i (delta_ij - p_j)}, so the row maximum held constant by the stable
 	 * formulation contributes no gradient.
 	 */
@@ -161,7 +160,7 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	}
 
 	/**
-	 * The Jacobian of {@link TransformerResamplingFeatures#softmaxLastAxis} on a rank-2 input must be
+	 * The Jacobian of the softmax over the trailing axis of a rank-2 input must be
 	 * block diagonal: each row's softmax Jacobian, and zero between different rows.
 	 */
 	@Test(timeout = 120000)
@@ -170,9 +169,9 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	}
 
 	/**
-	 * Asserts that the Jacobian of {@code softmaxLastAxis(scores)} with respect to {@code scores}
-	 * is, for every pair of elements in the same row, {@code p_i (delta_ij - p_j)}, and zero for
-	 * every pair in different rows.
+	 * Asserts that the Jacobian of the softmax over the trailing axis of {@code scores} with respect
+	 * to {@code scores} is, for every pair of elements in the same row, {@code p_i (delta_ij - p_j)},
+	 * and zero for every pair in different rows.
 	 *
 	 * @param scores the logits, of any shape whose last axis has {@code cols} elements
 	 * @param rows   the number of rows
@@ -180,8 +179,9 @@ public class TransformerResamplingShapeTest extends SAMEResamplingTestBase {
 	 */
 	protected void assertSoftmaxJacobian(PackedCollection scores, int rows, int cols) {
 		CollectionProducer in = cp(scores);
-		double[] probs = softmaxLastAxis(in).evaluate().toArray();
-		double[] jacobian = softmaxLastAxis(in).delta(in).evaluate().toArray();
+		int lastAxis = scores.getShape().getDimensions() - 1;
+		double[] probs = softmax(traverse(lastAxis, in)).evaluate().toArray();
+		double[] jacobian = softmax(traverse(lastAxis, in)).delta(in).evaluate().toArray();
 		int n = rows * cols;
 		assertEquals(n * n, jacobian.length);
 

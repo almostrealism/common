@@ -323,9 +323,7 @@ public interface VectorFeatures extends ScalarFeatures {
 	 */
 	default CollectionProducer dotProduct(Producer<PackedCollection> a, Producer<PackedCollection> b) {
 		CollectionProducer p = multiply(a, b);
-
-		int axis = p.getShape().getDimensions() - 1;
-		return multiply(a, b).sum(axis);
+		return p.sum(p.getShape().getDimensions() - 1);
 	}
 
 	/**
@@ -397,11 +395,17 @@ public interface VectorFeatures extends ScalarFeatures {
 	/**
 	 * Computes the length (magnitude) of a vector: ||v|| = sqrt(v1^2 + v2^2 + v3^2).
 	 *
+	 * <p>This is the L2 norm of {@link #magnitude(Producer)} taken over the last axis, which holds
+	 * the components of each vector: {@code magnitude} reduces each item at the traversal axis of
+	 * its input, and this method traverses the input at its last axis first. Both are therefore one
+	 * program for the same vectors. For batch vectors with shape (N, M), this returns shape
+	 * (N, 1); for a single vector with shape (M), shape (1).</p>
+	 *
 	 * @param value  the vector producer
 	 * @return a producer for the vector length
 	 */
 	default CollectionProducer length(Producer<PackedCollection> value) {
-		return sqrt(lengthSq(value));
+		return magnitude(componentsOf(value));
 	}
 
 	/**
@@ -409,17 +413,26 @@ public interface VectorFeatures extends ScalarFeatures {
 	 * This is more efficient than {@link #length(Producer)} when only comparisons are needed,
 	 * as it avoids the square root computation.
 	 *
-	 * <p>For batch vectors with shape (N, M), this returns shape (N, 1).
-	 * For a single vector with shape (M), this returns shape (1).</p>
+	 * <p>The sum of the {@link #sq(Producer) squares} over the last axis: the same computation
+	 * {@link #magnitude(Producer)} takes the square root of. For batch vectors with shape (N, M),
+	 * this returns shape (N, 1). For a single vector with shape (M), this returns shape (1).</p>
 	 *
 	 * @param value  the vector producer
 	 * @return a producer for the squared vector length
 	 */
 	default CollectionProducer lengthSq(Producer<PackedCollection> value) {
-		CollectionProducer squared = multiply(value, value);
+		return sq(componentsOf(value)).sum();
+	}
 
-		int axis = shape(value).getDimensions() - 1;
-		return squared.sum(axis);
+	/**
+	 * Traverses a vector, or a batch of vectors, at its last axis, which holds the components of
+	 * each vector, so that a reduction such as {@link #magnitude(Producer)} reduces each vector.
+	 *
+	 * @param value the vector producer
+	 * @return the same values, traversed at the last axis
+	 */
+	private CollectionProducer componentsOf(Producer<PackedCollection> value) {
+		return traverse(shape(value).getDimensions() - 1, value);
 	}
 
 	/**

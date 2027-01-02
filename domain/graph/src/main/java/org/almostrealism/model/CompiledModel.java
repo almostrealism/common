@@ -416,6 +416,11 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 	 * @param returnGradient {@code true} to allocate and return the input gradient after backward
 	 * @param profile        operation profile for timing instrumentation; may be {@code null}
 	 * @return a compiled, ready-to-run model
+	 * @throws IllegalArgumentException if the input gradient is requested and a block of the main
+	 *                                  chain, at any depth, has no backward cell or discards the
+	 *                                  gradient before it reaches the input (see
+	 *                                  {@link Model#isGradientPropagatedToInput()}), so that it would
+	 *                                  never be written
 	 */
 	public static CompiledModel compile(Model model,
 										boolean backprop, boolean returnGradient,
@@ -435,7 +440,7 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 		Cell<PackedCollection> lastForward = model.lastBlock().getForward();
 		Receptor<PackedCollection> existingReceptor = lastForward.getReceptor();
 		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
-		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
+		Receptor<PackedCollection> existingBackwardReceptor = firstBackward == null ? null : firstBackward.getReceptor();
 
 		PackedCollection output = new PackedCollection(model.lastBlock().getOutputShape());
 		PackedCollection gradOut = returnGradient ? new PackedCollection(model.firstBlock().getInputShape()) : null;
@@ -454,6 +459,11 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 			if (returnGradient) {
 				Receptor<PackedCollection> gradientReceptor = out ->
 						Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out);
+				if (!model.isGradientPropagatedToInput()) {
+					throw new IllegalArgumentException("The input gradient cannot be returned, because a block"
+							+ " of the model's main chain does not propagate a gradient to its input");
+				}
+
 				firstBackward.setReceptor(existingBackwardReceptor == null ? gradientReceptor :
 						Receptor.to(existingBackwardReceptor, gradientReceptor));
 			}
@@ -512,7 +522,7 @@ public class CompiledModel implements TrainableModel, CodeFeatures {
 			throw e;
 		} finally {
 			lastForward.setReceptor(existingReceptor);
-			if (returnGradient) firstBackward.setReceptor(existingBackwardReceptor);
+			if (firstBackward != null) firstBackward.setReceptor(existingBackwardReceptor);
 		}
 	}
 

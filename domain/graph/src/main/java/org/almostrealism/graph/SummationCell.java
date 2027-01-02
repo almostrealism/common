@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 
@@ -40,6 +41,16 @@ import java.util.function.Supplier;
  * @author Michael Murray
  */
 public class SummationCell extends CollectionCachedStateCell {
+	/** Creates a cell that sums single values. */
+	public SummationCell() { }
+
+	/**
+	 * Creates a cell that sums values of the given shape, element by element.
+	 *
+	 * @param shape the shape of the sum
+	 */
+	public SummationCell(TraversalPolicy shape) { super(shape); }
+
 	/**
 	 * {@inheritDoc}
 	 *
@@ -52,6 +63,6 @@ public class SummationCell extends CollectionCachedStateCell {
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> protein) {
 		if (protein == null) throw new NullPointerException();
-		return a(1, p(getCachedValue()), add(p(getCachedValue()), protein));
+		return a(1, elements(p(getCachedValue())), add(elements(p(getCachedValue())), protein));
 	}
 }

@@ -50,9 +50,6 @@ import java.util.Random;
  * CollectionProducer logits = ...;
  * CollectionProducer probs = features.softmax(logits);
  *
- * // Without max subtraction (same result, but can overflow for large logits)
- * CollectionProducer unshifted = features.softmax(logits, false);
- *
  * // Elements equal to exactly 0.0 are padding: they receive probability 0
  * CollectionProducer masked = features.softmaxIgnoreZero(logits, true);
  * }</pre>
@@ -105,48 +102,6 @@ public interface DistributionFeatures extends CollectionFeatures {
 	}
 
 	/**
-	 * Applies the softmax function to convert logits to probabilities, subtracting the
-	 * maximum logit before exponentiation for numerical stability.
-	 *
-	 * <p>The result is {@code softmax(x_i) = exp(x_i) / sum(exp(x_j))} for every finite
-	 * logit, including {@code 0.0}. Subtracting {@code max(x)} from every logit leaves the
-	 * result unchanged mathematically but keeps every exponent at or below zero, which
-	 * prevents overflow for large logits.</p>
-	 *
-	 * @param <T> the collection type
-	 * @param input the input logits
-	 * @return a producer that computes the softmax probabilities
-	 * @see #softmaxIgnoreZero(CollectionProducer, boolean)
-	 */
-	default <T extends PackedCollection> CollectionProducer softmax(CollectionProducer input) {
-		return softmax(input, true);
-	}
-
-	/**
-	 * Applies the softmax function {@code exp(x_i) / sum(exp(x_j))} to convert logits to
-	 * probabilities. Every element of the input, including one equal to {@code 0.0}, is a
-	 * logit that takes part in the distribution. Each item at the traversal axis of the
-	 * input (for example each row of {@code traverse(1, matrix)}) is normalized on its own.
-	 *
-	 * @param <T> the collection type
-	 * @param input the input logits
-	 * @param subtractMax if true, subtracts the maximum logit before exponentiation, which
-	 *                    leaves the result unchanged but prevents overflow for large logits
-	 * @return a producer that computes the softmax probabilities
-	 * @see #softmaxIgnoreZero(CollectionProducer, boolean)
-	 */
-	default <T extends PackedCollection> CollectionProducer softmax(CollectionProducer input, boolean subtractMax) {
-		int size = shape(input).getSize();
-		CollectionProducer o = input.traverse();
-		if (subtractMax) {
-			o = o.subtract(input.max().expand(size));
-		}
-
-		o = o.exp().consolidate();
-		return o.divide(o.sum().expand(size));
-	}
-
-	/**
 	 * Applies a softmax in which every input element equal to exactly {@code 0.0} is treated
 	 * as absent (padding) rather than as a logit: such an element receives probability
 	 * {@code 0} and is excluded from the normalizing sum, so the remaining elements form the
@@ -154,7 +109,7 @@ public interface DistributionFeatures extends CollectionFeatures {
 	 *
 	 * <p>This is built from {@code subtractIgnoreZero} and {@code expIgnoreZero}. Because the
 	 * mask is the value {@code 0.0} itself, a genuine logit of {@code 0.0} cannot be
-	 * represented and is masked as well; use {@link #softmax(CollectionProducer, boolean)}
+	 * represented and is masked as well; use {@link #softmax(io.almostrealism.relation.Producer)}
 	 * for an ordinary softmax. When {@code subtractMax} is true the maximum is taken over
 	 * every element, padding included, so for a row whose remaining logits are all negative
 	 * the subtracted value is {@code 0.0}.</p>

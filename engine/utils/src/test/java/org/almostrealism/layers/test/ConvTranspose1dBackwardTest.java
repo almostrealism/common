@@ -23,6 +23,7 @@ import org.almostrealism.layers.Learning;
 import org.almostrealism.layers.ParameterUpdate;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -34,7 +35,7 @@ import org.junit.Test;
  * <p>The forward pass itself is checked separately, against a direct reference, by
  * {@link ConvTranspose1dReferenceTest}; this test exercises only the gradient.</p>
  */
-public class ConvTranspose1dBackwardTest extends TestSuiteBase {
+public class ConvTranspose1dBackwardTest extends TestSuiteBase implements ModelTestFeatures {
 
 	/**
 	 * Perturbation step for the finite differences. The loss {@code sum(output * upstream)} is
@@ -74,21 +75,6 @@ public class ConvTranspose1dBackwardTest extends TestSuiteBase {
 			values.destroy();
 		}
 		return result;
-	}
-
-	/**
-	 * Returns the scalar {@code sum(output * upstream)}, whose gradient with respect to any input of
-	 * the forward pass is that input's gradient weighted by {@code upstream}.
-	 *
-	 * @param output   the model output
-	 * @param upstream the upstream gradient, of the output shape
-	 * @return the inner product of the two
-	 */
-	private double loss(PackedCollection output, PackedCollection upstream) {
-		int n = output.getShape().getTotalSize();
-		return cp(output).reshape(shape(n))
-				.multiply(cp(upstream).reshape(shape(n)))
-				.sum().evaluate().toDouble(0);
 	}
 
 	/**
@@ -133,7 +119,7 @@ public class ConvTranspose1dBackwardTest extends TestSuiteBase {
 				double[] inputGradient = compiled.backward(upstream).toArray();
 
 				double[] numericInput = extrapolatedDifferences(input, EPS,
-						() -> loss(compiled.forward(input), upstream));
+						outputObjective(compiled, upstream, input));
 				assertGradientMatches(testName + " input", numericInput, inputGradient, TOLERANCE, MINIMUM);
 			} finally {
 				compiled.destroy();
@@ -167,7 +153,7 @@ public class ConvTranspose1dBackwardTest extends TestSuiteBase {
 					weights.setFrom(0, weightsSnapshot);
 
 					double[] numericWeights = extrapolatedDifferences(weights, EPS,
-							() -> loss(trainedCompiled.forward(input), upstream));
+							outputObjective(trainedCompiled, upstream, input));
 					assertGradientMatches(testName + " filter", numericWeights, filterGradient, TOLERANCE, MINIMUM);
 				} finally {
 					trainedCompiled.destroy();
