@@ -24,7 +24,7 @@ import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
-import org.almostrealism.util.MemoryPeakSampler;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -39,7 +39,7 @@ import java.util.Random;
  * mask that removes every key outside the window, forward and backward; on long ones its memory is
  * measured against the sequence length.
  */
-public class WindowedAttentionTest extends TestSuiteBase implements AttentionFeatures, ModelTestFeatures {
+public class WindowedAttentionTest extends TestSuiteBase implements AttentionFeatures, ModelTestFeatures, AllocationTestFeatures {
 	/** Batch entries. */
 	private static final int BATCH = 2;
 	/** Attention heads. */
@@ -222,12 +222,16 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 	}
 
 	/**
-	 * Measures the most memory in use while banded attention over a random sequence is built,
-	 * compiled and run, beyond what was in use before.
+	 * Measures the most memory held at once by the blocks allocated while banded attention over a
+	 * random sequence is built, compiled and run ({@link #peakAddedMemory()}). The providers record
+	 * that peak at every allocation rather than by sampling, so a device copy staged for a single
+	 * kernel dispatch and freed when the dispatch completes counts as fully as a copy that
+	 * persists, and memory allocated before the measurement that is released during it does not
+	 * offset it.
 	 *
 	 * @param length the sequence length
 	 * @param reach  the positions each query attends to on either side of its own
-	 * @return the additional bytes
+	 * @return the peak bytes
 	 */
 	private long peakMemory(int length, int reach) {
 		TraversalPolicy shape = shape(1, 1, length, DIM_HEAD);
@@ -235,18 +239,15 @@ public class WindowedAttentionTest extends TestSuiteBase implements AttentionFea
 		PackedCollection k = new PackedCollection(shape).randnFill();
 		PackedCollection v = new PackedCollection(shape).randnFill();
 
-		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
-			long initial = sampler.trackedBytes();
-			Model model = new Model(shape);
-			model.add(windowedScaledDotProductAttention(1, length, 1, DIM_HEAD,
-					reach, reach, cp(k), cp(v), null));
-			CompiledModel compiled = model.compile(false);
-			Assert.assertEquals(shape.getTotalSize(), compiled.forward(q).getMemLength());
-			sampler.sampleTracked();
-			long peak = sampler.getPeakTracked() - initial;
-			compiled.destroy();
-			return peak;
-		}
+		resetPeakAllocatedMemory();
+		Model model = new Model(shape);
+		model.add(windowedScaledDotProductAttention(1, length, 1, DIM_HEAD,
+				reach, reach, cp(k), cp(v), null));
+		CompiledModel compiled = model.compile(false);
+		Assert.assertEquals(shape.getTotalSize(), compiled.forward(q).getMemLength());
+		long peak = peakAddedMemory();
+		compiled.destroy();
+		return peak;
 	}
 
 	/**

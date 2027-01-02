@@ -76,6 +76,34 @@ public interface AllocationTestFeatures {
 	}
 
 	/**
+	 * The sum of {@link HardwareMemoryProvider#getAddedMemory()} over every accounting memory
+	 * provider of the configured backends: the bytes held by the blocks registered since the last
+	 * {@link #resetPeakAllocatedMemory() reset} and not yet released.
+	 *
+	 * @return the added bytes
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	default long addedMemory() {
+		return sumOverAccountingProviders(HardwareMemoryProvider::getAddedMemory);
+	}
+
+	/**
+	 * The sum of {@link HardwareMemoryProvider#getPeakAddedMemory()} over every accounting memory
+	 * provider of the configured backends: the most each has held at once, since its peak was
+	 * last {@link #resetPeakAllocatedMemory() reset}, in blocks registered after that reset.
+	 * Releasing memory that existed before the reset does not offset it, as it offsets
+	 * {@link #peakAllocatedMemory()} less the memory allocated at the reset. With a single
+	 * accounting provider this is exact; with several it is an upper bound, since their peaks
+	 * need not have occurred at the same moment.
+	 *
+	 * @return the summed peak added bytes
+	 * @throws AssertionError if no configured memory provider accounts for its allocations
+	 */
+	default long peakAddedMemory() {
+		return sumOverAccountingProviders(HardwareMemoryProvider::getPeakAddedMemory);
+	}
+
+	/**
 	 * Sums a reading over every accounting memory provider of the configured backends.
 	 *
 	 * @param reading the bytes to read from each provider
@@ -105,7 +133,8 @@ public interface AllocationTestFeatures {
 	 * Starts a new peak measurement on every accounting memory provider of the configured
 	 * backends: each provider's peak becomes what it holds now (see
 	 * {@link HardwareMemoryProvider#resetPeakAllocatedMemory()}), so a following
-	 * {@link #peakAllocatedMemory()} reports the most held from this point on.
+	 * {@link #peakAllocatedMemory()} reports the most held from this point on, and
+	 * {@link #peakAddedMemory()} the most held by the blocks allocated from this point on.
 	 */
 	default void resetPeakAllocatedMemory() {
 		accountingMemoryProviders().forEach(HardwareMemoryProvider::resetPeakAllocatedMemory);

@@ -153,7 +153,9 @@ import java.util.stream.Stream;
  *
  * <p>Allocations and releases may run on any threads at once. No update is lost, allocations
  * never exceed the ceiling together, and the peak is the exact maximum of the current total
- * rather than a sampled one, so it is never below that total.</p>
+ * rather than a sampled one, so it is never below that total. The same holds for the bytes of the
+ * blocks registered since the last reset ({@link #getPeakAddedMemory()}), which releases of
+ * blocks registered before it do not lower.</p>
  *
  * <h2>Deallocation Modes</h2>
  *
@@ -657,8 +659,29 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	 * Starts a new measurement of {@link #getPeakAllocatedMemory()}: the peak becomes the
 	 * bytes allocated now, and rises from there as allocations are made. Nothing else lowers the
 	 * peak. An allocation that races with the reset is counted wholly before or wholly after it.
+	 * {@link #getAddedMemory()} and {@link #getPeakAddedMemory()} start again from 0.
 	 */
 	public final void resetPeakAllocatedMemory() { budget.resetPeak(); }
+
+	/**
+	 * Returns the bytes held by the blocks registered since the last
+	 * {@link #resetPeakAllocatedMemory()} (or since this provider was created) and not yet
+	 * released. Releasing a block registered before the reset does not lower it, as it lowers
+	 * {@link #getAllocatedMemory()}. Bytes reserved for a block still being created do not count.
+	 *
+	 * @return the added bytes
+	 */
+	public final long getAddedMemory() { return budget.getAdded(); }
+
+	/**
+	 * Returns the largest value {@link #getAddedMemory()} has had since the last
+	 * {@link #resetPeakAllocatedMemory()}: the most held at once by the blocks registered since
+	 * then, exact as {@link #getPeakAllocatedMemory()} is, and not offset by the release of
+	 * memory that existed before the reset.
+	 *
+	 * @return the peak added bytes
+	 */
+	public final long getPeakAddedMemory() { return budget.getPeakAdded(); }
 
 	/** Returns the most bytes this provider may have allocated at once. */
 	public final long getMemoryMax() { return budget.getMax(); }
@@ -903,7 +926,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			released = true;
 		} finally {
 			if (released) {
-				budget.release(ref.getSize());
+				budget.release(ref.getSize(), ref.getMeasurement());
 				allocated.computeIfPresent(ref.getAddress(), (address, current) -> current == ref ? null : current);
 				deferred.computeIfPresent(ref.getAddress(), (address, current) -> current.ref() == ref ? null : current);
 				if (origin == ReleaseOrigin.EXPLICIT) ref.clear();
@@ -1385,6 +1408,7 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 			warn(new IllegalStateException("Already allocated " + ref + " (" + ref.getAddress() + ")"));
 		}
 
+		ref.setMeasurement(budget.measure(ref.getSize()));
 		allocated.put(ref.getAddress(), ref);
 	}
 

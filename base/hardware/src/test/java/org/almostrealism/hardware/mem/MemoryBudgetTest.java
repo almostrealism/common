@@ -109,6 +109,37 @@ public class MemoryBudgetTest {
 	}
 
 	/**
+	 * The added bytes count only the blocks measured since the last reset: releasing a block
+	 * measured before it lowers the reserved bytes but not the added bytes or their peak, and a
+	 * block measured after it raises both, however little is reserved overall.
+	 */
+	@Test(timeout = 30000)
+	public void addedBytesIgnoreReleasesOfEarlierBlocks() {
+		MemoryBudget budget = new MemoryBudget(1000);
+		budget.tryReserve(300);
+		long earlier = budget.measure(300);
+
+		budget.resetPeak();
+		Assert.assertEquals(0, budget.getAdded());
+		Assert.assertEquals(0, budget.getPeakAdded());
+
+		budget.release(300, earlier);
+		budget.tryReserve(200);
+		long later = budget.measure(200);
+		Assert.assertEquals(200, budget.getReserved());
+		Assert.assertEquals(300, budget.getPeak());
+		Assert.assertEquals(200, budget.getAdded());
+		Assert.assertEquals(200, budget.getPeakAdded());
+
+		budget.release(200, later);
+		Assert.assertEquals(0, budget.getAdded());
+		Assert.assertEquals(200, budget.getPeakAdded());
+
+		budget.resetPeak();
+		Assert.assertEquals(0, budget.getPeakAdded());
+	}
+
+	/**
 	 * While threads reserve and release against a ceiling only some of them fit under, and
 	 * another keeps resetting the peak, no thread ever sees more reserved than the ceiling, and
 	 * once they finish nothing is left reserved and a reset leaves no peak.
