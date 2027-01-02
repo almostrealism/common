@@ -22,7 +22,10 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.BufferedReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -132,6 +135,43 @@ public class TmuxSessionTest extends TestSuiteBase {
 			assertTrue("waitFor returned " + exit + ", expected 137 or -1", exit == 137 || exit == -1);
 			assertTrue("waitFor took " + waitedMillis + "ms on a closed session", waitedMillis < 1000L);
 		}
+	}
+
+	/**
+	 * close ends a process the command left in the pane's process group, even
+	 * one that ignores the hangup tmux sends and was re-parented as soon as it
+	 * started, so the command's tree may never have observed it.
+	 */
+	@Test(timeout = 60000)
+	public void closeEndsAHangupIgnoringProcessLeftInThePaneGroup() throws Exception {
+		Path pidFile = Files.createTempFile("tmux-pane-group-", ".pid");
+		try {
+			ProcessHandle escaped;
+			try (TmuxSession session = TmuxSession.create()) {
+				session.start(Arrays.asList("bash", "-c",
+						"sh -c 'trap \"\" HUP; sleep 300 & echo $! > \"$1\"' escape "
+								+ pidFile + "; sleep 300"));
+				escaped = ProcessHandle.of(awaitPid(pidFile))
+						.orElseThrow(() -> new AssertionError("the escaped process is not running"));
+				assertTrue("the escaped process should run before close", escaped.isAlive());
+				session.close();
+			}
+			escaped.onExit().get(10, TimeUnit.SECONDS);
+			assertFalse("a process left in the pane's group must not outlive close", escaped.isAlive());
+		} finally {
+			Files.deleteIfExists(pidFile);
+		}
+	}
+
+	/** Waits for the escaped process to write its id to {@code pidFile}. */
+	private static long awaitPid(Path pidFile) throws Exception {
+		long deadline = System.currentTimeMillis() + 10_000L;
+		while (System.currentTimeMillis() < deadline) {
+			String text = Files.readString(pidFile).trim();
+			if (!text.isEmpty()) return Long.parseLong(text);
+			Thread.sleep(20);
+		}
+		throw new AssertionError("the escaped process did not report its id");
 	}
 
 	/** environment overrides are visible to the command via the set environment. */

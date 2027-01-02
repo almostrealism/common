@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,7 +34,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -99,6 +104,9 @@ public final class TmuxSession implements AutoCloseable {
     /** Poll interval while waiting for the command's process to report its id. */
     private static final long COMMAND_POLL_MS = 10L;
 
+    /** How long the wrapper is given to kill its own process group once the command's tree has ended. */
+    private static final long PANE_EXIT_MS = 2_000L;
+
     /** Grace period after the session dies during which the tailing reader still drains buffered bytes. */
     private static final long DRAIN_GRACE_MS = 250L;
 
@@ -137,6 +145,13 @@ public final class TmuxSession implements AutoCloseable {
 
     /** Cached pane pid (PID of the bash wrapper) once {@link #start(List)} returns. */
     private volatile long panePid = -1L;
+
+    /**
+     * The handle of the pane's process (the bash wrapper), taken when its pid is
+     * read, or {@code null} before then. A handle carries the start time of its
+     * process, so it is not alive once that pid has been reused by another.
+     */
+    private volatile ProcessHandle paneProcess;
 
     /**
      * The process tree rooted at the command, ended by {@link #close()};
@@ -331,6 +346,7 @@ public final class TmuxSession implements AutoCloseable {
         try {
             // Observed from before the ready signal, so every process the command starts is seen.
             panePid = processId(pane);
+            paneProcess = ProcessHandle.of(panePid).orElse(null);
             tree = new OsProcessTree(awaitCommandProcess());
 
             runOrFail(List.of(TMUX, "pipe-pane", "-t", target(),
@@ -442,7 +458,9 @@ public final class TmuxSession implements AutoCloseable {
      * process group of its own does not receive it, and one that was re-parented
      * is no longer a descendant of the pane. The {@link OsProcessTree} rooted at
      * the command, observed since before it began, ends those, within the limit
-     * that class states for what it can observe. After
+     * that class states for what it can observe, and the pane's process group is
+     * ended with them, so a process that stayed in it is ended even if it was
+     * never observed. After
      * {@link #close()}, {@link #isAlive()} returns false and
      * {@link #captureOutput()} readers will drain remaining bytes and then report
      * EOF.</p>
@@ -482,10 +500,52 @@ public final class TmuxSession implements AutoCloseable {
             if (tree != null) tree.end(reason);
         } finally {
             try {
-                runSilent(List.of(TMUX, "kill-session", "-t", target()));
-            } catch (IOException ignored) {
-                // best effort: the session closes by itself once its pane's process has exited
+                endPaneGroup();
+            } finally {
+                try {
+                    runSilent(List.of(TMUX, "kill-session", "-t", target()));
+                } catch (IOException ignored) {
+                    // best effort: the session closes by itself once its pane's process has exited
+                }
             }
+        }
+    }
+
+    /**
+     * Ends the pane's process group, which the wrapper leads and to which the
+     * command and whatever it started belong unless they left it. Once the
+     * command has ended the wrapper records its status and kills that group
+     * itself, so it is given {@link #PANE_EXIT_MS} to do so; a wrapper still
+     * running then has its group killed from here. Without this, the hangup
+     * {@code tmux kill-session} sends could end the wrapper before it killed the
+     * group, leaving a process that ignores the hangup, and was never observed by
+     * the command's tree, running after {@link #close()}.
+     *
+     * <p>The group is signalled only while the wrapper that leads it is running,
+     * so its id cannot have been reused. The calling thread's interrupt status is
+     * preserved but does not cut the ending short.</p>
+     */
+    private void endPaneGroup() {
+        Optional<ProcessHandle> pane = Optional.ofNullable(paneProcess);
+        if (pane.isEmpty()) return;
+        boolean interrupted = Thread.interrupted();
+        try {
+            try {
+                pane.get().onExit().get(PANE_EXIT_MS, TimeUnit.MILLISECONDS);
+                return;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            } catch (TimeoutException | ExecutionException e) {
+                // the wrapper did not end its group in time; it is ended below
+            }
+            if (pane.get().isAlive()) {
+                runSilent(List.of("sh", "-c", "kill -s KILL -- \"-$1\"", "tmux-pane-group",
+                        String.valueOf(panePid)));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not end the process group of session " + sessionName, e);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
