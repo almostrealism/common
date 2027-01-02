@@ -682,20 +682,25 @@ public class IndicesOfMaxTest extends TestSuiteBase
 		long isolated = 0;
 
 		for (int size = 17; size >= 2; size--) {
-			PackedCollection values = new PackedCollection(shape(rows, size)).randFill();
-			CompilationMeasurement measurement = measureCompilation("rows of " + size,
-					() -> indexOfMax(cp(values).traverse(1)).multiply(2.0).add(1.0).evaluate());
+			try (PackedCollection values = new PackedCollection(shape(rows, size)).randFill()) {
+				CompilationMeasurement measurement = measureCompilation("rows of " + size,
+						() -> indexOfMax(cp(values).traverse(1)).multiply(2.0).add(1.0).evaluate());
 
-			double[] positions = measurement.getOutput().toArray();
-			for (int r = 0; r < rows; r++) {
-				int expected = argmax(values.range(shape(size), r * size).toArray());
-				Assert.assertEquals("row " + r + " of size " + size, 2.0 * expected + 1.0, positions[r], 0.0);
+				double[] positions;
+				try (PackedCollection output = measurement.getOutput()) {
+					positions = output.toArray();
+				}
+
+				for (int r = 0; r < rows; r++) {
+					int expected = argmax(values.range(shape(size), r * size).toArray());
+					Assert.assertEquals("row " + r + " of size " + size, 2.0 * expected + 1.0, positions[r], 0.0);
+				}
+
+				if (size == 17) isolated = measurement.getSourceChars();
+				long limit = size > 8 ? isolated + 200 : 50000;
+				Assert.assertTrue("size " + size + " compiled " + measurement.getSourceChars() + " characters",
+						measurement.getSourceChars() <= limit);
 			}
-
-			if (size == 17) isolated = measurement.getSourceChars();
-			long limit = size > 8 ? isolated + 200 : 50000;
-			Assert.assertTrue("size " + size + " compiled " + measurement.getSourceChars() + " characters",
-					measurement.getSourceChars() <= limit);
 		}
 	}
 
