@@ -472,6 +472,59 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 	}
 
 	/**
+	 * Training cancelled part way through its second epoch is refused as a state to go on from, and
+	 * the bundle saved after the first epoch stays as it was; loading that bundle puts the same tuning
+	 * back to the finished epoch, from which it saves again and trains on exactly as an uninterrupted
+	 * training does. Loading a state that records no loss leaves none of the earlier training's.
+	 *
+	 * @throws IOException if a bundle cannot be written or read
+	 */
+	@Test(timeout = 30 * 60000)
+	public void trainingCancelledWithinAnEpochGoesOnFromTheLastWholeOne() throws IOException {
+		InstructionTuning whole = tuning();
+		InstructionTuning cancelled = tuning();
+		InstructionCache training = whole.cache(trainingExamples());
+		Path untrained = Files.createTempFile("verdict-untrained", ".pb");
+		Path state = Files.createTempFile("verdict-training", ".pb");
+		try {
+			cancelled.getUpperModel().loadAdapterWeights(new StateDictionary(whole.getUpperModel().getAdapterWeights()));
+			cancelled.saveTraining(untrained, Map.of());
+			List<Double> expected = whole.train(training, 3).getTrainLossHistory();
+
+			List<Double> losses = new ArrayList<>(cancelled.train(training, 1).getTrainLossHistory());
+			cancelled.saveTraining(state, Map.of());
+			byte[] saved = Files.readAllBytes(state);
+
+			AtomicInteger asked = new AtomicInteger();
+			cancelled.setCancellation(() -> asked.incrementAndGet() > 2);
+			Assert.assertThrows(CancellationException.class, () -> cancelled.train(training, 2));
+			cancelled.setCancellation(() -> false);
+			Assert.assertThrows(IllegalStateException.class, () -> cancelled.saveTraining(state, Map.of()));
+			Assert.assertArrayEquals("nothing is written", saved, Files.readAllBytes(state));
+
+			cancelled.loadAdapter(state);
+			cancelled.saveTraining(state, Map.of());
+			losses.addAll(cancelled.train(training, 2).getTrainLossHistory());
+			Assert.assertEquals(expected, losses);
+			Map<String, double[]> matrices = values(cancelled.getUpperModel().getAdapterWeights());
+			values(whole.getUpperModel().getAdapterWeights()).forEach((name, values) ->
+					Assert.assertArrayEquals(name, values, matrices.get(name), 0.0));
+
+			cancelled.loadAdapter(untrained);
+			cancelled.saveTraining(state, Map.of());
+			try (ModelBundle bundle = ModelBundle.load(state)) {
+				Assert.assertFalse(bundle.getMetrics().containsKey(InstructionTuning.AVERAGE_LOSS));
+			}
+		} finally {
+			Files.deleteIfExists(untrained);
+			Files.deleteIfExists(state);
+			training.destroy();
+			whole.destroy();
+			cancelled.destroy();
+		}
+	}
+
+	/**
 	 * Adapters trained over one padded length load into a tuning of another and give the held-out
 	 * examples, cached at that length, the figures they gave at their own: the padding comes after
 	 * every position that is scored, which the causal decoder never lets those positions see.

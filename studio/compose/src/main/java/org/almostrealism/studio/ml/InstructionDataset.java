@@ -678,12 +678,13 @@ public class InstructionDataset implements ConsoleFeatures {
 		}
 
 		/**
-		 * Saves the adapters part way through a training, with this folder's {@link #provenance()
+		 * Saves the adapters between two epochs of a training, with this folder's {@link #provenance()
 		 * provenance} and the state the training needs to go on from them; see
 		 * {@link InstructionTuning#saveTraining}.
 		 *
 		 * @param output the file to write the adapter bundle to
 		 * @throws IOException if the bundle cannot be written
+		 * @throws IllegalStateException if training was stopped part way through an epoch
 		 */
 		public void saveTraining(Path output) throws IOException {
 			tuning.saveTraining(output, provenance());

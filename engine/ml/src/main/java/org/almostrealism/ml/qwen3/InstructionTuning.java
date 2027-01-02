@@ -71,7 +71,7 @@ import java.util.stream.Collectors;
  * and the {@link MaskedTokenCrossEntropy masked token cross-entropy} of the answer as the loss.
  * {@link #score} reports the {@link InstructionEvaluation figures} of held-out examples, and
  * {@link #save}/{@link #loadAdapter} write and read the adapters as a {@link ModelBundle} that names
- * the checkpoint they were trained on. A bundle written part way through a training with
+ * the checkpoint they were trained on. A bundle written between two epochs of a training with
  * {@link #saveTraining} also holds the state of the Adam updates, so that a tuning that loads it
  * trains on as the one that wrote it would have.</p>
  *
@@ -466,13 +466,23 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 	 * The bundle is written before the optimizer decides whether that last epoch itself ended the
 	 * training, so a caller that needs to know keeps it from {@link TrainingResult#isEarlyStopped()}.
 	 *
+	 * <p>Only whole epochs can be gone on from. After a {@link #setCancellation cancellation} or a
+	 * failure stopped {@link #train} part way through an epoch, the adapters hold updates of examples
+	 * that the next {@link #train}, which starts at the first example, would repeat, so nothing is
+	 * written; save each epoch from the progress callback, and load the last one to go on.</p>
+	 *
 	 * @param file       the bundle file to write
 	 * @param provenance further configuration entries to record
 	 * @throws IOException if the file cannot be written
+	 * @throws IllegalStateException if the adapters are part way through an epoch
 	 * @throws CancellationException if the {@link #setCancellation cancellation} asked for the
 	 *                               checkpoint's hashing, needed the first time, to stop
 	 */
 	public void saveTraining(Path file, Map<String, String> provenance) throws IOException {
+		if (optimizer().isEpochUnfinished()) {
+			throw new IllegalStateException("Training stopped part way through an epoch, which cannot be gone on from");
+		}
+
 		ModelBundle.Builder bundle = bundle(provenance).trainingState(trainingState());
 		double loss = optimizer().getLoss();
 		// The progress callback is told of an epoch before the optimizer decides that a non-finite
@@ -517,9 +527,9 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 
 	/**
 	 * Reads adapters written by {@link #save} or {@link #saveTraining} into this tuning's adapters,
-	 * and the state of their Adam updates, with the loss training goes on from, when the bundle holds it, after checking that they
-	 * were trained on the same checkpoint and the same layers with adapters of the same rank, scale
-	 * and targets. The sequence length the bundle records ({@link #SEQ_LEN}) is not checked: it is
+	 * and the state of their Adam updates, with the loss training goes on from, when the bundle holds
+	 * them, after checking that they were trained on the same checkpoint and the same layers with
+	 * adapters of the same rank, scale and targets. The sequence length the bundle records ({@link #SEQ_LEN}) is not checked: it is
 	 * only how far the training examples were padded, and under the decoder's causal mask no
 	 * position sees the padding after it, so the adapters compute the same over any length that
 	 * holds the example. A bundle without a training state leaves the state of this tuning's Adam
@@ -565,8 +575,8 @@ public class InstructionTuning implements Destroyable, CodeFeatures {
 			upper.loadAdapterWeights(bundle.getWeights());
 			state.forEach((name, values) -> values.setFrom(0, saved.require(name)));
 
-			Double loss = saved == null ? null : bundle.getMetrics().get(AVERAGE_LOSS);
-			if (loss != null) optimizer().resume(loss);
+			// Without a saved loss there is no epoch to go on from, whatever this tuning trained before
+			if (saved != null) optimizer().resume(bundle.getMetrics().getOrDefault(AVERAGE_LOSS, -1.0));
 		} finally {
 			bundle.destroy();
 		}

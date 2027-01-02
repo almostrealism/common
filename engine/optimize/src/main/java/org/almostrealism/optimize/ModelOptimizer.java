@@ -189,6 +189,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	/** Whether the next training run goes on from the epoch whose average is {@link #averageLoss}; see {@link #resume}. */
 	private boolean resuming;
 
+	/** Whether the weights hold updates of an epoch that did not finish; see {@link #isEpochUnfinished()}. */
+	private boolean epochUnfinished;
+
 	/** Loss threshold for early stopping; training halts when loss falls below this value. */
 	private double lossTarget;
 
@@ -459,8 +462,9 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	/**
 	 * Sets what tells training to stop. It is asked before each sample; once it answers
 	 * {@code true}, {@link #optimize(int)} waits for the work already issued and throws a
-	 * {@link CancellationException}. The model is then part way through an epoch: its weights
-	 * hold the updates of the samples trained so far.
+	 * {@link CancellationException}. The weights then hold the updates of the samples trained so
+	 * far, which is part way through an epoch ({@link #isEpochUnfinished()}) unless training
+	 * stopped before the first update of one.
 	 *
 	 * @param cancellation answers whether training should stop; never null
 	 */
@@ -649,13 +653,28 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 	 * compared with that epoch as the second epoch of a run is compared with the first, so training
 	 * whose average loss stopped changing, or that diverged, across the interruption ends where it
 	 * would have ended without one. The patience counts, which span more than one epoch, start afresh.
+	 * The caller has put the weights, and the state of their updates, as that epoch left them, so
+	 * they are no longer part way through one ({@link #isEpochUnfinished()}).
 	 *
-	 * @param loss the average loss of the epoch trained before, as {@link #getLoss()} gave it
+	 * @param loss the average loss of the epoch trained before, as {@link #getLoss()} gave it; -1,
+	 *             when there was none to go on from, makes the next run's first epoch the first
 	 */
 	public void resume(double loss) {
 		this.averageLoss = loss;
-		this.resuming = true;
+		this.resuming = loss != -1;
+		this.epochUnfinished = false;
 	}
+
+	/**
+	 * Returns whether the weights are part way through an epoch: a run of {@link #optimize(int)}
+	 * ended, by a {@link #setCancellation cancellation} or a failure, after updating them for some
+	 * samples of an epoch but not all. The position in that epoch is not kept, so the next run
+	 * starts from the first sample again. It is {@code false} whenever the progress callback is
+	 * told of an epoch.
+	 *
+	 * @return whether the last epoch started was left unfinished
+	 */
+	public boolean isEpochUnfinished() { return epochUnfinished; }
 
 	/**
 	 * Returns the total number of training iterations completed.
@@ -781,10 +800,12 @@ public class ModelOptimizer implements Destroyable, CodeFeatures {
 					if (receptor != null)
 						receptor.push(() -> args -> ls).get().run();
 
+					epochUnfinished = true;
 					pending = model.submitBackward(pending, gradient);
 				}
 
 				if (pending != null) pending.waitFor();
+				epochUnfinished = false;
 			} catch (RuntimeException | Error e) {
 				// Work issued before the failure may still be running
 				if (pending != null) pending.waitForSettled(e);

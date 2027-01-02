@@ -155,6 +155,63 @@ public class ModelOptimizerCancellationTest extends TestSuiteBase implements Lay
 		resumed.destroy();
 	}
 
+	/**
+	 * An epoch is unfinished once training stopped after updating the weights for some of its samples:
+	 * not when it stopped before the first one, nor when the progress callback is told of a finished
+	 * epoch. Finishing an epoch, or {@link ModelOptimizer#resume resuming} from a finished one, ends it.
+	 */
+	@Test(timeout = 120000)
+	public void anEpochStoppedPartWayIsUnfinished() {
+		ModelOptimizer optimizer = optimizer();
+		List<Boolean> told = new ArrayList<>();
+		optimizer.setProgressCallback(progress -> told.add(optimizer.isEpochUnfinished()));
+		Assert.assertFalse("Nothing was trained", optimizer.isEpochUnfinished());
+
+		cancelAfter(optimizer, 0);
+		Assert.assertFalse("Stopped before the first update", optimizer.isEpochUnfinished());
+
+		cancelAfter(optimizer, 3);
+		Assert.assertTrue("Stopped before the last of four samples", optimizer.isEpochUnfinished());
+		cancelAfter(optimizer, 0);
+		Assert.assertTrue("Stopping again trains nothing more", optimizer.isEpochUnfinished());
+
+		optimizer.setCancellation(() -> false);
+		optimizer.optimize(1);
+		Assert.assertFalse("A whole epoch was trained", optimizer.isEpochUnfinished());
+
+		cancelAfter(optimizer, 4);
+		Assert.assertFalse("Stopped between two epochs", optimizer.isEpochUnfinished());
+		Assert.assertEquals("The callback is told of finished epochs only", List.of(false, false), told);
+
+		cancelAfter(optimizer, 1);
+		Assert.assertTrue(optimizer.isEpochUnfinished());
+		optimizer.resume(0.5);
+		Assert.assertFalse("The weights were put back to a finished epoch", optimizer.isEpochUnfinished());
+		Assert.assertEquals(0.5, optimizer.getLoss(), 0.0);
+		optimizer.destroy();
+	}
+
+	/**
+	 * Resuming with -1, the loss of an optimizer that has trained nothing, leaves the next run
+	 * without an epoch to compare its first with, even in an optimizer that trained before.
+	 */
+	@Test(timeout = 120000)
+	public void resumingWithoutALossComparesNothing() {
+		ModelOptimizer optimizer = optimizer(0.0);
+		optimizer.optimize(1);
+		optimizer.resume(-1);
+		Assert.assertEquals(-1, optimizer.getLoss(), 0.0);
+		Assert.assertEquals(2, optimizer.optimize(4).getEpochsCompleted());
+		optimizer.destroy();
+	}
+
+	/** Trains up to two epochs, cancelled once the given number of samples were trained. */
+	private void cancelAfter(ModelOptimizer optimizer, int samples) {
+		AtomicInteger asked = new AtomicInteger();
+		optimizer.setCancellation(() -> asked.incrementAndGet() > samples);
+		Assert.assertThrows(CancellationException.class, () -> optimizer.optimize(2));
+	}
+
 	/** Returns an optimizer of a small dense layer over four samples, which logs nothing. */
 	private ModelOptimizer optimizer() {
 		return optimizer(1e-2);
