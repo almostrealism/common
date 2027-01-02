@@ -553,11 +553,16 @@ public class ModelBundle implements Destroyable {
 		 * Sets what the training that made the weights needs to go on from them; see
 		 * {@link ModelBundle#getTrainingState()}.
 		 *
+		 * <p>The built bundle shares the state rather than owning it: the caller (typically the
+		 * optimizer whose moments these are) keeps using and releases it, so
+		 * {@link ModelBundle#destroy()} of the built bundle leaves it intact. A bundle
+		 * {@link ModelBundle#load loaded} from a file owns the state it decoded.</p>
+		 *
 		 * @param state the state, by name; not copied
 		 * @return this builder
 		 */
 		public Builder trainingState(Map<String, PackedCollection> state) {
-			this.trainingState = new StateDictionary(state);
+			this.trainingState = StateDictionary.sharing(state);
 			return this;
 		}
 
