@@ -63,6 +63,6 @@ public class SummationCell extends CollectionCachedStateCell {
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> protein) {
 		if (protein == null) throw new NullPointerException();
-		return a(1, elements(p(getCachedValue())), add(elements(p(getCachedValue())), protein));
+		return a(1, traverseEach(p(getCachedValue())), add(traverseEach(p(getCachedValue())), protein));
 	}
 }

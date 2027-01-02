@@ -34,6 +34,7 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -329,7 +330,8 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 
 	/**
 	 * A configuration whose channels, heads or normalization groups are zero, negative or do not
-	 * divide evenly, or whose per-level arrays differ in length, is refused as an illegal argument.
+	 * divide evenly, whose per-level arrays differ in length, or which has no level at all, is
+	 * refused as an illegal argument.
 	 */
 	@Test(timeout = 60000)
 	public void configurationRejectsInvalidLevels() {
@@ -340,6 +342,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 		assertConfigurationRejected("not divisible", new int[] { 8, 16 }, new int[] { 2, 3 }, 4);
 		assertConfigurationRejected("not divisible", new int[] { 8, 16 }, new int[] { 2, 2 }, 3);
 		assertConfigurationRejected("Every resolution level", new int[] { 8, 16 }, new int[] { 2 }, 4);
+		assertConfigurationRejected("Every resolution level", new int[0], new int[0], 4);
 	}
 
 	/**
@@ -351,8 +354,10 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	 * @param normGroups the normalization groups
 	 */
 	private static void assertConfigurationRejected(String reason, int[] channels, int[] heads, int normGroups) {
+		boolean[] crossAttention = new boolean[channels.length];
+		Arrays.fill(crossAttention, true);
 		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
-				() -> new LatentDiffusionUNetConfig(4, 4, channels, new boolean[] { true, true }, heads, 2,
+				() -> new LatentDiffusionUNetConfig(4, 4, channels, crossAttention, heads, 2,
 						normGroups, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000));
 		Assert.assertTrue(error.getMessage(), error.getMessage().contains(reason));
 	}

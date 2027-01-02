@@ -68,16 +68,6 @@ public class CollectionCachedStateCell extends CachedStateCell<PackedCollection>
 	}
 
 	/**
-	 * Returns a producer of the given value that is assigned one element at a time.
-	 *
-	 * @param value the value
-	 * @return {@code value} traversed over each element, or {@code value} itself if it already is
-	 */
-	protected Producer<PackedCollection> elements(Producer<PackedCollection> value) {
-		return shape(value).getSizeLong() == 1 ? value : traverseEach(value);
-	}
-
-	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Assigns {@code in} to {@code out} element by element.</p>
@@ -89,7 +79,7 @@ public class CollectionCachedStateCell extends CachedStateCell<PackedCollection>
 	@Override
 	protected Supplier<Runnable> assign(Producer<PackedCollection> out,
 										Producer<PackedCollection> in) {
-		return a(1, elements(out), in);
+		return a(1, traverseEach(out), in);
 	}
 
 	/**
@@ -102,6 +92,6 @@ public class CollectionCachedStateCell extends CachedStateCell<PackedCollection>
 	 */
 	@Override
 	public Supplier<Runnable> reset(Producer<PackedCollection> out) {
-		return a(1, elements(out), c(0));
+		return a(1, traverseEach(out), c(0));
 	}
 }
