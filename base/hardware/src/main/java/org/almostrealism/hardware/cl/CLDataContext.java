@@ -22,6 +22,7 @@ import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.code.Precision;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.error.Try;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.jni.NativeCompiler;
@@ -314,9 +315,14 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * scope in progress on any thread cannot have its context destroyed underneath it.
 	 * {@link #createContext(ComputeRequirement...)} and {@link #computeContext(Callable, ComputeRequirement...)}
 	 * hold the read lock for as long as a context they created may still be dispatched
-	 * through (shared, so unrelated calls on other threads still run concurrently);
+	 * through (shared, so unrelated calls on other threads still run concurrently), and
+	 * {@link #whileAlive(String, Supplier)} holds it while a {@link CLComputeContext} compiles;
 	 * {@link #destroy()} takes the write lock, which cannot be granted until every such
 	 * call has finished, so teardown never runs while a scope is still starting or running.
+	 *
+	 * <p>A monitor held by work that takes the read lock is acquired after it, never before: new
+	 * readers wait behind a waiting {@link #destroy()}, which in turn waits for existing readers,
+	 * one of which may be waiting for that monitor.</p>
 	 */
 	private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
 
@@ -852,6 +858,9 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	 * {@link HardwareMemoryProvider#onFullyReleased(Runnable)} reports every retained block
 	 * actually gone (immediately, if none were retained).</p>
 	 *
+	 * <p>Every release is attempted even when an earlier one fails; the first failure is rethrown
+	 * afterwards, with any later ones suppressed (see {@link Try#runAll(Iterable)}).</p>
+	 *
 	 * <p>A {@link ReentrantReadWriteLock} cannot upgrade a held read lock to the write lock, so a
 	 * thread that calls this while inside {@link #getComputeContexts()} or
 	 * {@link #computeContext(Callable, ComputeRequirement...)} (which hold the read lock across
@@ -866,6 +875,31 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 					" from within a compute-context scope on the same thread");
 		}
 
+		List<Runnable> releases = new ArrayList<>();
+		releases.add(this::destroyComputeContexts);
+		if (altRam != null) releases.add(altRam::destroy);
+
+		// Read when it runs, since a scope the destruction waits for may still start OpenCL
+		releases.add(() -> {
+			if (mainRam != null) mainRam.destroy();
+		});
+
+		releases.add(() -> {
+			if (mainRam != null) {
+				mainRam.onFullyReleased(this::releaseClContext);
+			} else {
+				releaseClContext();
+			}
+		});
+
+		Try.runAll(releases);
+	}
+
+	/**
+	 * Marks this data context destroyed and destroys every compute context created for it, once no
+	 * work holds the read side of {@link #lifecycleLock}. Part of {@link #destroy()}.
+	 */
+	private void destroyComputeContexts() {
 		lifecycleLock.writeLock().lock();
 
 		try {
@@ -873,19 +907,10 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 			start = null;
 
 			computeContexts.remove();
-			allComputeContexts.forEach(ComputeContext::destroy);
-			allComputeContexts.clear();
+			Try.runAll(allComputeContexts.stream().map(context -> (Runnable) context::destroy).toList());
 		} finally {
+			allComputeContexts.clear();
 			lifecycleLock.writeLock().unlock();
-		}
-
-		if (altRam != null) altRam.destroy();
-
-		if (mainRam != null) {
-			mainRam.destroy();
-			mainRam.onFullyReleased(this::releaseClContext);
-		} else {
-			releaseClContext();
 		}
 	}
 

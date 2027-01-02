@@ -85,13 +85,22 @@ public class CLInstructionsManager extends AbstractInstructionSetManager<Default
 	/**
 	 * Returns the OpenCL operator for the given execution key.
 	 * Creates a new thread-local operator if one does not exist, or if the cached one was
-	 * destroyed with the {@link CLComputeContext} that loaded it.
+	 * destroyed with the {@link CLComputeContext} that loaded it. The data context is kept alive
+	 * from before the lock on the cache is taken, so a thread holding that lock never waits for a
+	 * destruction.
 	 *
 	 * @param key  the execution key identifying the function name and argument count
 	 * @return the CLOperator for the specified key
+	 * @throws IllegalStateException if the data context has been destroyed, or if the operator has
+	 *                               to be loaded and the compute context has been destroyed
 	 */
 	@Override
 	public Execution getOperator(DefaultExecutionKey key) {
+		return getComputeContext().getDataContext().whileAlive("load kernels with", () -> loadOperator(key));
+	}
+
+	/** Returns this thread's operator for the given key, loading it if there is no usable one. */
+	private CLOperator loadOperator(DefaultExecutionKey key) {
 		// TODO  This needs to be by class in addition to function, as function names may collide
 		synchronized (CLInstructionsManager.class) {
 			if (operators.get(key.getFunctionName()) == null) {

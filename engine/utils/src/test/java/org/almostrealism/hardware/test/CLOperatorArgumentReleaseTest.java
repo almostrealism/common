@@ -50,6 +50,8 @@ import org.junit.Test;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.Consumer;
 
@@ -194,6 +196,8 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 
 			Assert.assertEquals("The data context was destroyed during a delivery",
 					Thread.State.WAITING, compute.destroyerState);
+			Assert.assertFalse("The data context was marked destroyed during a delivery",
+					compute.destroyedDuringDelivery);
 			Assert.assertFalse(instructions.isDestroyed());
 
 			compute.destroyer.join(60000);
@@ -201,6 +205,50 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 			Assert.assertTrue(context.isDestroyed());
 		} finally {
 			compute.destroy();
+			if (!context.isDestroyed()) context.destroy();
+		}
+	}
+
+	/**
+	 * A thread loading kernels while a data context destruction is pending holds no lock that a
+	 * compute-context scope needs to finish. Were it to wait for the destruction while holding the
+	 * compute context's monitor, the scope, which the destruction waits for, would wait for it too.
+	 */
+	@Test(timeout = 120000)
+	public void waitingLoaderDoesNotBlockScope() throws InterruptedException {
+		CLDataContext context = startContext();
+		CLComputeContext shared = new CLComputeContext(context, context.getClContext());
+		DefaultExecutionKey key = new DefaultExecutionKey("waitingLoaderDoesNotBlockScope", 1);
+		List<Thread> threads = new ArrayList<>();
+		Queue<IllegalStateException> refusals = new ConcurrentLinkedQueue<>();
+
+		try {
+			context.computeContext(() -> {
+				threads.add(startAndAwait("pending destruction", context::destroy));
+				threads.add(startAndAwait("waiting loader", () -> refusals.add(
+						Assert.assertThrows(IllegalStateException.class, shared::getFunctions))));
+				threads.add(startAndAwait("waiting manager", () -> refusals.add(
+						Assert.assertThrows(IllegalStateException.class,
+								() -> new CLInstructionsManager(shared, getClass()).getOperator(key)))));
+
+				for (Thread thread : threads) {
+					Assert.assertEquals(thread.getName(), Thread.State.WAITING, thread.getState());
+				}
+
+				Execution operator = new CLInstructionsManager(shared, getClass()).getOperator(key);
+				Assert.assertFalse(operator.isDestroyed());
+				return null;
+			});
+
+			for (Thread thread : threads) {
+				thread.join(60000);
+				Assert.assertFalse(thread.getName() + " did not finish", thread.isAlive());
+			}
+
+			Assert.assertEquals("A waiting thread was not refused", 2, refusals.size());
+			Assert.assertTrue(context.isDestroyed());
+		} finally {
+			shared.destroy();
 			if (!context.isDestroyed()) context.destroy();
 		}
 	}
@@ -371,6 +419,51 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When releasing an instruction set fails while its compute context is being destroyed, the
+	 * context still releases the other instruction sets and its command queues, and then reports
+	 * the first failure with the later one suppressed. A destroyed context is never destroyed
+	 * again, so anything it skipped would not be released.
+	 */
+	@Test(timeout = 120000)
+	public void failedReleaseDoesNotSkipOthers() {
+		CLDataContext context = startContext();
+
+		try {
+			FailingRelease compute = new FailingRelease(context);
+			InstructionSet first = compute.deliver(emptyScope("failsFirst"));
+			InstructionSet second = compute.deliver(emptyScope("failsSecond"));
+			cl_command_queue queue = compute.getClQueue();
+			cl_command_queue kernelQueue = compute.getKernelClQueue();
+			Assert.assertNotEquals(queue, kernelQueue);
+			CL.clRetainCommandQueue(queue);
+			CL.clRetainCommandQueue(kernelQueue);
+
+			try {
+				int references = referenceCount(queue);
+				int kernelReferences = referenceCount(kernelQueue);
+
+				IllegalStateException failure =
+						Assert.assertThrows(IllegalStateException.class, compute::destroy);
+				Assert.assertEquals("release failed: failsFirst", failure.getMessage());
+				Assert.assertEquals(1, failure.getSuppressed().length);
+				Assert.assertEquals("release failed: failsSecond", failure.getSuppressed()[0].getMessage());
+
+				Assert.assertTrue(first.isDestroyed());
+				Assert.assertTrue(second.isDestroyed());
+				Assert.assertEquals(references - 1, referenceCount(queue));
+				Assert.assertEquals(kernelReferences - 1, referenceCount(kernelQueue));
+				Assert.assertNull(compute.getClQueue());
+				Assert.assertNull(compute.getKernelClQueue());
+			} finally {
+				CL.clReleaseCommandQueue(queue);
+				CL.clReleaseCommandQueue(kernelQueue);
+			}
+		} finally {
+			context.destroy();
+		}
+	}
+
+	/**
 	 * Loads the kernels of this class, destroys the context and checks that the loaded kernels
 	 * were released. Nothing here refers to the loader once this method returns.
 	 *
@@ -422,12 +515,42 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Starts a daemon thread, and waits up to 30 seconds until it waits for something or ends.
+	 *
+	 * @param name the name of the thread
+	 * @param work what the thread does
+	 * @return the started thread
+	 */
+	private static Thread startAndAwait(String name, Runnable work) {
+		Thread thread = new Thread(work, name);
+		thread.setDaemon(true);
+		thread.start();
+
+		long deadline = System.currentTimeMillis() + 30000;
+
+		while (thread.getState() != Thread.State.WAITING && thread.getState() != Thread.State.TERMINATED
+				&& System.currentTimeMillis() < deadline) {
+			Thread.onSpinWait();
+		}
+
+		return thread;
+	}
+
 	/** Returns the number of references held to a native program. */
 	private static int referenceCount(cl_program program) {
 		int[] count = new int[1];
 		CL.clGetProgramInfo(program, CL.CL_PROGRAM_REFERENCE_COUNT, Sizeof.cl_uint,
 				Pointer.to(count), null);
 		return count[0];
+	}
+
+	/** Returns the device of the command queue that the data context's own compute context uses. */
+	private static cl_device_id queueDevice(CLDataContext context) {
+		cl_device_id[] device = new cl_device_id[1];
+		CL.clGetCommandQueueInfo(((CLComputeContext) context.getComputeContexts().get(0)).getClQueue(),
+				CL.CL_QUEUE_DEVICE, Sizeof.cl_device_id, Pointer.to(device), null);
+		return device[0];
 	}
 
 	/** Returns the number of references held to a command queue. */
@@ -574,6 +697,27 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		}
 	}
 
+	/** A compute context with two command queues, which fails whenever an instruction set is released. */
+	private static class FailingRelease extends CLComputeContext {
+		/**
+		 * Creates the context, with a main queue and a kernel queue on the device the data
+		 * context's own context uses.
+		 *
+		 * @param context the data context, which has an OpenCL device
+		 */
+		FailingRelease(CLDataContext context) {
+			super(context, context.getClContext());
+			init(queueDevice(context), queueDevice(context), false);
+		}
+
+		/** Reports a failure that names the released instruction set. */
+		@Override
+		protected void destroyed(CLOperatorMap instructions) {
+			super.destroyed(instructions);
+			throw new IllegalStateException("release failed: " + instructions.getName());
+		}
+	}
+
 	/**
 	 * A compute context with a command queue that, when an instruction set is released during its
 	 * destruction, is destroyed by another thread as well, and records what that thread did.
@@ -595,11 +739,7 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		 */
 		OverlappingDestruction(CLDataContext context) {
 			super(context, context.getClContext());
-
-			cl_device_id[] device = new cl_device_id[1];
-			CL.clGetCommandQueueInfo(((CLComputeContext) context.getComputeContexts().get(0)).getClQueue(),
-					CL.CL_QUEUE_DEVICE, Sizeof.cl_device_id, Pointer.to(device), null);
-			init(device[0], null, false);
+			init(queueDevice(context), null, false);
 			this.queue = getClQueue();
 		}
 
@@ -640,6 +780,13 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		private Thread.State destroyerState;
 
 		/**
+		 * Whether the data context was marked destroyed when that state was observed. It is marked
+		 * as soon as the destruction holds the lifecycle lock, so a wait that starts while it is
+		 * unmarked can only be for that lock.
+		 */
+		private boolean destroyedDuringDelivery;
+
+		/**
 		 * Creates the context.
 		 *
 		 * @param context the data context, which has an OpenCL device
@@ -653,20 +800,9 @@ public class CLOperatorArgumentReleaseTest extends TestSuiteBase {
 		@Override
 		protected Consumer<RunData> profileFor(String name) {
 			if (destroyer == null) {
-				destroyer = new Thread(context::destroy, "destroy " + context.getName());
-				destroyer.setDaemon(true);
-				destroyer.start();
-
-				long deadline = System.currentTimeMillis() + 30000;
-				Thread.State state = destroyer.getState();
-
-				while (state != Thread.State.WAITING && state != Thread.State.TERMINATED
-						&& System.currentTimeMillis() < deadline) {
-					Thread.onSpinWait();
-					state = destroyer.getState();
-				}
-
-				destroyerState = state;
+				destroyer = startAndAwait("destroy " + context.getName(), context::destroy);
+				destroyerState = destroyer.getState();
+				destroyedDuringDelivery = context.isDestroyed();
 			}
 
 			return super.profileFor(name);

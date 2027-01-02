@@ -205,6 +205,46 @@ public class HardwareOperatorMapTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When releasing the program fails, and then releasing an operator does too, the map still
+	 * releases every operator and reports the release, and the first failure is rethrown with the
+	 * later one suppressed. A destroyed map is not released again, so anything skipped would leak.
+	 */
+	@Test(timeout = 30000)
+	public void failedReleaseDoesNotSkipOthers() {
+		TestProgram program = new TestProgram() {
+			@Override
+			public void destroy() {
+				super.destroy();
+				throw new IllegalStateException("program");
+			}
+		};
+
+		TestMap map = new TestMap("kernel", program) {
+			@Override
+			protected void destroyOperator(TestOperator operator) {
+				super.destroyOperator(operator);
+				if ("a".equals(operator.key)) throw new IllegalStateException("operator");
+			}
+		};
+
+		TestOperator a = map.get("a", 1);
+		TestOperator b = map.get("b", 1);
+
+		IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, map::destroy);
+		Assert.assertEquals("program", failure.getMessage());
+		Assert.assertEquals(1, failure.getSuppressed().length);
+		Assert.assertEquals("operator", failure.getSuppressed()[0].getMessage());
+
+		Assert.assertTrue(map.isDestroyed());
+		Assert.assertEquals(List.of(a, b), map.destroyedOperators);
+		Assert.assertEquals(List.of(Boolean.FALSE), map.reportsHoldingMonitor);
+
+		map.destroy();
+		Assert.assertEquals(1, program.destroyCount);
+		Assert.assertEquals(1, map.reportsHoldingMonitor.size());
+	}
+
+	/**
 	 * The release is reported after the map's monitor has been left. A compute context holds
 	 * its own monitor while it destroys a cached map and takes that monitor again when told a
 	 * map was destroyed, so reporting while holding the map's monitor would take the two locks

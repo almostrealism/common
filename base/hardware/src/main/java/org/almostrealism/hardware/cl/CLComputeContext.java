@@ -20,6 +20,7 @@ import io.almostrealism.code.Accessibility;
 import io.almostrealism.code.InstructionSet;
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.Precision;
+import io.almostrealism.error.Try;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.ScopeEncoder;
 import io.almostrealism.profile.OperationMetadata;
@@ -43,8 +44,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * {@link io.almostrealism.code.ComputeContext} implementation for OpenCL kernel compilation and execution.
@@ -328,29 +331,36 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	 * a loader: one published concurrently with destruction is dropped here, and the call fails
 	 * instead of returning a loader whose programs have been released.</p>
 	 *
-	 * <p>{@link #destroy()} does not take this context's monitor, so creating the loader, which
-	 * compiles while holding it, does not hold up a destruction.</p>
+	 * <p>The data context is kept alive from before this context's monitor is taken, so a thread
+	 * that holds the monitor never waits for {@link CLDataContext#destroy()}. Were the monitor taken
+	 * first, a thread already inside a compute-context scope could wait here for a thread that waits
+	 * for a destruction that waits for that scope.</p>
 	 *
 	 * @return the CLOperatorSources instance
-	 * @throws IllegalStateException if this context is destroyed before the loader is returned
+	 * @throws IllegalStateException if this context or its data context is destroyed before the
+	 *                               loader is returned
 	 * @deprecated Use {@link #deliver(Scope)} instead for scope compilation
 	 */
 	@Deprecated
-	public synchronized CLOperatorSources getFunctions() {
-		CLOperatorSources sources = functions;
+	public CLOperatorSources getFunctions() {
+		return getDataContext().whileAlive("load kernel sources with", () -> {
+			synchronized (this) {
+				CLOperatorSources sources = functions;
 
-		if (sources == null) {
-			sources = new CLOperatorSources();
-			sources.init(this);
-			functions = sources;
-		}
+				if (sources == null) {
+					sources = new CLOperatorSources();
+					sources.init(this);
+					functions = sources;
+				}
 
-		if (isDestroyed()) {
-			functions = null;
-			throw refused("load kernel sources");
-		}
+				if (isDestroyed()) {
+					functions = null;
+					throw refused("load kernel sources");
+				}
 
-		return sources;
+				return sources;
+			}
+		});
 	}
 
 	/**
@@ -642,15 +652,16 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 	/**
 	 * Releases all OpenCL resources held by this context.
 	 * Logs profiling results if profiling was enabled, destroys all instruction sets,
-	 * and releases all command queues, also when destroying an instruction set fails.
+	 * and releases all command queues. Each of these is attempted even when an earlier one fails,
+	 * because a destroyed context is never destroyed again; the first failure is rethrown
+	 * afterwards, with any later ones suppressed.
 	 *
 	 * <p>Destroying a context that is already destroyed, or that another thread is destroying,
 	 * does nothing, so no command queue is released twice. The thread that performs the
 	 * destruction is the one that marks this context destroyed, which is decided under the lock
-	 * of {@link #instructionSets} rather than this context's monitor: {@link #getFunctions()}
-	 * holds the monitor while it compiles, and {@link CLDataContext#destroy()} calls this method
-	 * while it holds the lock that compilation waits for. The lock is not held while resources
-	 * are released.</p>
+	 * of {@link #instructionSets} rather than this context's monitor, which
+	 * {@link #getFunctions()} holds while it compiles. The lock is not held while resources are
+	 * released.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -663,22 +674,19 @@ public class CLComputeContext extends AbstractComputeContext<CLDataContext> impl
 			toDestroy = new ArrayList<>(instructionSets);
 		}
 
+		List<Runnable> releases = new ArrayList<>();
+		if (profiling) releases.add(this::logProfiles);
+		toDestroy.forEach(instructions -> releases.add(instructions::destroy));
+		Stream.of(queue, fastQueue, kernelQueue).filter(Objects::nonNull)
+				.forEach(released -> releases.add(() -> CL.clReleaseCommandQueue(released)));
+
 		try {
-			if (profiling) logProfiles();
-			toDestroy.forEach(CLOperatorMap::destroy);
+			Try.runAll(releases);
 		} finally {
 			functions = null;
-			releaseQueues();
+			queue = null;
+			fastQueue = null;
+			kernelQueue = null;
 		}
-	}
-
-	/** Releases the command queues. Part of {@link #destroy()}, which runs it once. */
-	private void releaseQueues() {
-		if (queue != null) CL.clReleaseCommandQueue(queue);
-		if (fastQueue != null) CL.clReleaseCommandQueue(fastQueue);
-		if (kernelQueue != null) CL.clReleaseCommandQueue(kernelQueue);
-		queue = null;
-		fastQueue = null;
-		kernelQueue = null;
 	}
 }

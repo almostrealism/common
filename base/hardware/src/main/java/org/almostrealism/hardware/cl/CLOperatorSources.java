@@ -68,11 +68,18 @@ public class CLOperatorSources {
 	/**
 	 * Returns the operator map for the given class.
 	 * Loads class-specific .cl resources if available, otherwise returns the base operator map.
+	 * As in {@link CLComputeContext#getFunctions()}, the data context is kept alive from before the
+	 * monitor is taken, so a thread holding the monitor never waits for a destruction.
 	 *
 	 * @param c  the class to get operators for (looks for {@code ClassName.cl} resource)
 	 * @return the operator map containing kernels for the class, or the base map if no class-specific resource exists
 	 */
-	public synchronized CLOperatorMap getOperators(Class c) {
+	public CLOperatorMap getOperators(Class c) {
+		return context.getDataContext().whileAlive("load kernel sources with", () -> loadOperators(c));
+	}
+
+	/** Returns the operator map for the given class, loading it if it has not been requested before. */
+	private synchronized CLOperatorMap loadOperators(Class c) {
 		if (!extensions.containsKey(c)) {
 			InputStream in = c.getResourceAsStream(c.getSimpleName() + ".cl");
 			if (in == null) {
