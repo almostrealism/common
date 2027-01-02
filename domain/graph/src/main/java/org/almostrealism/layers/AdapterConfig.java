@@ -17,6 +17,7 @@
 package org.almostrealism.layers;
 
 import java.util.EnumSet;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -227,6 +228,27 @@ public class AdapterConfig {
 						TargetLayer.SELF_ATTENTION_QKV,
 						TargetLayer.SELF_ATTENTION_OUT
 				);
+	}
+
+	/**
+	 * Two configurations are equal when they produce the same adapters: the same rank, the same
+	 * scale and the same targeted layer types.
+	 *
+	 * @param other the object to compare with
+	 * @return whether {@code other} is a configuration with this rank, alpha and targets
+	 */
+	@Override
+	public boolean equals(Object other) {
+		if (this == other) return true;
+		if (other == null || other.getClass() != getClass()) return false;
+		AdapterConfig config = (AdapterConfig) other;
+		return rank == config.rank && Double.compare(alpha, config.alpha) == 0
+				&& targets.equals(config.targets);
+	}
+
+	@Override
+	public int hashCode() {
+		return Objects.hash(rank, alpha, targets);
 	}
 
 	@Override

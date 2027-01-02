@@ -19,6 +19,10 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.Precision;
 import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.hardware.cl.CLMemoryProvider;
+import org.jocl.CL;
+import org.jocl.Pointer;
+import org.jocl.Sizeof;
+import org.jocl.cl_context;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -103,6 +107,33 @@ public class CLDataContextLifecycleTest {
 		} catch (IllegalStateException expected) {
 			Assert.assertTrue("The message should name the reason",
 					expected.getMessage().contains("destroyed"));
+		}
+	}
+
+	/**
+	 * Destroying a started context that retains no blocks releases its memory command queue and
+	 * its OpenCL context at once. The test holds a reference of its own to the OpenCL context, so
+	 * the context outlives {@link CLDataContext#destroy()}, and then requires that reference to be
+	 * the only one left: a command queue retains its context, so a queue that was not released
+	 * would still count. This needs an OpenCL device, and fails on a host that has none.
+	 */
+	@Test(timeout = 30000)
+	public void destroyReleasesMemoryQueueAndContext() {
+		CLDataContext context = newContext();
+		Assert.assertNotNull("A started context has a memory queue", context.getMemoryQueue());
+		cl_context clContext = context.getClContext();
+		CL.clRetainContext(clContext);
+
+		try {
+			context.destroy();
+
+			int[] references = new int[1];
+			CL.clGetContextInfo(clContext, CL.CL_CONTEXT_REFERENCE_COUNT, Sizeof.cl_uint,
+					Pointer.to(references), null);
+			Assert.assertEquals("destroy() must release the memory queue and the OpenCL context",
+					1, references[0]);
+		} finally {
+			CL.clReleaseContext(clContext);
 		}
 	}
 

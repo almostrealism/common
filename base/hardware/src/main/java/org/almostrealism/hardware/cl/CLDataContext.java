@@ -293,8 +293,11 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 	/** The OpenCL context handle. */
 	private cl_context ctx;
 
-	/** The command queue of the main device, on which memory is transferred and new buffers are zeroed. */
-	// TODO(review): never passed to clReleaseCommandQueue, so it outlives destroy(); release it with the context
+	/**
+	 * The command queue of the main device, on which memory is transferred and new buffers are
+	 * zeroed. Owned by this context and released, just before {@link #ctx}, once every block of
+	 * {@link #mainRam} is gone, since releasing a block may still use it.
+	 */
 	private cl_command_queue memoryQueue;
 
 	/**
@@ -891,8 +894,17 @@ public class CLDataContext implements DataContext<MemoryData>, ConsoleFeatures {
 		}
 	}
 
-	/** Releases the underlying OpenCL context, once, if it has not already been released. */
+	/**
+	 * Releases the memory command queue and then the underlying OpenCL context, each once. The
+	 * queue goes first because an OpenCL command queue retains its context, so releasing only the
+	 * context would leave both alive.
+	 */
 	private synchronized void releaseClContext() {
+		if (memoryQueue != null) {
+			CL.clReleaseCommandQueue(memoryQueue);
+			memoryQueue = null;
+		}
+
 		if (ctx != null) {
 			CL.clReleaseContext(ctx);
 			ctx = null;

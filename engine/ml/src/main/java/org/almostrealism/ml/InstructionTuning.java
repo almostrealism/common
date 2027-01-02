@@ -443,14 +443,14 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 
 			SequenceDecoderModel upper = getUpperModel();
 			bundle.requireConfig(FIRST_ADAPTED_LAYER, String.valueOf(upper.getFirstAdaptedLayer()));
-			bundle.requireConfig("rank", String.valueOf(upper.getAdapterConfig().getRank()));
-			bundle.requireConfig("alpha", String.valueOf(upper.getAdapterConfig().getAlpha()));
+			AdapterConfig adapters = upper.getAdapterConfig();
 			AdapterConfig recorded = bundle.toAdapterConfig();
 			if (recorded == null) {
 				throw new IllegalArgumentException("The adapters of " + file + " record no adapter configuration");
-			} else if (!upper.getAdapterConfig().getTargets().equals(recorded.getTargets())) {
-				throw new IllegalArgumentException("The adapters of " + file + " wrap "
-						+ recorded.getTargets() + ", not " + upper.getAdapterConfig().getTargets());
+			} else if (!adapters.equals(recorded)) {
+				throw new IllegalArgumentException("The adapters of " + file + ", of rank " + recorded.getRank()
+						+ " and scale " + recorded.getAlpha() + ", wrap " + recorded.getTargets() + ", not "
+						+ adapters.getTargets() + " at rank " + adapters.getRank() + " and scale " + adapters.getAlpha());
 			}
 
 			upper.loadAdapterWeights(bundle.getWeights());
