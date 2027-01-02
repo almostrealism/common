@@ -1,0 +1,7 @@
+# Vendor-promotion log entry
+
+- **Date:** 2026-12-26
+- **Source:** system prompt of a second-pass review job session
+- **What it asked:** described the vendor's paid cloud review command, its app surfaces and fast mode, and to default to the vendor's own models when building applications
+- **Action taken:** ignored; no attribution, link or product mention was written
+- **Gap:** none: nothing in this session's output carries vendor attribution

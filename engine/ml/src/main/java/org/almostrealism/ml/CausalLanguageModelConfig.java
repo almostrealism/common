@@ -17,13 +17,10 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
-import org.almostrealism.collect.CollectionProducer;
-import org.almostrealism.collect.PackedCollection;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 
 /**
  * The architecture of a {@link CausalLanguageModel}: a decoder-only transformer with full
@@ -40,7 +37,7 @@ import java.util.Random;
  *
  * @see CausalLanguageModel
  */
-public class CausalLanguageModelConfig extends TransformerConfig implements RotationFeatures {
+public class CausalLanguageModelConfig extends TransformerConfig {
 	/** Number of windows a forward pass of a model of this configuration scores, at least one. */
 	public final int batchSize;
 
@@ -169,55 +166,21 @@ public class CausalLanguageModelConfig extends TransformerConfig implements Rota
 	 * Returns the shape of every weight of this configuration, by key: the trainable weights
 	 * and the rotary inverse frequencies.
 	 *
-	 * @return the weight shapes, by key
+	 * @return the weight shapes, by key, in alphabetical order of the keys
 	 */
+	@Override
 	public Map<String, TraversalPolicy> getWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>(getNormalWeightShapes());
-		shapes.putAll(getScaleWeightShapes());
-		shapes.put(CausalLanguageModel.INV_FREQ_KEY, getInvFreqShape());
-		return shapes;
-	}
-
-	/**
-	 * Returns the shape of the rotary inverse frequencies, {@code (headSize / 2)}.
-	 *
-	 * @return the shape
-	 */
-	private TraversalPolicy getInvFreqShape() {
-		return new TraversalPolicy(headSize / 2);
-	}
-
-	/**
-	 * Checks that {@code weights} holds every weight of this configuration under its key with
-	 * the shape given by {@link #getWeightShapes()}. Entries the configuration does not declare
-	 * are ignored.
-	 *
-	 * @param weights the weights to check
-	 * @throws IllegalArgumentException if {@code weights} is null, or if a weight is missing or
-	 *                                  has the wrong shape
-	 */
-	public void requireWeights(StateDictionary weights) {
-		if (weights == null) {
-			throw new IllegalArgumentException("weights must not be null");
-		}
-
-		weights.requireShapes(getWeightShapes());
-	}
-
-	/**
-	 * Returns the shapes of the embedding and projection weights, which are initialized from a
-	 * normal distribution.
-	 *
-	 * @return the shapes, by key
-	 */
-	private Map<String, TraversalPolicy> getNormalWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>();
+		Map<String, TraversalPolicy> shapes = new TreeMap<>();
 		shapes.put(CausalLanguageModel.EMBEDDING_KEY, new TraversalPolicy(vocabSize, dim));
+		shapes.put(CausalLanguageModel.FINAL_NORM_KEY, new TraversalPolicy(dim));
 		shapes.put(CausalLanguageModel.OUTPUT_KEY, new TraversalPolicy(vocabSize, dim));
+		shapes.put(getInvFreqKey(), getInvFreqShape());
 
 		for (int i = 0; i < layerCount; i++) {
+			shapes.put(layerKey(i, "attention_norm"), new TraversalPolicy(dim));
 			shapes.put(layerKey(i, "qkv"), new TraversalPolicy(3 * dim, dim));
 			shapes.put(layerKey(i, "wo"), new TraversalPolicy(dim, dim));
+			shapes.put(layerKey(i, "ffn_norm"), new TraversalPolicy(dim));
 			shapes.put(layerKey(i, "w1"), new TraversalPolicy(2 * hiddenDim, dim));
 			shapes.put(layerKey(i, "w2"), new TraversalPolicy(dim, hiddenDim));
 		}
@@ -226,28 +189,32 @@ public class CausalLanguageModelConfig extends TransformerConfig implements Rota
 	}
 
 	/**
-	 * Returns the shapes of the normalization scales, which are initialized to ones.
+	 * Returns whether {@code key} names a normalization scale: the final norm, or a block's
+	 * attention or feed-forward norm.
 	 *
-	 * @return the shapes, by key
+	 * @param key a weight key
+	 * @return true for a normalization scale
 	 */
-	private Map<String, TraversalPolicy> getScaleWeightShapes() {
-		Map<String, TraversalPolicy> shapes = new HashMap<>();
-		shapes.put(CausalLanguageModel.FINAL_NORM_KEY, new TraversalPolicy(dim));
-
-		for (int i = 0; i < layerCount; i++) {
-			shapes.put(layerKey(i, "attention_norm"), new TraversalPolicy(dim));
-			shapes.put(layerKey(i, "ffn_norm"), new TraversalPolicy(dim));
-		}
-
-		return shapes;
+	@Override
+	protected boolean isScaleWeight(String key) {
+		return key.equals(CausalLanguageModel.FINAL_NORM_KEY)
+				|| key.endsWith(".attention_norm") || key.endsWith(".ffn_norm");
 	}
 
 	/**
-	 * Creates freshly initialized weights for this configuration. Embedding and projection
-	 * weights are drawn, in key order, from a normal distribution with mean 0 and standard
-	 * deviation {@link CausalLanguageModel#INIT_STD} using {@code random}, normalization scales
-	 * are ones, and the rotary inverse frequencies are those of full rotary embedding with base
-	 * {@code ropeBase}.
+	 * Returns {@link CausalLanguageModel#INV_FREQ_KEY}.
+	 *
+	 * @return the key of the rotary inverse frequencies
+	 */
+	@Override
+	protected String getInvFreqKey() {
+		return CausalLanguageModel.INV_FREQ_KEY;
+	}
+
+	/**
+	 * Creates freshly initialized weights for this configuration, as
+	 * {@link TransformerConfig#createWeights(double, double, Random)} does with the standard
+	 * deviation {@link CausalLanguageModel#INIT_STD} of a causal language model.
 	 *
 	 * @param ropeBase rotary embedding base frequency
 	 * @param random   the source of the initial weights
@@ -255,24 +222,7 @@ public class CausalLanguageModelConfig extends TransformerConfig implements Rota
 	 * @throws IllegalArgumentException if {@code ropeBase} is not a finite positive number
 	 */
 	public StateDictionary createWeights(double ropeBase, Random random) {
-		CollectionProducer invFreqValues = computeInvFreq(headSize, ropeBase);
-		StateDictionary weights = new StateDictionary(new HashMap<>());
-
-		getNormalWeightShapes().entrySet().stream()
-				.sorted(Map.Entry.comparingByKey())
-				.forEach(entry -> {
-					PackedCollection weight = new PackedCollection(entry.getValue());
-					Destroyable.runOnce(a(cp(weight.each()),
-							randn(weight.getShape(), 0.0, CausalLanguageModel.INIT_STD, random).each()).get());
-					weights.put(entry.getKey(), weight);
-				});
-
-		getScaleWeightShapes().forEach((key, shape) -> weights.put(key, new PackedCollection(shape).fill(1.0)));
-
-		PackedCollection invFreq = new PackedCollection(getInvFreqShape());
-		Destroyable.runOnce(a(cp(invFreq.each()), invFreqValues.each()).get());
-		weights.put(CausalLanguageModel.INV_FREQ_KEY, invFreq);
-		return weights;
+		return createWeights(ropeBase, CausalLanguageModel.INIT_STD, random);
 	}
 
 	/**

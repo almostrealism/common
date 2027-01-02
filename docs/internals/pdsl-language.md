@@ -41,7 +41,8 @@ The common Java entry points:
 PdslLoader loader = new PdslLoader();                       // built-ins only
 PdslLoader audio = new PdslLoader(AudioDspPrimitives::registerWith); // plus a domain's primitives
 
-PdslNode.Program program = loader.parseResource("/pdsl/transformer.pdsl"); // resolves imports
+// Parse an asset (cached, imports resolved), then build from the program
+PdslNode.Program program = loader.parseResource("/pdsl/transformer.pdsl");
 Block block = loader.buildLayer(program, "transformer", shape(1, dim), args, requirements);
 Model model = loader.buildModel(program, "qwen3", shape(1, dim), stateDict, extraArgs);
 Map<String, Object> settings = loader.evaluateConfig(program, "tiny");
@@ -50,7 +51,12 @@ Map<String, Object> settings = loader.evaluateConfig(program, "tiny");
 **Resource caching.** `PdslLoader.parseResource` and `parseResources` parse each classpath
 resource once per JVM and keep the result in `RESOURCE_CACHE`, keyed by the canonical resource
 path. A cached `PdslNode.Program` is never mutated. Its definition and import lists are
-unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists.
+unmodifiable copies. Import resolution builds a new `Program` from copies of the cached lists,
+and both `parseResource` and `parseResources` keep that merged program in `MERGED_CACHE`, keyed by
+the roots they name in the order they name them, so an asset, or a list of assets, is resolved once
+per JVM and every request for it shares one program. The order matters because `data` and `state`
+blocks are evaluated in definition order, each seeing the entries of the blocks before it. A loader
+that records a trace uses neither cache.
 Every build evaluates `data` and `state` derivations into a fresh environment. Mutable state,
 such as a key/value cache, is never held in a node. The caller allocates it, passes it as an
 argument and releases it after the model. `zeros(...)` also allocates during the build. That

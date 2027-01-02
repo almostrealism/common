@@ -186,7 +186,7 @@ public class LocalAddConditioningTest extends TestSuiteBase implements Diffusion
 
 	/**
 	 * A {@link DiffusionTransformer} with local additive conditioning disabled must ignore per-layer
-	 * {@code to_local_embed} weights present in a full checkpoint: {@code validateWeights()} must not
+	 * {@code to_local_embed} weights present in a full checkpoint: {@link StateDictionary#requireAllRead} must not
 	 * reject them, and {@link DiffusionTransformer#getLocalAddCond()} must report the path as absent.
 	 */
 	@Test(timeout = 240000)

@@ -41,17 +41,8 @@ import java.util.Map;
  */
 public class Qwen3MoeConfig extends Qwen3Config {
 
-	/** Number of experts in each layer. */
-	public final int experts;
-
-	/** Number of experts the router chooses for each token. */
-	public final int expertsPerToken;
-
 	/** Whether the gates are a softmax over the chosen experts rather than over all of them. */
 	public final boolean renormalize;
-
-	/** Epsilon of every RMS normalization. */
-	public final double epsilon;
 
 	/**
 	 * Creates a configuration from explicit sizes.
@@ -69,23 +60,20 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	 * @param expertsPerToken number of experts chosen for each token
 	 * @param renormalize     whether the gates are normalized over the chosen experts only
 	 * @param epsilon         epsilon of every RMS normalization
-	 * @throws IllegalArgumentException if a size is not positive, or more experts are chosen than
-	 *                                  there are
+	 * @throws IllegalArgumentException if a size is not positive (including a mixture of no experts,
+	 *                                  which the base configuration would take for a dense model),
+	 *                                  or more experts are chosen than there are
 	 */
 	public Qwen3MoeConfig(int dim, int hiddenDim, int layerCount, int headCount, int kvHeadCount,
 						  int headSize, int vocabSize, int seqLen, double ropeTheta,
 						  int experts, int expertsPerToken, boolean renormalize, double epsilon) {
 		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen,
-				false, ropeTheta, headSize);
-		if (expertsPerToken <= 0 || expertsPerToken > experts) {
-			throw new IllegalArgumentException("Cannot choose " + expertsPerToken + " of "
-					+ experts + " experts");
+				false, ropeTheta, headSize, epsilon, experts, expertsPerToken);
+		if (experts <= 0) {
+			throw new IllegalArgumentException("experts must be positive, not " + experts);
 		}
 
-		this.experts = experts;
-		this.expertsPerToken = expertsPerToken;
 		this.renormalize = renormalize;
-		this.epsilon = epsilon;
 	}
 
 	/**
@@ -158,9 +146,9 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	}
 
 	/**
-	 * Returns the {@link Qwen3Config#toPdslSettings() Qwen3 entries} together with
-	 * {@code head_size}, {@code experts}, {@code experts_per_token}, {@code renormalize} and
-	 * {@code epsilon}.
+	 * Returns the {@link Qwen3Config#toPdslSettings() Qwen3 entries}, which hold {@code rope_theta},
+	 * {@code epsilon}, {@code experts} and {@code experts_per_token}, together with
+	 * {@code head_size} and {@code renormalize}.
 	 *
 	 * @return a mutable map from PDSL entry name to value
 	 */
@@ -168,10 +156,7 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	public Map<String, Object> toPdslSettings() {
 		Map<String, Object> settings = super.toPdslSettings();
 		settings.put("head_size", headSize);
-		settings.put("experts", experts);
-		settings.put("experts_per_token", expertsPerToken);
 		settings.put("renormalize", renormalize);
-		settings.put("epsilon", epsilon);
 		return settings;
 	}
 

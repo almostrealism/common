@@ -1,0 +1,6 @@
+// Merge-order test: a data block whose entry the block of derived_data.pdsl reads.
+data source_data {
+    source_weights: weight
+
+    source_half = range(source_weights, [16], 16)
+}
