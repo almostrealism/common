@@ -18,8 +18,10 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Input;
@@ -612,10 +614,11 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 	/**
 	 * Returns the decoder's input for a sequence of tokens, as the decoder is fed it at generation:
 	 * each token's row of {@code model.embed_tokens.weight}, except that the audio placeholders take
-	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. As at
-	 * generation, a token selects its row by offset and the row is copied on the device, so no token
-	 * value is written from the host; positions after the tokens hold the embedding of token 0, which
-	 * a causal decoder never lets an earlier position see.
+	 * the rows of the clips' encodings, the first clip's rows in its placeholders and so on. Every
+	 * position is filled by one device {@link #rows(TraversalPolicy, Producer, Producer) row gather} from the embedding table followed by
+	 * the encodings' rows, at the row positions the token ids select, so only the ids, not the rows,
+	 * come from the host; positions after the tokens hold the embedding of token 0, which a causal decoder never
+	 * lets an earlier position see.
 	 *
 	 * @param tokens    the token ids, at most {@code length}
 	 * @param encodings the clips' encodings, {@code [rows, dim]} each, as many rows in all as there are
@@ -641,9 +644,8 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 			throw new IllegalArgumentException("A token is outside the vocabulary of " + decoder.vocabSize);
 		}
 
-		int[] starts = new int[encodings.size()];
 		int position = 0;
-		for (int clip = 0; clip < starts.length; clip++) {
+		for (int clip = 0; clip < encodings.size(); clip++) {
 			int clipRows = encodings.get(clip).getShape().getTotalSize() / dim;
 			while (tokens[position] != audioToken) position++;
 			int start = position;
@@ -652,22 +654,51 @@ public class Qwen3OmniCaptioner extends Qwen3 {
 						+ " are not consecutive from position " + start);
 			}
 
-			starts[clip] = start;
 			position = start + clipRows;
 		}
 
-		PackedCollection table = getDecoderWeights().require("model.embed_tokens.weight");
-		PackedCollection embedded = new PackedCollection(shape(1, length, dim));
-		for (int p = 0; p < length; p++) {
-			embedded.setFrom(dim * p, table, dim * (p < tokens.length ? tokens[p] : 0), dim);
-		}
+		List<Producer<PackedCollection>> sources = new ArrayList<>();
+		sources.add(cp(getDecoderWeights().require("model.embed_tokens.weight")));
+		encodings.forEach(encoding -> sources.add(cp(encoding).reshape(shape(encoding.getShape().getTotalSize() / dim, dim))));
 
-		for (int clip = 0; clip < encodings.size(); clip++) {
-			PackedCollection encoding = encodings.get(clip);
-			embedded.setFrom(dim * starts[clip], encoding, 0, encoding.getShape().getTotalSize());
+		Producer<PackedCollection> source = sources.size() == 1 ? sources.get(0)
+				: concat(0, sources.toArray(Producer[]::new));
+		try (PackedCollection index = embeddingRows(tokens, length)) {
+			return Try.initialize(new PackedCollection(shape(1, length, dim)), embedded -> {
+				Runnable gather = Process.optimized(a("Embed Sequence", cp(embedded),
+						rows(shape(length, dim), source, cp(index)).reshape(shape(1, length, dim)))).get();
+				try {
+					gather.run();
+				} finally {
+					Destroyable.destroy(gather);
+				}
+			});
 		}
+	}
 
-		return embedded;
+	/**
+	 * Returns, for every position of a sequence, the row that {@link #embed} gathers for it from the
+	 * embedding table followed by the rows of the clips' encodings: a token's own row, the next
+	 * unused encoding row for an audio placeholder, and row 0 past the end of the tokens. Each row
+	 * position is written to a one-element collection and copied into place, as an autoregressive
+	 * model loads the token of each step.
+	 *
+	 * @param tokens the token ids, at most {@code length}
+	 * @param length the number of positions of the sequence
+	 * @return a new {@code [length]} collection of the row of each position, owned by the caller
+	 */
+	private PackedCollection embeddingRows(int[] tokens, int length) {
+		return Try.initialize(new PackedCollection(length), rows -> {
+			rows.clear();
+			int encodingRow = decoder.vocabSize;
+			try (PackedCollection row = new PackedCollection(1)) {
+				for (int p = 0; p < tokens.length; p++) {
+					int id = tokens[p] == audioToken ? encodingRow++ : tokens[p];
+					row.fill((double) id);
+					rows.setFrom(p, row, 0, 1);
+				}
+			}
+		});
 	}
 
 	/**

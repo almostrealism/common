@@ -18,6 +18,7 @@ package org.almostrealism.ml.qwen3;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.collect.PackedCollection;
@@ -437,6 +438,39 @@ public class VerdictFineTuningTest extends TestSuiteBase implements AllocationTe
 		} finally {
 			cache.destroy();
 			tuning.destroy();
+		}
+	}
+
+	/**
+	 * The decoder's input for an example holds, at each position, the embedding table's row for its
+	 * token, except that the rows of the clip's encoding take the places of the audio placeholders,
+	 * in order, and every position after the sequence holds the row of token 0.
+	 */
+	@Test(timeout = 10 * 60000)
+	public void embeddingGathersTokenAndClipRows() {
+		InstructionExample example = example("loud", 440.0, 0.8, LOUD);
+		List<PackedCollection> encodings = captioner().encode(example.getInputs());
+		try {
+			int[] tokens = exchange(LOUD, captioner().rows(example.getInputs()));
+			int placeholder = 256 + Arrays.asList(MARKERS).indexOf("<|audio_pad|>");
+			double[] table = values(captioner().getDecoderWeights().require("model.embed_tokens.weight"));
+			double[] clip = values(encodings.get(0));
+			double[] expected = new double[SEQ_LEN * DIM];
+			int clipRow = 0;
+			for (int p = 0; p < SEQ_LEN; p++) {
+				boolean audio = p < tokens.length && tokens[p] == placeholder;
+				int row = audio ? clipRow++ : p < tokens.length ? tokens[p] : 0;
+				System.arraycopy(audio ? clip : table, row * DIM, expected, p * DIM, DIM);
+			}
+
+			Assert.assertEquals(clip.length / DIM, clipRow);
+			try (PackedCollection embedded = captioner().embed(tokens, encodings, SEQ_LEN)) {
+				Assert.assertEquals(new TraversalPolicy(1, SEQ_LEN, DIM), embedded.getShape());
+				Assert.assertArrayEquals(expected, values(embedded), 0.0);
+			}
+		} finally {
+			encodings.forEach(PackedCollection::destroy);
+			example.destroy();
 		}
 	}
 

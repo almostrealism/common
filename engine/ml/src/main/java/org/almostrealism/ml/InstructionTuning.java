@@ -131,14 +131,14 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	 */
 	private final PackedCollection totals;
 
-	/**
-	 * Every token id of the vocabulary, in order, computed on the device, from which an example's
-	 * targets copy their tokens by offset so that no token value is written from the host.
-	 */
-	private final PackedCollection tokenIds;
-
 	/** The prompt length, the length and the verdict token of the example being cached. */
 	private final PackedCollection lengths;
+
+	/**
+	 * The one token id being loaded into {@link #nextTokens}: each id the tokenizer gave is written
+	 * here and copied into place, as an autoregressive model loads the token of each step.
+	 */
+	private final PackedCollection token;
 
 	/** The token that follows each position of the example being cached, and 0 past its end. */
 	private final PackedCollection nextTokens;
@@ -175,8 +175,8 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		this.verdict = container(shape(seqLen).traverseEach());
 		this.target = container(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH).traverseEach());
 		this.totals = new PackedCollection(2);
-		this.tokenIds = new PackedCollection(shape(config.vocabSize));
 		this.lengths = new PackedCollection(3);
+		this.token = new PackedCollection(1);
 		this.nextTokens = new PackedCollection(shape(seqLen));
 		this.labelTargets = new PackedCollection(shape(seqLen, MaskedTokenCrossEntropy.TARGET_WIDTH));
 		this.labelVerdicts = new PackedCollection(shape(seqLen));
@@ -282,14 +282,6 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 	 *                                  positions, or the model refuses the example
 	 */
 	public InstructionCache cache(Iterable<InstructionExample> examples) {
-		int vocabSize = tokenIds.getShape().getTotalSize();
-		Runnable ids = Process.optimized(a("Token Ids", cp(tokenIds), integers(0, vocabSize))).get();
-		try {
-			ids.run();
-		} finally {
-			Destroyable.destroy(ids);
-		}
-
 		Runnable labels = Process.optimized(labels()).get();
 		try {
 			return Try.initialize(new InstructionCache(), cache -> {
@@ -323,9 +315,10 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 		}
 
 		nextTokens.clear();
-		// Each next token is copied on the device from its offset in tokenIds, one copy per position.
 		for (int r = 0; r + 1 < tokens.length; r++) {
-			nextTokens.setFrom(r, tokenIds, tokens[r + 1], 1);
+			int id = tokens[r + 1];
+			token.fill((double) id);
+			nextTokens.setFrom(r, token, 0, 1);
 		}
 
 		double answerStart = promptLength;
@@ -558,7 +551,7 @@ public abstract class InstructionTuning implements Destroyable, CodeFeatures {
 				() -> Destroyable.destroy(lowerCompiled),
 				() -> Destroyable.destroy(upperCompiled),
 				() -> Destroyable.destroy(adapterUpdate),
-				() -> Destroyable.destroy(List.of(totals, tokenIds, lengths, nextTokens, labelTargets, labelVerdicts)),
+				() -> Destroyable.destroy(List.of(totals, lengths, token, nextTokens, labelTargets, labelVerdicts)),
 				() -> Destroyable.destroy(lower),
 				() -> Destroyable.destroy(upper)));
 	}

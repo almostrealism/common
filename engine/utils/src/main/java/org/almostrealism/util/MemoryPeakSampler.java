@@ -91,7 +91,8 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 	/**
 	 * The blocks the accounting memory providers held at the last reset, identified by reference,
-	 * which {@link #addedBytes()} leaves out.
+	 * which {@link #addedBytes()} leaves out. Written and read only under {@link #sampleLock}, so
+	 * added memory is never computed against the baseline of a reset that happens concurrently.
 	 */
 	private Set<NativeRef<?>> baseline = Collections.emptySet();
 
@@ -238,7 +239,9 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	 * @return the peak, in bytes
 	 */
 	public long getPeakAdded() {
-		return Math.max(peakAdded.get(), addedBytes());
+		synchronized (sampleLock) {
+			return Math.max(peakAdded.get(), addedBytes());
+		}
 	}
 
 	/**
@@ -291,17 +294,12 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	 * @return the added bytes
 	 */
 	public long addedBytes() {
-		// TODO(review): getAllocated() sorts every block on each 200 ms tick, and baseline is read here without sampleLock or volatile
-		Set<NativeRef<?>> before = baseline;
-		long bytes = 0;
-
-		for (HardwareMemoryProvider<?> provider : accountingMemoryProviders()) {
-			for (NativeRef<?> block : provider.getAllocated()) {
-				if (!before.contains(block)) bytes += block.getSize();
-			}
+		synchronized (sampleLock) {
+			Set<NativeRef<?>> before = baseline;
+			return accountingMemoryProviders().stream()
+					.mapToLong(provider -> provider.getAllocatedMemory(block -> !before.contains(block)))
+					.sum();
 		}
-
-		return bytes;
 	}
 
 	/**

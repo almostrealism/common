@@ -130,4 +130,27 @@ public class MemoryPeakSamplerTest extends TestSuiteBase implements AllocationTe
 			buffer.destroy();
 		}
 	}
+
+	/**
+	 * The added peak keeps a buffer after it is released, and a reset drops it: a released block is
+	 * no longer live, and the blocks live at the reset form the new baseline, so the peak reads 0.
+	 */
+	@Test(timeout = 120000)
+	public void addedPeakOutlivesReleaseUntilReset() {
+		try (MemoryPeakSampler sampler = new MemoryPeakSampler().start()) {
+			long initial = sampler.trackedBytes();
+			PackedCollection buffer = new PackedCollection(SIZE);
+			buffer.fill(1.0);
+			long bufferBytes = (long) SIZE * Hardware.getLocalHardware().getPrecision().bytes();
+			sampler.sampleTracked();
+			buffer.destroy();
+			settledAllocatedMemory(initial, SETTLE_MILLIS);
+
+			assertTrue("the added peak must keep the released buffer",
+					sampler.getPeakAdded() >= bufferBytes);
+
+			sampler.resetPeaks();
+			assertEquals(0, sampler.getPeakAdded());
+		}
+	}
 }

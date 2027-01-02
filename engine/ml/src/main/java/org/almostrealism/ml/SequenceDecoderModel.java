@@ -303,13 +303,19 @@ public abstract class SequenceDecoderModel extends Model
 	 * Returns each adapted projection with its adapter merged into it, {@code W + (alpha / rank) * (A B)^T},
 	 * under the projection's checkpoint name, so that a plain decoder built over
 	 * {@code decoder.overlay(mergedProjections())} computes what this model computes. The merged
-	 * projections are new collections, owned by the returned dictionary.
+	 * projections are those {@link #mergeAllLoraWeights()} computes, in the order of
+	 * {@link #getLoraLayers()}, and are new collections, owned by the returned dictionary.
 	 *
 	 * @return the merged projections
 	 */
 	public StateDictionary mergedProjections() {
+		List<String> projections = List.copyOf(adapters.keySet());
+		List<PackedCollection> weights = mergeAllLoraWeights();
 		Map<String, PackedCollection> merged = new LinkedHashMap<>();
-		adapters.forEach((projection, adapter) -> merged.put(projection, adapter.mergeWeights()));
+		for (int i = 0; i < projections.size(); i++) {
+			merged.put(projections.get(i), weights.get(i));
+		}
+
 		return new StateDictionary(merged);
 	}
 

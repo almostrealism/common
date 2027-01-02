@@ -180,6 +180,30 @@ public class HardwareMemoryProviderAccountingTest {
 		Assert.assertEquals(0, provider.getAllocatedMemory());
 	}
 
+	/**
+	 * {@link HardwareMemoryProvider#getAllocatedMemory(java.util.function.Predicate)} sums the
+	 * bytes of exactly the live blocks its filter selects, and a released block no longer counts.
+	 */
+	@Test(timeout = 30000)
+	public void filteredAllocatedMemoryCountsMatchingLiveBlocks() {
+		SimulatedMemoryProvider provider = new SimulatedMemoryProvider(MAX);
+		Assert.assertEquals(0, provider.getAllocatedMemory(ref -> true));
+
+		RAM small = provider.allocate(300);
+		RAM large = provider.allocate(400);
+		Assert.assertEquals(700, provider.getAllocatedMemory(ref -> true));
+		Assert.assertEquals(0, provider.getAllocatedMemory(ref -> false));
+		Assert.assertEquals(400, provider.getAllocatedMemory(ref -> ref.getSize() > 300));
+		Assert.assertEquals(300, provider.getAllocatedMemory(ref -> ref.getSize() <= 300));
+
+		provider.deallocate(400, large);
+		Assert.assertEquals(300, provider.getAllocatedMemory(ref -> true));
+		Assert.assertEquals(0, provider.getAllocatedMemory(ref -> ref.getSize() > 300));
+
+		provider.deallocate(300, small);
+		Assert.assertEquals(0, provider.getAllocatedMemory(ref -> true));
+	}
+
 	/** Blocks retained past {@link HardwareMemoryProvider#destroy()} count until they are released. */
 	@Test(timeout = 30000)
 	public void retainedBlocksCountAfterDestroy() {
