@@ -293,11 +293,13 @@ public class HardwareEvaluable<T> implements
 	}
 
 	/**
-	 * Returns true if this evaluable executes as a GPU/hardware kernel.
+	 * Returns true if this evaluable executes as a GPU/hardware kernel, whose result has the size
+	 * its reader runs it with.
 	 *
 	 * @return True if kernel-based execution is used
 	 */
-	public boolean isKernel() { return isKernel; }
+	@Override
+	public boolean isSizedByReader() { return isKernel; }
 
 	/**
 	 * Returns the destination processor that transforms the output memory bank before dispatch.
@@ -378,26 +380,12 @@ public class HardwareEvaluable<T> implements
 	 *         {@link #setDestinationProcessor destination processor} has no view of it
 	 */
 	public Evaluable<T> withDestination(MemoryBank destination) {
-		if (destination == null) {
-			throw new IllegalArgumentException("There is no destination to hold the result of "
-					+ getKernel().getValue());
-		}
-
-		if (destinationProcessor != null) {
-			MemoryBank view = destinationProcessor.apply(destination);
-			if (view == null) {
-				throw new IllegalArgumentException("A destination " + destination
-						+ " of " + destination.getMemLength() + " values cannot hold the result of "
-						+ getKernel().getValue());
-			}
-
-			destination = view;
-		}
+		MemoryBank view = requireView(destination);
 
 		Evaluable ev = getKernel().getValue();
 		Evaluable<T> destinationEvaluable = ev instanceof HardwareEvaluable<?> ?
-				((HardwareEvaluable) ev).withDestination(destination) :
-				new DestinationEvaluable<>(ev, destination);
+				((HardwareEvaluable) ev).withDestination(view) :
+				new DestinationEvaluable<>(ev, view);
 
 		if (resultProcessor == null && executor == null) {
 			return destinationEvaluable;
@@ -423,11 +411,81 @@ public class HardwareEvaluable<T> implements
 	 *
 	 * @return the innermost kernel, or null when a short-circuit is set
 	 */
+	@Override
 	public Evaluable<?> getDestinationOperation() {
-		if (shortCircuit != null) return null;
+		return shortCircuit != null ? null : getKernel().getValue().getDestinationOperation();
+	}
 
-		Evaluable<T> ev = getKernel().getValue();
-		return ev instanceof HardwareEvaluable<?> ? ((HardwareEvaluable<?>) ev).getDestinationOperation() : ev;
+	/**
+	 * Returns the form of a destination in which {@link #withDestination(MemoryBank)} hands it to
+	 * the {@link #getDestinationOperation() destination operation}: its view under the
+	 * destination processor of this evaluable and then under the view of its kernel.
+	 *
+	 * @param destination the destination
+	 * @return the destination the operation writes into
+	 * @throws IllegalArgumentException if the destination processor has no view of the destination
+	 */
+	@Override
+	public Object viewDestination(Object destination) {
+		Object view = destination instanceof MemoryBank ? requireView((MemoryBank<?>) destination) : destination;
+		return getKernel().getValue().viewDestination(view);
+	}
+
+	/**
+	 * Returns the result this evaluable delivers when the {@link #getDestinationOperation()
+	 * destination operation} delivers the given one: its view under the view of its kernel and
+	 * then under the result processor of this evaluable. The contents are not read.
+	 *
+	 * @param result the result of the destination operation
+	 * @return the result, as this evaluable presents it
+	 */
+	@Override
+	public T viewResult(T result) {
+		return processResult(getKernel().getValue().viewResult(result));
+	}
+
+	/**
+	 * Applies the {@link #getDestinationProcessor() destination processor} of this evaluable alone.
+	 *
+	 * @param destination the destination this evaluable was given
+	 * @return the destination its kernel is given, or null if the processor has no view of it
+	 */
+	private MemoryBank<?> processDestination(MemoryBank<?> destination) {
+		return destinationProcessor == null ? destination : destinationProcessor.apply(destination);
+	}
+
+	/**
+	 * Returns the destination the kernel is given for one that has to hold its result.
+	 *
+	 * @param destination the destination this evaluable was given
+	 * @return the destination its kernel is given
+	 * @throws IllegalArgumentException if {@code destination} is null, or if the
+	 *         {@link #setDestinationProcessor destination processor} has no view of it
+	 */
+	private MemoryBank<?> requireView(MemoryBank<?> destination) {
+		if (destination == null) {
+			throw new IllegalArgumentException("There is no destination to hold the result of "
+					+ getKernel().getValue());
+		}
+
+		MemoryBank<?> view = processDestination(destination);
+		if (view == null) {
+			throw new IllegalArgumentException("A destination " + destination
+					+ " of " + destination.getMemLength() + " values cannot hold the result of "
+					+ getKernel().getValue());
+		}
+
+		return view;
+	}
+
+	/**
+	 * Applies the {@link #getResultProcessor() result processor} of this evaluable alone.
+	 *
+	 * @param result the result its kernel, or its short-circuit, produced
+	 * @return the result this evaluable returns or delivers
+	 */
+	private T processResult(T result) {
+		return resultProcessor == null ? result : resultProcessor.apply(result);
 	}
 
 	@Override
@@ -472,11 +530,8 @@ public class HardwareEvaluable<T> implements
 	public boolean acceptsDestination(Object destination, Object... args) {
 		if (shortCircuit != null || !(destination instanceof MemoryBank)) return false;
 
-		MemoryBank view = (MemoryBank) destination;
-		if (destinationProcessor != null) view = destinationProcessor.apply(view);
-		if (view == null) return false;
-
-		return getKernel().getValue().acceptsDestination(view, args);
+		MemoryBank<?> view = processDestination((MemoryBank<?>) destination);
+		return view != null && getKernel().getValue().acceptsDestination(view, args);
 	}
 
 	@Override
@@ -531,8 +586,7 @@ public class HardwareEvaluable<T> implements
 			throw new IllegalArgumentException("Embedded array provided to evaluate");
 		}
 
-		T result = shortCircuit != null ? shortCircuit.evaluate(args) : getKernel().getValue().evaluate(args);
-		return resultProcessor == null ? result : resultProcessor.apply(result);
+		return processResult(shortCircuit != null ? shortCircuit.evaluate(args) : getKernel().getValue().evaluate(args));
 	}
 
 	/**
@@ -629,10 +683,7 @@ public class HardwareEvaluable<T> implements
 	 */
 	private void requestNow(Object[] args, Semaphore dependsOn, Consumer<T> downstream) {
 		if (shortCircuit != null) {
-			Semaphore.onComplete(dependsOn, () -> {
-				T result = shortCircuit.evaluate(args);
-				downstream.accept(resultProcessor == null ? result : resultProcessor.apply(result));
-			});
+			Semaphore.onComplete(dependsOn, () -> downstream.accept(processResult(shortCircuit.evaluate(args))));
 			return;
 		}
 
@@ -668,12 +719,12 @@ public class HardwareEvaluable<T> implements
 		if (resultProcessor == null) {
 			return downstream;
 		} else if (downstream instanceof CompletionConsumer) {
-			return ((CompletionConsumer<T>) downstream).compose(resultProcessor);
+			return ((CompletionConsumer<T>) downstream).compose(this::processResult);
 		}
 
 		CompletionConsumer<T> completionConsumer = (value, completion) -> {
 			if (completion != null) completion.waitFor();
-			downstream.accept(resultProcessor.apply(value));
+			downstream.accept(processResult(value));
 		};
 		return completionConsumer;
 	}

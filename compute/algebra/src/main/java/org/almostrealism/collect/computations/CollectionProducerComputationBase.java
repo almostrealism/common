@@ -28,6 +28,7 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.LaneSum;
 import io.almostrealism.expression.StaticReference;
@@ -43,6 +44,7 @@ import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.calculus.InputStub;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
@@ -54,6 +56,7 @@ import org.almostrealism.hardware.MemoryBank;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.MemoryDataComputation;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.mem.MemoryDataDestinationProducer;
 
 import java.util.ArrayList;
@@ -694,18 +697,14 @@ public abstract class CollectionProducerComputationBase
 	}
 
 	/**
-	 * Prepares the scope for kernel compilation by setting up input management
-	 * and configuring argument ordering hints.
-	 * 
-	 * <p>This method ensures that dependent lifecycles are properly prepared
-	 * and sets a sort hint to prioritize the result argument in generated kernels.</p>
-	 * 
+	 * Prepares the {@link #getDependentLifecycles() dependent lifecycles} along with this
+	 * computation.
+	 *
 	 * @param manager The scope input manager for handling argument preparation
 	 * @param context The kernel structure context providing compilation information
 	 */
 	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		super.prepareScope(manager, context);
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
 		if (dependentLifecycles != null) ScopeLifecycle.prepareScope(dependentLifecycles.stream(), manager, context);
 	}
 
@@ -1280,6 +1279,7 @@ public abstract class CollectionProducerComputationBase
 		}
 
 		if (evaluable == null) {
+			markInUse();
 			this.evaluable = new HardwareEvaluable<>(
 					this::getEvaluable,
 					getDestination(),
@@ -1345,17 +1345,17 @@ public abstract class CollectionProducerComputationBase
 
 	/**
 	 * Destroys this computation and frees associated resources.
-	 * This method performs cleanup of the destination producer, purges
-	 * cached {@link Evaluable}s, and calls the parent class cleanup.
-	 * 
+	 * The parent class cleanup destroys every input, including the destination
+	 * producer, and the cached {@link Evaluable} is then destroyed, even if the
+	 * cleanup of an input fails.
+	 *
 	 * <p>After calling this method, the computation should not be used again.</p>
 	 */
 	@Override
 	public void destroy() {
-		super.destroy();
-		getInputs().get(0).destroy();
-		Destroyable.destroy(evaluable);
+		HardwareEvaluable<?> cached = evaluable;
 		this.evaluable = null;
+		Try.runAll(List.<Runnable>of(super::destroy, () -> Destroyable.destroy(cached)));
 	}
 
 	/**
@@ -1384,6 +1384,28 @@ public abstract class CollectionProducerComputationBase
 
 		return signature + "{dependentArguments=" +
 				ScopeLifecycle.getPreparedArgumentBound(dependentLifecycles.stream(), Integer.MAX_VALUE) + "}";
+	}
+
+	/**
+	 * Returns the signature of the target of a derivative that this computation calculates.
+	 *
+	 * <p>The target is recognized among the inputs by the argument it is read through, and its own
+	 * {@link Signature} does not identify the memory it provides, so two inputs of the same shape
+	 * have the same one. The places beneath this computation that are read through the argument of
+	 * the target are therefore included. Without them, the derivatives of one expression with
+	 * respect to either of those inputs would share a compiled kernel, and the second would be
+	 * given the result of the first.</p>
+	 *
+	 * @param target the {@link Producer} this computation differentiates with respect to
+	 * @return the signature of the target and its places, or {@code null} if it has no signature
+	 */
+	protected String getTargetSignature(Producer<?> target) {
+		String signature = Signature.of(target);
+		if (signature == null) return null;
+
+		Object identity = MemoryDataArgumentMap.argumentIdentity(target);
+		return signature + "@" + Signature.md5(findPlaces(node ->
+				identity.equals(MemoryDataArgumentMap.argumentIdentity((Supplier<?>) node))).toString());
 	}
 
 	/**

@@ -46,6 +46,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Abstract base class for all hardware-accelerated operations, managing compilation, argument processing, and execution.
@@ -737,6 +738,40 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	}
 
 	/**
+	 * Retains the {@link InstructionSetManager} the arguments of this operation are bound from, so
+	 * that neither it nor the {@link #getDetailsFactory() details factory} is replaced until a
+	 * matching {@link InstructionSetManager#releaseAfterDispatch()}. If the bindings are absent, or
+	 * are cleared before the manager is retained, they are obtained again, so the manager retained is
+	 * always the one the bindings come from.
+	 *
+	 * <p>Every invocation retains its instructions from before it is constructed until it completes.
+	 * An {@link EvaluationPass} also retains those of every kernel it reads the factory of for as long
+	 * as the pass lasts, so that each invocation it prepares with a factory is constructed by that
+	 * same factory.</p>
+	 *
+	 * @return the retained manager, which the caller releases
+	 * @throws UnsupportedOperationException if the operation was not compiled
+	 */
+	synchronized InstructionSetManager<?> retainInstructions() {
+		requireLiveContext();
+
+		while (true) {
+			if (getArguments() == null) {
+				if (getInstructionSetManager() == null) {
+					throw new UnsupportedOperationException("Operation was not compiled");
+				}
+
+				load();
+			}
+
+			InstructionSetManager<?> manager = getInstructionSetManager();
+			manager.retainForDispatch();
+			if (getArguments() != null) return manager;
+			manager.releaseAfterDispatch();
+		}
+	}
+
+	/**
 	 * Creates {@link AcceleratedProcessDetails} for executing this operation with the specified arguments.
 	 *
 	 * <p>Process details contain all information needed for execution: argument arrays, memory buffers,
@@ -891,7 +926,8 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * retried.</p>
 	 *
 	 * <p>The retain is released on every terminal path so the manager is never pinned: the dispatch's
-	 * completion settling on success, the dispatch listener failing, a synchronous failure before the
+	 * completion settling on success, the dispatch listener failing (once the work it had already
+	 * submitted, which may include the kernel, has settled), a synchronous failure before the
 	 * dispatch is registered, and &mdash; via {@link AcceleratedProcessDetails#whenReadyFailed} &mdash;
 	 * the case where argument processing fails and the dispatch listener is discarded without running.</p>
 	 *
@@ -902,41 +938,53 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * @throws UnsupportedOperationException if the operation was not compiled
 	 */
 	protected synchronized AcceleratedProcessDetails apply(MemoryBank output, Object[] args, Semaphore dependsOn) {
-		requireLiveContext();
+		return apply(output, dependsOn, () -> getProcessDetails(output, args, dependsOn));
+	}
 
-		// Retain the manager this dispatch binds to so an eviction firing mid-dispatch defers
-		// destroying it until completion; if a reset clears the bindings before the retain,
-		// rebind and retry so the retained manager is the one the bindings come from.
-		InstructionSetManager<?> manager;
-		while (true) {
-			if (getArguments() == null) {
-				if (getInstructionSetManager() == null) {
-					throw new UnsupportedOperationException("Operation was not compiled");
-				}
+	/**
+	 * Applies this operation to arguments that have already been prepared, some of which an
+	 * {@link EvaluationPass} may have evaluated, exactly as
+	 * {@link #apply(MemoryBank, Object[], Semaphore)} applies it to arguments it prepares itself.
+	 *
+	 * @param prepared  the arguments, prepared by the {@link #getDetailsFactory() details factory}
+	 *                  while its instructions were {@link #retainInstructions() retained}
+	 * @param dependsOn the prior operation's completion to chain on, or null
+	 * @return process details containing execution state and the completion semaphore
+	 * @throws UnsupportedOperationException if the operation was not compiled
+	 */
+	synchronized AcceleratedProcessDetails apply(PreparedArguments prepared, Semaphore dependsOn) {
+		return apply(prepared.getOutput(), dependsOn, () -> getDetailsFactory().construct(prepared, dependsOn));
+	}
 
-				load();
-			}
-
-			manager = getInstructionSetManager();
-			manager.retainForDispatch();
-			if (getArguments() != null) break;
-			manager.releaseAfterDispatch();
-		}
+	/**
+	 * Performs {@link #apply(MemoryBank, Object[], Semaphore)} for the invocation the given supplier
+	 * constructs. The instructions the invocation binds to are retained before it is constructed.
+	 *
+	 * @param output    the destination memory bank of the invocation, or null
+	 * @param dependsOn the prior operation's completion to chain on, or null
+	 * @param details   constructs the invocation
+	 * @return the invocation, with its dispatch registered
+	 */
+	private AcceleratedProcessDetails apply(MemoryBank output, Semaphore dependsOn,
+											Supplier<AcceleratedProcessDetails> details) {
+		// An eviction firing mid-dispatch defers destroying the manager until completion
+		InstructionSetManager<?> manager = retainInstructions();
 
 		AtomicBoolean dispatchReleased = new AtomicBoolean();
+		Runnable release = () -> {
+			if (dispatchReleased.compareAndSet(false, true)) manager.releaseAfterDispatch();
+		};
 		boolean registered = false;
 
 		try {
 		// Load the inputs, ordering argument evaluation after the prior completion
-		AcceleratedProcessDetails process = getProcessDetails(output, args, dependsOn);
+		AcceleratedProcessDetails process = details.get();
 		process.setReadyLatch(new DefaultLatchSemaphore(getMetadata(), 1));
 
 		// See the class/method javadoc above for why both of these are captured here.
 		List<ComputeRequirement> activeRequirements =
 				Hardware.getLocalHardware().getComputer().getActiveRequirements();
 		Heap.HeapStage activeHeapStage = Heap.getDefault() == null ? null : Heap.getDefault().getStage();
-
-		InstructionSetManager<?> retained = manager;
 
 		process.whenReady(() -> {
 			if (!activeRequirements.isEmpty()) {
@@ -947,6 +995,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 			Semaphore inflight = null;
 
 			try {
+				// The kernels filling the arguments may still be writing memory this process releases.
+				List<Semaphore> pending = process.getArgumentCompletions();
+				pending.add(dependsOn);
+				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
+				inflight = arguments;
+
 				MemoryData input[] = process.getArguments(MemoryData[]::new);
 
 				// Prepare the operator
@@ -960,10 +1014,6 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				if (bindingListener != null) bindingListener.dispatched(getMetadata(), aggregating);
 
 				// Each copy group follows only what it depends on, merged with no host wait (see javadoc).
-				List<Semaphore> pending = process.getArgumentCompletions();
-				pending.add(dependsOn);
-				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
-
 				List<Semaphore> prepared = new ArrayList<>(Collections.singletonList(arguments));
 				if (aggregating) {
 					// Tracked at once, so a failure submitting the staging copies still waits for this group.
@@ -1018,20 +1068,22 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				// Release the manager retention once the dispatch's work has completed, so the
 				// compiled instructions survive an eviction that fires mid-dispatch.
 				if (completion == null) {
-					if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
+					release.run();
 				} else {
-					completion.whenSettled(() -> {
-						if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
-					});
+					completion.whenSettled(release);
 				}
 			} catch (RuntimeException | Error e) {
 				// A synchronous failure never installs the completion-driven release above
 				process.releaseResourcesAfterFailure(e, inflight);
 
-				// A failure here precedes the completion-driven manager release and leaves no kernel
-				// in flight, so release the retain now (whether this listener ran on the calling
-				// thread or an executor thread, where the throw never reaches apply).
-				if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
+				// Submitted work may still run the instructions and write the output. Nothing else is
+				// sure to drive it, so the release is registered with onSettled, not whenSettled.
+				if (inflight == null) {
+					release.run();
+				} else {
+					process.setSemaphore(inflight);
+					inflight.onSettled(release);
+				}
 
 				throw e;
 			} finally {
@@ -1042,16 +1094,14 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 		});
 
 			// Discarded (never-run) listeners release the retain here; see whenReadyFailed.
-			process.whenReadyFailed(t -> {
-				if (dispatchReleased.compareAndSet(false, true)) retained.releaseAfterDispatch();
-			});
+			process.whenReadyFailed(t -> release.run());
 
 			registered = true;
 			return process;
 		} finally {
 			// A synchronous failure before the dispatch was registered never reaches the
 			// completion-driven release above, so balance the retain here.
-			if (!registered && dispatchReleased.compareAndSet(false, true)) manager.releaseAfterDispatch();
+			if (!registered) release.run();
 		}
 	}
 

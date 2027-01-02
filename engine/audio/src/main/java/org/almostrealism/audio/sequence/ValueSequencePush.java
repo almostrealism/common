@@ -70,10 +70,20 @@ public class ValueSequencePush extends ValueSequenceComputation implements CodeF
 						choices(in -> a(1, output(), in)));
 	}
 
+	/**
+	 * Prepares the switch along with this computation, whose scope contains it.
+	 *
+	 * @param manager the scope input manager
+	 * @param context the kernel structure context
+	 */
+	@Override
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
+		choice.prepareScope(manager, context);
+	}
+
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		choice.prepareScope(manager, context);
 
 		scope = createScope(Scope::new);
 		scope.add(choice.getScope(context));

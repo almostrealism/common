@@ -92,16 +92,14 @@ public class Switch extends OperationComputationAdapter<PackedCollection> implem
 		return choices;
 	}
 
-
 	/**
-	 * Prepares the scope for this switch and all choice computations.
+	 * Prepares the choice computations along with this switch.
 	 *
 	 * @param manager  the scope input manager
 	 * @param context  the kernel structure context
 	 */
 	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		super.prepareScope(manager, context);
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
 		choices.forEach(c -> c.prepareScope(manager, context));
 	}
 

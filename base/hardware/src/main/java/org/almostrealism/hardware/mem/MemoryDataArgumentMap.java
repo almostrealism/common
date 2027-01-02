@@ -796,7 +796,7 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 	 */
 	public static String describeSharedMemory(Process<?, ?> process) {
 		Map<Process<?, ?>, Integer> visited = new IdentityHashMap<>();
-		Map<Memory, Integer> memories = new IdentityHashMap<>();
+		Map<Object, Integer> memories = new IdentityHashMap<>();
 		List<String> entries = new ArrayList<>();
 		Deque<Process<?, ?>> pending = new ArrayDeque<>();
 		pending.push(process);
@@ -815,10 +815,10 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 
 			visited.put(node, visited.size());
 
-			MemoryData value = Provider.valueOf(node, MemoryData.class);
-			if (value != null && value.getMem() != null) {
+			Object identity = argumentIdentity(node);
+			if (identity != node) {
 				int known = memories.size();
-				int number = memories.computeIfAbsent(value.getMem(), m -> known);
+				int number = memories.computeIfAbsent(identity, m -> known);
 				repeated |= number < known;
 				entries.add(String.valueOf(number));
 			} else {
@@ -884,6 +884,30 @@ public class MemoryDataArgumentMap extends SupplierArgumentMap {
 
 		MemoryData value = Provider.valueOf(producer, MemoryData.class);
 		return value != null && isAggregationTarget(value.getRootDelegate());
+	}
+
+	/**
+	 * Returns an object that identifies the argument of a kernel the given producer is bound to.
+	 * Every provider of memory with the same root shares one argument, so a provider of
+	 * {@link MemoryData} is represented by its {@link Memory}, and any other producer represents
+	 * itself. Two producers with equal results are read through one argument.
+	 *
+	 * <p>The converse does not hold. {@link #get(Supplier)} also gives one argument to pass-through
+	 * producers of the same argument index, and to providers of one value that is not
+	 * {@link MemoryData}, while this method returns a different object for each. A signature that
+	 * depends on this method may therefore differ for two computations that could have shared a
+	 * kernel, which costs a compilation but does not lead to an incorrect reuse.</p>
+	 *
+	 * <p>Like {@link #isAggregationTarget(Supplier)}, this evaluates nothing and is meant to be
+	 * called before compilation, so that a signature can identify the producers that share an
+	 * argument.</p>
+	 *
+	 * @param producer the producer of the argument
+	 * @return the memory the producer provides, or the producer if it does not provide memory
+	 */
+	public static Object argumentIdentity(Supplier<?> producer) {
+		MemoryData value = Provider.valueOf(producer, MemoryData.class);
+		return value == null || value.getMem() == null ? producer : value.getMem();
 	}
 
 	/**

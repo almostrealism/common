@@ -291,10 +291,10 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	private List<Consumer<Throwable>> readyFailureHandlers;
 
 	/**
-	 * Release callbacks for destination buffers leased to this invocation from a
-	 * per-argument reuse slot (see {@code ProcessDetailsFactory}). Run exactly once
-	 * by {@link #releaseDestinationLeases()} when the invocation's full completion
-	 * chain has fired, returning each buffer to its slot for the next invocation.
+	 * Release callbacks for memory this invocation uses but does not own: destination buffers
+	 * leased from a per-argument reuse slot (see {@code ProcessDetailsFactory}), and results
+	 * shared with other invocations (see {@code EvaluationPass}). Run exactly once by
+	 * {@link #releaseDestinationLeases()} when the invocation's full completion chain has fired.
 	 */
 	private List<Runnable> destinationLeases;
 
@@ -442,11 +442,11 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Records a release callback for a destination buffer leased to this invocation
-	 * from a per-argument reuse slot.
+	 * Records a release callback for memory this invocation uses but does not own: a destination
+	 * buffer leased from a per-argument reuse slot, or a result it shares with other invocations.
 	 *
-	 * @param release returns the leased buffer to its slot; run once by
-	 *                {@link #releaseDestinationLeases()}
+	 * @param release returns the leased buffer to its slot, or gives up this invocation's hold on
+	 *                the shared result; run once by {@link #releaseDestinationLeases()}
 	 */
 	public synchronized void addDestinationLease(Runnable release) {
 		if (destinationLeases == null) {

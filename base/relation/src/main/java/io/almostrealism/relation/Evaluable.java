@@ -128,6 +128,63 @@ public interface Evaluable<T> extends Computable {
 	}
 
 	/**
+	 * Returns true when a reader that runs over a number of elements evaluates this evaluable
+	 * {@link #into(Object) into} a destination of that number, which this evaluable
+	 * {@link #createDestination(int) creates}, rather than evaluating it as it is or into the
+	 * destination {@link #createDestinationFor(Object...)} provides. That is the case for a
+	 * kernel, whose result depends on the size it is run with.
+	 *
+	 * <p>The default returns {@code false}: the evaluable determines the size of its own result.</p>
+	 *
+	 * @return whether the size of the result is chosen by the reader
+	 */
+	default boolean isSizedByReader() {
+		return false;
+	}
+
+	/**
+	 * Returns the evaluable that writes into a destination given to {@link #into(Object)}. An
+	 * evaluable that presents the result of another one, adapting the destination it is given and
+	 * the result it delivers, returns the destination operation of that other evaluable; its views
+	 * of the destination and of the result are {@link #viewDestination(Object)} and
+	 * {@link #viewResult(Object)}.
+	 *
+	 * <p>The default returns this evaluable, which writes into the destination itself.</p>
+	 *
+	 * @return the evaluable that writes the result, or null if none writes into a destination
+	 */
+	default Evaluable<?> getDestinationOperation() {
+		return this;
+	}
+
+	/**
+	 * Returns the form in which a destination given to {@link #into(Object)} reaches the
+	 * {@link #getDestinationOperation() destination operation}. The contents are not read.
+	 *
+	 * <p>The default returns the destination unchanged.</p>
+	 *
+	 * @param destination the destination
+	 * @return the destination the destination operation writes into
+	 */
+	default Object viewDestination(Object destination) {
+		return destination;
+	}
+
+	/**
+	 * Returns the result this evaluable delivers when its
+	 * {@link #getDestinationOperation() destination operation} delivers the given one. The
+	 * contents are not read.
+	 *
+	 * <p>The default returns the result unchanged.</p>
+	 *
+	 * @param result the result of the destination operation
+	 * @return the result, as this evaluable presents it
+	 */
+	default T viewResult(T result) {
+		return result;
+	}
+
+	/**
 	 * Evaluates this computation with no arguments.
 	 *
 	 * <p>This is a convenience method equivalent to calling

@@ -107,6 +107,23 @@ public class TreeDistinctNodesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Tree#findPlaces} reports every place that holds an accepted node, numbered in breadth
+	 * first order, and visits the children of each node object once.
+	 */
+	@Test(timeout = 10000)
+	public void acceptedNodesAreFoundInTheirPlaces() {
+		Labelled a = new Labelled("a", List.of());
+		Labelled b = new Labelled("b", List.of());
+		Labelled root = new Labelled("root", List.of(new Labelled("inner", List.of(a, b)), a));
+
+		Assert.assertEquals(List.of(2, 3), root.findPlaces(a::equals));
+		Assert.assertEquals(List.of(4), root.findPlaces(b::equals));
+		Assert.assertEquals(List.of(0), root.findPlaces(root::equals));
+		Assert.assertEquals(List.of(), root.findPlaces(node -> false));
+		Assert.assertEquals(121, Labelled.sharedChain(60).findPlaces(node -> true).size());
+	}
+
+	/**
 	 * {@link Tree#countDistinctInstances(Collection)} counts node objects by identity across
 	 * several roots: equal but separate objects are counted separately, an object shared by two
 	 * roots is counted once, and a {@code null} root is skipped.

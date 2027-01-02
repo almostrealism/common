@@ -84,7 +84,7 @@ If the context an entry was compiled under â€” or that context's `DataContext` â
 io.almostrealism.uml.Signature (interface)
     |
     +-- ProducerComputationBase.signature()    -- MD5 of name + input signatures
-    +-- ComputationScopeCompiler.signature()   -- Appends &distinct=N;
+    +-- ComputationScopeCompiler.signature()   -- Appends &distinct=N and &sharedMemory=...;
     (individual computation types extend the base signature with the state that
      determines their generated code -- see "Class-specific extensions" below)
 
@@ -245,9 +245,10 @@ String signature = getMetadata().getSignature();
 if (signature == null) return null;
 
 if (computation instanceof Process<?,?>) {
-    int distinct = ((Process<?,?>) computation).children()
-            .collect(Collectors.toSet()).size();
-    return signature + "&distinct=" + distinct + ";";
+    Process<?, ?> process = (Process<?, ?>) computation;
+    int distinct = process.countDistinctNodes();
+    return signature + "&distinct=" + distinct
+            + MemoryDataArgumentMap.describeSharedMemory(process) + ";";
 }
 
 return signature;
@@ -309,7 +310,7 @@ needed, a new computation is constructed (for example
 The final signature format is:
 
 ```
-<md5hash>&distinct=<N>;
+<md5hash>&distinct=<N>[&sharedMemory=<entries>];
 ```
 
 Examples:

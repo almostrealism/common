@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Computation;
+import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
@@ -352,5 +353,65 @@ public class InstructionEvictionRebindTest extends TestSuiteBase {
 		for (int i = 0; i < 4; i++) {
 			assertEquals(a.toDouble(i) + b.toDouble(i), second.toDouble(i));
 		}
+	}
+
+	/**
+	 * A dispatch that fails after work was submitted for it must keep its instructions retained
+	 * until that work has settled, so an eviction in the meantime does not destroy them.
+	 *
+	 * <p>A dependency that has not completed stands in for the submitted work, and the dispatch
+	 * hook fails before the kernel is issued. Releasing the instructions along with the failure let
+	 * the eviction clear the bindings at once.</p>
+	 *
+	 * @throws InterruptedException if the test thread is interrupted while coordinating
+	 */
+	@Test(timeout = 120000)
+	public void failedDispatchRetainsInstructionsUntilSubmittedWorkSettles() throws InterruptedException {
+		PackedCollection a = new PackedCollection(4).fill(1.0);
+		PackedCollection b = new PackedCollection(4).fill(10.0);
+
+		Evaluable<PackedCollection> held = cp(a).add(cp(b)).get();
+		assertEquals(11.0, held.evaluate().toDouble(0));
+
+		AcceleratedComputationEvaluable<PackedCollection> op =
+				(AcceleratedComputationEvaluable<PackedCollection>) kernel(held);
+		DefaultLatchSemaphore pending = new DefaultLatchSemaphore(op.getMetadata(), 1);
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+
+		KernelBindingListener previousListener = AcceleratedOperation.bindingListener;
+
+		try {
+			Thread dispatcher = new Thread(() -> op.request(new Object[0], pending, result -> { }),
+					"failing-dispatch");
+			dispatcher.setUncaughtExceptionHandler((thread, t) -> failure.set(t));
+
+			AcceleratedOperation.bindingListener = new KernelBindingListener() {
+				@Override
+				public void dispatched(OperationMetadata metadata, boolean aggregating) {
+					if (Thread.currentThread() == dispatcher) {
+						throw new HardwareException("Dispatch refused by the test");
+					}
+				}
+			};
+
+			dispatcher.start();
+			dispatcher.join(30000);
+			assertFalse("The failing dispatch is still running", dispatcher.isAlive());
+			assertNotNull("The dispatch should have failed", failure.get());
+
+			Hardware.getLocalHardware().getComputer().evictInstructions(op.signature());
+			assertNotNull("The bindings were cleared while submitted work was pending", op.getArguments());
+		} finally {
+			AcceleratedOperation.bindingListener = previousListener;
+			pending.countDown();
+		}
+
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+		while (op.getArguments() != null && System.nanoTime() < deadline) {
+			Thread.sleep(10);
+		}
+
+		assertTrue("The instructions were never released", op.getArguments() == null);
+		assertEquals(11.0, held.evaluate().toDouble(0));
 	}
 }

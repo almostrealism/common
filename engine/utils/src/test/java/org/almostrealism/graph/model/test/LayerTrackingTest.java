@@ -19,6 +19,7 @@ package org.almostrealism.graph.model.test;
 import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.DefaultCellularLayer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestDepth;
@@ -339,5 +340,72 @@ public class LayerTrackingTest extends TestSuiteBase {
 
 		trainingCompiled.destroy();
 		inferenceCompiled.destroy();
+	}
+
+	/**
+	 * Tests that a tracking layer creates its input buffer only when it is first needed, and that
+	 * a destroyed layer returns no input or output instead of creating buffers nothing releases.
+	 */
+	@Test(timeout = 120000)
+	public void testDestroyedLayerCreatesNoTrackingBuffers() {
+		CellularLayer created = dense(4, 3).apply(shape(4));
+		Assert.assertTrue("dense() should create a DefaultCellularLayer",
+				created instanceof DefaultCellularLayer);
+		DefaultCellularLayer layer = (DefaultCellularLayer) created;
+
+		layer.setInputTracking(true);
+		Assert.assertTrue(layer.isInputTracking());
+		Assert.assertNotNull("A tracking layer should provide an input buffer", layer.getInput());
+		Assert.assertNotNull("A tracking layer should provide an output buffer", layer.getOutput());
+
+		layer.destroy();
+		Assert.assertFalse("A destroyed layer should not track its input", layer.isInputTracking());
+		Assert.assertNull("A destroyed layer should not create an input buffer", layer.getInput());
+		Assert.assertNull("A destroyed layer should not create an output buffer", layer.getOutput());
+	}
+
+	/**
+	 * Tests that turning input tracking off releases the input buffer and provides none, and that
+	 * turning it on again provides a new buffer, which is kept until tracking is turned off.
+	 */
+	@Test(timeout = 120000)
+	public void testInputBufferFollowsTracking() {
+		DefaultCellularLayer layer = (DefaultCellularLayer) dense(4, 3).apply(shape(4));
+
+		try {
+			layer.setInputTracking(true);
+			PackedCollection first = layer.getInput();
+			Assert.assertEquals(shape(4).getTotalSize(), first.getMemLength());
+			Assert.assertSame("The input buffer should be created once", first, layer.getInput());
+
+			layer.setInputTracking(false);
+			Assert.assertTrue("The input buffer should be released", first.isDestroyed());
+			Assert.assertNull("An untracked layer should not provide an input buffer", layer.getInput());
+
+			layer.setInputTracking(true);
+			PackedCollection second = layer.getInput();
+			Assert.assertNotSame("A released input buffer should be replaced", first, second);
+			Assert.assertFalse("The new input buffer should have memory", second.isDestroyed());
+		} finally {
+			layer.destroy();
+		}
+	}
+
+	/** Initializing a layer again for inputs of another shape records them in a buffer of that shape. */
+	@Test(timeout = 60000)
+	public void testInitializedAgainRecordsNewShape() {
+		DefaultCellularLayer layer = (DefaultCellularLayer) dense(4, 3).apply(shape(4));
+
+		try {
+			layer.init(shape(4), true, true);
+			PackedCollection previous = layer.getInput();
+			Assert.assertEquals(shape(4), previous.getShape());
+
+			layer.init(shape(2, 4), true, true);
+			Assert.assertEquals(shape(2, 4), layer.getInput().getShape());
+			Assert.assertTrue("The buffer of the previous shape was kept", previous.isDestroyed());
+		} finally {
+			layer.destroy();
+		}
 	}
 }

@@ -100,12 +100,11 @@ import java.util.stream.IntStream;
  *
  * <h2>Argument and Scope Preparation</h2>
  *
- * <p>Delegates preparation to the atom computation:</p>
+ * <p>The atom is prepared along with the loop, once for each {@link ArgumentProvider}:</p>
  *
  * <pre>{@code
  * @Override
- * public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
- *     super.prepareScope(manager, context);
+ * protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
  *     atom.prepareScope(manager, context);  // Forward to atom
  * }
  * }</pre>
@@ -279,9 +278,14 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		return atom instanceof Computation;
 	}
 
+	/**
+	 * Prepares the atom along with this loop.
+	 *
+	 * @param manager the scope input manager
+	 * @param context the kernel structure context
+	 */
 	@Override
-	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		super.prepareScope(manager, context);
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) {
 		atom.prepareScope(manager, context);
 	}
 

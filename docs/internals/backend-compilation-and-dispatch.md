@@ -99,6 +99,21 @@ Each compiled operation gets a unique **signature** that identifies it for cachi
 
 Signatures ensure that identical operations compile once and reuse the cached kernel.
 
+The signature of an input describes the layout of its memory, not which memory it is. What two
+operations read through the same argument must therefore be told apart by its *place*:
+
+- When a `Process` repeats a node or its provided leaves view the same memory,
+  `ComputationScopeCompiler.signature()` appends the positions that do (`&sharedMemory=`), found
+  with `MemoryDataArgumentMap.describeSharedMemory`.
+- The target of a derivative is read through the argument of the input it matches, but it is not a
+  child of the process, so that digest cannot include it. `TraversableDeltaComputation` and
+  `ConstantRepeatedDeltaComputation` add the places of the target to their own signature
+  (`CollectionProducerComputationBase.getTargetSignature`). Without them, the derivatives of one
+  expression with respect to two inputs of the same shape would share a kernel.
+
+A computation that obtains an argument for any other producer that is not one of its children has to
+do the same.
+
 ## InstructionSetManager — Compilation Caching
 
 The `InstructionSetManager` hierarchy manages compiled kernels with lazy compilation and caching.
@@ -310,7 +325,8 @@ the base implementation with:
 - **Thread pool** — Fixed-size executor for async compilation and execution
   - Size: `KernelPreferences.getEvaluationParallelism()` (defaults to CPU core count)
   - All threads in "ComputeContext" ThreadGroup
-  - Identified via `isExecutorThread()` for backend-specific behavior
+  - Identified via `isExecutorThread()` for backend-specific behavior; a thread started by one of
+    them joins the group but is not part of the pool, and may block
 
 - **Compilation timing** — Optional recording via `CompilationTimingListener`:
   ```java

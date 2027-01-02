@@ -35,8 +35,15 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Verifies that a failure during argument preparation does not permanently
@@ -179,6 +186,69 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			assertEquals(firstEvaluations, evaluations.get());
 		} finally {
 			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * A constant argument whose memory was released after it was evaluated, as the exit of a
+	 * {@link org.almostrealism.hardware.mem.Heap} stage releases what was allocated within it, is
+	 * evaluated again by the next preparation, whether or not that is for the same output, rather
+	 * than bound to a kernel without memory. While it has its memory it is not evaluated again.
+	 */
+	@Test(timeout = 120000)
+	public void destroyedConstantIsEvaluatedAgain() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(size)).fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		List<PackedCollection> constants = new ArrayList<>();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							MemoryData source = (MemoryData) evaluable.evaluate(args);
+							PackedCollection copy = new PackedCollection(source.getMemLength());
+							copy.setFrom(0, source, 0, source.getMemLength());
+							constants.add(copy);
+							return (Multiple<V>) copy;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			PackedCollection output = output(outputs, size);
+			factory.init(output, new Object[0]);
+			int count = constants.size();
+			assertTrue("the operation reads no argument through its evaluator", count > 0);
+
+			factory.init(output, new Object[0]);
+			Assert.assertEquals(count, constants.size());
+
+			constants.forEach(PackedCollection::destroy);
+			factory.init(output, new Object[0]);
+			Assert.assertEquals(2 * count, constants.size());
+
+			constants.forEach(PackedCollection::destroy);
+			factory.init(output(outputs, size), new Object[0]);
+			Assert.assertEquals(3 * count, constants.size());
+		} finally {
+			factory.setEvaluator(original);
+			constants.forEach(PackedCollection::destroy);
 			outputs.forEach(PackedCollection::destroy);
 			a.destroy();
 			b.destroy();
@@ -372,6 +442,246 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 			a.destroy();
 			b.destroy();
 		}
+	}
+
+	/**
+	 * Two invocations that need the same argument for the first time, at the same time, share one
+	 * evaluable for it. The first lookup is held until the second invocation has been prepared, or
+	 * for a second when it cannot be because it waits for that lookup; if it did not wait, it
+	 * would obtain an evaluable of its own, and one of the two would replace the other.
+	 */
+	@Test(timeout = 120000)
+	public void concurrentPreparationsObtainEachEvaluableOnce() throws Exception {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		Map<String, Integer> lookups = new ConcurrentHashMap<>();
+		AtomicBoolean first = new AtomicBoolean(true);
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch prepared = new CountDownLatch(1);
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					lookups.merge(argument.getName(), 1, Integer::sum);
+
+					if (first.getAndSet(false)) {
+						entered.countDown();
+						try {
+							prepared.await(1, TimeUnit.SECONDS);
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+							throw new IllegalStateException("Interrupted while holding the first lookup", e);
+						}
+					}
+
+					return original.getEvaluable(argument);
+				}
+			});
+
+			PackedCollection firstOutput = output(outputs, size);
+			PackedCollection secondOutput = output(outputs, size);
+
+			CompletableFuture<Void> holding = CompletableFuture.runAsync(() ->
+					factory.init(firstOutput, new Object[0]));
+			assertTrue("no argument was looked up", entered.await(30, TimeUnit.SECONDS));
+
+			CompletableFuture<Void> waiting = CompletableFuture.runAsync(() -> {
+				factory.init(secondOutput, new Object[0]);
+				prepared.countDown();
+			});
+
+			holding.get(30, TimeUnit.SECONDS);
+			waiting.get(30, TimeUnit.SECONDS);
+
+			Assert.assertFalse("the operation reads no argument through its evaluator", lookups.isEmpty());
+			lookups.forEach((name, count) -> Assert.assertEquals(name, 1, count.intValue()));
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * An invocation that is being prepared while the evaluator is replaced does not leave behind
+	 * what it obtained from the previous evaluator: the next invocation, even one for the same
+	 * output, obtains every argument from the replacement. The first lookup is held until the
+	 * evaluator has been replaced, or for a second when it cannot be because it waits for that
+	 * lookup.
+	 */
+	@Test(timeout = 120000)
+	public void evaluatorReplacedDuringPreparationIsUsedByTheNext() throws Exception {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(size)).fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		Set<String> expected = ConcurrentHashMap.newKeySet();
+		Set<String> replaced = ConcurrentHashMap.newKeySet();
+		AtomicBoolean first = new AtomicBoolean(true);
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch replacement = new CountDownLatch(1);
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			PackedCollection output = output(outputs, size);
+			factory.setEvaluator(observed(original, expected::add));
+			factory.init(output, new Object[0]);
+			Assert.assertFalse("the operation reads no argument through its evaluator", expected.isEmpty());
+
+			factory.setEvaluator(observed(original, name -> {
+				if (!first.getAndSet(false)) return;
+				entered.countDown();
+
+				try {
+					replacement.await(1, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException("Interrupted while holding the first lookup", e);
+				}
+			}));
+
+			CompletableFuture<Void> preparing = CompletableFuture.runAsync(() ->
+					factory.init(output, new Object[0]));
+			assertTrue("no argument was looked up", entered.await(30, TimeUnit.SECONDS));
+
+			factory.setEvaluator(observed(original, replaced::add));
+			replacement.countDown();
+			preparing.get(30, TimeUnit.SECONDS);
+
+			factory.init(output, new Object[0]);
+			Assert.assertEquals(expected, replaced);
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * An argument looked up as soon as the previous evaluables have been discarded, before
+	 * {@link ProcessDetailsFactory#setEvaluator} returns, is obtained from the new evaluator.
+	 * Otherwise an evaluable of the previous one would be kept after it was replaced.
+	 */
+	@Test(timeout = 120000)
+	public void lookupFollowingResetUsesTheNewEvaluator() {
+		PackedCollection a = new PackedCollection(shape(8)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(8)).fill(3.0);
+
+		AcceleratedComputationEvaluable<?> kernel =
+				kernel(add(traverseEach(p(a)), traverseEach(p(b))).get());
+		ProcessArgumentEvaluator original = kernel.getDetailsFactory().getEvaluator();
+		Set<String> previous = ConcurrentHashMap.newKeySet();
+		Set<String> replaced = ConcurrentHashMap.newKeySet();
+
+		ProcessDetailsFactory<?> factory = new ProcessDetailsFactory(false, 8,
+				kernel.getArgumentVariables(), -1, () -> null, null) {
+			@Override
+			public void reset() {
+				super.reset();
+				prepareEvaluables();
+			}
+		};
+
+		try {
+			factory.setEvaluator(observed(original, previous::add));
+			Assert.assertFalse("the operation reads no argument through its evaluator", previous.isEmpty());
+
+			Set<String> expected = Set.copyOf(previous);
+			previous.clear();
+			factory.setEvaluator(observed(original, replaced::add));
+			Assert.assertEquals(expected, replaced);
+			Assert.assertEquals(Set.of(), previous);
+		} finally {
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * When the evaluator is replaced while the first argument of an invocation is being resolved,
+	 * that invocation still resolves every argument with the evaluator it began with, and the next
+	 * one resolves every argument with the replacement. Neither combines arguments of both. The
+	 * evaluator is replaced by the evaluation of a constant, which is performed between two lookups.
+	 */
+	@Test(timeout = 120000)
+	public void evaluatorReplacedBetweenLookupsIsNotCombined() {
+		PackedCollection a = new PackedCollection(shape(8)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(8)).fill(3.0);
+		PackedCollection constant = new PackedCollection(shape(8)).fill(1.0);
+
+		AcceleratedComputationEvaluable<?> kernel =
+				kernel(add(traverseEach(p(a)), traverseEach(p(b))).get());
+		ProcessArgumentEvaluator original = kernel.getDetailsFactory().getEvaluator();
+		ProcessDetailsFactory<?> factory = new ProcessDetailsFactory(true, 8,
+				kernel.getArgumentVariables(), -1, () -> null, null);
+
+		List<String> previous = new ArrayList<>();
+		List<String> replaced = new ArrayList<>();
+		ProcessArgumentEvaluator replacement = observed(original, replaced::add);
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					previous.add(argument.getName());
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							factory.setEvaluator(replacement);
+							return (Multiple<V>) constant;
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(null, new Object[0]);
+			Assert.assertSame(replacement, factory.getEvaluator());
+			Assert.assertEquals("Arguments of both evaluators were combined", List.of(), replaced);
+			Assert.assertTrue("The operation has too few arguments to combine", previous.size() > 1);
+
+			List<String> expected = List.copyOf(previous);
+			factory.init(null, new Object[0]);
+			Assert.assertEquals(expected, previous);
+			Assert.assertEquals(expected, replaced);
+		} finally {
+			a.destroy();
+			b.destroy();
+			constant.destroy();
+		}
+	}
+
+	/**
+	 * Returns an evaluator that reports the name of each argument before it is looked up.
+	 *
+	 * @param evaluator the evaluator that provides the evaluables
+	 * @param lookup    receives the name of each argument
+	 * @return the reporting evaluator
+	 */
+	public static ProcessArgumentEvaluator observed(ProcessArgumentEvaluator evaluator, Consumer<String> lookup) {
+		return new ProcessArgumentEvaluator() {
+			@Override
+			public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+				lookup.accept(argument.getName());
+				return evaluator.getEvaluable(argument);
+			}
+		};
 	}
 
 	/**

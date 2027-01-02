@@ -31,6 +31,12 @@ Semaphore)` works only on locals. The snapshot owns the values of the constant a
 were evaluated for it without a destination; `PreparedArguments.destroy()` releases them, and never
 the output or the arguments the caller supplied.
 
+The evaluator, the evaluables obtained from it and the snapshot form one unit, which
+`reset()` and `setEvaluator` replace as a whole. A preparation reads that unit once, so it never
+combines the arguments of two evaluators. If the unit is replaced while an invocation is being
+prepared, the invocation completes with the evaluator it began with, and its snapshot is not
+reused.
+
 This matters because preparation can throw. One example is a kernel compile failure when
 an aggregate kernel exceeds a device's buffer-argument limit: Metal's buffer table has 31
 entries, so a kernel may declare at most 29 arguments (see `MetalOperator`).

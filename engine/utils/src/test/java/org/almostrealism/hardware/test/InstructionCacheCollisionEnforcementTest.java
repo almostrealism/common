@@ -20,9 +20,12 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.CollectionVariable;
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.TraversableDeltaComputation;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.computations.Assignment;
@@ -92,6 +95,126 @@ public class InstructionCacheCollisionEnforcementTest extends TestSuiteBase {
 
 		map.putSubstitutions(process);
 		map.verifySubstitutions("collisionEnforcementProbe");
+	}
+
+	/**
+	 * A sum that reads one collection twice and a sum that reads two collections of the same shape
+	 * each produce their own result, whichever is compiled first, both for collections small enough
+	 * to be aggregated and for larger ones. An argument of a compiled kernel is bound from one
+	 * position, so a kernel compiled for the first sum cannot serve the second.
+	 */
+	@Test(timeout = 120000)
+	public void sharedAndDistinctOperandsProduceTheirOwnResults() {
+		int limit = MemoryDataArgumentMap.maxAggregateLength;
+
+		for (int size : new int[] { 24, limit + 24 }) {
+			assertSharedAndDistinctOperands(size, true);
+			assertSharedAndDistinctOperands(size + 8, false);
+		}
+	}
+
+	/**
+	 * Asserts the results of a sum and a product that read one collection twice, and of those that
+	 * read two, for collections of a size that no other evaluation has compiled a kernel for.
+	 *
+	 * @param size        the size of the collections
+	 * @param sharedFirst whether the operations that read one collection twice are compiled first
+	 */
+	private void assertSharedAndDistinctOperands(int size, boolean sharedFirst) {
+		PackedCollection a = new PackedCollection(shape(size)).fill(2.0);
+		PackedCollection b = new PackedCollection(shape(size)).fill(5.0);
+
+		for (boolean shared : new boolean[] { sharedFirst, !sharedFirst, sharedFirst }) {
+			Producer<PackedCollection> left = cp(a);
+			Producer<PackedCollection> right = shared ? left : cp(b);
+
+			assertEquals(new PackedCollection(shape(size)).fill(shared ? 6.0 : 9.0),
+					cp(a).multiply(0.5).add(add(left, right).add(c(1.0))).evaluate());
+			assertEquals(new PackedCollection(shape(size)).fill(shared ? 4.0 : 10.0),
+					multiply(left, right).evaluate());
+		}
+	}
+
+	/**
+	 * Weighted sums of three operands drawn from the same two collections, which differ only in
+	 * which of the operands are the same producer, each produce their own result although they
+	 * have the same number of distinct inputs.
+	 */
+	@Test(timeout = 120000)
+	public void operandsSharedInDifferentPlacesProduceTheirOwnResults() {
+		for (int size : new int[] { 40, MemoryDataArgumentMap.maxAggregateLength + 40 }) {
+			PackedCollection a = new PackedCollection(shape(size)).fill(1.0);
+			PackedCollection b = new PackedCollection(shape(size)).fill(10.0);
+
+			assertEquals(new PackedCollection(shape(size)).fill(43.0), weightedSum(cp(a), cp(b), 0, 0, 1).evaluate());
+			assertEquals(new PackedCollection(shape(size)).fill(61.0), weightedSum(cp(a), cp(b), 0, 1, 1).evaluate());
+			assertEquals(new PackedCollection(shape(size)).fill(25.0), weightedSum(cp(a), cp(b), 0, 1, 0).evaluate());
+		}
+	}
+
+	/**
+	 * The sum of two regions of one collection and the sum of the same regions of two collections
+	 * each produce their own result. The regions of one collection share its memory, and so the
+	 * argument of a compiled kernel, although neither the regions nor their producers are equal.
+	 */
+	@Test(timeout = 120000)
+	public void regionsOfSharedAndDistinctMemoryProduceTheirOwnResults() {
+		int limit = MemoryDataArgumentMap.maxAggregateLength;
+
+		for (int size : new int[] { 56, limit + 56 }) {
+			PackedCollection a = new PackedCollection(shape(2 * size)).fill(1.0);
+			PackedCollection b = new PackedCollection(shape(2 * size)).fill(10.0);
+			PackedCollection head = a.range(shape(size), 0);
+
+			assertEquals(new PackedCollection(shape(size)).fill(2.0),
+					add(cp(head), cp(a.range(shape(size), size))).evaluate());
+			assertEquals(new PackedCollection(shape(size)).fill(11.0),
+					add(cp(head), cp(b.range(shape(size), size))).evaluate());
+		}
+	}
+
+	/**
+	 * The derivative of one expression with respect to each of two inputs of the same shape is its
+	 * own result, whichever is compiled first, for inputs that are aggregated and for views of
+	 * memory that is not. The target of a derivative is read through the argument of the input it
+	 * shares memory with, although it is not itself an input, and may be far beneath the derivative.
+	 */
+	@Test(timeout = 120000)
+	public void derivativesOfDifferentInputsProduceTheirOwnResults() {
+		TraversalPolicy shape = shape(6);
+
+		for (int length : new int[] { 6, MemoryDataArgumentMap.maxAggregateLength + 6 }) {
+			PackedCollection a = new PackedCollection(shape(length)).fill(2.0).range(shape, 0);
+			PackedCollection b = new PackedCollection(shape(length)).fill(5.0).range(shape, 0);
+
+			for (boolean nested : new boolean[] { false, true }) {
+				for (boolean first : new boolean[] { true, false, true }) {
+					Producer<PackedCollection> left = nested ? add(cp(a), c(1.0)) : cp(a);
+					TraversableDeltaComputation delta = TraversableDeltaComputation.create("productDelta",
+							shape, shape, args -> CollectionExpression.create(shape,
+									index -> args[1].getValueAt(index).multiply(args[2].getValueAt(index))),
+							"product", cp(first ? a : b), left, cp(b));
+
+					double expected = first ? 5.0 : nested ? 3.0 : 2.0;
+					assertEquals(0.0, largestDeviation(identity(6).multiply(expected).evaluate(), delta.evaluate()));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns the sum of three operands with the weights one, two and four.
+	 *
+	 * @param first    the operand chosen by zero
+	 * @param second   the operand chosen by one
+	 * @param operands the choice of each operand
+	 * @return the weighted sum
+	 */
+	private Producer<PackedCollection> weightedSum(Producer<PackedCollection> first,
+												   Producer<PackedCollection> second, int... operands) {
+		List<Producer<PackedCollection>> choices = List.of(first, second);
+		return add(choices.get(operands[0]),
+				add(multiply(choices.get(operands[1]), c(2.0)), multiply(choices.get(operands[2]), c(4.0))));
 	}
 
 	/**

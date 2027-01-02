@@ -208,14 +208,17 @@ public interface ScopeLifecycle {
 	 * {@code visited} is compared by identity, so distinct nodes that compare
 	 * {@link Object#equals(Object) equal} are still reset independently.</p>
 	 *
+	 * <p>The stream is read completely before the first element is reset, so the descent does not
+	 * hold a stream pipeline on the call stack for every level of the graph.</p>
+	 *
 	 * @param potentialLifecycles a stream of objects that may implement ScopeLifecycle
 	 * @param visited             the nodes already reset on this pass; updated in place
 	 */
 	static void resetArguments(Stream<?> potentialLifecycles, Set<ScopeLifecycle> visited) {
-		potentialLifecycles
-				.map(p -> p instanceof ScopeLifecycle ? (ScopeLifecycle) p : null)
-				.filter(Objects::nonNull)
-				.filter(visited::add)
-				.forEach(sl -> sl.resetArguments(visited));
+		for (Object potential : potentialLifecycles.toList()) {
+			if (potential instanceof ScopeLifecycle lifecycle && visited.add(lifecycle)) {
+				lifecycle.resetArguments(visited);
+			}
+		}
 	}
 }

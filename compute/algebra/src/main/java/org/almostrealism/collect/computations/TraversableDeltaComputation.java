@@ -458,7 +458,7 @@ public class TraversableDeltaComputation
 		String signature = super.signature();
 		if (signature == null || expressionSignature == null) return null;
 
-		String targetSignature = Signature.of(target);
+		String targetSignature = getTargetSignature(target);
 		if (targetSignature == null) return null;
 
 		return signature + "{expression:" + expressionSignature + ",target:" + targetSignature + "}";

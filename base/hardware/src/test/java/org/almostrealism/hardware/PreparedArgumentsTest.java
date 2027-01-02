@@ -142,7 +142,7 @@ public class PreparedArgumentsTest {
 	public void destroyContinuesPastAFailure() {
 		Bytes first = new FailingBytes();
 		Bytes second = new Bytes(4);
-		PreparedArguments prepared = new PreparedArguments(null, new Object[0], 1,
+		PreparedArguments prepared = new PreparedArguments(null, null, new Object[0], 1,
 				new MemoryData[] { first, second }, new Evaluable[] { EVALUABLE, EVALUABLE });
 
 		IllegalStateException failure = Assert.assertThrows(IllegalStateException.class, prepared::destroy);
@@ -162,7 +162,7 @@ public class PreparedArgumentsTest {
 	 * @return the snapshot
 	 */
 	private PreparedArguments snapshot(Bytes output, Bytes positional, Bytes constant) {
-		return new PreparedArguments(output, new Object[] { positional }, 4,
+		return new PreparedArguments(null, output, new Object[] { positional }, 4,
 				new MemoryData[] { output, positional, constant, null, null },
 				new Evaluable[] { null, null, EVALUABLE, EVALUABLE, null });
 	}

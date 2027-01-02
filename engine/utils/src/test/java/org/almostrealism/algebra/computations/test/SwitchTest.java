@@ -16,16 +16,23 @@
 
 package org.almostrealism.algebra.computations.test;
 
+import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.Computation;
+import io.almostrealism.kernel.DefaultKernelStructureContext;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.computations.Switch;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tests for the Switch computation.
@@ -140,5 +147,30 @@ public class SwitchTest extends TestSuiteBase {
 		assertEquals(16.0, output1b);
 		assertEquals(8.0, output2a);
 		assertEquals(8.0, output2b);
+	}
+
+	/**
+	 * Preparing nested switches, each of which has the switch beneath it for both of its choices,
+	 * prepares the innermost computation once for each choice that refers to it directly, rather
+	 * than once for each of the paths that lead to it from the outermost switch.
+	 */
+	@Test(timeout = 10000)
+	public void sharedChoiceIsPreparedOncePerReader() {
+		AtomicInteger prepared = new AtomicInteger();
+		Producer<PackedCollection> decision = p(pack(0.4));
+
+		Computation<?> choice = new Switch(decision, List.of()) {
+			@Override
+			public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
+				prepared.incrementAndGet();
+			}
+		};
+
+		for (int i = 0; i < 16; i++) {
+			choice = new Switch(decision, List.of(choice, choice));
+		}
+
+		choice.prepareScope(MemoryDataArgumentMap.create(null, null), new DefaultKernelStructureContext());
+		Assert.assertEquals(2, prepared.get());
 	}
 }

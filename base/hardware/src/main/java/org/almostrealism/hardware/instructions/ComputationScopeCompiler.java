@@ -343,10 +343,15 @@ public class ComputationScopeCompiler<T> implements
 
 	/**
 	 * Generates a unique signature for this compilation.
-	 * For {@link Process} computations, appends the distinct child count to the signature, and
+	 *
+	 * <p>For {@link Process} computations, the number of distinct nodes is appended, along with
 	 * where the tree repeats a node and which provided leaves are views of the same memory
-	 * ({@link MemoryDataArgumentMap#describeSharedMemory(Process)}), since that decides the
-	 * argument each position of the compiled kernel reads, and the aggregate positions.
+	 * ({@link MemoryDataArgumentMap#describeSharedMemory(Process)}), if there are any. The
+	 * signature of a computation is composed from those of its inputs, which do not identify the
+	 * memory they provide, so without this an operation on (A, A, B) would share the kernel of one
+	 * on (A, B, B). That kernel obtains each argument from one place and reads it in every other
+	 * place where the operation it was compiled for had the same input, so its result for the
+	 * second operation would be wrong, and its argument count and aggregate positions differ.</p>
 	 *
 	 * @return the signature string, or {@code null} if metadata has no signature
 	 */

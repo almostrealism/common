@@ -17,6 +17,7 @@
 package io.almostrealism.code;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.error.Try;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -106,6 +107,15 @@ public abstract class ComputableBase<I, T> implements
 	 */
 	private OperationMetadata metadata;
 
+	/** Whether this computation has been {@link #destroy() destroyed} since it was last used. */
+	private boolean destroyed;
+
+	/**
+	 * Whether {@link #destroy()} has reset the arguments of this computation and of everything
+	 * beneath it since this computation was last used, so that none are held on its account.
+	 */
+	private boolean released;
+
 	/**
 	 * Constructs a new {@link ComputableBase} with the specified input producers.
 	 *
@@ -170,7 +180,10 @@ public abstract class ComputableBase<I, T> implements
 	 *
 	 * @param inputs the list of input producers
 	 */
-	protected void setInputs(List<Producer<I>> inputs) { this.inputs = inputs; }
+	protected void setInputs(List<Producer<I>> inputs) {
+		this.inputs = inputs;
+		markInUse();
+	}
 
 	/**
 	 * Returns the list of input producers for this computation.
@@ -187,6 +200,7 @@ public abstract class ComputableBase<I, T> implements
 	 */
 	protected void setArguments(List<Argument<? extends I>> arguments) {
 		this.arguments = arguments;
+		markInUse();
 	}
 
 	/**
@@ -292,18 +306,62 @@ public abstract class ComputableBase<I, T> implements
 	 * Destroys this computation and releases associated resources.
 	 * This method recursively destroys all input producers and resets the arguments.
 	 *
+	 * <p>It is safe to call any number of times: once this computation has been destroyed, it does
+	 * nothing until the computation is {@link #markInUse() used again}. An input that several
+	 * computations share therefore destroys its own inputs for the first of them only, and
+	 * destroying a graph takes time proportional to its size rather than to the number of paths
+	 * through it. Resetting the arguments does not repeat the work of the inputs either, since each
+	 * of them has been {@link #isReleased() released} by the time it is reached.</p>
+	 *
+	 * <p>Because a second call does nothing, everything is attempted by the first: an input that
+	 * cannot be destroyed does not prevent the other inputs from being destroyed or the arguments
+	 * from being reset. The failure is rethrown afterwards, as {@link Try#runAll(Iterable)}
+	 * describes.</p>
+	 *
 	 * <p>After calling this method, the computation should not be used without
 	 * re-initialization.
 	 */
 	@Override
 	public void destroy() {
-		if (getInputs() != null) {
-			getInputs().stream().map(in -> in instanceof Producer ? (Producer) in : null)
-					.filter(Objects::nonNull)
-					.forEach(Producer::destroy);
+		synchronized (this) {
+			if (destroyed) return;
+			destroyed = true;
 		}
 
-		resetArguments();
+		List<Runnable> releases = new ArrayList<>();
+		if (getInputs() != null) {
+			getInputs().stream().filter(Objects::nonNull)
+					.forEach(input -> releases.add(input::destroy));
+		}
+
+		Try.runAll(releases, () -> {
+			resetArguments();
+			markReleased();
+		});
+	}
+
+	/** Records that {@link #destroy()} has reset the arguments, unless this computation is in use again. */
+	private synchronized void markReleased() { released = destroyed; }
+
+	/**
+	 * Returns whether this computation has been {@link #destroy() destroyed}, and not used since,
+	 * with its arguments and those of everything beneath it reset, so that a reset that reaches it
+	 * has nothing to do beneath it. An input that could not be destroyed was still reset. If the
+	 * reset itself failed, this is false and a later reset descends again.
+	 *
+	 * @return true if nothing beneath this computation holds arguments on its account
+	 */
+	protected synchronized boolean isReleased() { return released; }
+
+	/**
+	 * Records that this computation has obtained something that {@link #destroy()} releases, so
+	 * that the next call to it takes effect even if this computation was destroyed before. This is
+	 * done when the inputs or the arguments are set; a subclass that obtains anything else calls
+	 * this when it does.
+	 */
+	protected synchronized void markInUse() {
+		destroyed = false;
+		released = false;
 	}
 
 	/**

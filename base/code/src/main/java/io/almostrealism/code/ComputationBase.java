@@ -149,7 +149,7 @@ public abstract class ComputationBase<I, O, T>
 	@Override
 	protected OperationMetadata prepareMetadata(OperationMetadata metadata) {
 		metadata = OperationInfo.metadataForProcess(this, metadata);
-		metadata.deferSignature(this::signature);
+		metadata.deferSignature(() -> Signature.of(this));
 		return metadata;
 	}
 
@@ -246,6 +246,11 @@ public abstract class ComputationBase<I, O, T>
 	 * underlying argument map (and its aggregate buffer); reusing them under a
 	 * different manager would cause the new kernel to read or write stale memory.
 	 *
+	 * <p>Everything this computation prepares along with itself is reached from here, behind that
+	 * check: its inputs, and whatever {@link #prepareDependents} adds. A subclass that prepared
+	 * other computations after this method returned would do so for every path that leads to it
+	 * rather than once.</p>
+	 *
 	 * @param manager the scope input manager providing argument services
 	 * @param context the kernel structure context for scope preparation
 	 */
@@ -257,7 +262,19 @@ public abstract class ComputationBase<I, O, T>
 		this.lastArgumentProvider = new WeakReference<>(manager);
 		ScopeLifecycle.prepareScope(getInputs().stream(), manager, context);
 		assignArguments(manager);
+		prepareDependents(manager, context);
 	}
+
+	/**
+	 * Prepares what must be prepared along with this computation without being one of its inputs.
+	 * It is called once each time this computation is prepared with a different
+	 * {@link ArgumentProvider}, after the arguments of this computation have been assigned. By
+	 * default there is nothing.
+	 *
+	 * @param manager the scope input manager providing argument services
+	 * @param context the kernel structure context for scope preparation
+	 */
+	protected void prepareDependents(ArgumentProvider manager, KernelStructureContext context) { }
 
 	/**
 	 * Resets the arguments for this computation and all input producers.
@@ -280,13 +297,18 @@ public abstract class ComputationBase<I, O, T>
 	 *
 	 * <p>The single-node clear is performed by {@code super.resetArguments()}; the descent
 	 * threads {@code visited} through {@link ScopeLifecycle#resetArguments(java.util.stream.Stream, Set)}
-	 * so each shared input is reset at most once per pass.</p>
+	 * so each shared input is reset at most once per pass. There is no descent from a computation
+	 * that has been {@link #isReleased() released}, because its inputs were reset when it was
+	 * destroyed. Without that, destroying a graph, which resets every node of it in turn, would
+	 * walk the whole graph beneath each of them.</p>
 	 *
 	 * @param visited the nodes already reset on this pass
 	 */
 	@Override
 	public void resetArguments(Set<ScopeLifecycle> visited) {
 		super.resetArguments();
+		if (isReleased()) return;
+
 		ScopeLifecycle.resetArguments(getInputs().stream(), visited);
 	}
 

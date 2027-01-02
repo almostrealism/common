@@ -108,6 +108,77 @@ public class AbstractComputeContextExecutorLifecycleTest {
 	}
 
 	/**
+	 * A thread that is still finishing its work in the pool of a destroyed context is no longer
+	 * recognized by {@link AbstractComputeContext#isAnyExecutorThread()}.
+	 */
+	@Test(timeout = 10000)
+	public void threadOfDestroyedContextIsNotRecognized() throws InterruptedException {
+		TestComputeContext context = new TestComputeContext();
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch destroyed = new CountDownLatch(1);
+		CountDownLatch checked = new CountDownLatch(1);
+		AtomicReference<Boolean> before = new AtomicReference<>();
+		AtomicReference<Boolean> after = new AtomicReference<>();
+
+		context.runLater(() -> {
+			before.set(AbstractComputeContext.isAnyExecutorThread());
+			started.countDown();
+
+			try {
+				destroyed.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+
+			after.set(AbstractComputeContext.isAnyExecutorThread());
+			checked.countDown();
+		});
+
+		Assert.assertTrue(started.await(5, TimeUnit.SECONDS));
+		context.destroy();
+		destroyed.countDown();
+		Assert.assertTrue(checked.await(5, TimeUnit.SECONDS));
+
+		Assert.assertTrue(before.get());
+		Assert.assertFalse(after.get());
+	}
+
+	/**
+	 * Work moves off the bounded pool by starting a thread, which inherits the
+	 * {@link ThreadGroup} of the pool thread that starts it. It is not a pool thread, so it must
+	 * not be recognized as one; the pool thread itself is recognized by its own context alone.
+	 */
+	@Test(timeout = 10000)
+	public void threadStartedByExecutorThreadIsNotRecognized() throws InterruptedException {
+		TestComputeContext context = new TestComputeContext();
+		TestComputeContext other = new TestComputeContext();
+
+		try {
+			CountDownLatch checked = new CountDownLatch(2);
+			AtomicReference<boolean[]> pool = new AtomicReference<>();
+			AtomicReference<boolean[]> started = new AtomicReference<>();
+
+			context.runLater(() -> {
+				pool.set(new boolean[] {context.isExecutorThread(),
+						AbstractComputeContext.isAnyExecutorThread(), other.isExecutorThread()});
+				new Thread(() -> {
+					started.set(new boolean[] {context.isExecutorThread(),
+							AbstractComputeContext.isAnyExecutorThread(), other.isExecutorThread()});
+					checked.countDown();
+				}).start();
+				checked.countDown();
+			});
+
+			Assert.assertTrue(checked.await(5, TimeUnit.SECONDS));
+			Assert.assertArrayEquals(new boolean[] {true, true, false}, pool.get());
+			Assert.assertArrayEquals(new boolean[] {false, false, false}, started.get());
+		} finally {
+			context.destroy();
+			other.destroy();
+		}
+	}
+
+	/**
 	 * {@link AbstractComputeContext#destroy()} must shut down the executor so that further
 	 * work submitted through {@link AbstractComputeContext#runLater(Runnable)} is rejected
 	 * rather than silently keeping the underlying thread pool alive.

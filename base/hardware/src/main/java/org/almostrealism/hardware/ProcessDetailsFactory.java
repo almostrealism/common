@@ -38,13 +38,14 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -216,8 +217,8 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // During construct():
  * if (i == outputArgIndex && output == null)  // returned to the caller
- *     result = Heap.addCreatedMemory(kernelArgEvaluables[i].createDestination(size));
- * else  // created by, and destroyed with, the details
+ *     result = prepared.createOutput(i);
+ * else // created by, and destroyed with, the details
  *     result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
  * }</pre>
  *
@@ -250,14 +251,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * implying exclusive use once argument evaluation became asynchronous). Controlled by
 	 * {@code AR_HARDWARE_DESTINATION_REUSE}.
 	 *
-	 * <p><b>Defaults to disabled</b> because the completion-gated release path can deadlock a
-	 * multi-channel real-scene render on the Metal backend: the release callback runs on the
-	 * device-completion pool and needs the {@link AcceleratedProcessDetails} monitor, which
-	 * another thread already holds while synchronously awaiting that same device completion, so
-	 * the completion can never be delivered. See
-	 * {@link AcceleratedProcessDetails#releaseDestinationLeases()} for the full lock-ordering
-	 * hazard. Re-enable (set {@code AR_HARDWARE_DESTINATION_REUSE=enabled}) only once the leasing
-	 * no longer participates in that lock.</p>
+	 * <p><b>Defaults to disabled</b> because reuse once deadlocked a multi-channel real-scene
+	 * render on the Metal backend: the release callback ran on the device-completion pool and
+	 * needed the {@link AcceleratedProcessDetails} monitor, which another thread held while
+	 * synchronously awaiting that same completion. The monitor is no longer held while a thread
+	 * waits (see {@link AcceleratedProcessDetails#releaseDestinationLeases()}), but reuse has not
+	 * been verified on Metal since, so it stays disabled until it is.</p>
+	 *
+	 * <p>This flag governs only the reuse of slots. The release callbacks themselves
+	 * ({@link AcceleratedProcessDetails#addDestinationLease(Runnable)}) are used whatever its
+	 * value: an {@link EvaluationPass} releases each reader's hold on a shared result through
+	 * them.</p>
 	 */
 	public static boolean enableDestinationReuse =
 			SystemUtils.isEnabled("AR_HARDWARE_DESTINATION_REUSE").orElse(false);
@@ -279,8 +283,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/** Declared number of parallel work items (kernel size) for fixed-count operations. */
 	private int count;
 
-	/** Evaluates {@link ArrayVariable} producers into {@link Evaluable} instances for kernel dispatch. */
-	private ProcessArgumentEvaluator evaluator;
 	/** Ordered list of array variables representing kernel arguments, including output. */
 	private List<ArrayVariable<? extends T>> arguments;
 	/** Index of the output argument in {@link #arguments}; negative if no output is used. */
@@ -292,22 +294,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	private Supplier<MemoryReplacementManager> replacements;
 
 	/**
-	 * The most recently prepared argument snapshot, reused when {@link #init}
-	 * is called again with the same output and argument identities.
-	 *
-	 * <p>Only ever assigned a fully constructed {@link PreparedArguments}
-	 * instance, as the last step of preparation. A preparation that fails
-	 * partway through leaves the previous (complete) snapshot in place, so
-	 * no caller can observe argument state that is only partially resolved.</p>
+	 * The evaluator in use and everything obtained from it, replaced as a whole when the evaluator
+	 * changes or this factory is {@link #reset()}. An operation that needs more than one of these
+	 * reads this field once, so that what it uses always belongs together.
 	 */
-	private PreparedArguments prepared;
-
-	/**
-	 * The evaluables of the arguments that are not bound to an invocation, indexed like
-	 * {@link #arguments}, once {@link #prepareEvaluables()} has resolved them; {@code null}
-	 * before that, or after the evaluator changed or this factory was {@link #reset()}.
-	 */
-	private volatile Evaluable[] resolved;
+	private volatile Resolution resolution;
 
 	/** Executor used to dispatch asynchronous kernel execution when {@link Hardware#isAsync()} is true. */
 	private Executor executor;
@@ -385,14 +376,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		this.fixedCount = fixedCount;
 		this.count = count;
 
-		this.evaluator = new ProcessArgumentEvaluator() {
+		this.arguments = arguments;
+		this.resolution = new Resolution(new ProcessArgumentEvaluator() {
 			@Override
 			public <T> Evaluable<? extends Multiple<T>> getEvaluable(ArrayVariable<T> argument) {
 				return argument.getProducer().get();
 			}
-		};
-
-		this.arguments = arguments;
+		});
 		this.outputArgIndex = outputArgIndex;
 		this.outputOffset = outputOffset;
 
@@ -406,21 +396,22 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	@Override
 	public long getCountLong() { return count; }
 
-	public ProcessArgumentEvaluator getEvaluator() { return evaluator; }
+	public ProcessArgumentEvaluator getEvaluator() { return resolution.evaluator; }
 
 	/**
-	 * Sets the evaluator that resolves argument {@link Evaluable}s. A snapshot prepared with
-	 * another evaluator is discarded, since {@link #prepare} carries a snapshot's evaluables over.
+	 * Sets the evaluator that resolves argument {@link Evaluable}s. When it differs from the current
+	 * one, the evaluables obtained from the previous evaluator, and the snapshot whose constants were
+	 * computed with them, are both discarded, and {@link #reset()} is performed with the new
+	 * evaluator in place. This factory is locked meanwhile, as it is while an evaluable is
+	 * obtained, so nothing obtained from the previous evaluator is kept once this method returns.
 	 *
 	 * @param evaluator the evaluator
 	 */
-	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
-		if (this.evaluator != evaluator) {
-			prepared = null;
-			resolved = null;
-		}
+	public synchronized void setEvaluator(ProcessArgumentEvaluator evaluator) {
+		if (getEvaluator() == evaluator) return;
 
-		this.evaluator = evaluator;
+		this.resolution = new Resolution(evaluator);
+		reset();
 	}
 
 	/**
@@ -431,43 +422,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * the evaluables resolved here. An operation calls this when it is loaded, which is when
 	 * {@code get()} compiles it, so its first run costs what later runs do.
 	 */
-	public void prepareEvaluables() {
-		if (resolved == null) resolveEvaluables();
-	}
-
-	/** Resolves the evaluables for {@link #prepareEvaluables()}, unless another thread did. */
-	private synchronized void resolveEvaluables() {
-		if (resolved != null) return;
-
-		Evaluable[] evaluables = new Evaluable[arguments.size()];
+	public synchronized void prepareEvaluables() {
 		for (int i = 0; i < arguments.size(); i++) {
-			ArrayVariable<? extends T> argument = arguments.get(i);
-			if (argument == null || argument.getProducerArgumentReference() != null) continue;
-
-			evaluables[i] = getEvaluator().getEvaluable(argument);
+			if (!isEvaluated(i)) continue;
 
 			// The kernel of a computation is created on first use otherwise, at every level
 			// of wrapping
-			Evaluable kernel = evaluables[i];
+			Evaluable kernel = resolution.getEvaluable(i);
 			while (kernel instanceof HardwareEvaluable<?>) {
 				kernel = ((HardwareEvaluable<?>) kernel).getKernel().getValue();
 			}
 		}
-
-		resolved = evaluables;
-	}
-
-	/**
-	 * Returns the {@link Evaluable} of an argument: the one {@link #prepareEvaluables()}
-	 * resolved, when it has, otherwise a new one from the evaluator.
-	 *
-	 * @param index the index of the argument in {@link #arguments}
-	 * @return the argument's evaluable
-	 */
-	private Evaluable evaluableFor(int index) {
-		Evaluable[] evaluables = resolved;
-		Evaluable evaluable = evaluables == null ? null : evaluables[index];
-		return evaluable != null ? evaluable : getEvaluator().getEvaluable(arguments.get(index));
 	}
 
 	/**
@@ -490,26 +455,32 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Prepares (or reuses) the argument snapshot for the given output and arguments.
 	 *
 	 * <p>The snapshot is built entirely in local state and only published to
-	 * {@link #prepared} once every argument slot has been resolved. A failure
+	 * the {@link Resolution} it was built from once every argument slot has been resolved. A failure
 	 * during preparation (for example, a kernel compilation error raised while
 	 * obtaining an argument's {@link Evaluable}) therefore leaves the previous
 	 * snapshot untouched, and a reentrant invocation triggered by evaluating a
 	 * constant argument can never observe a partially populated snapshot.</p>
 	 *
 	 * <p>Neither an argument's {@link Evaluable} nor the value of a constant argument depends on
-	 * the output or the arguments of an invocation, so a snapshot rebuilt because they changed
-	 * carries both over from the previous snapshot rather than compiling and evaluating them
-	 * again. An operation evaluated into a different destination on every invocation would
-	 * otherwise allocate a new copy of each constant argument every time. A constant released since
-	 * it was evaluated is the exception: it is evaluated again, whether or not the output and the
-	 * arguments changed.</p>
+	 * the output or the arguments of an invocation. A snapshot rebuilt because they changed uses
+	 * the evaluables this factory has already obtained, and carries the constants over from the
+	 * previous snapshot, rather than compiling and evaluating them again. An operation evaluated
+	 * into a different destination on every invocation would otherwise allocate a new copy of each
+	 * constant argument every time. A constant released since it was evaluated is the exception:
+	 * it is evaluated again, whether or not the output and the arguments changed.</p>
+	 *
+	 * <p>Every argument is resolved with the evaluator that was in use when preparation began. If
+	 * this factory is {@link #reset()} or given another evaluator in the meantime, the snapshot
+	 * still serves the invocation it was prepared for, which is treated as having preceded the
+	 * change, but it is not kept for a later one.</p>
 	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
 	 * @return The fully prepared argument snapshot for this combination of output and arguments
 	 */
 	protected PreparedArguments prepare(MemoryBank output, Object args[]) {
-		PreparedArguments existing = prepared;
+		Resolution current = resolution;
+		PreparedArguments existing = current.prepared;
 		if (existing != null && existing.matches(output, args)) {
 			// The prepared snapshot is already valid and does not need to be rebuilt
 			return existing;
@@ -540,18 +511,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		i: for (int i = 0; i < arguments.size(); i++) {
 			if (kernelArgs[i] != null) continue i;
 
-			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
-			boolean carried = kernelArgEvaluables[i] != null;
-			if (!carried) {
-				kernelArgEvaluables[i] = evaluableFor(i);
-			}
+			kernelArgEvaluables[i] = current.getEvaluable(i);
 
 			if (kernelArgEvaluables[i] == null) {
 				throw new UnsupportedOperationException();
 			}
 
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
-				kernelArgs[i] = carried ? existing.getConstant(i) : null;
+				kernelArgs[i] = existing == null ? null : existing.getConstant(i);
 				if (kernelArgs[i] == null) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
 				}
@@ -567,8 +534,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			kernelSize = getCount();
 		}
 
-		PreparedArguments result = new PreparedArguments(output, args, kernelSize, kernelArgs, kernelArgEvaluables);
-		prepared = result;
+		PreparedArguments result = new PreparedArguments(this, output, args, kernelSize,
+												kernelArgs, kernelArgEvaluables);
+
+		synchronized (this) {
+			// Out of reach of later invocations if the resolution has been replaced
+			current.prepared = result;
+		}
+
 		return result;
 	}
 
@@ -671,7 +644,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
 		if (arguments.get(outputArgIndex).getProducerArgumentReference() != null) return null;
 
-		Evaluable evaluable = evaluableFor(outputArgIndex);
+		Evaluable evaluable = resolution.getEvaluable(outputArgIndex);
 		if (evaluable == null || evaluable instanceof FixedEvaluable) return null;
 
 		MemoryData output = (MemoryData) evaluable.createDestination(Math.toIntExact(ownKernelSize(args)));
@@ -699,21 +672,69 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return true if at least one argument is computed for each invocation
 	 */
 	public boolean hasComputedArguments() {
-		for (int i = 0; i < arguments.size(); i++) {
-			ArrayVariable<? extends T> argument = arguments.get(i);
-			if (argument == null || argument.getProducerArgumentReference() != null) continue;
-
-			Evaluable evaluable = evaluableFor(i);
-			if (evaluable == null || evaluable instanceof FixedEvaluable
-					|| evaluable instanceof MemoryDataDestination || evaluable.isConstant()) {
-				continue;
-			}
-
-			return true;
-		}
-
-		return false;
+		Resolution current = resolution;
+		return IntStream.range(0, arguments.size())
+				.anyMatch(i -> isEvaluated(i) && isComputed(current.getEvaluable(i)));
 	}
+
+	/**
+	 * Returns whether the value of an argument comes from an {@link Evaluable} of its own, rather
+	 * than from an argument of the invocation.
+	 *
+	 * @param index the argument index
+	 * @return true if there is an argument at the position and it refers to no invocation argument
+	 */
+	private boolean isEvaluated(int index) {
+		ArrayVariable<? extends T> argument = arguments.get(index);
+		return argument != null && argument.getProducerArgumentReference() == null;
+	}
+
+	/**
+	 * Returns whether an argument with the given evaluable is computed for each invocation rather
+	 * than bound, as {@link #hasComputedArguments()} describes.
+	 *
+	 * @param evaluable the evaluable of an argument, or null
+	 * @return true if the argument is computed
+	 */
+	private static boolean isComputed(Evaluable<?> evaluable) {
+		return evaluable != null && !(evaluable instanceof FixedEvaluable)
+				&& !(evaluable instanceof MemoryDataDestination) && !evaluable.isConstant();
+	}
+
+	/**
+	 * Returns a function that provides the {@link #getArgumentKernel(int, Evaluable) kernel} of each
+	 * argument, by position. Every argument is resolved with the evaluator in use when this method
+	 * is called, even if this factory is {@link #reset()} or given another one before the function
+	 * has been applied to all of them.
+	 *
+	 * @return provides the kernel, or null if the argument is not simply the result of one
+	 */
+	IntFunction<AcceleratedComputationEvaluable<?>> getArgumentKernels() {
+		Resolution current = resolution;
+		return index -> getArgumentKernel(index, isEvaluated(index) ? current.getEvaluable(index) : null);
+	}
+
+	/**
+	 * Returns the compiled kernel whose result is an argument, which an {@link EvaluationPass} may
+	 * evaluate to provide it, given the evaluable obtained for the argument. This process writes
+	 * its own output, so no kernel provides that. What this factory holds for the argument is not
+	 * consulted, so the answer for a {@link PreparedArguments snapshot} does not change when this
+	 * factory is {@link #reset()} or is given another evaluator.
+	 *
+	 * @param index     the argument index
+	 * @param evaluable the evaluable of the argument, or null
+	 * @return the kernel, or null if the argument is the output or is not simply the result of one
+	 */
+	AcceleratedComputationEvaluable<?> getArgumentKernel(int index, Evaluable<?> evaluable) {
+		if (index == outputArgIndex || !isEvaluated(index) || !isComputed(evaluable)) return null;
+
+		Evaluable<?> kernel = evaluable.getDestinationOperation();
+		return kernel instanceof AcceleratedComputationEvaluable ?
+				(AcceleratedComputationEvaluable<?>) kernel : null;
+	}
+
+	/** Returns the number of kernel arguments, including the output. */
+	int getArgumentCount() { return arguments.size(); }
 
 	/**
 	 * Returns the kernel size an invocation with the given arguments and no supplied output runs.
@@ -751,14 +772,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
-	 * Clears the prepared argument snapshot, and the evaluables {@link #prepareEvaluables()} resolved, so
+	 * Clears the prepared argument snapshot, and the evaluables this factory has obtained, so
 	 * the next {@link #init} call obtains every argument's evaluable again and fully re-evaluates it.
 	 *
 	 * <p>Call this when argument producers may have changed since the last {@link #init} call.</p>
 	 */
-	public void reset() {
-		this.prepared = null;
-		this.resolved = null;
+	public synchronized void reset() {
+		this.resolution = new Resolution(getEvaluator());
 	}
 
 	/**
@@ -784,7 +804,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @throws IllegalStateException if no arguments have been prepared via {@link #init}
 	 */
 	public AcceleratedProcessDetails construct(Semaphore dependsOn) {
-		PreparedArguments current = prepared;
+		PreparedArguments current = resolution.prepared;
 
 		if (current == null) {
 			throw new IllegalStateException("No arguments have been prepared");
@@ -892,7 +912,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * allocated while the caller supplied its own output bank is internal staging, delivered
 	 * to that bank by copy-out. The one exception is an output allocated because the caller
 	 * supplied none, which a plain {@code evaluate()} hands back to the caller; it is
-	 * registered with the active {@link Heap} stage.</p>
+	 * {@link PreparedArguments#createOutput(int) created} by its owner, which registers it with the
+	 * active {@link Heap} stage unless an {@link EvaluationPass} issued the invocation and shares
+	 * the output among its readers.</p>
 	 *
 	 * <p>All working state lives in locals of this method, so overlapping
 	 * constructions (whether from another thread or from an argument evaluation
@@ -902,17 +924,65 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * each delivers to the details produced by it; a reused one would refuse a second
 	 * downstream consumer.</p>
 	 *
+	 * <p>The arguments that are results of other kernels are not requested by this construction at
+	 * all when an {@link EvaluationPass} has evaluated them. The outermost construction performs the
+	 * pass, over every kernel beneath it, and each of those kernels is then constructed from a
+	 * snapshot that already holds its {@link PreparedArguments#withResults results}: a kernel that
+	 * several others read is dispatched once, and constructions are not nested. A pass waits for
+	 * each kernel to be issued, which a bounded executor thread must not do, so when the construction
+	 * takes place on one, the whole pass moves to a single thread of its own and delivers its results
+	 * to the details from there. The same kernels are dispatched, each once, on either thread.</p>
+	 *
+	 * <p>A snapshot describes the arguments of the factory that prepared it, so it is constructed
+	 * only by that factory. A pass retains the instructions of every factory it prepares a snapshot
+	 * with until it ends, so that the factory is not replaced in the meantime.</p>
+	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
 	 *                  on, or {@code null} when there is no dependency
 	 * @return the fully configured process details ready for execution
+	 * @throws IllegalArgumentException if the snapshot was prepared by another factory
 	 */
 	protected AcceleratedProcessDetails construct(PreparedArguments prepared, Semaphore dependsOn) {
+		if (prepared.getFactory() != this) {
+			throw new IllegalArgumentException("Arguments prepared by another factory");
+		} else if (prepared.hasResults()) {
+			return constructDetails(prepared, dependsOn);
+		} else if (Hardware.getLocalHardware().isAsync() && isExecutorThread.getAsBoolean()) {
+			AcceleratedProcessDetails details = constructDetails(prepared, dependsOn);
+
+			// Results are delivered in order, so a failure always precedes the delivery of the last
+			IntStream.range(0, arguments.size()).filter(i -> prepared.getKernel(i) != null).max()
+					.ifPresent(last -> new Thread(() -> details.request(last, () -> {
+						try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
+							prepared.withResults(pass.evaluateArguments()).deliverResults(details);
+						}
+					}), "Async Evaluable").start());
+
+			return details;
+		}
+
+		try (EvaluationPass pass = new EvaluationPass(prepared, dependsOn)) {
+			return constructDetails(prepared.withResults(pass.evaluateArguments()), dependsOn);
+		}
+	}
+
+	/**
+	 * Performs {@link #construct(PreparedArguments, Semaphore)} for every argument except those an
+	 * {@link EvaluationPass} provides, which are delivered here if the snapshot already holds them
+	 * and are otherwise left for the pass to deliver to the details.
+	 *
+	 * @param prepared  the argument snapshot to construct from
+	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
+	 *                  on, or {@code null} when there is no dependency
+	 * @return the fully configured process details ready for execution
+	 */
+	private AcceleratedProcessDetails constructDetails(PreparedArguments prepared, Semaphore dependsOn) {
 		MemoryData kernelArgs[] = prepared.copyKernelArguments();
 
 		// Fresh per construction, so each delivers to the details built here (see this method's javadoc)
 		StreamingEvaluable asyncEvaluables[] = new StreamingEvaluable[arguments.size()];
-		int size = Math.toIntExact(prepared.getKernelSize());
+		int size = prepared.getKernelSize();
 
 		// The details exist first, so that they create their own temporary destinations
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
@@ -925,31 +995,21 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		// See this method's javadoc: marks the indices resolved directly on the calling thread.
 		boolean[] direct = new boolean[arguments.size()];
 
+		// The arguments an evaluation pass delivers, which are neither bound nor requested here
+		boolean[] provided = new boolean[arguments.size()];
+
 		i: for (int i = 0; i < arguments.size(); i++) {
-			if (kernelArgs[i] != null) continue i;
+			provided[i] = prepared.getKernel(i) != null;
+			if (kernelArgs[i] != null || provided[i]) continue i;
 
 			// A fixed value is bound directly (see this method's javadoc)
 			kernelArgs[i] = fixedArgument(prepared.getEvaluable(i), prepared.getArguments());
 			if (kernelArgs[i] != null) continue i;
 
-			// Determine if the argument can be evaluated immediately,
-			// or if its evaluation may actually depend on the kernel
-			// size and hence it needs to be evaluated later using
-			// Evaluable::into to target a destination of the correct size
-			if (prepared.getEvaluable(i) instanceof HardwareEvaluable) {
-				// There is no need to attempt kernel evaluation if
-				// HardwareEvaluable will not support it
-				evaluateAhead[i] = !((HardwareEvaluable<?>) prepared.getEvaluable(i)).isKernel();
-			} else if (prepared.getEvaluable(i) instanceof MemoryDataDestination) {
-				// Kernel evaluation is not necessary, but it is preferable to
-				// leverage MemoryDataDestination::createDestination anyway
-				evaluateAhead[i] = false;
-			} else {
-				// Kernel evaluation will not be necessary, and Evaluable::evaluate
-				// can be directly invoked without creating a correctly sized
-				// destination
-				evaluateAhead[i] = true;
-			}
+			// An argument that depends on the kernel size is evaluated in the
+			// second pass, into a destination of that size; any other can be
+			// evaluated immediately
+			evaluateAhead[i] = !prepared.getEvaluable(i).isSizedByReader();
 
 			if (evaluateAhead[i]) {
 				Evaluable evaluable = prepared.getEvaluable(i);
@@ -977,29 +1037,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * is leased like any other and evaluate() results are transient (see
 		 * enablePortableResults).
 		 */
-		List<Runnable> leases = null;
 		boolean outputEscapes = enablePortableResults && prepared.getOutput() == null;
 
 		for (int i = 0; i < arguments.size(); i++) {
-			if (kernelArgs[i] != null || asyncEvaluables[i] != null) continue;
+			if (kernelArgs[i] != null || asyncEvaluables[i] != null || provided[i]) continue;
 
-			MemoryData result = null;
-
-			if (enableDestinationReuse && (i != outputArgIndex || !outputEscapes)) {
-				DestinationSlot slot = destinationSlot(i);
-				Evaluable allocator = prepared.getEvaluable(i);
-				result = slot.acquire(size,
-						s -> (MemoryData) allocator.createDestination(s));
-
-				if (result != null) {
-					if (leases == null) leases = new ArrayList<>();
-					leases.add(slot::release);
-				}
-			}
+			MemoryData result = i == outputArgIndex && outputEscapes ? null :
+					leaseDestination(i, size, prepared.getEvaluable(i), details::addDestinationLease);
 
 			if (result == null && i == outputArgIndex && prepared.getOutput() == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
-				result = Heap.addCreatedMemory((MemoryData) prepared.getEvaluable(i).createDestination(size));
+				result = prepared.createOutput(i);
 			} else if (result == null) {
 				result = details.createTemporaryDestination(prepared.getEvaluable(i), size);
 			}
@@ -1010,10 +1058,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			asyncEvaluables[i] = selectAsyncEvaluable(sized, direct, i, details);
 			dispatchBacked[i] = true;
-		}
-
-		if (leases != null) {
-			leases.forEach(details::addDestinationLease);
 		}
 
 		/*
@@ -1042,6 +1086,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				asyncEvaluables[i].request(prepared.getArguments(), argDependsOn);
 			}
 		}
+
+		prepared.deliverResults(details);
 
 		/* The details are ready */
 		return details;
@@ -1249,13 +1295,35 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	}
 
 	/**
+	 * Leases the destination for an argument from its {@link #destinationSlot(int) reuse slot}.
+	 *
+	 * @param index     the argument index
+	 * @param size      the size of the destination
+	 * @param evaluable the evaluable of the argument, which allocates the destination for the slot
+	 * @param lease     receives the action that returns the destination to the slot it was leased from,
+	 *                  to be run once nothing reads or writes it; not used when nothing is leased
+	 * @return the destination, or null if there is no slot or its memory is already leased, in which
+	 *         case the caller allocates one of its own
+	 */
+	MemoryData leaseDestination(int index, int size, Evaluable<?> evaluable, Consumer<Runnable> lease) {
+		DestinationSlot slot = destinationSlot(index);
+		if (slot == null) return null;
+
+		MemoryData destination = slot.acquire(size, s -> (MemoryData) evaluable.createDestination(s));
+		if (destination != null) lease.accept(slot::release);
+		return destination;
+	}
+
+	/**
 	 * Returns the reuse slot for the given argument index, creating the slot array
 	 * on first use.
 	 *
 	 * @param index the argument index
-	 * @return the slot for that argument
+	 * @return the slot for that argument, or null unless {@link #enableDestinationReuse} is set
 	 */
 	private synchronized DestinationSlot destinationSlot(int index) {
+		if (!enableDestinationReuse) return null;
+
 		if (destinationSlots == null) {
 			destinationSlots = new DestinationSlot[arguments.size()];
 			for (int i = 0; i < destinationSlots.length; i++) {
@@ -1284,8 +1352,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		synchronized (this) {
 			slots = destinationSlots;
 			destinationSlots = null;
-			snapshot = prepared;
-			prepared = null;
+			snapshot = resolution.prepared;
+			resolution.prepared = null;
 		}
 
 		if (slots != null) {
@@ -1297,85 +1365,71 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (snapshot != null) snapshot.destroy();
 	}
 
-	/**
-	 * A single-buffer destination reuse slot for one kernel argument position.
-	 *
-	 * <p>An invocation checks the slot's buffer out with {@link #acquire(int, IntFunction)}
-	 * and returns it by running the release callback recorded on its
-	 * {@link AcceleratedProcessDetails} once the invocation's completion chain has fired.
-	 * While the buffer is checked out, an overlapping invocation of the same operation
-	 * receives {@code null} and allocates a fresh, unpooled destination — reuse is
-	 * opportunistic and never shares a buffer between in-flight invocations.</p>
-	 *
-	 * <p>Argument sizes are stable for a given operation in steady state, so a single
-	 * cached buffer per argument position captures nearly all reuse; a size change
-	 * destroys the cached buffer and allocates at the new size, mirroring
-	 * {@link org.almostrealism.hardware.mem.MemoryBankProvider}. A buffer destroyed
-	 * externally (its memory released elsewhere) is detected via {@link MemoryData#getMem()}
-	 * and replaced.</p>
-	 *
-	 * <p>Buffers are leased only while they remain internal to the invocation. The
-	 * output argument's buffer participates when the caller supplied an output bank
-	 * (the factory buffer is then staging, delivered by copy-out); when no output was
-	 * supplied it is what {@code evaluate()} returns to the caller, so under
-	 * {@link #enablePortableResults} (the default) it is allocated fresh, and with
-	 * portable results disabled it is leased like any other — trading the
-	 * hold-it-indefinitely guarantee for allocation-rate and memory improvements.</p>
-	 */
-	public static class DestinationSlot {
-		/** The cached destination buffer, or null before first use or after destruction. */
-		private MemoryData bank;
-		/** Element size the cached buffer was allocated for. */
-		private int size;
-		/** True while the buffer is leased to an in-flight invocation. */
-		private boolean inUse;
-
-		/**
-		 * Checks the slot's buffer out for one invocation, allocating or replacing it
-		 * as needed.
-		 *
-		 * @param requestedSize the destination size for this invocation
-		 * @param allocate      allocates a new destination of a given size
-		 * @return the leased buffer, or {@code null} when the slot is already leased
-		 *         (the caller should allocate an unpooled destination)
-		 */
-		public synchronized MemoryData acquire(int requestedSize, IntFunction<MemoryData> allocate) {
-			if (inUse) return null;
-
-			if (bank == null || bank.getMem() == null || size != requestedSize) {
-				if (bank != null && bank.getMem() != null) {
-					bank.destroy();
-				}
-
-				bank = allocate.apply(requestedSize);
-				size = requestedSize;
-			}
-
-			if (bank == null) return null;
-
-			inUse = true;
-			return bank;
-		}
-
-		/** Returns the leased buffer to this slot for the next invocation. */
-		public synchronized void release() {
-			inUse = false;
-		}
-
-		/**
-		 * Destroys the cached buffer unless it is currently leased, in which case it is
-		 * abandoned to garbage collection instead of being destroyed mid-invocation.
-		 */
-		public synchronized void destroy() {
-			if (!inUse && bank != null && bank.getMem() != null) {
-				bank.destroy();
-			}
-
-			bank = null;
-			size = 0;
-		}
-	}
-
 	@Override
 	public Console console() { return Hardware.console; }
+
+	/**
+	 * An evaluator, with the evaluables and the argument snapshot obtained from it. None of them is
+	 * ever combined with what another evaluator provided, or with what was obtained before a
+	 * {@link #reset()}, because this factory then replaces the whole.
+	 */
+	private class Resolution {
+		/** Evaluates {@link ArrayVariable} producers into {@link Evaluable} instances for kernel dispatch. */
+		private final ProcessArgumentEvaluator evaluator;
+
+		/**
+		 * The evaluable obtained for each argument, indexed like {@link #arguments}; null where none
+		 * has been needed yet, either by an invocation or by {@link #prepareEvaluables()}.
+		 */
+		private final AtomicReferenceArray<Evaluable> evaluables;
+
+		/**
+		 * The most recently prepared argument snapshot, reused when {@link #init}
+		 * is called again with the same output and argument identities.
+		 *
+		 * <p>Only ever assigned a fully constructed {@link PreparedArguments}
+		 * instance, as the last step of preparation. A preparation that fails
+		 * partway through leaves the previous (complete) snapshot in place, so
+		 * no caller can observe argument state that is only partially resolved.</p>
+		 */
+		private volatile PreparedArguments prepared;
+
+		/**
+		 * Creates a resolution for which nothing has been obtained.
+		 *
+		 * @param evaluator the evaluator
+		 */
+		private Resolution(ProcessArgumentEvaluator evaluator) {
+			this.evaluator = evaluator;
+			this.evaluables = new AtomicReferenceArray<>(arguments.size());
+		}
+
+		/**
+		 * Returns the {@link Evaluable} of an argument, obtaining it from the evaluator the first time
+		 * it is needed. It depends on neither the output nor the arguments of an invocation, so it is
+		 * kept for as long as this resolution is in use.
+		 *
+		 * <p>An evaluable already obtained is read without locking. One that is not is obtained while
+		 * the factory is locked, as {@link #prepareEvaluables()} obtains them, so that every thread
+		 * receives the same evaluable for an argument: none replaces one that another thread obtained,
+		 * or whose kernel {@link #prepareEvaluables()} compiled.</p>
+		 *
+		 * @param index the argument index
+		 * @return the evaluable the evaluator provides for the argument
+		 */
+		private Evaluable getEvaluable(int index) {
+			Evaluable evaluable = evaluables.get(index);
+			if (evaluable != null) return evaluable;
+
+			synchronized (ProcessDetailsFactory.this) {
+				evaluable = evaluables.get(index);
+				if (evaluable == null) {
+					evaluable = evaluator.getEvaluable(arguments.get(index));
+					evaluables.set(index, evaluable);
+				}
+
+				return evaluable;
+			}
+		}
+	}
 }
