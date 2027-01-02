@@ -54,7 +54,7 @@ The entry cell calls `getInput()` each time it is pushed to decide its behavior:
 - With input tracking enabled (training), `getInput()` returns the input buffer, creating it if this is the first time it is needed: the cell copies its input into that buffer, then forwards
 - With input tracking disabled (inference), `getInput()` returns null: the cell passes its input directly to the forward cell
 
-No buffer is allocated when a layer is initialized, so a model that is only ever compiled for inference never allocates any input buffer. Because the decision is made when the cell is pushed, before the graph is optimized, the optimizer only sees the branch that was taken. When tracking is disabled, the optimizer receives the simple pass-through operation and can fully optimize the forward chain without tracking overhead.
+A layer initialized with input tracking allocates its input buffer in `init`, so a layer owns its allocations from the moment it is built; an inference compile releases that buffer, and a later training compile lets a new one be created the next time it is needed. Because the decision is made when the cell is pushed, before the graph is optimized, the optimizer only sees the branch that was taken. When tracking is disabled, the optimizer receives the simple pass-through operation and can fully optimize the forward chain without tracking overhead.
 
 ## `setInputTracking(boolean)`
 

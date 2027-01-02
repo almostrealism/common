@@ -104,10 +104,10 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	private boolean inputTrackingEnabled;
 
 	/**
-	 * The recorded forward-pass input. Like the {@link #output}, it is created when it is first
-	 * needed while input tracking is enabled rather than by {@link #init}: by the first push of the
-	 * entry cell, or by {@link #getInput()}. A layer that is only ever compiled for inference, which
-	 * turns input tracking off, therefore never allocates it.
+	 * The recorded forward-pass input. A layer initialized with input tracking holds it from
+	 * {@link #init} on, so the layer owns every allocation it will need from the moment it is
+	 * built. Turning tracking off releases it; turning tracking on again lets a new one be created
+	 * when it is next needed, by the first push of the entry cell or by {@link #getInput()}.
 	 */
 	private PackedCollection input;
 
@@ -261,9 +261,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * copies its result into an output buffer. That buffer is not allocated here: it is created
 	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it.
 	 * When {@code inputTracking} is additionally true, the entry cell copies each incoming value
-	 * into an input buffer before forwarding it; that buffer, too, is created when it is first
-	 * needed. No buffer is allocated here, and an input buffer created before this call is
-	 * destroyed, since it has the shape the layer was initialized with then.</p>
+	 * into an input buffer before forwarding it; that buffer is allocated here, for the given
+	 * shape. An input buffer created before this call is destroyed first, since it has the shape
+	 * the layer was initialized with then.</p>
 	 *
 	 * <p>Inputs and outputs are recorded with kernel assignments. The input record is a
 	 * computation, and a list of computations with one count is compiled into a single kernel
@@ -288,6 +288,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 		this.inputTrackingEnabled = inputTracking;
 		releaseInput();
+		getInput();
 		this.outputTracking = outputTracking;
 
 		this.entry = new EntryCell();
