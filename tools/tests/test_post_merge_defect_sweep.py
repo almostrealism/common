@@ -123,10 +123,12 @@ class PostMergeDefectSweepPromptTests(unittest.TestCase):
 
     def test_it_changes_no_files_not_even_a_vendor_log_entry(self):
         """A commit would open a pull request of bookkeeping alone, which then
-        draws review passes of its own; the vendor-promotion log is the file
-        other tracker-only rounds still write, so it is named here."""
+        draws review passes of its own. An interest-conflict incident is
+        recorded with the incident tool, which writes no file, and never as a
+        file of its own, so it is named here."""
         for phrase in ("This round changes no files", "do not open a pull request",
-                       "do **not** add a log entry in this round", "send_message",
+                       "`incident_report` tool", "Recording writes no",
+                       "never write a file for it", "send_message",
                        "memory_store"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, self.text)
