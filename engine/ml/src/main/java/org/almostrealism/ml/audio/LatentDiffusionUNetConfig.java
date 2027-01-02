@@ -131,8 +131,9 @@ public final class LatentDiffusionUNetConfig {
 	 * @param flipSinToCos           whether the timestep features put the cosines first
 	 * @param freqShift              the frequency spacing shift of the timestep features
 	 * @param trainTimesteps         the number of timesteps of the training schedule
-	 * @throws IllegalArgumentException if the per-level arrays differ in length, or a level's
-	 *                                  channels are not divisible by its heads or by the
+	 * @throws IllegalArgumentException if the per-level arrays differ in length, a level's channels
+	 *                                  or heads or the normalization groups are not positive, or a
+	 *                                  level's channels are not divisible by its heads or by the
 	 *                                  normalization groups
 	 */
 	public LatentDiffusionUNetConfig(int inChannels, int outChannels, int[] blockOutChannels,
@@ -171,8 +172,9 @@ public final class LatentDiffusionUNetConfig {
 	 * @param classEmbeddingsConcat  whether the class embedding is concatenated with the timestep
 	 *                               embedding rather than added to it
 	 * @param contextMask            whether every context token carries its validity
-	 * @throws IllegalArgumentException if the per-level arrays differ in length, or a level's
-	 *                                  channels are not divisible by its heads or by the
+	 * @throws IllegalArgumentException if the per-level arrays differ in length, a level's channels
+	 *                                  or heads or the normalization groups are not positive, or a
+	 *                                  level's channels are not divisible by its heads or by the
 	 *                                  normalization groups
 	 */
 	private LatentDiffusionUNetConfig(int inChannels, int outChannels, int[] blockOutChannels,
@@ -188,6 +190,12 @@ public final class LatentDiffusionUNetConfig {
 		}
 
 		for (int i = 0; i < levels; i++) {
+			if (blockOutChannels[i] <= 0 || attentionHeads[i] <= 0 || normGroups <= 0) {
+				throw new IllegalArgumentException("Level " + i + " needs positive channels, heads and "
+						+ "normalization groups, not " + blockOutChannels[i] + ", " + attentionHeads[i]
+						+ " and " + normGroups);
+			}
+
 			if (blockOutChannels[i] % attentionHeads[i] != 0 || blockOutChannels[i] % normGroups != 0) {
 				throw new IllegalArgumentException("Level " + i + " has " + blockOutChannels[i]
 						+ " channels, not divisible by its " + attentionHeads[i] + " heads and "

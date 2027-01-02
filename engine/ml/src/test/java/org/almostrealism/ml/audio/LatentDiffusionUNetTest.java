@@ -290,6 +290,10 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 					values[token * (CONTEXT_DIM + 1) + CONTEXT_DIM], 0.0);
 		}
 
+		Assert.assertArrayEquals("the traversal axis of the features does not matter", values,
+				unet.maskedContext(cp(features).traverse(2), cp(mask.reshape(shape(1, CONTEXT_LENGTH))))
+						.evaluate().toArray(), 0.0);
+
 		LatentDiffusionUNetConfig maskFirst = smallConfig().withContextMask().withClassEmbedding(5, true);
 		LatentDiffusionUNetConfig maskLast = smallConfig().withClassEmbedding(5, true).withContextMask();
 		for (LatentDiffusionUNetConfig config : new LatentDiffusionUNetConfig[] { maskFirst, maskLast }) {
@@ -297,6 +301,60 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 			Assert.assertEquals(5, config.getClassEmbedInputDim());
 			Assert.assertTrue(config.isClassEmbeddingsConcat());
 		}
+	}
+
+	/**
+	 * Features and masks of another layout are refused by name even when they hold as many values as
+	 * the context needs: transposed features, features without their batch axis, and a mask as a
+	 * column or as a bare vector.
+	 */
+	@Test(timeout = 60000)
+	public void maskedContextRejectsAnotherLayout() {
+		LatentDiffusionUNet unet = new LatentDiffusionUNet(smallConfig().withContextMask(), null);
+		PackedCollection features = new PackedCollection(shape(1, CONTEXT_LENGTH, CONTEXT_DIM));
+		PackedCollection mask = new PackedCollection(shape(1, CONTEXT_LENGTH));
+
+		for (TraversalPolicy layout : List.of(shape(1, CONTEXT_DIM, CONTEXT_LENGTH), shape(CONTEXT_LENGTH, CONTEXT_DIM))) {
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> unet.maskedContext(cp(new PackedCollection(layout)), cp(mask)));
+			Assert.assertTrue(error.getMessage(), error.getMessage().startsWith("context features"));
+		}
+
+		for (TraversalPolicy layout : List.of(shape(CONTEXT_LENGTH, 1), shape(CONTEXT_LENGTH))) {
+			IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+					() -> unet.maskedContext(cp(features), cp(new PackedCollection(layout))));
+			Assert.assertTrue(error.getMessage(), error.getMessage().startsWith("context mask"));
+		}
+	}
+
+	/**
+	 * A configuration whose channels, heads or normalization groups are zero, negative or do not
+	 * divide evenly, or whose per-level arrays differ in length, is refused as an illegal argument.
+	 */
+	@Test(timeout = 60000)
+	public void configurationRejectsInvalidLevels() {
+		assertConfigurationRejected("needs positive", new int[] { 8, 16 }, new int[] { 2, 0 }, 4);
+		assertConfigurationRejected("needs positive", new int[] { 8, 16 }, new int[] { -2, 2 }, 4);
+		assertConfigurationRejected("needs positive", new int[] { 8, 16 }, new int[] { 2, 2 }, 0);
+		assertConfigurationRejected("needs positive", new int[] { 0, 16 }, new int[] { 2, 2 }, 4);
+		assertConfigurationRejected("not divisible", new int[] { 8, 16 }, new int[] { 2, 3 }, 4);
+		assertConfigurationRejected("not divisible", new int[] { 8, 16 }, new int[] { 2, 2 }, 3);
+		assertConfigurationRejected("Every resolution level", new int[] { 8, 16 }, new int[] { 2 }, 4);
+	}
+
+	/**
+	 * Asserts that a two-level configuration is refused with an {@link IllegalArgumentException}.
+	 *
+	 * @param reason     what the message must contain
+	 * @param channels   the channels of each level
+	 * @param heads      the attention heads of each level
+	 * @param normGroups the normalization groups
+	 */
+	private static void assertConfigurationRejected(String reason, int[] channels, int[] heads, int normGroups) {
+		IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class,
+				() -> new LatentDiffusionUNetConfig(4, 4, channels, new boolean[] { true, true }, heads, 2,
+						normGroups, 1e-5, 1e-6, 1e-5, CONTEXT_DIM, CONTEXT_LENGTH, 16, 8, true, 0.0, 1000));
+		Assert.assertTrue(error.getMessage(), error.getMessage().contains(reason));
 	}
 
 	/**
@@ -451,7 +509,7 @@ public class LatentDiffusionUNetTest extends TestSuiteBase implements Allocation
 	 * @return the context
 	 */
 	private PackedCollection masked(LatentDiffusionUNet unet, PackedCollection features, PackedCollection mask) {
-		return unet.maskedContext(cp(features), cp(mask)).evaluate();
+		return unet.maskedContext(cp(features), cp(mask.reshape(shape(1, CONTEXT_LENGTH)))).evaluate();
 	}
 
 	/**

@@ -575,10 +575,10 @@ public interface SequenceAttentionFeatures extends RotationFeatures, FeedForward
 	 * @param inner the width of the query, key and value projections
 	 * @param heads the number of attention heads
 	 * @return {@code inner / heads}
-	 * @throws IllegalArgumentException if {@code heads} does not divide {@code inner}
+	 * @throws IllegalArgumentException if {@code heads} is not positive or does not divide {@code inner}
 	 */
 	private static int headWidth(int inner, int heads) {
-		if (inner % heads != 0) {
+		if (heads <= 0 || inner % heads != 0) {
 			throw new IllegalArgumentException(heads + " heads do not divide an attention " + inner + " wide");
 		}
 

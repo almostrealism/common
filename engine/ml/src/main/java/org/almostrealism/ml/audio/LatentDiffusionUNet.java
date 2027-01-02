@@ -156,11 +156,17 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 	 * context a network {@link LatentDiffusionUNetConfig#withContextMask() conditioned on a context
 	 * mask} takes: every token's features followed by its validity.
 	 *
+	 * <p>{@link #forward} takes the context as data, and a prompt's context is the same at every step
+	 * of a sampling run, so the caller evaluates this producer once for each prompt, before sampling,
+	 * and gives the result to the {@link DiffusionSampler}.</p>
+	 *
 	 * @param features the hidden states, {@code [1, contextLength, crossAttentionDim]}
 	 * @param mask     one for every token of the prompt and zero for every padding token,
 	 *                 {@code [1, contextLength]}
 	 * @return a producer of the context, of the shape {@link #getContextShape()} returns
 	 * @throws IllegalStateException if the network is not conditioned on a context mask
+	 * @throws IllegalArgumentException if the features or the mask have another shape, even one of the
+	 *                                  same size
 	 */
 	public CollectionProducer maskedContext(Producer<PackedCollection> features, Producer<PackedCollection> mask) {
 		if (!config.hasContextMask()) {
@@ -168,8 +174,10 @@ public class LatentDiffusionUNet extends CheckpointDiffusionModel implements UNe
 		}
 
 		int length = config.getContextLength();
-		return concat(2, c(features).reshape(BATCH, length, config.getCrossAttentionDim()),
-				c(mask).reshape(BATCH, length, 1));
+		TraversalPolicy featureShape = shape(BATCH, length, config.getCrossAttentionDim());
+		Shape.requireShape("context features", features, featureShape);
+		Shape.requireShape("context mask", mask, shape(BATCH, length));
+		return concat(2, c(features).reshape(featureShape), c(mask).reshape(BATCH, length, 1));
 	}
 
 	/**

@@ -17,6 +17,8 @@
 package org.almostrealism.ml.audio;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -63,7 +65,7 @@ import java.util.stream.Collectors;
  * @see DiffusionModel
  * @author Michael Murray
  */
-public class DiffusionSampler implements ConsoleFeatures {
+public class DiffusionSampler implements CollectionFeatures, ConsoleFeatures {
 
 	/** Diffusion model used to compute noise predictions during the sampling loop. */
 	private final DiffusionModel model;
@@ -349,7 +351,7 @@ public class DiffusionSampler implements ConsoleFeatures {
 		int totalSteps = numInferenceSteps - startStep;
 		boolean guided = isGuided();
 		int passes = guided ? guidance.getConditionings().size() : 1;
-		boolean batched = guided && model.supportsBatchSize(passes * latentShape.length(0));
+		boolean batched = passes > 1 && model.supportsBatchSize(passes * latentShape.length(0));
 		PackedCollection tTensor = new PackedCollection(
 				new TraversalPolicy((batched ? passes : 1) * latentShape.length(0), 1));
 
@@ -512,10 +514,13 @@ public class DiffusionSampler implements ConsoleFeatures {
 	}
 
 	/**
-	 * Copies the values of one model input, one per prediction, into a single batch.
+	 * Joins the values of one model input, one per prediction, into a single batch: their
+	 * {@link #concat(int, Producer[]) concatenation} along the batch axis. It is evaluated here
+	 * because {@link DiffusionModel#forward} takes its inputs as data.
 	 *
 	 * @param name   what the input is, for the failure message
-	 * @param values the value for each prediction, in order; every one null if the model takes none
+	 * @param values the value for each of at least two predictions, in order; every one null if the
+	 *               model takes none
 	 * @return a new collection holding all of them, or null when every value is null
 	 * @throws IllegalArgumentException if their shapes differ, or their first axis is not the
 	 *                                  latent's batch
@@ -532,13 +537,8 @@ public class DiffusionSampler implements ConsoleFeatures {
 			}
 		}
 
-		PackedCollection joined = new PackedCollection(
-				shape.traverse(0).replaceDimension(0, values.size() * shape.length(0)));
-		for (int i = 0; i < values.size(); i++) {
-			joined.setFrom(i * values.get(i).getMemLength(), values.get(i));
-		}
-
-		return joined;
+		Producer<PackedCollection>[] entries = values.stream().map(this::cp).toArray(Producer[]::new);
+		return concat(0, entries).evaluate();
 	}
 
 	/**

@@ -172,6 +172,24 @@ public class UNetBlocksTest extends TestSuiteBase implements UNetFeatures {
 				w.q, null, w.k, null, w.v, null, w.out, w.outBias, context, null));
 	}
 
+	/** A number of heads that is not positive is refused as an argument, not as a division by zero. */
+	@Test(timeout = 60000)
+	public void projectedAttentionRejectsANonPositiveNumberOfHeads() {
+		AttentionWeights w = new AttentionWeights(new Random(18), 4, 4);
+		for (int heads : new int[] { 0, -2 }) {
+			IllegalArgumentException self = Assert.assertThrows(IllegalArgumentException.class,
+					() -> projectedSelfAttention(1, 5, heads,
+							w.q, null, w.k, null, w.v, null, w.out, w.outBias));
+			Assert.assertTrue(self.getMessage(), self.getMessage().startsWith(heads + " heads"));
+
+			IllegalArgumentException cross = Assert.assertThrows(IllegalArgumentException.class,
+					() -> projectedCrossAttention(1, 5, 2, heads,
+							w.q, null, w.k, null, w.v, null, w.out, w.outBias,
+							passThrough(shape(1, 2, 4)), null));
+			Assert.assertTrue(cross.getMessage(), cross.getMessage().startsWith(heads + " heads"));
+		}
+	}
+
 	/**
 	 * Cross-attention refuses a context that does not hold the declared number of tokens for each
 	 * batch entry, before anything is built from it, and accepts one that does.

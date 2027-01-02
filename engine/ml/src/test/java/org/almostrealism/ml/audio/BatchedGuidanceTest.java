@@ -25,6 +25,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
@@ -94,6 +95,58 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 
 		Assert.assertEquals(4 * STEPS, separate.calls);
 		Assert.assertEquals(STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
+	/**
+	 * Conditioning shared by every latent of a batch, given as a {@link PackedCollection#repeat(int)
+	 * repeated} view that holds its values once, joins into the batch as the values it represents.
+	 */
+	@Test(timeout = 120000)
+	public void repeatedConditioningJoinsAsItsValues() {
+		int batch = 2;
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		PerEntryModel together = new PerEntryModel(2 * batch);
+		PackedCollection expected = sample(together, batch, written(positive, batch), written(negative, batch));
+		PackedCollection actual = sample(together, batch, repeated(positive, batch), repeated(negative, batch));
+
+		Assert.assertEquals(2 * STEPS, together.calls);
+		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
+	}
+
+	/**
+	 * Guidance that declares a single pass has nothing to join: a model that accepts a batch of one
+	 * pass reaches the latent that one which accepts no batch does.
+	 */
+	@Test(timeout = 120000)
+	public void singlePassGuidanceJoinsNothing() {
+		DiffusionGuidance halved = new DiffusionGuidance() {
+			@Override
+			public boolean isActive() { return true; }
+
+			@Override
+			public List<Conditioning> getConditionings() { return List.of(Conditioning.BOTH); }
+
+			@Override
+			public CollectionProducer combine(PackedCollection x, double sigma, List<PackedCollection> predictions) {
+				return cp(predictions.get(0)).multiply(0.5);
+			}
+		};
+
+		PackedCollection[] positive = conditioning(1, 3);
+		PackedCollection[] negative = conditioning(1, 5);
+		PerEntryModel accepting = new PerEntryModel(1);
+		PerEntryModel refusing = new PerEntryModel(1) {
+			@Override
+			public boolean supportsBatchSize(int batchSize) { return false; }
+		};
+		PackedCollection expected = sampler(refusing, 1).setGuidance(halved, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+		PackedCollection actual = sampler(accepting, 1).setGuidance(halved, negative[0], negative[1])
+				.sample(42L, positive[0], positive[1]);
+
+		Assert.assertEquals(STEPS, accepting.calls);
 		Assert.assertArrayEquals(expected.toArray(), actual.toArray(), TOLERANCE);
 	}
 
@@ -290,6 +343,37 @@ public class BatchedGuidanceTest extends TestSuiteBase {
 		return new PackedCollection[] {
 				new PackedCollection(shape(batch, TOKENS, TOKEN_DIM)).randnFill(random),
 				new PackedCollection(shape(batch, GLOBAL_DIM)).randnFill(random) };
+	}
+
+	/**
+	 * Conditioning for one entry as a view that repeats it for every entry of a batch.
+	 *
+	 * @param single the cross-attention and the global conditioning of one entry
+	 * @param batch  the batch size
+	 * @return the repeated views
+	 */
+	private PackedCollection[] repeated(PackedCollection[] single, int batch) {
+		return new PackedCollection[] {
+				single[0].reshape(shape(TOKENS, TOKEN_DIM)).repeat(batch),
+				single[1].reshape(shape(GLOBAL_DIM)).repeat(batch) };
+	}
+
+	/**
+	 * Conditioning for one entry written out for every entry of a batch.
+	 *
+	 * @param single the cross-attention and the global conditioning of one entry
+	 * @param batch  the batch size
+	 * @return collections holding a copy for each entry
+	 */
+	private PackedCollection[] written(PackedCollection[] single, int batch) {
+		PackedCollection[] copies = {
+				new PackedCollection(shape(batch, TOKENS, TOKEN_DIM)), new PackedCollection(shape(batch, GLOBAL_DIM)) };
+		for (int i = 0; i < batch; i++) {
+			copies[0].setFrom(i * TOKENS * TOKEN_DIM, single[0]);
+			copies[1].setFrom(i * GLOBAL_DIM, single[1]);
+		}
+
+		return copies;
 	}
 
 	/**
